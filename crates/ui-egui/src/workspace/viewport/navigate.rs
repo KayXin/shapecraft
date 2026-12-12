@@ -178,6 +178,11 @@ impl Workspace {
             self.hover = None;
             return;
         }
+        // Over one of Offset Plane's squares, what's behind doesn't light up: the square takes the click.
+        if self.offset_plane_squares().is_some() && self.tile_under(c).is_some() {
+            self.hover = None;
+            return;
+        }
         match &mut self.tool {
             Tool::PickPlane { .. } => {
                 let tile = self.tile_under(c);

@@ -456,8 +456,8 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     for tile in scene.plane_tiles {
         let [a, b, cc, d] = tile.corners;
-        // A plain fill without an outline, #3d3d3d under the pointer, as measured in the reference.
-        let col = tile.picked.unwrap_or(if tile.hovered { c.plane_tile_hover.with_alpha(82) } else { c.plane_tile });
+        // A plain fill without an outline (as observed).
+        let col = tile.picked.unwrap_or(if tile.hovered { c.origin_square_hover } else { c.plane_tile });
         // Tiles are pick targets, so they stay visible even inside or behind bodies.
         out.fills.push(([a, b, cc], col, true));
         out.fills.push(([a, cc, d], col, true));

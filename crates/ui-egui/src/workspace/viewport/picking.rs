@@ -6,11 +6,15 @@ use serde_json::json;
 use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane};
 use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
+use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
 use crate::workspace::tools::{AXES, Tool};
 
 /// A square picked as a splitting tool (s12-004).
 const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
+/// The square Offset Plane starts from, and the same under the pointer (measured in the reference).
+const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
+const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
 
 impl Workspace {
     /// Two picked lines of the open sketch that meet at a corner, in the order picked (s15-006).
@@ -129,7 +133,7 @@ impl Workspace {
     }
 
     /// A square's side in mm: 74 px on screen at the origin (measured in the reference).
-    fn origin_tile_side(&self) -> f64 {
+    pub(super) fn origin_tile_side(&self) -> f64 {
         self.camera.world_per_pixel(self.size().y) * 74.0
     }
 
@@ -222,6 +226,17 @@ impl Workspace {
         if matches!(self.tool, Tool::Mirror(_)) {
             return self.mirror_tiles();
         }
+        if let Some(chosen) = self.offset_plane_squares() {
+            let dragging = matches!(&self.tool, Tool::OffsetPlane(t) if t.dragging.is_some());
+            let under = self.cursor.filter(|_| !dragging && self.anim.is_none()).and_then(|c| self.origin_tile_under(c));
+            let tile = |(i, (plane, corners))| {
+                let hovered = under == Some(i);
+                // Gray while the plane is pulled, its color back on release.
+                let picked = (chosen == Some(i) && !dragging).then_some(if hovered { OFFSET_PICKED_HOVER } else { OFFSET_PICKED });
+                (plane, PlaneTile { corners, hovered, picked })
+            };
+            return self.origin_tiles().into_iter().enumerate().map(tile).collect();
+        }
         let hovered = match (self.tool.clone(), self.section_pick) {
             (_, Some(h)) => h,
             // On a touch screen the pencil draws straight onto the floor grid or a face (iPad): no tiles, unless
@@ -239,13 +254,31 @@ impl Workspace {
             .collect()
     }
 
+    /// Offset Plane shows the squares from its start until it ends, unless it runs from a face, a plane or a sketch
+    /// region, or a sketch is open. `Some(the one picked)` while they show.
+    pub(super) fn offset_plane_squares(&self) -> Option<Option<usize>> {
+        if self.session.active_sketch.is_some() || self.section_pick.is_some() {
+            return None;
+        }
+        match &self.tool {
+            Tool::Await { kind: ToolKind::OffsetPlane, .. } => Some(None),
+            Tool::OffsetPlane(t) => t.square().map(Some),
+            _ => None,
+        }
+    }
+
     pub(super) fn tile_under(&self, cursor: Pos2) -> Option<usize> {
+        if self.plane_tiles().is_empty() { None } else { self.origin_tile_under(cursor) }
+    }
+
+    /// The origin square under the pointer, whether or not they show.
+    fn origin_tile_under(&self, cursor: Pos2) -> Option<usize> {
         let (o, d) = self.camera.ray(self.local(cursor), self.size());
         let mut best: Option<(f64, usize)> = None;
-        for (i, (plane, tile)) in self.plane_tiles().iter().enumerate() {
+        for (i, (plane, corners)) in self.origin_tiles().iter().enumerate() {
             let Some(hit) = plane.intersect_ray(o, d) else { continue };
-            let a = plane.to_local(tile.corners[0]);
-            let b = plane.to_local(tile.corners[2]);
+            let a = plane.to_local(corners[0]);
+            let b = plane.to_local(corners[2]);
             let l = plane.to_local(hit);
             let inside = l.x >= a.x.min(b.x) && l.x <= a.x.max(b.x) && l.y >= a.y.min(b.y) && l.y <= a.y.max(b.y);
             let dist = (hit - o).length();

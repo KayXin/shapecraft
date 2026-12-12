@@ -230,6 +230,8 @@ impl Workspace {
                 let (id, params) = t.request(typed.unwrap_or(t.distance));
                 if self.run(id, params).is_some() {
                     self.tool = Tool::Idle;
+                    // The new plane isn't left picked (as observed).
+                    self.session.selection.clear();
                 }
             }
             Tool::OffsetEdge(t) => {

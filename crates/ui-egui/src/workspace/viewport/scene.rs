@@ -741,6 +741,12 @@ impl Workspace {
             }
             return tints;
         }
+        // Offset Plane's new plane is a dark green until it's made (as observed).
+        if matches!(self.tool, Tool::OffsetPlane(_))
+            && let Some(p) = self.preview.as_ref().and_then(|p| p.doc.as_ref()?.planes.last())
+        {
+            return vec![(p.id, Rgba(50, 80, 30, 66))];
+        }
         if let Some((body, _)) = self.growing_face() {
             return vec![(body, Rgba(grey.0, grey.1, grey.2, 150))];
         }

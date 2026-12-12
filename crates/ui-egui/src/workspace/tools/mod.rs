@@ -6,7 +6,7 @@
 
 use glam::{DVec2, DVec3};
 use serde_json::json;
-use shapecraft_doc::{ItemId, Pick, VarKind};
+use shapecraft_doc::{ItemId, Pick, SketchPlane, VarKind};
 use shapecraft_engine::Session;
 
 use super::Workspace;
@@ -748,8 +748,13 @@ pub struct OffsetPlaneTool {
     pub anchor: DVec3,
     pub dir: DVec3,
     pub distance: f64,
+    /// How big the new plane is drawn, when started from an origin square; else the engine sizes it.
+    pub size: Option<f64>,
     pub dragging: Option<(egui::Pos2, f64)>,
 }
+
+/// The origin planes' squares, as the commands name them.
+const SQUARES: [(&str, SketchPlane); 3] = [("xy", SketchPlane::XY), ("xz", SketchPlane::XZ), ("yz", SketchPlane::YZ)];
 
 impl OffsetPlaneTool {
     pub fn from_selection(s: &Session) -> Option<Self> {
@@ -769,12 +774,27 @@ impl OffsetPlaneTool {
                 }
                 _ => return None,
             };
-            Some(Self { from, anchor, dir, distance: 0.0, dragging: None })
+            Some(Self { from, anchor, dir, distance: 0.0, size: None, dragging: None })
         })
     }
 
+    /// The origin square it started from (0 XY, 1 XZ, 2 YZ).
+    pub fn square(&self) -> Option<usize> {
+        SQUARES.iter().position(|(name, _)| self.from == *name)
+    }
+
+    /// Started from an origin square (0 XY, 1 XZ, 2 YZ), its new plane drawn `size` mm big.
+    pub fn from_square(square: usize, size: f64) -> Option<Self> {
+        let (name, plane) = SQUARES.get(square)?;
+        Some(Self { from: json!(name), anchor: plane.origin, dir: plane.normal(), distance: 0.0, size: Some(size), dragging: None })
+    }
+
     pub fn request(&self, distance: f64) -> (&'static str, serde_json::Value) {
-        ("offset_plane", json!({ "from": self.from, "distance": distance }))
+        let mut params = json!({ "from": self.from, "distance": distance });
+        if let Some(size) = self.size {
+            params["size"] = json!(size);
+        }
+        ("offset_plane", params)
     }
 }
 

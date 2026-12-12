@@ -7,8 +7,8 @@ use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 use super::handles::{SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
-    double_arrow, face_arrow, lead_drop, leader_dim, link_pill, padlock, pill, radius_dim, screen_dim, sketch_dimension, target_badge,
-    value_box, value_field,
+    double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, pill, radius_dim, screen_dim, sketch_dimension,
+    target_badge, value_box, value_field,
 };
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::theme::{self, Tokens, radius};
@@ -1041,9 +1041,12 @@ impl Workspace {
                 && let Some(b0) = self.to_screen(anchor)
             {
                 painter.add(egui::Shape::dashed_line(&[b0, s0], Stroke::new(1.3, Color32::from_white_alpha(210)), 5.0, 4.0));
-                // Offset Face's lead starts in a drop where the face was (26.202, s37).
-                if matches!(self.tool, Tool::OffsetFace(_)) && (s0 - b0).length() > 14.0 {
+                // Offset Face's lead starts in a drop where the face was (26.202, s37), Offset Plane's in a cone.
+                let lead = (b0 - s0).length();
+                if matches!(self.tool, Tool::OffsetFace(_)) && lead > 14.0 {
                     lead_drop(&painter, b0, (b0 - s0).normalized(), Color32::from_white_alpha(235));
+                } else if matches!(self.tool, Tool::OffsetPlane(_)) && lead > 20.0 {
+                    lead_cone(&painter, b0, (b0 - s0).normalized());
                 }
             }
             if matches!(self.tool, Tool::Fillet(_)) {
@@ -1056,6 +1059,14 @@ impl Workspace {
             }
             let mut label_at = s0 + sdir * 40.0;
             let mut label_dir = sdir;
+            // Offset Plane: let go, the value sits in the middle of the lead; pulled, past the arrow.
+            if let Tool::OffsetPlane(t) = &self.tool
+                && t.dragging.is_none()
+                && t.distance.abs() > 1e-9
+                && let Some(b0) = self.to_screen(t.anchor)
+            {
+                label_at = s0 + (b0 - s0) * 0.5;
+            }
             // Offset Edge: the value inward of the arrow, then a small offset-edge badge.
             if matches!(self.tool, Tool::OffsetEdge(_)) {
                 label_at = s0 - sdir * 36.0;

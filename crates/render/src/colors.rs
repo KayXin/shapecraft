@@ -45,6 +45,8 @@ pub struct SceneColors {
     pub axis_z: Rgba,
     pub plane_tile: Rgba,
     pub plane_tile_hover: Rgba,
+    /// An origin square under the pointer.
+    pub origin_square_hover: Rgba,
     pub hidden_sketch: Rgba,
     /// The faint tint on every region of a sketch that isn't being edited.
     pub region_tint: Rgba,
@@ -74,8 +76,10 @@ impl Default for SceneColors {
             axis_x: Rgba::hex(0xa8312c),
             axis_y: Rgba::hex(0x3c8a35),
             axis_z: Rgba::hex(0x2a5bb5),
-            plane_tile: Rgba::hex(0x5a5a5a).with_alpha(70),
+            // An origin square: #292929 on the background, #3d3d3d under the pointer (measured in the reference).
+            plane_tile: Rgba::hex(0x5a5a5a).with_alpha(33),
             plane_tile_hover: Rgba::hex(0x8a8a8a).with_alpha(110),
+            origin_square_hover: Rgba::hex(0x8a8a8a).with_alpha(38),
             hidden_sketch: Rgba::hex(0x3a3a3a),
             region_tint: Rgba::hex(0x005fff).with_alpha(7),
             xray: 0.28,
@@ -98,6 +102,7 @@ impl SceneColors {
             axis_z: Rgba::hex(0x73a9e6),
             plane_tile: Rgba::hex(0x9a9a9a).with_alpha(70),
             plane_tile_hover: Rgba::hex(0x6a6a6a).with_alpha(110),
+            origin_square_hover: Rgba::hex(0x6a6a6a).with_alpha(110),
             region_tint: Rgba::hex(0x1a4ad8).with_alpha(80),
             ..Self::default()
         }
