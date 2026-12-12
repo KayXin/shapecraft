@@ -252,4 +252,41 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a, a2);
     }
+
+    /// Stages a published release the way an old copy would. Run by hand after a release:
+    /// `SHAPECRAFT_LIVE_TAG=v0.14.5-alpha cargo test -p shapecraft-update live_ -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "downloads a published release"]
+    fn live_release_stages_for_a_mac_app_and_a_linux_folder() {
+        let tag = std::env::var("SHAPECRAFT_LIVE_TAG").expect("SHAPECRAFT_LIVE_TAG");
+        let list = net::get_text(crate::RELEASES_API, true).map_err(|e| format!("{e:?}")).and_then(|t| crate::release::parse_list(&t));
+        let release = list.expect("release list").into_iter().find(|r| r.tag == tag).expect("tag in the list");
+        let top = std::env::temp_dir().join(format!("sc-live-{}", std::process::id()));
+        let stop = AtomicBool::new(false);
+
+        // A Linux folder from the tarball days: bin/, lib/, share/, install.sh.
+        let root = top.join("folder");
+        for d in ["bin", "lib", "share/icons"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("install.sh"), "#!/bin/sh\n").unwrap();
+        let deb = release.asset_ending("-linux-x86_64.deb").expect("a .deb");
+        let sums = crate::release::parse_sums(&net::get_text(&release.asset_named(crate::SUMS).unwrap().url, false).unwrap());
+        let hash = sums.iter().find(|(_, n)| *n == deb.name).map(|(h, _)| h.clone()).expect("the .deb's sum");
+        let here = top.join("deb");
+        std::fs::create_dir_all(&here).unwrap();
+        let file = here.join(&deb.name);
+        net::download(&deb.url, &file, &hash, &stop, &|_, _| {}).unwrap();
+        let ready = folder_from_deb(&file, &here, &root).unwrap();
+        assert!(ready.join("bin/shapecraft").is_file(), "{ready:?}");
+        assert!(ready.join("install.sh").is_file() && ready.join("share/icons").is_dir());
+        assert!(!ready.join(crate::install::PACKAGE_MARKER).exists());
+
+        #[cfg(target_os = "macos")]
+        {
+            let app = stage(&Install::MacApp(top.join("ShapeCraft.app")), &release, &top.join("mac"), &stop, &|_, _| {}).unwrap();
+            assert!(app.join("Contents/MacOS").is_dir(), "{app:?}");
+        }
+        let _ = std::fs::remove_dir_all(&top);
+    }
 }
