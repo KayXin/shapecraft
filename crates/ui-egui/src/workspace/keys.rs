@@ -89,6 +89,14 @@ impl Workspace {
                         self.type_numeric(ch);
                     }
                 }
+                // Held down, a sketch tool's key doesn't run through the tool's types.
+                egui::Event::Key {
+                    key: egui::Key::R | egui::Key::C | egui::Key::G | egui::Key::I,
+                    pressed: true,
+                    repeat: true,
+                    modifiers: egui::Modifiers::NONE,
+                    ..
+                } => {}
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     // A customised key runs its command first (Keyboard Shortcuts ▸ Save Changes).
                     let combo = shortcuts::combo(key, modifiers);
@@ -149,6 +157,25 @@ impl Workspace {
         self.numeric_error = None;
         self.key(egui::Key::Enter, egui::Modifiers::NONE);
         Ok(())
+    }
+
+    /// A sketch tool's key: starts the tool as its last picked type; pressed again while it's armed, goes on to the next
+    /// type and around (as the reference does).
+    fn start_or_cycle(&mut self, kind: ToolKind, label: &str) {
+        use tools::PointShape::{Circle2, Circle3};
+        let armed = match kind {
+            ToolKind::Rectangle => matches!(self.tool, Tool::Rectangle { .. } | Tool::Rect3 { .. }),
+            ToolKind::Circle => matches!(self.tool, Tool::Circle { .. } | Tool::ByPoints { shape: Circle2 | Circle3, .. }),
+            ToolKind::Polygon => matches!(self.tool, Tool::Polygon { .. }),
+            ToolKind::Spline => matches!(self.tool, Tool::Spline { .. }),
+            _ => false,
+        };
+        if armed {
+            let count = super::toolbar::variants(label).0.len();
+            self.start_variant(kind, label, (self.variant(label) + 1) % count);
+        } else {
+            self.start_tool(kind);
+        }
     }
 
     pub(super) fn key(&mut self, key: egui::Key, m: egui::Modifiers) {
@@ -476,11 +503,11 @@ impl Workspace {
             // Off leaves letters alone.
             _ if self.settings.single_key_action == "Off" && !matches!(key, Key::Minus | Key::Plus | Key::Equals) => {}
             Key::L => self.start_tool(ToolKind::Line),
-            Key::R => self.start_tool(ToolKind::Rectangle),
-            Key::C => self.start_tool(ToolKind::Circle),
-            Key::G => self.start_tool(ToolKind::Polygon),
+            Key::R => self.start_or_cycle(ToolKind::Rectangle, "Rectangle"),
+            Key::C => self.start_or_cycle(ToolKind::Circle, "Circle"),
+            Key::G => self.start_or_cycle(ToolKind::Polygon, "Polygon"),
             Key::A => self.start_tool(ToolKind::Arc),
-            Key::I => self.start_tool(ToolKind::Spline),
+            Key::I => self.start_or_cycle(ToolKind::Spline, "Spline"),
             // Modeling tools from inside a sketch leave it first and wait for their pick (s24 matrix); a region picked in
             // the sketch stays a profile for Extrude.
             Key::E | Key::F | Key::H | Key::N | Key::V | Key::W
@@ -1009,6 +1036,86 @@ mod undo_in_visualization {
                 assert_eq!(ws.seen_banner, *text);
             }
         }
+    }
+
+    /// A new workspace, with a sketch open on the ground plane or none.
+    fn sketching(open: bool) -> (egui::Context, Workspace) {
+        let mut session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Types");
+        if open {
+            session.execute("sketch", &serde_json::json!({"plane": "xy", "look": false})).unwrap();
+        }
+        (egui::Context::default(), Workspace::new(session, crate::settings::Settings::default()))
+    }
+
+    /// R, C, G and I on the tool they armed go on to its next type and around, as the reference does.
+    #[test]
+    fn a_sketch_tools_key_cycles_its_types() {
+        use egui::Key;
+        let (ctx, mut ws) = sketching(true);
+        for (k, label, start) in [(Key::R, "Rectangle", 1), (Key::C, "Circle", 0), (Key::G, "Polygon", 1), (Key::I, "Spline", 1)] {
+            let n = crate::workspace::toolbar::variants(label).0.len();
+            frame(&ctx, &mut ws, key(k).to_vec());
+            assert_eq!(ws.variant(label), start, "{label}: the first press arms the remembered type");
+            for step in 1..=n {
+                frame(&ctx, &mut ws, key(k).to_vec());
+                assert_eq!(ws.variant(label), (start + step) % n, "{label}, press {step}");
+                assert!(ws.cycled.is_none(), "the banner and the toolbar say it, no bubble");
+            }
+        }
+        let (ctx, mut ws) = sketching(true);
+        frame(&ctx, &mut ws, key(Key::R).to_vec());
+        frame(&ctx, &mut ws, key(Key::R).to_vec());
+        assert!(matches!(ws.tool, Tool::Rect3 { a: None, b: None }));
+    }
+
+    #[test]
+    fn holding_a_sketch_tools_key_cycles_once() {
+        let (ctx, mut ws) = sketching(true);
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        for repeat in [false, true, true, true, true, true] {
+            let held = egui::Event::Key { key: egui::Key::R, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::NONE };
+            frame(&ctx, &mut ws, vec![held]);
+        }
+        assert_eq!(ws.variant("Rectangle"), 2);
+    }
+
+    /// An ellipse by its box is the same kind of tool as a circle by points, but C isn't its key.
+    #[test]
+    fn c_over_a_boxed_ellipse_arms_circle() {
+        let (ctx, mut ws) = sketching(true);
+        ws.start_variant(ToolKind::Ellipse, "Ellipse", 1);
+        frame(&ctx, &mut ws, key(egui::Key::C).to_vec());
+        assert_eq!(ws.variant("Circle"), 0);
+        assert!(matches!(ws.tool, Tool::Circle { center: None }));
+    }
+
+    #[test]
+    fn a_sketch_tools_key_waits_while_typing() {
+        let (ctx, mut ws) = sketching(true);
+        ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+        ws.numeric = Some("10".into());
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        assert_eq!(ws.variant("Rectangle"), 1);
+        assert!(matches!(ws.tool, Tool::Rectangle { first: Some(_) }));
+    }
+
+    #[test]
+    fn cycling_drops_the_half_drawn_shape() {
+        let (ctx, mut ws) = sketching(true);
+        ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        assert!(matches!(ws.tool, Tool::Rect3 { a: None, b: None }));
+        assert!(ws.session.active_sketch().unwrap().entities.is_empty());
+    }
+
+    #[test]
+    fn no_cycling_while_picking_a_plane() {
+        let (ctx, mut ws) = sketching(false);
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        }
+        assert_eq!(ws.variant("Rectangle"), 1);
+        assert!(matches!(ws.tool, Tool::PickPlane { .. }));
     }
 
     /// + and - zoom the view in and out (#34); while a circle waits for its size, "-" is the start of a typed value
