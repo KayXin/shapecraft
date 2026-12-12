@@ -1048,25 +1048,48 @@ mod undo_in_visualization {
         (egui::Context::default(), Workspace::new(session, crate::settings::Settings::default()))
     }
 
+    /// The type the armed sketch tool draws, read from the tool rather than from the remembered type's name.
+    fn armed_type(ws: &Workspace) -> &'static str {
+        use crate::workspace::tools::PointShape;
+        match &ws.tool {
+            Tool::Rectangle { .. } if ws.rect_corner(glam::DVec2::ZERO, glam::DVec2::ONE) != glam::DVec2::ZERO => "Center",
+            Tool::Rectangle { .. } => "Diagonal",
+            Tool::Circle { .. } => "Center",
+            Tool::ByPoints { shape: PointShape::Circle2, .. } => "2 Points",
+            Tool::Rect3 { .. } | Tool::ByPoints { shape: PointShape::Circle3, .. } => "3 Points",
+            Tool::Polygon { .. } => match ws.polygon_sides() {
+                3 => "Triangle",
+                5 => "Pentagon",
+                6 => "Hexagon",
+                8 => "Octagon",
+                _ => "another polygon",
+            },
+            Tool::Spline { control: true, .. } => "Control",
+            Tool::Spline { .. } => "Fit",
+            _ => "another tool",
+        }
+    }
+
     /// R, C, G and I on the tool they armed go on to its next type and around, as the reference does.
     #[test]
     fn a_sketch_tools_key_cycles_its_types() {
         use egui::Key;
+        let presses: [(Key, &str, &[&str]); 4] = [
+            (Key::R, "Rectangle", &["Diagonal", "3 Points", "Center", "Diagonal"]),
+            (Key::C, "Circle", &["Center", "2 Points", "3 Points", "Center"]),
+            (Key::G, "Polygon", &["Pentagon", "Hexagon", "Octagon", "Triangle", "Pentagon"]),
+            (Key::I, "Spline", &["Fit", "Control", "Fit"]),
+        ];
         let (ctx, mut ws) = sketching(true);
-        for (k, label, start) in [(Key::R, "Rectangle", 1), (Key::C, "Circle", 0), (Key::G, "Polygon", 1), (Key::I, "Spline", 1)] {
-            let n = crate::workspace::toolbar::variants(label).0.len();
-            frame(&ctx, &mut ws, key(k).to_vec());
-            assert_eq!(ws.variant(label), start, "{label}: the first press arms the remembered type");
-            for step in 1..=n {
+        for (k, label, types) in presses {
+            for (i, want) in types.iter().enumerate() {
                 frame(&ctx, &mut ws, key(k).to_vec());
-                assert_eq!(ws.variant(label), (start + step) % n, "{label}, press {step}");
+                assert_eq!(armed_type(&ws), *want, "{label}, press {}: the tool", i + 1);
+                let shown = crate::workspace::toolbar::variants(label).0[ws.variant(label)];
+                assert_eq!(shown, *want, "{label}, press {}: the toolbar's label", i + 1);
                 assert!(ws.cycled.is_none(), "the banner and the toolbar say it, no bubble");
             }
         }
-        let (ctx, mut ws) = sketching(true);
-        frame(&ctx, &mut ws, key(Key::R).to_vec());
-        frame(&ctx, &mut ws, key(Key::R).to_vec());
-        assert!(matches!(ws.tool, Tool::Rect3 { a: None, b: None }));
     }
 
     #[test]
