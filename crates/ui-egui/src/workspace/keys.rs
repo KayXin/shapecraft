@@ -161,14 +161,14 @@ impl Workspace {
 
     /// A sketch tool's key: starts the tool as its last picked type; pressed again while it's armed, goes on to the next
     /// type and around (as the reference does).
-    fn start_or_cycle(&mut self, kind: ToolKind, label: &str) {
+    fn start_or_cycle(&mut self, kind: ToolKind) {
         use tools::PointShape::{Circle2, Circle3};
-        let armed = match kind {
-            ToolKind::Rectangle => matches!(self.tool, Tool::Rectangle { .. } | Tool::Rect3 { .. }),
-            ToolKind::Circle => matches!(self.tool, Tool::Circle { .. } | Tool::ByPoints { shape: Circle2 | Circle3, .. }),
-            ToolKind::Polygon => matches!(self.tool, Tool::Polygon { .. }),
-            ToolKind::Spline => matches!(self.tool, Tool::Spline { .. }),
-            _ => false,
+        let (label, armed) = match kind {
+            ToolKind::Rectangle => ("Rectangle", matches!(self.tool, Tool::Rectangle { .. } | Tool::Rect3 { .. })),
+            ToolKind::Circle => ("Circle", matches!(self.tool, Tool::Circle { .. } | Tool::ByPoints { shape: Circle2 | Circle3, .. })),
+            ToolKind::Polygon => ("Polygon", matches!(self.tool, Tool::Polygon { .. })),
+            ToolKind::Spline => ("Spline", matches!(self.tool, Tool::Spline { .. })),
+            _ => return self.start_tool(kind),
         };
         // (A lesson stays on the default types, and its instructions cover the banner.)
         if armed && self.tutorial.is_none() {
@@ -504,11 +504,11 @@ impl Workspace {
             // Off leaves letters alone.
             _ if self.settings.single_key_action == "Off" && !matches!(key, Key::Minus | Key::Plus | Key::Equals) => {}
             Key::L => self.start_tool(ToolKind::Line),
-            Key::R => self.start_or_cycle(ToolKind::Rectangle, "Rectangle"),
-            Key::C => self.start_or_cycle(ToolKind::Circle, "Circle"),
-            Key::G => self.start_or_cycle(ToolKind::Polygon, "Polygon"),
+            Key::R => self.start_or_cycle(ToolKind::Rectangle),
+            Key::C => self.start_or_cycle(ToolKind::Circle),
+            Key::G => self.start_or_cycle(ToolKind::Polygon),
             Key::A => self.start_tool(ToolKind::Arc),
-            Key::I => self.start_or_cycle(ToolKind::Spline, "Spline"),
+            Key::I => self.start_or_cycle(ToolKind::Spline),
             // Modeling tools from inside a sketch leave it first and wait for their pick (s24 matrix); a region picked in
             // the sketch stays a profile for Extrude.
             Key::E | Key::F | Key::H | Key::N | Key::V | Key::W

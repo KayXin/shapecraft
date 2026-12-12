@@ -736,9 +736,9 @@ mod native {
         }
     }
 
-    /// Whether the menu item being run was picked by a key equivalent rather than by the pointer (AppKit runs it
-    /// while handling that key-down event), and then whether the key is being held down.
-    fn picked_by_key() -> Option<bool> {
+    /// For a menu item picked by a key equivalent (AppKit runs it while handling that key-down event), whether the
+    /// key is being held down; None when the pointer picked it.
+    fn key_repeat() -> Option<bool> {
         use objc2_app_kit::{NSApplication, NSEventType};
         let mtm = objc2::MainThreadMarker::new()?;
         let e = NSApplication::sharedApplication(mtm).currentEvent()?;
@@ -834,7 +834,7 @@ mod native {
             let (send, picked) = std::sync::mpsc::channel();
             let send = std::sync::Mutex::new(send);
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-                let keyed = picked_by_key();
+                let keyed = key_repeat();
                 if let Ok(send) = send.lock() {
                     let _ = send.send((e, keyed));
                 }
