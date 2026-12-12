@@ -190,12 +190,14 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
             let thumb = Rect::from_min_size(pos2(r.left() + 11.0, r.center().y - 20.5), vec2(56.0, 41.0));
             p.rect_filled(thumb, radius(6), theme::c(0x1a1a1a));
             let icon = match &ws.tool {
-                Tool::Rectangle { .. } => Icon::Rectangle,
+                Tool::Rectangle { .. } | Tool::Rect3 { .. } => {
+                    toolbar::variant_icon("Rectangle", ws.variant("Rectangle")).unwrap_or(Icon::Rectangle)
+                }
                 Tool::Circle { .. } => Icon::Circle,
                 Tool::ByPoints { shape: PointShape::Circle2, .. } => Icon::Circle2,
                 Tool::ByPoints { shape: PointShape::Circle3, .. } => Icon::Circle3,
                 Tool::ByPoints { shape: PointShape::EllipseBox, .. } => Icon::EllipseBox,
-                Tool::Polygon { .. } => Icon::Polygon,
+                Tool::Polygon { .. } => toolbar::variant_icon("Polygon", ws.variant("Polygon")).unwrap_or(Icon::Polygon),
                 Tool::Slot { middle: true, .. } => Icon::SlotCenter,
                 Tool::Slot { .. } => Icon::Slot,
                 Tool::Extend { .. } => Icon::Extend,
