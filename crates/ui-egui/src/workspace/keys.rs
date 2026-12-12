@@ -170,7 +170,8 @@ impl Workspace {
             ToolKind::Spline => matches!(self.tool, Tool::Spline { .. }),
             _ => false,
         };
-        if armed {
+        // (A lesson stays on the default types, and its instructions cover the banner.)
+        if armed && self.tutorial.is_none() {
             let count = super::toolbar::variants(label).0.len();
             self.start_variant(kind, label, (self.variant(label) + 1) % count);
         } else {
@@ -1106,6 +1107,20 @@ mod undo_in_visualization {
         frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
         assert!(matches!(ws.tool, Tool::Rect3 { a: None, b: None }));
         assert!(ws.session.active_sketch().unwrap().entities.is_empty());
+    }
+
+    /// A lesson runs on the default types, and its instructions cover the banner that would say one changed.
+    #[test]
+    fn no_cycling_in_a_tutorial() {
+        let (ctx, mut ws) = sketching(true);
+        let lesson = crate::tutorials::lesson("coaster").unwrap();
+        let base = crate::tutorials::snapshot(&ws.session);
+        ws.tutorial = Some(Box::new(crate::workspace::tutorial::TutorialRun::new(lesson, 0, base)));
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, key(egui::Key::C).to_vec());
+        }
+        assert_eq!(ws.variant("Circle"), 0);
+        assert!(matches!(ws.tool, Tool::Circle { center: None }));
     }
 
     #[test]
