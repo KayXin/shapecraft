@@ -456,11 +456,17 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     for tile in scene.plane_tiles {
         let [a, b, cc, d] = tile.corners;
-        // A plain fill without an outline (as observed).
+        // A plain fill, no outline on the background (as observed).
         let col = tile.picked.unwrap_or(if tile.hovered { c.origin_square_hover } else { c.plane_tile });
         // Tiles are pick targets, so they stay visible even inside or behind bodies.
         out.fills.push(([a, b, cc], col, true));
         out.fills.push(([a, cc, d], col, true));
+        if tile.picked.is_none() {
+            let color = c.origin_square_edge[usize::from(tile.hovered)];
+            for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
+                out.segments.push(Segment { a: p, b: q, color, width: 1.0, overlay: true, clip: false });
+            }
+        }
     }
 
     for o in scene.overlays {

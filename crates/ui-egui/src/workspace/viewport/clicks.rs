@@ -1830,7 +1830,6 @@ mod offset_plane_square_tests {
         ws.session.execute("rectangle", &json!({"center": [0, 0], "size": [400, 400]})).unwrap();
         let sketch = ws.session.active_sketch.unwrap().0;
         ws.session.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": -50})).unwrap();
-        ws.session.execute("finish_sketch", &json!({})).ok();
         ws.session.active_sketch = None;
         ws.session.selection.clear();
         ws.start_tool(ToolKind::OffsetPlane);
