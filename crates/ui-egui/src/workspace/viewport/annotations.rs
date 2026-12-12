@@ -1059,14 +1059,6 @@ impl Workspace {
             }
             let mut label_at = s0 + sdir * 40.0;
             let mut label_dir = sdir;
-            // Offset Plane: let go, the value sits in the middle of the lead; pulled, past the arrow.
-            if let Tool::OffsetPlane(t) = &self.tool
-                && t.dragging.is_none()
-                && t.distance.abs() > 1e-9
-                && let Some(b0) = self.to_screen(t.anchor)
-            {
-                label_at = s0 + (b0 - s0) * 0.5;
-            }
             // Offset Edge: the value inward of the arrow, then a small offset-edge badge.
             if matches!(self.tool, Tool::OffsetEdge(_)) {
                 label_at = s0 - sdir * 36.0;
@@ -1176,6 +1168,16 @@ impl Workspace {
                 Tool::Fillet(t) => format!("R{}", format_length(t.radius, units)),
                 _ => format_length(value, units),
             };
+            // Offset Plane: let go, the value sits in the middle of the lead (as observed) when that leaves the arrow
+            // free; pulled, or with a short lead, past the arrow.
+            if let Tool::OffsetPlane(t) = &self.tool
+                && t.dragging.is_none()
+                && t.distance.abs() > 1e-9
+                && let Some(b0) = self.to_screen(t.anchor)
+                && (b0 - s0).length() * 0.5 > super::paint::pill_half(&shown) + 18.0
+            {
+                label_at = s0 + (b0 - s0) * 0.5;
+            }
             // Offset, Radius and Diameter (26.202, s37): the value comes first along the line, the type pill after
             // it. Total keeps the type first.
             // Typing opens the value field where the value pill was (26.202, s39-of-type15, s39-cut-typed), so the

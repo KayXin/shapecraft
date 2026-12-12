@@ -82,6 +82,10 @@ impl Workspace {
                 self.numpad_at = Some(at);
                 return;
             }
+            // Offset Plane's field lies over its origin squares: a click in it doesn't pick the one underneath.
+            if self.offset_plane_squares().is_some() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
+                return;
+            }
         }
         self.numeric_fresh = false;
         // Thread's size pill, ≡, ↔ and ↕.
@@ -1745,6 +1749,13 @@ mod offset_plane_square_tests {
         ws.to_screen([DVec3::new(m, -m, 0.0), DVec3::new(m, 0.0, m), DVec3::new(0.0, -m, m)][i]).unwrap()
     }
 
+    /// Points inside a square, its middle and toward each corner.
+    fn spots(ws: &Workspace, i: usize) -> Vec<Pos2> {
+        let m = at(ws, i);
+        let corners = ws.plane_tiles()[i].1.corners;
+        corners.iter().map(|c| m + (ws.to_screen(*c).unwrap() - m) * 0.8).chain([m]).collect()
+    }
+
     fn tool(ws: &mut Workspace) -> &mut OffsetPlaneTool {
         match &mut ws.tool {
             Tool::OffsetPlane(t) => t,
@@ -1874,5 +1885,58 @@ mod offset_plane_square_tests {
         assert_eq!(picked(&ws), [false; 3]);
         tool(&mut ws).dragging = None;
         assert_eq!(picked(&ws), [false, false, true]);
+    }
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    /// The app running Offset Plane from the YZ square, its plane `distance` mm out.
+    fn running(distance: f64) -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = (workspace(), egui::Context::default());
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        pick(&mut ws, 2);
+        tool(&mut ws).distance = distance;
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    /// A click in the open value field is the field's, also when the pointer came to it across another square.
+    #[test]
+    fn a_click_in_the_value_field_does_not_switch_the_offset_plane() {
+        let (mut ws, ctx) = running(8.0);
+        ws.numeric = Some("7".into());
+        frame(&ctx, &mut ws, Vec::new());
+        let field = crate::workspace::viewport::paint::field_rect(&ctx).unwrap();
+        let square = spots(&ws, 0).into_iter().find(|p| !field.contains(*p)).unwrap();
+        for p in [egui::pos2(900.0, 800.0), square, field.center()] {
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(p)]);
+        }
+        assert_eq!(ws.cursor.and_then(|c| ws.tile_under(c)), Some(0), "the aim is held on the other square");
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            let button = egui::PointerButton::Primary;
+            frame(&ctx, &mut ws, vec![egui::Event::PointerButton { pos: field.center(), button, pressed, modifiers }]);
+        }
+        assert_eq!((tool(&mut ws).square(), ws.numeric.as_deref()), (Some(2), Some("7")));
+    }
+
+    /// The value sits in the middle of the lead when there's room, else past the arrow: never over the arrow.
+    #[test]
+    fn the_offset_plane_value_leaves_its_arrow_free() {
+        for (distance, middle) in [(1.0, false), (3.0, false), (40.0, true), (-40.0, true)] {
+            let (ws, ctx) = running(distance);
+            let (base, dir, ..) = ws.arrow_handle().unwrap();
+            let (arrow, ..) = ws.handle_frame(base, dir).unwrap();
+            let start = ws.to_screen(DVec3::ZERO).unwrap();
+            let (pill, text) = crate::workspace::viewport::paint::value_pills(&ctx).into_iter().next().unwrap();
+            let away = pill.center().distance(arrow);
+            assert!(away > crate::workspace::viewport::paint::pill_half(&text) + 10.0, "{distance} mm: {away} px from the arrow");
+            assert_eq!(pill.center().distance(start + (arrow - start) * 0.5) < 2.0, middle, "{distance} mm");
+        }
     }
 }
