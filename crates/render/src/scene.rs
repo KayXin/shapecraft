@@ -26,8 +26,8 @@ pub struct Segment {
 pub struct PlaneTile {
     pub corners: [DVec3; 4],
     pub hovered: bool,
-    /// Picked as a tool's target (Split Body): purple.
-    pub picked: bool,
+    /// Picked by a tool: the fill it shows instead.
+    pub picked: Option<Rgba>,
 }
 
 /// Sketch elements the constraints fully define (measured s14-145).
@@ -456,26 +456,11 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     for tile in scene.plane_tiles {
         let [a, b, cc, d] = tile.corners;
-        let col = if tile.picked {
-            Rgba::hex(0x8a7cf0).with_alpha(200)
-        } else if tile.hovered {
-            c.plane_tile_hover
-        } else {
-            c.plane_tile
-        };
+        // A plain fill without an outline, #3d3d3d under the pointer, as measured in the reference.
+        let col = tile.picked.unwrap_or(if tile.hovered { c.plane_tile_hover.with_alpha(82) } else { c.plane_tile });
         // Tiles are pick targets, so they stay visible even inside or behind bodies.
         out.fills.push(([a, b, cc], col, true));
         out.fills.push(([a, cc, d], col, true));
-        let edge = if tile.picked {
-            Rgba::hex(0x8a7cf0)
-        } else if tile.hovered {
-            c.plane_tile_hover.with_alpha(220)
-        } else {
-            c.plane_tile.with_alpha(150)
-        };
-        for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-            out.segments.push(Segment { a: p, b: q, color: edge, width: 1.0, overlay: true, clip: false });
-        }
     }
 
     for o in scene.overlays {

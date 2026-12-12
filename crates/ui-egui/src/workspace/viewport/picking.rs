@@ -4,10 +4,13 @@ use egui::Pos2;
 use glam::{DVec2, DVec3};
 use serde_json::json;
 use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane};
-use shapecraft_render::{PickContext, PlaneTile, pick};
+use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::Workspace;
 use crate::workspace::tools::{AXES, Tool};
+
+/// A square picked as a splitting tool (s12-004).
+const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
 
 impl Workspace {
     /// Two picked lines of the open sketch that meet at a corner, in the order picked (s15-006).
@@ -119,14 +122,22 @@ impl Workspace {
         [yz, xz, xy]
             .into_iter()
             .enumerate()
-            .map(|(i, (plane, corners))| (plane, PlaneTile { corners, hovered: t.hovered == Some(i), picked: picked(i) }))
+            .map(|(i, (plane, corners))| {
+                (plane, PlaneTile { corners, hovered: t.hovered == Some(i), picked: picked(i).then_some(SPLIT_PICKED) })
+            })
             .collect()
     }
 
-    /// The origin planes' tiles: XY floor in front, XZ to the left, YZ to the right, about 75 px on screen.
+    /// A square's side in mm: 74 px on screen at the origin (measured in the reference).
+    fn origin_tile_side(&self) -> f64 {
+        self.camera.world_per_pixel(self.size().y) * 74.0
+    }
+
+    /// The origin planes' tiles, as measured in the reference: XY floor in front, XZ to the right, YZ to the left,
+    /// half a side away from the axes.
     fn origin_tiles(&self) -> [(SketchPlane, [DVec3; 4]); 3] {
-        let s = self.camera.world_per_pixel(self.size().y) * 92.0;
-        let g = s * 0.3;
+        let s = self.origin_tile_side();
+        let g = s * 0.5;
         let tile = |plane: SketchPlane, u0: f64, v0: f64| {
             let c = [
                 plane.to_world(DVec2::new(u0, v0)),
@@ -136,7 +147,7 @@ impl Workspace {
             ];
             (plane, c)
         };
-        [tile(SketchPlane::XY, g, -g - s), tile(SketchPlane::XZ, -g - s, g), tile(SketchPlane::YZ, g, g)]
+        [tile(SketchPlane::XY, g, -g - s), tile(SketchPlane::XZ, g, g), tile(SketchPlane::YZ, -g - s, g)]
     }
 
     pub(super) fn mirror_tile_under(&self, cursor: Pos2) -> Option<usize> {
@@ -224,7 +235,7 @@ impl Workspace {
         self.origin_tiles()
             .into_iter()
             .enumerate()
-            .map(|(i, (plane, corners))| (plane, PlaneTile { corners, hovered: hovered == Some(i), picked: false }))
+            .map(|(i, (plane, corners))| (plane, PlaneTile { corners, hovered: hovered == Some(i), picked: None }))
             .collect()
     }
 
@@ -315,5 +326,31 @@ impl Workspace {
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
         };
         shapecraft_render::pick_through(&ctx, self.local(cursor)).into_iter().map(|(p, _)| p).collect()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// The squares' places, as measured in the reference: YZ left of the origin, XZ right, XY on the floor in front.
+    #[test]
+    fn origin_squares_sit_as_in_the_reference() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Squares");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.view_rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws.tool = Tool::PickPlane { hovered: None };
+        let s = ws.origin_tile_side();
+        assert!((s / ws.camera.world_per_pixel(600.0) - 74.0).abs() < 1e-9);
+        let m = s * 0.5 + s / 2.0;
+        let mid = |i: usize| ws.plane_tiles()[i].1.corners.iter().copied().sum::<DVec3>() / 4.0;
+        for (i, want) in [DVec3::new(m, -m, 0.0), DVec3::new(m, 0.0, m), DVec3::new(0.0, -m, m)].into_iter().enumerate() {
+            assert!(mid(i).distance(want) < 1e-9, "{i}: {:?}", mid(i));
+            assert_eq!(ws.tile_under(ws.to_screen(want).unwrap()), Some(i));
+        }
+        let x = |i: usize| ws.to_screen(mid(i)).unwrap().x;
+        assert!(x(2) < x(0) && x(0) < x(1), "YZ left, XY in the middle, XZ right");
     }
 }
