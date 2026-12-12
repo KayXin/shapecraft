@@ -19,6 +19,16 @@ use crate::workspace::tools::Tool;
 /// A quick measurement's chip under the view: where it is, its label for the view, and the two ends of a distance.
 type QuickTarget = (Rect, crate::workspace::measure::Measured, Option<(glam::DVec3, glam::DVec3)>);
 
+/// A tool's banner words. Center and Diagonal rectangles are the same tool, so the picked type tells them apart.
+fn sketch_hint(ws: &Workspace, tool: &Tool) -> Option<(&'static str, &'static str)> {
+    match tool {
+        Tool::Rectangle { .. } if ws.variant("Rectangle") == 0 => {
+            Some(("Rectangle (R)", "Click the center, then a corner. Type to set the size"))
+        }
+        t => t.hint(),
+    }
+}
+
 pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
     let vp = ws.viewport_rect;
     let p = ui.painter().clone();
@@ -49,8 +59,8 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         (Tool::Idle, SelectionKind::Edges) => Some(("Chamfer/Fillet (F)", "Press F to round the selected edges")),
         // Waiting for a plane, the banner already explains the tool that will start on it; after the
         // Sketch button no tool waits and there is no banner (s23 L-flyout).
-        (Tool::PickPlane { .. }, _) => ws.pending_tool.and_then(|k| ws.sketch_tool(k).hint()),
-        (t, _) => t.hint(),
+        (Tool::PickPlane { .. }, _) => ws.pending_tool.and_then(|k| sketch_hint(ws, &ws.sketch_tool(k))),
+        (t, _) => sketch_hint(ws, t),
     };
     // A tutorial's instruction pill takes the banner's place.
     let predicted = if ws.tutorial.is_some() { None } else { predicted };

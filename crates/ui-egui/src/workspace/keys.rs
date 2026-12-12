@@ -986,6 +986,31 @@ mod undo_in_visualization {
         [e(true), e(false)]
     }
 
+    /// The banner says how each Rectangle type is drawn, in a sketch and while its plane is still to be picked (Center
+    /// had Diagonal's words).
+    #[test]
+    fn each_rectangle_type_has_its_own_banner() {
+        let texts = [
+            "Click the center, then a corner. Type to set the size",
+            "Click one corner, then the opposite one. Type to set the size",
+            "Click both ends of one side, then pull out the width. Type to set it",
+        ];
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Banner");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        for sketching in [false, true] {
+            if sketching {
+                ws.session.execute("sketch", &serde_json::json!({"plane": "xy", "look": false})).unwrap();
+            }
+            for (i, text) in texts.iter().enumerate() {
+                ws.start_variant(ToolKind::Rectangle, "Rectangle", i);
+                assert_eq!(matches!(ws.tool, Tool::PickPlane { .. }), !sketching);
+                frame(&ctx, &mut ws, Vec::new());
+                assert_eq!(ws.seen_banner, *text);
+            }
+        }
+    }
+
     /// + and - zoom the view in and out (#34); while a circle waits for its size, "-" is the start of a typed value
     /// and leaves the view alone.
     #[test]
