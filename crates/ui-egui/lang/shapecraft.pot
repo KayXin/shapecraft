@@ -1280,7 +1280,7 @@ msgid "Click a straight edge of a view"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click a straight or round edge, or a round face, to turn around"
+msgid "Click a straight or round edge, a round face or an axis to turn around"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/prefs.rs

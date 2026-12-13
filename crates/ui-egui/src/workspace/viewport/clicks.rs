@@ -529,6 +529,10 @@ impl Workspace {
         if self.session.active_sketch.is_some() || self.visualizing || self.drawings.is_some() {
             return false;
         }
+        // Rotate Around Axis: the first click picked the body, so the second one isn't a click on the axis.
+        if matches!(&self.tool, Tool::RotateAxis(t) if t.about.is_none() && !t.items.is_empty()) {
+            return true;
+        }
         // Only over what the first click started (a predicted tool waiting for a drag), never a tool in use.
         let fresh = matches!(self.tool, Tool::Idle | Tool::OffsetFace(_) | Tool::Fillet(_) | Tool::Move(_) | Tool::Extrude(_));
         if !fresh || self.live_step == Some(self.session.revision) {
@@ -1323,10 +1327,8 @@ impl Workspace {
                 }
             }
             Tool::Revolve(mut t) => {
-                // A line of the same sketch, or a straight or round edge, becomes the axis.
-                if let Some((p, _)) = self.pick_at(c)
-                    && let Some(a) = crate::workspace::tools::AxisPick::from_click(&self.session, p, t.sketch())
-                {
+                // A line of the same sketch, a straight or round edge, or a world axis becomes the axis.
+                if let Some(a) = self.axis_under(c) {
                     t.axis = Some(a);
                     self.tool = Tool::Revolve(t);
                     self.preview = None;
@@ -1373,7 +1375,11 @@ impl Workspace {
                     self.tool = Tool::RotateAxis(t);
                     return;
                 }
-                if t.about.is_none()
+                if let Some(crate::workspace::tools::AxisPick::World(i)) = self.axis_under(c) {
+                    t.set_world_axis(&self.session, i);
+                    self.tool = Tool::RotateAxis(t);
+                    self.preview = None;
+                } else if t.about.is_none()
                     && let Some(p) = point.or_else(|| self.pick_at(c).map(|(p, _)| p))
                     && t.set_axis(&self.session, p)
                 {
@@ -1942,6 +1948,265 @@ mod offset_plane_square_tests {
             let away = pill.center().distance(arrow);
             assert!(away > crate::workspace::viewport::paint::pill_half(&text) + 10.0, "{distance} mm: {away} px from the arrow");
             assert_eq!(pill.center().distance(start + (arrow - start) * 0.5) < 2.0, middle, "{distance} mm");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod world_axis_tests {
+    use std::sync::Arc;
+
+    use glam::DVec3;
+    use serde_json::{Value, json};
+    use shapecraft_doc::Pick;
+
+    use crate::workspace::tools::{AXES, AxisPick, Tool};
+    use crate::workspace::{ToolKind, Workspace};
+
+    /// A new workspace with these commands run, the open sketch left, drawn once so model points have a place on screen.
+    fn ready(setup: &[(&str, Value)]) -> Workspace {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "World axes");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in setup {
+            ws.session.execute(id, params).unwrap();
+        }
+        ws.session.active_sketch = None;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        ws
+    }
+
+    fn click(ws: &mut Workspace, p: DVec3) {
+        ws.click_at(ws.to_screen(p).unwrap(), false);
+    }
+
+    fn hover(ws: &mut Workspace, p: DVec3) {
+        ws.cursor = ws.to_screen(p);
+        assert!(ws.cursor.is_some());
+        ws.update_hover();
+    }
+
+    /// Revolve started on a rectangle in this plane.
+    fn revolving(plane: &str, corner: [f64; 2], opposite: [f64; 2]) -> Workspace {
+        let mut ws = ready(&[("sketch", json!({ "plane": plane })), ("rectangle", json!({ "corner": corner, "opposite": opposite }))]);
+        ws.session.selection = vec![Pick::Region { sketch: ws.session.doc.sketches[0].id, region: 0 }];
+        ws.start_tool(ToolKind::Revolve);
+        assert!(matches!(ws.tool, Tool::Revolve(_)), "{:?}", ws.tool);
+        ws
+    }
+
+    fn axis(ws: &Workspace) -> Option<AxisPick> {
+        let Tool::Revolve(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t.axis
+    }
+
+    /// A block on XY, 10 high, picked, and this tool started.
+    fn with_block(corner: [f64; 2], opposite: [f64; 2], tool: ToolKind) -> Workspace {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": corner, "opposite": opposite })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+        ]);
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(tool);
+        ws
+    }
+
+    /// A click on a world axis spins the profile around it, on either side of the origin; another click swaps it.
+    #[test]
+    fn revolve_spins_around_a_clicked_world_axis() {
+        for (plane, i) in [("xy", 0), ("xy", 1), ("xz", 2)] {
+            let mut ws = revolving(plane, [5.0, 5.0], [15.0, 15.0]);
+            click(&mut ws, AXES[i] * -20.0);
+            assert_eq!(axis(&ws), Some(AxisPick::World(i)), "{plane}");
+            ws.commit_tool();
+            let v = ws.session.kernel.mass_props(&ws.session.doc.bodies[0].shape).unwrap().volume;
+            assert!((v - std::f64::consts::PI * 2000.0).abs() < 1.0, "{plane} {i}: {v}");
+        }
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        click(&mut ws, DVec3::X * -20.0);
+        click(&mut ws, DVec3::Y * -20.0);
+        assert_eq!(axis(&ws), Some(AxisPick::World(1)));
+    }
+
+    /// A line of the profile's sketch lying on a world axis is the one picked.
+    #[test]
+    fn a_sketch_line_wins_over_the_world_axis_under_it() {
+        let mut ws = revolving("xy", [0.0, 0.0], [10.0, 10.0]);
+        click(&mut ws, DVec3::X * 5.0);
+        assert!(matches!(axis(&ws), Some(AxisPick::Line(_))), "{:?}", axis(&ws));
+    }
+
+    /// Square to the profile there is no solid to make; switched off, there is no axis to click.
+    #[test]
+    fn revolve_leaves_axes_it_cannot_use() {
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        click(&mut ws, DVec3::Z * -20.0);
+        assert_eq!(axis(&ws), None, "Z is square to XY");
+        ws.settings.show_axes = false;
+        click(&mut ws, DVec3::X * -20.0);
+        assert_eq!(axis(&ws), None, "the axes are switched off");
+    }
+
+    /// Looking straight over a sketch on XZ, Y runs along Z on screen: the one that can't be used doesn't hide the other.
+    #[test]
+    fn an_axis_revolve_cannot_use_does_not_hide_one_it_can() {
+        let mut ws = revolving("xz", [5.0, 5.0], [15.0, 15.0]);
+        (ws.camera.target, ws.camera.yaw, ws.camera.pitch) = (DVec3::ZERO, 0.0, 15f64.to_radians());
+        let (z, y) = (ws.to_screen(DVec3::Z * -20.0).unwrap(), ws.to_screen(DVec3::Y * -20.0).unwrap());
+        assert!((z.x - y.x).abs() < 0.1, "one line on screen: {z} {y}");
+        hover(&mut ws, DVec3::Z * -20.0);
+        assert_eq!(ws.hover_axis, Some(2));
+        click(&mut ws, DVec3::Z * -20.0);
+        assert_eq!(axis(&ws), Some(AxisPick::World(2)));
+    }
+
+    /// What lights up is what a click takes, and it goes out with the tool or the pointer.
+    #[test]
+    fn the_axis_under_the_pointer_lights_up() {
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        hover(&mut ws, DVec3::X * -20.0);
+        assert_eq!((ws.hover_axis, ws.hover), (Some(0), None));
+        ws.cursor = None;
+        ws.update_hover();
+        assert_eq!(ws.hover_axis, None);
+        hover(&mut ws, DVec3::X * -20.0);
+        ws.tool = Tool::Idle;
+        ws.update_hover();
+        assert_eq!(ws.hover_axis, None);
+    }
+
+    /// The lit axis is drawn as two halves from the origin: as one line from far behind the model to behind the camera,
+    /// Z didn't show at all.
+    #[test]
+    fn the_lit_axis_is_drawn_out_from_the_origin() {
+        let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::RotateAxis);
+        // Close up on a small part, the line still reaches one far from the origin.
+        ws.camera.distance = 54.0;
+        let before = ws.overlays().len();
+        hover(&mut ws, DVec3::Z * -5.0);
+        let lit: Vec<(DVec3, DVec3)> = ws.overlays()[before..]
+            .iter()
+            .filter_map(|o| if let shapecraft_render::Overlay::Line { a, b, .. } = o { Some((*a, *b)) } else { None })
+            .collect();
+        assert_eq!(lit.len(), 2, "{lit:?}");
+        assert!(lit.iter().all(|(a, b)| *a == DVec3::ZERO && b.z.abs() > 1000.0), "{lit:?}");
+        assert!(lit[0].1.z * lit[1].1.z < 0.0, "both ways: {lit:?}");
+    }
+
+    /// Circular Pattern doesn't take world axes.
+    #[test]
+    fn circular_pattern_still_ignores_world_axes() {
+        let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::CircularPattern);
+        click(&mut ws, DVec3::Z * -20.0);
+        assert!(matches!(&ws.tool, Tool::CircularPattern(t) if t.about.is_none()), "{:?}", ws.tool);
+    }
+
+    /// A body turns around a clicked world axis, and the first axis stays.
+    #[test]
+    fn a_body_turns_around_a_clicked_world_axis() {
+        for (i, want) in [(0, [10.0, -10.0, -5.0]), (1, [-10.0, 10.0, -5.0]), (2, [-10.0, -10.0, 5.0])] {
+            let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::RotateAxis);
+            hover(&mut ws, AXES[i] * -20.0);
+            assert_eq!(ws.hover_axis, Some(i));
+            click(&mut ws, AXES[i] * -20.0);
+            click(&mut ws, AXES[(i + 1) % 3] * -20.0);
+            let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            assert_eq!(t.about, Some(AxisPick::World(i)));
+            t.angle = 180.0;
+            ws.commit_tool();
+            let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
+            assert!(((b.min + b.max) / 2.0 - DVec3::from(want)).length() < 1e-3, "axis {i}: {b:?}");
+        }
+    }
+
+    /// A part centered on the axis still has a handle to drag, clear of the part; its flat top doesn't hide the axis.
+    #[test]
+    fn a_body_on_the_axis_has_a_handle_beside_it() {
+        let mut ws = with_block([-5.0, -5.0], [5.0, 5.0], ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 10.0);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.about, Some(AxisPick::World(2)));
+        assert!((t.center - t.foot().unwrap()).length() > 5.0, "{:?}", t.center);
+    }
+
+    /// An edge lying on a world axis is the one picked.
+    #[test]
+    fn an_edge_wins_over_the_world_axis_under_it() {
+        let mut ws = with_block([0.0, 0.0], [10.0, 10.0], ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 5.0);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { .. }))), "{:?}", t.about);
+    }
+
+    /// Sketch curves turn around a sketch point only.
+    #[test]
+    fn sketch_curves_leave_the_world_axis() {
+        let mut ws = ready(&[("sketch", json!({ "plane": "xy" })), ("circle", json!({ "center": [10, 10], "radius": 3 }))]);
+        let sketch = ws.session.doc.sketches[0].id;
+        ws.session.active_sketch = Some(sketch);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        ws.start_tool(ToolKind::RotateAxis);
+        hover(&mut ws, DVec3::X * -20.0);
+        assert_eq!(ws.hover_axis, None);
+        click(&mut ws, DVec3::X * -20.0);
+        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_none()), "{:?}", ws.tool);
+    }
+
+    /// With the tool waiting, a click on any face picks the whole body it turns. A double-click does the same: its second
+    /// click isn't one on the axis, not even on a round side, which could be.
+    #[test]
+    fn a_click_or_a_double_click_picks_the_whole_body_to_turn() {
+        for (shape, at) in [("rectangle", DVec3::new(10.0, 5.0, 5.0)), ("circle", DVec3::new(10.0, 5.0, 5.0))] {
+            let params = match shape {
+                "circle" => json!({ "center": [10, 10], "radius": 5 }),
+                _ => json!({ "corner": [5, 5], "opposite": [15, 15] }),
+            };
+            let mut ws = ready(&[
+                ("sketch", json!({ "plane": "xy" })),
+                (shape, params),
+                ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+                ("deselect_all", json!({})),
+            ]);
+            let body = ws.session.doc.bodies[0].id;
+            ws.start_tool(ToolKind::RotateAxis);
+            let c = ws.to_screen(at).unwrap();
+            assert!(matches!(ws.pick_at(c), Some((Pick::Face { .. }, _))), "{shape}: {:?}", ws.pick_at(c));
+            click(&mut ws, at);
+            assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
+            assert!(ws.double_click(c), "{shape}: the second click is taken");
+            assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items == [body] && t.about.is_none()), "{shape}: {:?}", ws.tool);
+        }
+    }
+
+    /// A line of a shown sketch is an axis to turn around, and wins over the world axis it lies on.
+    #[test]
+    fn a_body_turns_around_a_clicked_sketch_line() {
+        for (x, want) in [(0.0, [-10.0, -10.0, 5.0]), (20.0, [30.0, -10.0, 5.0])] {
+            let mut ws = ready(&[
+                ("sketch", json!({ "plane": "xy" })),
+                ("rectangle", json!({ "corner": [5, 5], "opposite": [15, 15] })),
+                ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+                ("sketch", json!({ "plane": "xz" })),
+                ("line", json!({ "a": [x, 0], "b": [x, 10] })),
+            ]);
+            ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+            ws.start_tool(ToolKind::RotateAxis);
+            let on_line = DVec3::new(x, 0.0, 5.0);
+            hover(&mut ws, on_line);
+            assert_eq!(ws.hover_axis, None);
+            assert!(matches!(ws.hover, Some(Pick::SketchEntity { .. })), "{:?}", ws.hover);
+            click(&mut ws, on_line);
+            let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            assert!(matches!(t.about, Some(AxisPick::Topo(Pick::SketchEntity { .. }))), "{:?}", t.about);
+            t.angle = 180.0;
+            ws.commit_tool();
+            let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
+            assert!(((b.min + b.max) / 2.0 - DVec3::from(want)).length() < 1e-3, "x {x}: {b:?}");
         }
     }
 }

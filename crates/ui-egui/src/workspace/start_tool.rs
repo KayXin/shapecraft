@@ -439,6 +439,10 @@ impl Workspace {
             ToolKind::RotateAxis => match tools::RotateAxisTool::from_selection(&self.session) {
                 Some(t) => {
                     self.remember("rotate");
+                    // A picked face or edge stands for its body, which is what turns: that is what shows picked.
+                    if self.session.selection.iter().any(|p| p.body().is_some()) {
+                        self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
+                    }
                     self.tool = Tool::RotateAxis(t);
                 }
                 None => self.await_selection(

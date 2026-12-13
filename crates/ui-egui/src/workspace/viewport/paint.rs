@@ -546,21 +546,31 @@ pub(super) fn link_pill(painter: &egui::Painter, center: Pos2, linked: bool) -> 
 /// A thick double-headed arrow centered on `c` along `dir` (unit, screen space), with a thin outline.
 pub(super) fn double_arrow(painter: &egui::Painter, c: Pos2, dir: egui::Vec2, half: f32, fill: Color32, outline: Color32) {
     let perp = vec2(-dir.y, dir.x);
+    paint_arrow(painter, arrow_outline(half).map(|v| c + dir * v.x + perp * v.y), fill, outline);
+}
+
+/// The double arrow's outline around its center, x along it and y across: a tip, its wing and round to the other tip.
+pub(super) fn arrow_outline(half: f32) -> [egui::Vec2; 10] {
     let head = 7.0;
     let shaft = 2.2;
-    let pts = vec![
-        c + dir * half,
-        c + dir * (half - head) + perp * head,
-        c + dir * (half - head) + perp * shaft,
-        c - dir * (half - head) + perp * shaft,
-        c - dir * (half - head) + perp * head,
-        c - dir * half,
-        c - dir * (half - head) - perp * head,
-        c - dir * (half - head) - perp * shaft,
-        c + dir * (half - head) - perp * shaft,
-        c + dir * (half - head) - perp * head,
-    ];
-    painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(2.0, outline)));
+    let neck = half - head;
+    [
+        vec2(half, 0.0),
+        vec2(neck, head),
+        vec2(neck, shaft),
+        vec2(-neck, shaft),
+        vec2(-neck, head),
+        vec2(-half, 0.0),
+        vec2(-neck, -head),
+        vec2(-neck, -shaft),
+        vec2(neck, -shaft),
+        vec2(neck, -head),
+    ]
+}
+
+/// Paints an [`arrow_outline`] placed on screen.
+pub(super) fn paint_arrow(painter: &egui::Painter, pts: [Pos2; 10], fill: Color32, outline: Color32) {
+    painter.add(egui::Shape::closed_line(pts.to_vec(), Stroke::new(2.0, outline)));
     // Not convex: fill as a shaft and two heads.
     painter.add(egui::Shape::convex_polygon(vec![pts[2], pts[3], pts[7], pts[8]], fill, Stroke::NONE));
     painter.add(egui::Shape::convex_polygon(vec![pts[0], pts[1], pts[9]], fill, Stroke::NONE));

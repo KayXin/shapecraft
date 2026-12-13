@@ -7,8 +7,8 @@ use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 use super::handles::{DraftRing, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
-    double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, pill, radius_dim, screen_dim, sketch_dimension,
-    target_badge, value_box, value_field,
+    double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, paint_arrow, pill, radius_dim, screen_dim,
+    sketch_dimension, target_badge, value_box, value_field,
 };
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::theme::{self, Tokens, radius};
@@ -366,8 +366,8 @@ impl Workspace {
             && let (Some((_, dir)), Some(f)) = (t.axis, t.foot())
         {
             // As observed (340–342): the axis as a long purple line, a dashed radius from it to the handle, and
-            // once turned a dashed arc from the start (white dot) round to the handle; the angle capsule and Copy
-            // run outward from the axis through the handle.
+            // once turned the whole dashed circle the handle travels, with another radius to the start (white dot);
+            // the angle capsule and Copy run outward from the axis through the handle.
             let shown = typed.and_then(|n| self.eval_angle(n)).unwrap_or(t.angle);
             // Long, but not so long an end falls behind the camera.
             let wpp = self.camera.world_per_pixel(self.size().y);
@@ -383,15 +383,22 @@ impl Workspace {
                 painter.add(egui::Shape::dashed_line(&[fs, handle], Stroke::new(1.3, ink), 6.0, 5.0));
                 if shown.abs() > 1e-9 {
                     painter.add(egui::Shape::dashed_line(&[fs, start], Stroke::new(1.3, ink), 6.0, 5.0));
-                    let arc: Vec<Pos2> =
-                        (0..=32).filter_map(|i| t.handle_at(shown * i as f64 / 32.0).and_then(|h| self.to_screen(h))).collect();
-                    painter.add(egui::Shape::dashed_line(&arc, Stroke::new(1.3, ink), 4.0, 4.0));
+                    // 144 dashes, even around the axis (measured), so longer close up.
+                    let on_path = |deg: f64| t.handle_at(deg).and_then(|h| self.to_screen(h));
+                    for deg in (0..144).map(|i| f64::from(i) * 2.5) {
+                        if let (Some(a), Some(b)) = (on_path(deg), on_path(deg + 1.25)) {
+                            painter.line_segment([a, b], Stroke::new(1.3, ink));
+                        }
+                    }
                     painter.circle_filled(start, 4.0, Color32::WHITE);
                 }
-                // The handle: a short blue double arrow across the radius.
+                // The handle: a blue double arrow lying on the circle.
                 let out = (handle - fs).normalized();
-                let across = vec2(-out.y, out.x);
-                double_arrow(&painter, handle, across, 9.0, Tokens::accent(), theme::c(0x6e6e73));
+                if let Some(at) = t.handle_at(shown)
+                    && let Some(pts) = self.turning_arrow(at, dir.cross(at - f), dir)
+                {
+                    paint_arrow(&painter, pts, Tokens::accent(), theme::c(0x6e6e73));
+                }
                 // At rest the angle sits along the axis, above the handle; once turned, outward past it (340–341).
                 let along = match (self.to_screen(t.center), self.to_screen(t.center + dir)) {
                     (Some(a), Some(b)) if (b - a).length() > 1e-3 => {
@@ -991,25 +998,68 @@ impl Workspace {
         } else if let Tool::Revolve(t) = &self.tool
             && t.params(t.angle).is_some()
             && let Some((c, foot, axis)) = self.revolve_frame(t)
-            && let (Some(s0), Some(f)) = (self.to_screen(c), self.to_screen(foot))
+            && let Some(f) = self.to_screen(foot)
         {
-            // As observed: a blue ↕ on the profile, a dashed radius to the axis and the dashed circle the
-            // handle travels; away from the axis, the Result badge and then the angle.
+            // As observed: a blue ↔ on the dashed circle the profile's middle travels, at the angle reached, with a
+            // dashed radius to the axis; another radius and a white tip where it began. Away from the axis, the Result
+            // badge and then the angle. At 0° there's nothing to make: no circle, and the handles are red.
             let ink = Color32::from_white_alpha(215);
-            let r = c.distance(foot);
-            if r > 1e-9 {
-                let u = (c - foot) / r;
-                let v = axis.cross(u);
-                for w in self.ring_points(foot, u, v, r).chunks(2).filter(|w| w.len() == 2) {
-                    painter.line_segment([w[0], w[1]], Stroke::new(1.3, ink));
+            let flat = t.angle.abs() < 1e-9;
+            // The height arrow on the axis: pulled along it, the profile rises as it turns (a helix); its length in
+            // a pill beside it, or the value field once Tab moved on to it.
+            if let Some((hs, hdir, _)) = self.revolve_height_handle() {
+                if t.height.abs() > 1e-9 {
+                    painter.add(egui::Shape::dashed_line(&[f, hs], Stroke::new(1.3, ink), 5.0, 4.0));
+                }
+                let hot = t.lifting.is_some() || t.height_typed || self.cursor.is_some_and(|p| (p - hs).length() < 16.0);
+                let fill = match (flat, hot) {
+                    (true, _) => Tokens::danger(),
+                    (_, true) => Tokens::accent(),
+                    _ => Color32::WHITE,
+                };
+                double_arrow(&painter, hs, hdir, 12.0, fill, theme::c(0x5a5d66));
+                let side = vec2(-hdir.y, hdir.x);
+                let side = if side.x < 0.0 { -side } else { side };
+                if t.height_typed && typed.is_some() {
+                    value_box(&painter, hs + side * 70.0, "", typed);
+                } else if t.height.abs() > 1e-9 || t.height_typed {
+                    let text = format_length(t.height, units);
+                    pill(&painter, hs + side * (24.0 + text.chars().count() as f32 * 3.3), &text, true);
+                }
+            }
+            if let Some((at, along)) = self.revolve_handle(t)
+                && let Some(s0) = self.to_screen(at)
+            {
+                let (u, v) = (c - foot, axis.cross(c - foot));
+                let on_ring = |a: f64| self.to_screen(foot + u * a.cos() + v * a.sin());
+                if !flat {
+                    let ring: Vec<Pos2> = (0..=96).filter_map(|i| on_ring(f64::from(i) / 96.0 * std::f64::consts::TAU)).collect();
+                    for w in ring.chunks(2).filter(|w| w.len() == 2) {
+                        painter.line_segment([w[0], w[1]], Stroke::new(1.3, ink));
+                    }
                 }
                 if (f - s0).length() > 20.0 {
                     let d = (f - s0).normalized();
                     painter.add(egui::Shape::dashed_line(&[s0 + d * 14.0, f], Stroke::new(1.3, ink), 5.0, 4.0));
                 }
-                let tangent = self.to_screen(c + v * r * 0.05).map_or(vec2(0.0, -1.0), |p| (p - s0).normalized());
+                if (t.angle % 360.0).abs() > 1e-9
+                    && let (Some(q), Some(before)) = (on_ring(0.0), on_ring(0.035 * t.angle.signum()))
+                {
+                    painter.add(egui::Shape::dashed_line(&[q, f], Stroke::new(1.3, ink), 5.0, 4.0));
+                    let dir = (q - before).normalized();
+                    let perp = vec2(-dir.y, dir.x);
+                    let head = vec![q + dir * 4.0, q - dir * 6.0 + perp * 4.0, q - dir * 6.0 - perp * 4.0];
+                    painter.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::NONE));
+                }
                 let hot = t.dragging.is_some() || self.cursor.is_some_and(|p| (p - s0).length() < 16.0);
-                double_arrow(&painter, s0, tangent, 14.0, if hot { Tokens::accent() } else { Tokens::sketch_blue() }, theme::c(0x5a5d66));
+                let fill = match (flat, hot) {
+                    (true, _) => Tokens::danger(),
+                    (_, true) => Tokens::accent(),
+                    _ => Tokens::sketch_blue(),
+                };
+                if let Some(pts) = self.turning_arrow(at, along, axis) {
+                    paint_arrow(&painter, pts, fill, theme::c(0x5a5d66));
+                }
                 let out = if (s0 - f).length() > 1.0 { (s0 - f).normalized() } else { vec2(-1.0, 0.0) };
                 let n = self.badges().len() as f32;
                 crate::workspace::badges::paint_row(self, ui, &painter, s0 + out * 30.0, out);
@@ -1021,23 +1071,6 @@ impl Workspace {
                     value_box(&painter, at + out * 40.0, "", typing_angle);
                 } else {
                     axis_pill(&painter, at, out, &shown, true);
-                }
-            }
-            // The height arrow on the axis: pulled along it, the profile rises as it turns (a helix); its length in
-            // a pill beside it, or the value field once Tab moved on to it.
-            if let Some((hs, hdir, _)) = self.revolve_height_handle() {
-                if t.height.abs() > 1e-9 {
-                    painter.add(egui::Shape::dashed_line(&[f, hs], Stroke::new(1.3, ink), 5.0, 4.0));
-                }
-                let hot = t.lifting.is_some() || t.height_typed || self.cursor.is_some_and(|p| (p - hs).length() < 16.0);
-                double_arrow(&painter, hs, hdir, 12.0, if hot { Tokens::accent() } else { Color32::WHITE }, theme::c(0x5a5d66));
-                let side = vec2(-hdir.y, hdir.x);
-                let side = if side.x < 0.0 { -side } else { side };
-                if t.height_typed && typed.is_some() {
-                    value_box(&painter, hs + side * 70.0, "", typed);
-                } else if t.height.abs() > 1e-9 || t.height_typed {
-                    let text = format_length(t.height, units);
-                    pill(&painter, hs + side * (24.0 + text.chars().count() as f32 * 3.3), &text, true);
                 }
             }
         } else if let Some((base, dir, value, _)) = handle

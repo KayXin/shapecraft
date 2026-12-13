@@ -328,6 +328,8 @@ pub struct Workspace {
     /// Whether `area_filter` was chosen in a sketch (its row differs there).
     pub(crate) area_filter_in_sketch: bool,
     pub hover: Option<Pick>,
+    /// The world axis under the pointer, while the tool would take it: 0 X, 1 Y, 2 Z.
+    pub(crate) hover_axis: Option<usize>,
     /// The pointer over the viewport, if it is there.
     pub(crate) cursor: Option<Pos2>,
     pub show_items: bool,
@@ -885,6 +887,7 @@ impl Workspace {
             area_filter: 0,
             area_filter_in_sketch: false,
             hover: None,
+            hover_axis: None,
             cursor: None,
             // A phone keeps its view clear: Items opens from its button (#9).
             show_items: !crate::tablet::small_screen(),

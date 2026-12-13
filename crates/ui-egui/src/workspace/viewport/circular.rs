@@ -12,7 +12,7 @@ use crate::workspace::badges::Badge;
 use crate::workspace::tools::{CircularPatternTool, Handle, PatternTool, Tool};
 
 /// A pull goes in steps of this many degrees (any angle can be typed).
-const STEP: f64 = 5.0;
+pub(super) const STEP: f64 = 5.0;
 /// How far from the dot the handle stands, in pixels: where the Move gizmo's turning arrows are.
 const RADIUS: f64 = 58.0;
 
@@ -58,7 +58,7 @@ impl Workspace {
     }
 
     /// The pointer's angle around the axis in degrees; seen nearly edge-on, its angle on screen around the dot.
-    fn angle_about(&self, p: Pos2, pivot: DVec3, (d, arm): (DVec3, DVec3)) -> Option<f64> {
+    pub(super) fn angle_about(&self, p: Pos2, pivot: DVec3, (d, arm): (DVec3, DVec3)) -> Option<f64> {
         let back = self.camera.back();
         if d.dot(back).abs() > 0.15
             && let Some(q) = self.on_plane(p, pivot, d)
@@ -70,6 +70,19 @@ impl Workspace {
         let c = self.to_screen(pivot)?;
         let facing = if d.dot(back) >= 0.0 { -1.0 } else { 1.0 };
         Some(f64::from((p.y - c.y).atan2(p.x - c.x)).to_degrees() * facing)
+    }
+
+    /// A turning pull carried on to `p`, counting past half a turn. `held` and the result: the pointer's angle and how
+    /// far it has been pulled, in degrees.
+    pub(super) fn turned_by(&self, p: Pos2, pivot: DVec3, turn: (DVec3, DVec3), (last, pulled): (f64, f64)) -> (f64, f64) {
+        let now = self.angle_about(p, pivot, turn).unwrap_or(last);
+        let mut step = now - last;
+        if step > 180.0 {
+            step -= 360.0;
+        } else if step < -180.0 {
+            step += 360.0;
+        }
+        (now, pulled + step)
     }
 
     pub(super) fn circular_drags(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -105,15 +118,9 @@ impl Workspace {
             return;
         }
         let Tool::CircularPattern(t) = &self.tool else { return };
-        let (Some((last, pulled)), Some(turn), Some(p)) = (t.dragging, t.turn, pointer) else { return };
-        let now = self.angle_about(p, pivot, turn).unwrap_or(last);
-        let mut step = now - last;
-        if step > 180.0 {
-            step -= 360.0;
-        } else if step < -180.0 {
-            step += 360.0;
-        }
-        let pulled = (pulled + step).clamp(-360.0, 360.0);
+        let (Some(held), Some(turn), Some(p)) = (t.dragging, t.turn, pointer) else { return };
+        let (now, pulled) = self.turned_by(p, pivot, turn, held);
+        let pulled = pulled.clamp(-360.0, 360.0);
         if let Tool::CircularPattern(t) = &mut self.tool {
             t.dragging = Some((now, pulled));
             t.angle = (pulled / STEP).round() * STEP;

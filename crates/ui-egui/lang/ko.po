@@ -1281,8 +1281,8 @@ msgid "Click a straight edge of a view"
 msgstr "뷰의 직선 모서리를 클릭하세요"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click a straight or round edge, or a round face, to turn around"
-msgstr "회전 중심이 될 직선 또는 둥근 모서리나 둥근 면을 클릭하세요"
+msgid "Click a straight or round edge, a round face or an axis to turn around"
+msgstr "회전 중심이 될 직선 또는 둥근 모서리, 둥근 면이나 축을 클릭하세요"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Click an address to copy it."

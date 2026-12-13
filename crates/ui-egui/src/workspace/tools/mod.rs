@@ -1204,8 +1204,8 @@ pub struct RevolveTool {
     pub angle: f64,
     /// The Result badge's choice: "auto", "new", "union", "subtract" or "intersect".
     pub result: &'static str,
-    /// Dragging the ↕ handle on the profile: where it started and the angle then.
-    pub dragging: Option<(egui::Pos2, f64)>,
+    /// Dragging the handle around the axis: the pointer's angle and how far it has been pulled, in degrees.
+    pub dragging: Option<(f64, f64)>,
     /// How far it rises along the axis while it turns (mm): non-zero makes a helix (coil, spring, thread).
     pub height: f64,
     /// Dragging the height arrow on the axis: where it started and the height then.
@@ -1214,11 +1214,13 @@ pub struct RevolveTool {
     pub height_typed: bool,
 }
 
-/// An axis chosen by clicking: a line of the profile's sketch, or a body's straight/round edge or round face.
+/// An axis chosen by clicking: a line of the profile's sketch, a body's straight/round edge or round face, or a world axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AxisPick {
     Line(u32),
     Topo(Pick),
+    /// A world axis, by its place in [`AXES`].
+    World(usize),
 }
 
 impl AxisPick {
@@ -1255,8 +1257,18 @@ impl AxisPick {
             AxisPick::Topo(Pick::Face { body, face }) => json!({ "body": body.0, "face": face }),
             AxisPick::Topo(Pick::Axis { axis }) => json!({ "axis": axis.0 }),
             AxisPick::Topo(_) => serde_json::Value::Null,
+            AxisPick::World(i) => json!({ "origin": [0, 0, 0], "dir": AXES[i].to_array() }),
         }
     }
+}
+
+/// A picked straight sketch line in world space: a point on it and the way it runs.
+pub(crate) fn sketch_line(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
+    let Pick::SketchEntity { sketch, entity } = p else { return None };
+    let sk = s.doc.sketch(sketch)?;
+    let shapecraft_doc::SketchEntity::Line { a, b } = sk.entities.get(entity as usize)? else { return None };
+    let (a, b) = (sk.plane.to_world(*a), sk.plane.to_world(*b));
+    Some((a, (b - a).try_normalize()?))
 }
 
 /// Circular pattern: bodies (or the selected sketch curves), the axis, how many in all, over what angle.
@@ -1395,7 +1407,7 @@ impl CircularPatternTool {
         }
         match AxisPick::from_click(s, p, None)? {
             AxisPick::Topo(p) => Some(CircularAxis::Topo(p)),
-            AxisPick::Line(_) => None,
+            AxisPick::Line(_) | AxisPick::World(_) => None,
         }
     }
 
@@ -1430,17 +1442,18 @@ impl CircularPatternTool {
     }
 }
 
-/// Rotate Around Axis: the bodies, the edge or round face they turn around, and the angle.
+/// Rotate Around Axis: the bodies, the edge, round face or axis they turn around, and the angle.
 #[derive(Clone, Debug)]
 pub struct RotateAxisTool {
     pub items: Vec<ItemId>,
-    pub about: Option<Pick>,
+    pub about: Option<AxisPick>,
     pub angle: f64,
     /// The items' middle: the handle sits there, as observed (340).
     pub center: DVec3,
     /// The picked axis in world space (a point on it and its direction).
     pub axis: Option<(DVec3, DVec3)>,
-    pub dragging: Option<(egui::Pos2, f64)>,
+    /// While pulling: the pointer's angle around the axis and how far it has been pulled, in degrees.
+    pub dragging: Option<(f64, f64)>,
     pub copy: bool,
     /// The Link badge turned off: an Unlinked Copy step.
     pub unlinked: bool,
@@ -1532,16 +1545,18 @@ impl RotateAxisTool {
                 _ => None,
             };
             let Some((o, d)) = at else { return false };
-            self.about = Some(p);
+            self.about = Some(AxisPick::Topo(p));
             self.axis = Some((o, d.normalize_or(DVec3::Z)));
             self.angle = 0.0;
             return true;
         }
         if let Pick::Axis { axis } = p {
             let Some(a) = s.doc.axis(axis) else { return false };
-            self.about = Some(p);
-            self.axis = Some((a.origin, a.dir.normalize_or(DVec3::Z)));
-            self.angle = 0.0;
+            self.take_axis(s, AxisPick::Topo(p), a.origin, a.dir);
+            return true;
+        }
+        if let Some((o, d)) = sketch_line(s, p) {
+            self.take_axis(s, AxisPick::Topo(p), o, d);
             return true;
         }
         let sub = match p {
@@ -1557,10 +1572,26 @@ impl RotateAxisTool {
             return false;
         }
         let Some(a) = s.kernel.axis_of(&b.shape, sub).ok().flatten() else { return false };
-        self.about = Some(p);
-        self.axis = Some((a.origin, a.dir.normalize_or(DVec3::Z)));
-        self.angle = 0.0;
+        self.take_axis(s, AxisPick::Topo(p), a.origin, a.dir);
         true
+    }
+
+    /// Takes a world axis, by its place in [`AXES`].
+    pub fn set_world_axis(&mut self, s: &Session, i: usize) {
+        self.take_axis(s, AxisPick::World(i), DVec3::ZERO, AXES[i]);
+    }
+
+    fn take_axis(&mut self, s: &Session, about: AxisPick, origin: DVec3, dir: DVec3) {
+        let d = dir.normalize_or(DVec3::Z);
+        self.about = Some(about);
+        self.axis = Some((origin, d));
+        self.angle = 0.0;
+        // Items whose middle lies on the axis: the handle goes out beside them, or there'd be no arm to swing it on.
+        if self.foot().is_some_and(|f| f.distance(self.center) < 1e-6) {
+            let size =
+                selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)).map_or(20.0, |(_, min, max)| min.distance(max));
+            self.center += d.any_orthonormal_vector() * (size / 2.0);
+        }
     }
 
     /// The point on the axis nearest the handle (where the dashed radius starts).
@@ -1589,9 +1620,17 @@ impl RotateAxisTool {
             let (o, d) = self.axis?;
             return Some(("rotate", json!({ "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy })));
         }
-        let about = AxisPick::Topo(self.about?).json();
         let items: Vec<u64> = self.items.iter().map(|i| i.0).collect();
-        let mut v = json!({ "items": items, "about": about, "angle": angle, "copy": self.copy });
+        let mut v = json!({ "items": items, "angle": angle, "copy": self.copy });
+        match self.about? {
+            // A world axis, or a sketch line as it lies now.
+            AxisPick::World(_) | AxisPick::Topo(Pick::SketchEntity { .. }) => {
+                let (o, d) = self.axis?;
+                v["origin"] = json!(o.to_array());
+                v["axis"] = json!(d.to_array());
+            }
+            about => v["about"] = about.json(),
+        }
         if self.copy && self.unlinked {
             v["linked"] = json!(false);
         }
@@ -1852,7 +1891,7 @@ impl Tool {
                 ("Rotate Around Axis", "Click more curves to turn, then a sketch point to turn them around")
             }
             Tool::RotateAxis(t) if t.about.is_none() => {
-                ("Rotate Around Axis", "Click a straight or round edge, or a round face, to turn around")
+                ("Rotate Around Axis", "Click a straight or round edge, a round face or an axis to turn around")
             }
             Tool::RotateAxis(_) => ("Rotate Around Axis", "Drag the handle around the axis, or type an angle"),
             Tool::CircularPattern(t) if t.about.is_none() => (

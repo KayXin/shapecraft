@@ -1,14 +1,17 @@
 //! The other tools' drag handles: the running tool's arrow, Extrude's draft, Section View, patterns, Plane
 //! Through Edge and Offset Edge on a body edge.
 
-use egui::{Pos2, Ui};
+use egui::{Pos2, Ui, vec2};
 use glam::DVec3;
 use shapecraft_doc::format_length;
 
+use super::circular::STEP;
+use super::gizmo::EDGE_ON;
+use super::paint::arrow_outline;
 use super::paint::pill_number;
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{DRAFT_MAX, Handle, Target, Tool};
+use crate::workspace::tools::{DRAFT_MAX, Handle, RevolveTool, Target, Tool};
 
 /// How far along Section View's arrow its flip button sits, in points.
 pub(super) const SECTION_FLIP: f32 = 92.0;
@@ -293,6 +296,7 @@ impl Workspace {
         let pointer = ui.input(|i| if pressed { i.pointer.press_origin().or(i.pointer.interact_pos()) } else { i.pointer.interact_pos() });
         if self.draft_drags(pressed, released, pointer)
             || self.revolve_height_drags(pressed, released, pointer)
+            || self.revolve_angle_drags(pressed, released, pointer)
             || self.chamfer2_drags(pressed, released, pointer)
             || self.two_side_drags(pressed, released, pointer)
             || self.fillet_slider_drags(pressed, released, pointer)
@@ -320,10 +324,6 @@ impl Workspace {
                 Tool::OffsetFace(t) => t.dragging = Some((p, value)),
                 Tool::OffsetEdge(t) => t.dragging = Some((p, value)),
                 Tool::OffsetPlane(t) => t.dragging = Some((p, value)),
-                Tool::Revolve(t) => {
-                    t.dragging = Some((p, value));
-                    t.height_typed = false;
-                }
                 _ => {}
             }
         }
@@ -334,7 +334,6 @@ impl Workspace {
             Tool::OffsetFace(t) => t.dragging,
             Tool::OffsetEdge(t) => t.dragging,
             Tool::OffsetPlane(t) => t.dragging,
-            Tool::Revolve(t) => t.dragging,
             _ => None,
         };
         if let (Some((p0, v0)), Some(p)) = (start, pointer) {
@@ -397,11 +396,6 @@ impl Workspace {
                 Tool::OffsetFace(t) => t.distance = onto_offset.unwrap_or_else(|| snap(v0 + along)),
                 Tool::OffsetEdge(t) => t.distance = snap(v0 + along),
                 Tool::OffsetPlane(t) => t.distance = snap(v0 + along),
-                // Whole degrees, within a turn either way.
-                Tool::Revolve(t) => {
-                    let a = (v0 + along).round().clamp(-t.max_angle(), t.max_angle());
-                    t.angle = if a == 0.0 { if along < 0.0 { -1.0 } else { 1.0 } } else { a };
-                }
                 _ => {}
             }
             if released {
@@ -443,10 +437,6 @@ impl Workspace {
                     Tool::OffsetPlane(mut t) => {
                         t.dragging = None;
                         self.tool = Tool::OffsetPlane(t);
-                    }
-                    Tool::Revolve(mut t) => {
-                        t.dragging = None;
-                        self.tool = Tool::Revolve(t);
                     }
                     _ => {}
                 }
@@ -737,11 +727,14 @@ impl Workspace {
     /// Whether `p` is on the running tool's single arrow (Extrude, Chamfer/Fillet, Shell, the offsets, Revolve).
     pub(super) fn single_arrow_hit(&self, p: Pos2) -> bool {
         let Some((base, dir, ..)) = self.arrow_handle() else { return false };
-        let Some((s0, sdir, _)) = self.handle_frame(base, dir) else { return false };
+        let Some((s0, sdir, _)) = self.handle_frame(base, dir) else {
+            // Revolve's circle seen edge-on: the handle moves straight at the viewer, so it has no way along the screen.
+            return matches!(self.tool, Tool::Revolve(_)) && self.to_screen(base).is_some_and(|s| s.distance(p) < 14.0);
+        };
         // The fillet's ↔ sits just outside its point (it points into the part); the others reach forward.
         let (from, tip) = match self.tool {
             Tool::Fillet(_) => (s0 - sdir * 40.0, s0),
-            // Revolve's ↕ sits on the profile, centred on it.
+            // Revolve's ↔ is centred on its spot.
             Tool::Revolve(_) => (s0 - sdir * 16.0, s0 + sdir * 16.0),
             _ => (s0, s0 + sdir * 46.0),
         };
@@ -763,12 +756,11 @@ impl Workspace {
             Tool::OffsetFace(t) => (t.anchor + t.dir * t.distance, t.dir, t.distance, 1.0),
             Tool::OffsetEdge(t) => (t.anchor + t.dir * t.distance, t.dir, t.distance, 1.0),
             Tool::OffsetPlane(t) => (t.anchor + t.dir * t.distance, t.dir, t.distance, 1.0),
-            // The ↕ on the profile slides along the circle it travels: degrees per mm of that circle.
+            // Around the circle it travels: degrees per mm of that circle.
             Tool::Revolve(t) => {
-                let (c, foot, axis) = self.revolve_frame(t)?;
-                let r = c.distance(foot);
-                (r > 1e-9).then_some(())?;
-                (c, axis.cross((c - foot) / r), t.angle, 180.0 / (std::f64::consts::PI * r))
+                let (at, along) = self.revolve_handle(t)?;
+                let (c, foot, _) = self.revolve_frame(t)?;
+                (at, along, t.angle, 180.0 / (std::f64::consts::PI * c.distance(foot)))
             }
             _ => return None,
         })
@@ -844,6 +836,8 @@ impl Workspace {
         if pressed
             && let Some(p) = pointer
             && (p - at).length() < 14.0
+            // Where they overlap (a quarter turn seen edge-on) the nearer handle takes it, the angle's on a tie.
+            && self.arrow_handle().and_then(|(turned, ..)| self.to_screen(turned)).is_none_or(|main| p.distance(at) < p.distance(main) - 0.5)
             && let Tool::Revolve(t) = &mut self.tool
         {
             t.lifting = Some((p, t.height));
@@ -864,8 +858,83 @@ impl Workspace {
         true
     }
 
-    /// Revolve's handle (the profile's middle), the nearest point of the axis to it, and the axis direction.
-    pub(super) fn revolve_frame(&self, t: &crate::workspace::tools::RevolveTool) -> Option<(DVec3, DVec3, DVec3)> {
+    /// Dragging Revolve's handle turns the profile after the pointer, in steps; a full turn starts again from nothing.
+    fn revolve_angle_drags(&mut self, pressed: bool, released: bool, pointer: Option<Pos2>) -> bool {
+        let Tool::Revolve(t) = &self.tool else { return false };
+        let Some((c, foot, axis)) = self.revolve_frame(t) else { return false };
+        let turn = (axis, c - foot);
+        if pressed
+            && let Some(p) = pointer
+            && self.single_arrow_hit(p)
+            && let Some(now) = self.angle_about(p, foot, turn)
+            && let Tool::Revolve(t) = &mut self.tool
+        {
+            let full = t.height.abs() <= 1e-9 && (t.angle.abs() - 360.0).abs() < 1e-9;
+            t.dragging = Some((now, if full { 0.0 } else { t.angle }));
+            t.height_typed = false;
+            self.numeric = None;
+        }
+        let Tool::Revolve(t) = &self.tool else { return false };
+        let Some(held) = t.dragging else { return false };
+        let (now, mut pulled) = pointer.map_or(held, |p| self.turned_by(p, foot, turn, held));
+        if let Tool::Revolve(t) = &mut self.tool {
+            let rises = t.height.abs() > 1e-9;
+            if rises {
+                pulled = pulled.clamp(-t.max_angle(), t.max_angle());
+            }
+            let stepped = |pulled: f64| (pulled / STEP).round() * STEP;
+            let a = stepped(pulled);
+            // Held without reaching another step, the angle stays as it was (a full turn, or one typed between steps).
+            if a != stepped(held.1) {
+                // Pulled on past a full turn it starts over (360, then 5), and back again; one that rises winds on.
+                let a = if rises || a.abs() <= 360.0 { a } else { a.signum() * ((a.abs() - STEP).rem_euclid(360.0) + STEP) };
+                // (Adding 0 turns a -0 into 0.)
+                t.angle = a + 0.0;
+            }
+            t.dragging = (!released).then_some((now, pulled));
+        }
+        true
+    }
+
+    /// Where Revolve's handle is, the profile's middle turned by the angle, and the way it goes round from there. None
+    /// with the middle on the axis.
+    pub(super) fn revolve_handle(&self, t: &RevolveTool) -> Option<(DVec3, DVec3)> {
+        let (c, foot, axis) = self.revolve_frame(t)?;
+        let arm = glam::DQuat::from_axis_angle(axis, t.angle.to_radians()) * (c - foot);
+        (arm.length() > 1e-9).then(|| (foot + arm, axis.cross(arm).normalize()))
+    }
+
+    /// The arrow of a handle that goes round `axis` (unit) from `at`, the way `along`, as it lies on screen: flat in the
+    /// plane it turns in, always the same size. Seen edge-on that would be a sliver, so there it faces the screen,
+    /// upright where it goes straight at the viewer. None with `at` behind the camera.
+    pub(super) fn turning_arrow(&self, at: DVec3, along: DVec3, axis: DVec3) -> Option<[Pos2; 10]> {
+        let s0 = self.to_screen(at)?;
+        let outline = arrow_outline(14.0);
+        // A handle on the axis itself has no way round.
+        let along = if along.length() > 1e-9 { along.normalize() } else { DVec3::ZERO };
+        let flat = || {
+            let out = axis.cross(along);
+            let (_, sight) = self.camera.ray(self.local(s0), self.size());
+            if along == DVec3::ZERO || axis.dot(sight).abs() <= EDGE_ON {
+                return None;
+            }
+            // Measured across the view, so the size doesn't depend on which way the arrow points.
+            let (_, _, px_per_mm) = self.handle_frame(at, self.camera.basis().0)?;
+            let mut pts = [s0; 10];
+            for (p, v) in pts.iter_mut().zip(outline) {
+                *p = self.to_screen(at + (along * f64::from(v.x) + out * f64::from(v.y)) / px_per_mm)?;
+            }
+            Some(pts)
+        };
+        flat().or_else(|| {
+            let dir = self.handle_frame(at, along).map_or(vec2(0.0, -1.0), |(_, d, _)| d);
+            let perp = vec2(-dir.y, dir.x);
+            Some(outline.map(|v| s0 + dir * v.x + perp * v.y))
+        })
+    }
+
+    /// The profile's middle, the nearest point of the axis to it, and the axis direction.
+    pub(super) fn revolve_frame(&self, t: &RevolveTool) -> Option<(DVec3, DVec3, DVec3)> {
         let c = crate::workspace::tools::ExtrudeTool::profile_middle(&self.session, t.profile)?;
         let (o, d) = t.axis_line(&self.session)?;
         Some((c, o + d * (c - o).dot(d), d))
@@ -1153,5 +1222,542 @@ mod draft_tests {
         swing(&mut ws, 0.0, -10.0);
         ws.tutorial_value("30");
         assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (30.0, -10.0));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod drag_tests {
+    use std::sync::Arc;
+
+    use egui::{Event, Pos2, pos2, vec2};
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use super::{RevolveTool, SECTION_TURN};
+    use crate::workspace::tools::{AxisPick, Tool};
+    use crate::workspace::{Section, ToolKind, Workspace};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// Presses at the first point, goes through the others and lets go at the last. Whether a selection box was up
+    /// before letting go.
+    fn drag(ctx: &egui::Context, ws: &mut Workspace, path: &[Pos2]) -> bool {
+        let (first, last) = (path[0], path[path.len() - 1]);
+        frame(ctx, ws, vec![Event::PointerMoved(first)]);
+        frame(ctx, ws, vec![button(first, true)]);
+        for leg in path.windows(2) {
+            for k in 1..=8 {
+                frame(ctx, ws, vec![Event::PointerMoved(leg[0] + (leg[1] - leg[0]) * (k as f32 / 8.0))]);
+            }
+        }
+        let boxed = ws.area.is_some();
+        frame(ctx, ws, vec![button(last, false)]);
+        frame(ctx, ws, Vec::new());
+        boxed
+    }
+
+    /// Which way the camera looks, and at what.
+    fn view(ws: &Workspace) -> (f64, f64, DVec3) {
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.target)
+    }
+
+    /// A workspace with these commands run and the open sketch left, seen from above at an angle.
+    fn ready(setup: &[(&str, serde_json::Value)]) -> (Workspace, egui::Context) {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Handles");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in setup {
+            ws.session.execute(id, params).unwrap();
+        }
+        ws.session.active_sketch = None;
+        ws.session.selection.clear();
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut ws);
+        (ws.camera.target, ws.camera.distance) = (DVec3::new(0.0, 0.0, 5.0), 90.0);
+        (ws.camera.yaw, ws.camera.pitch) = (30f64.to_radians(), 50f64.to_radians());
+        (ws, ctx)
+    }
+
+    fn settle(ctx: &egui::Context, ws: &mut Workspace) {
+        for _ in 0..3 {
+            frame(ctx, ws, Vec::new());
+        }
+        ws.anim = None;
+    }
+
+    /// Revolve on a 20 x 10 rectangle standing on X, around Z.
+    fn revolving() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) =
+            ready(&[("sketch", json!({ "plane": "xz" })), ("rectangle", json!({ "corner": [0, 0], "opposite": [20, 10] }))]);
+        ws.session.selection = vec![Pick::Region { sketch: ws.session.doc.sketches[0].id, region: 0 }];
+        ws.start_tool(ToolKind::Revolve);
+        let Tool::Revolve(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.axis = Some(AxisPick::World(2));
+        settle(&ctx, &mut ws);
+        (ws, ctx)
+    }
+
+    fn revolve(ws: &Workspace) -> &RevolveTool {
+        let Tool::Revolve(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t
+    }
+
+    /// A block 20 on a side.
+    fn block() -> (Workspace, egui::Context) {
+        ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [-10, -10], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 20 })),
+        ])
+    }
+
+    #[test]
+    fn pulling_revolves_height_leaves_the_camera() {
+        let (mut ws, ctx) = revolving();
+        let before = view(&ws);
+        let (at, dir, _) = ws.revolve_height_handle().unwrap();
+        drag(&ctx, &mut ws, &[at, at + dir * 60.0]);
+        assert!(revolve(&ws).height > 0.0 && revolve(&ws).lifting.is_none(), "{:?}", revolve(&ws));
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn dragging_the_fillet_slider_leaves_the_camera() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        // Any edge whose slider has room on screen.
+        let (knob, arrow) = (0..12)
+            .find_map(|edge| {
+                ws.tool = Tool::Idle;
+                ws.session.selection = vec![Pick::Edge { body, edge }];
+                ws.start_tool(ToolKind::Fillet);
+                let Tool::Fillet(t) = &mut ws.tool else { return None };
+                t.radius = 6.0;
+                ws.fillet_slider().map(|(_, arrow, knob)| (knob, arrow))
+            })
+            .unwrap();
+        let before = view(&ws);
+        assert!(!drag(&ctx, &mut ws, &[knob, knob + (arrow - knob).normalized() * 20.0]), "no selection box");
+        let Tool::Fillet(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.curvature != 0.0, "the slider moved");
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn tilting_a_section_leaves_the_camera() {
+        let (mut ws, ctx) = block();
+        let sec = Section::new(DVec3::ZERO, DVec3::X);
+        ws.section = Some(sec);
+        settle(&ctx, &mut ws);
+        let (_, dir, px_per_mm) = ws.handle_frame(sec.origin(), sec.normal).unwrap();
+        let at = ws.to_screen(sec.origin() + sec.axes().0 * SECTION_TURN / px_per_mm).unwrap();
+        let before = view(&ws);
+        assert!(!drag(&ctx, &mut ws, &[at, at + dir * 30.0]), "no selection box");
+        assert!(ws.section.is_some_and(|s| s.normal != DVec3::X && s.turning.is_none()), "it tilted: {:?}", ws.section.map(|s| s.normal));
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn a_drag_beside_revolves_handle_still_orbits() {
+        let (mut ws, ctx) = revolving();
+        let before = view(&ws);
+        drag(&ctx, &mut ws, &[pos2(1000.0, 750.0), pos2(1080.0, 750.0)]);
+        assert!(view(&ws).0 != before.0, "the view turned");
+        assert_eq!(revolve(&ws).angle, 360.0);
+    }
+
+    /// Where the middle of `revolving`'s rectangle is on screen, turned this far around Z.
+    fn at(ws: &Workspace, deg: f64) -> Pos2 {
+        let a = deg.to_radians();
+        ws.to_screen(DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 5.0)).unwrap()
+    }
+
+    /// Drags the handle around the circle, from one angle to another.
+    fn turn(ctx: &egui::Context, ws: &mut Workspace, from: f64, to: f64) {
+        let legs = ((to - from).abs() / 15.0).ceil();
+        let path: Vec<Pos2> = (0..=legs as i32).map(|k| at(ws, from + (to - from) * f64::from(k) / legs)).collect();
+        let before = view(ws);
+        drag(ctx, ws, &path);
+        assert_eq!(view(ws), before, "the camera stays");
+        assert!(revolve(ws).dragging.is_none(), "let go");
+    }
+
+    fn set_angle(ws: &mut Workspace, angle: f64, height: f64) {
+        let Tool::Revolve(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.angle, t.height) = (angle, height);
+    }
+
+    /// A full turn starts again from nothing, whichever way it's pulled.
+    #[test]
+    fn revolves_handle_follows_the_pointer() {
+        for to in [40.0, -65.0] {
+            let (mut ws, ctx) = revolving();
+            turn(&ctx, &mut ws, 0.0, to);
+            assert_eq!(revolve(&ws).angle, to);
+        }
+    }
+
+    #[test]
+    fn a_revolve_pull_counts_past_half_a_turn() {
+        let (mut ws, ctx) = revolving();
+        turn(&ctx, &mut ws, 0.0, -245.0);
+        assert_eq!(revolve(&ws).angle, -245.0);
+        turn(&ctx, &mut ws, -245.0, -200.0);
+        assert_eq!(revolve(&ws).angle, -200.0, "the next pull goes on from there");
+    }
+
+    #[test]
+    fn a_revolve_pull_steps_by_five_degrees() {
+        let (mut ws, ctx) = revolving();
+        turn(&ctx, &mut ws, 0.0, 42.0);
+        assert_eq!(revolve(&ws).angle, 40.0);
+    }
+
+    /// Pulled on past a full turn it starts over, the same way round; one that rises winds on.
+    #[test]
+    fn a_revolve_pull_starts_over_after_a_full_turn_unless_it_rises() {
+        for (to, angle) in [(355.0, 355.0), (360.0, 360.0), (365.0, 5.0), (400.0, 40.0), (-360.0, -360.0), (-400.0, -40.0), (760.0, 40.0)] {
+            let (mut ws, ctx) = revolving();
+            turn(&ctx, &mut ws, 0.0, to);
+            assert_eq!(revolve(&ws).angle, angle, "pulled to {to}");
+        }
+        let (mut ws, ctx) = revolving();
+        set_angle(&mut ws, 300.0, 30.0);
+        turn(&ctx, &mut ws, 300.0, 400.0);
+        assert_eq!(revolve(&ws).angle, 400.0);
+    }
+
+    #[test]
+    fn revolves_old_handle_spot_is_free_once_it_moved() {
+        let (mut ws, _) = revolving();
+        set_angle(&mut ws, 90.0, 0.0);
+        assert!(ws.single_arrow_hit(at(&ws, 90.0)));
+        assert!(!ws.single_arrow_hit(at(&ws, 0.0)));
+    }
+
+    #[test]
+    fn a_click_on_revolves_handle_keeps_the_angle() {
+        let (mut ws, ctx) = revolving();
+        let p = at(&ws, 0.0);
+        for e in [Event::PointerMoved(p), button(p, true), button(p, false)] {
+            frame(&ctx, &mut ws, vec![e]);
+        }
+        assert_eq!(revolve(&ws).angle, 360.0);
+    }
+
+    /// Pulled back to where it began there is no solid to show or to make.
+    #[test]
+    fn nothing_is_made_at_zero_degrees() {
+        for out in [30.0, -30.0] {
+            let (mut ws, ctx) = revolving();
+            turn(&ctx, &mut ws, 0.0, out);
+            assert!(ws.has_live_preview());
+            assert_eq!(ws.seen_bottom, ["Cancel", "Done"]);
+            turn(&ctx, &mut ws, out, 0.0);
+            assert_eq!(revolve(&ws).angle.to_string(), "0", "not -0 in the pill");
+            assert!(!ws.has_live_preview() && !ws.preview_failed());
+            assert_eq!(ws.seen_bottom, ["Cancel"]);
+            ws.numeric = Some("90".into());
+            frame(&ctx, &mut ws, Vec::new());
+            assert_eq!(ws.seen_bottom, ["Cancel", "Done"], "a typed angle can be finished");
+            ws.numeric = None;
+            ws.commit_tool();
+            assert!(ws.session.doc.bodies.is_empty());
+            assert_eq!(revolve(&ws).angle, 0.0, "still running");
+        }
+    }
+
+    /// Square onto the sketch the circle is a line and the handle moves straight at the viewer.
+    #[test]
+    fn revolve_turns_when_its_circle_is_seen_edge_on() {
+        let (mut ws, ctx) = revolving();
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.ortho) = (0.0, 0.0, 1.0);
+        let p = at(&ws, 0.0);
+        assert!(ws.single_arrow_hit(p));
+        let before = view(&ws);
+        drag(&ctx, &mut ws, &[p, p - vec2(0.0, 120.0)]);
+        assert!(revolve(&ws).angle != 360.0, "it turned");
+        assert_eq!(view(&ws), before);
+    }
+
+    /// What a pull shows is what Done makes: counter-clockwise around Z for a positive angle.
+    #[test]
+    fn a_pulled_revolve_makes_what_it_shows() {
+        let (mut ws, ctx) = revolving();
+        turn(&ctx, &mut ws, 0.0, 90.0);
+        ws.commit_tool();
+        let body = &ws.session.doc.bodies[0];
+        let v = ws.session.kernel.mass_props(&body.shape).unwrap().volume;
+        assert!((v - std::f64::consts::PI * 400.0 * 10.0 / 4.0).abs() < 1.0, "{v}");
+        let b = shapecraft_engine::cmd::body_box(&ws.session, body).unwrap();
+        assert!(b.max.y > 19.0 && b.min.y > -1.0, "{b:?}");
+    }
+
+    /// Everything a frame draws, groups taken apart.
+    fn shapes(ctx: &egui::Context, ws: &mut Workspace) -> Vec<egui::Shape> {
+        fn flat(s: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match s {
+                egui::Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
+                s => out.push(s),
+            }
+        }
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        let mut all = Vec::new();
+        out.shapes.into_iter().for_each(|s| flat(s.shape, &mut all));
+        all
+    }
+
+    /// Whether something filled with this colour is drawn right around a point.
+    fn filled_at(shapes: &[egui::Shape], at: Pos2, fill: egui::Color32) -> bool {
+        shapes.iter().any(|s| matches!(s, egui::Shape::Path(p) if p.fill == fill && p.visual_bounding_rect().expand(1.0).contains(at)))
+    }
+
+    /// The handle and the angle's pill go round with the profile; a white tip stays where it began.
+    #[test]
+    fn revolves_handle_is_drawn_where_it_was_pulled_to() {
+        let (mut ws, ctx) = revolving();
+        set_angle(&mut ws, -65.0, 0.0);
+        let drawn = shapes(&ctx, &mut ws);
+        let (handle, start) = (at(&ws, -65.0), at(&ws, 0.0));
+        let blue = crate::theme::Tokens::sketch_blue();
+        assert!(filled_at(&drawn, handle, blue), "the handle is at -65");
+        assert!(!filled_at(&drawn, start, blue), "and no longer at the start");
+        assert!(filled_at(&drawn, start, egui::Color32::WHITE), "a white tip marks the start");
+        let pill = drawn
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == "-65°" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(pill.distance(handle) < 70.0, "the pill {pill} is by the handle {handle}");
+    }
+
+    #[test]
+    fn revolves_handles_are_red_at_zero_degrees() {
+        let (mut ws, ctx) = revolving();
+        let red = crate::theme::Tokens::danger();
+        let (angle, height) = (at(&ws, 0.0), ws.revolve_height_handle().unwrap().0);
+        let drawn = shapes(&ctx, &mut ws);
+        assert!(!filled_at(&drawn, angle, red) && !filled_at(&drawn, height, red));
+        set_angle(&mut ws, 0.0, 0.0);
+        let drawn = shapes(&ctx, &mut ws);
+        assert!(filled_at(&drawn, angle, red) && filled_at(&drawn, height, red));
+    }
+
+    /// A press held long enough counts as a drag; until the pointer has moved a step the angle stays as it was.
+    #[test]
+    fn holding_revolves_handle_still_keeps_the_angle() {
+        for angle in [360.0, -360.0, 47.0] {
+            let (mut ws, ctx) = revolving();
+            set_angle(&mut ws, angle, 0.0);
+            let p = at(&ws, angle);
+            let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+            for (time, events) in [
+                (10.0, vec![Event::PointerMoved(p)]),
+                (10.1, vec![button(p, true)]),
+                (11.0, Vec::new()),
+                (12.0, Vec::new()),
+                (12.1, vec![button(p, false)]),
+            ] {
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            }
+            assert_eq!(revolve(&ws).angle, angle);
+        }
+    }
+
+    /// Overshooting a full turn and coming back gives the full turn again.
+    #[test]
+    fn a_revolve_pull_comes_back_over_a_full_turn() {
+        for (out, back, angle) in [(365.0, 360.0, 360.0), (400.0, 300.0, 300.0), (-365.0, -355.0, -355.0), (725.0, 720.0, 360.0)] {
+            let (mut ws, ctx) = revolving();
+            let way = |from: f64, to: f64| {
+                let legs = ((to - from).abs() / 15.0).ceil();
+                (0..=legs as i32).map(move |k| from + (to - from) * f64::from(k) / legs)
+            };
+            let path: Vec<Pos2> = way(0.0, out).chain(way(out, back)).map(|a| at(&ws, a)).collect();
+            drag(&ctx, &mut ws, &path);
+            assert_eq!(revolve(&ws).angle, angle, "out to {out}, back to {back}");
+        }
+    }
+
+    /// Edge-on a quarter turn puts the handle right on the height arrow: the handle is on top and is the one pulled.
+    #[test]
+    fn revolves_handle_is_taken_before_the_height_arrow_under_it() {
+        let (mut ws, ctx) = revolving();
+        set_angle(&mut ws, 90.0, 0.0);
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.ortho) = (0.0, 0.0, 1.0);
+        let p = at(&ws, 90.0);
+        assert!(ws.revolve_height_handle().unwrap().0.distance(p) < 1.0, "they meet");
+        let drawn = shapes(&ctx, &mut ws);
+        let last = |fill| (0..drawn.len()).rev().find(|i| filled_at(&drawn[*i..=*i], p, fill));
+        assert!(last(crate::theme::Tokens::sketch_blue()) > last(egui::Color32::WHITE), "the angle's is on top");
+        drag(&ctx, &mut ws, &[p, p + vec2(60.0, -60.0)]);
+        assert_eq!(revolve(&ws).height, 0.0);
+        assert!(revolve(&ws).angle != 90.0, "it turned");
+    }
+
+    /// Rotate Around Axis on a block whose middle goes round `at`'s circle, turned this far around Z.
+    fn rotating(angle: f64) -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, -5], "opposite": [15, 5] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+        ]);
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(mut t) = std::mem::replace(&mut ws.tool, Tool::Idle) else { panic!("not turning") };
+        t.set_world_axis(&ws.session, 2);
+        t.angle = angle;
+        ws.tool = Tool::RotateAxis(t);
+        settle(&ctx, &mut ws);
+        (ws, ctx)
+    }
+
+    /// The path is shown all the way round however far it turned, and not before it turns.
+    #[test]
+    fn rotate_around_axis_shows_the_whole_circle() {
+        for (angle, whole) in [(5.0, true), (-90.0, true), (180.0, true), (0.0, false)] {
+            let (mut ws, ctx) = rotating(angle);
+            let drawn = shapes(&ctx, &mut ws);
+            // 0° is left out: the radius ends there.
+            for deg in (1..24).map(|k| f64::from(k) * 15.0) {
+                let (from, to) = (at(&ws, deg), at(&ws, deg + 1.25));
+                let dash = drawn.iter().any(
+                    |s| matches!(s, egui::Shape::LineSegment { points: [a, b], .. } if a.distance(from) < 0.1 && b.distance(to) < 0.1),
+                );
+                assert_eq!(dash, whole, "turned {angle}, at {deg}");
+            }
+        }
+    }
+
+    /// Lying in the plane of the turn, pointing along the path, whichever way it's looked at and whatever it turns around.
+    #[test]
+    fn the_turning_arrow_lies_flat_on_the_path() {
+        let (mut ws, _) = rotating(0.0);
+        for (pitch, ortho) in [(50.0f64, 0.0), (-40.0, 0.0), (50.0, 1.0)] {
+            (ws.camera.pitch, ws.camera.ortho) = (pitch.to_radians(), ortho);
+            for axis in [DVec3::Z, DVec3::new(0.3, -0.2, 1.0).normalize()] {
+                for deg in [0.0f64, 70.0, -130.0] {
+                    let arm = glam::DQuat::from_axis_angle(axis, deg.to_radians()) * axis.any_orthonormal_vector() * 10.0;
+                    let (at, along) = (DVec3::Z * 5.0 + arm, axis.cross(arm).normalize());
+                    let pts = ws.turning_arrow(at, along, axis).unwrap();
+                    let flat = pts.map(|p| ws.on_plane(p, at, axis).unwrap() - at);
+                    let (reach, out) = (flat[0].length(), axis.cross(along));
+                    let near = |d: DVec3, x: f64, y: f64| (d - (along * x + out * y) * reach).length() < reach * 0.01;
+                    let case = format!("pitch {pitch}, ortho {ortho}, axis {axis}, {deg}°");
+                    assert!(near(flat[0], 1.0, 0.0) && near(flat[5], -1.0, 0.0), "tips on the path: {case}");
+                    assert!(near(flat[1], 0.5, 0.5) && near(flat[9], 0.5, -0.5), "wings in the plane: {case}");
+                }
+            }
+        }
+    }
+
+    /// Square from above it's as big as ever: 28 px, at any distance.
+    #[test]
+    fn the_turning_arrow_keeps_its_size() {
+        let (mut ws, _) = rotating(0.0);
+        ws.camera.pitch = 90f64.to_radians();
+        for distance in [40.0, 400.0] {
+            ws.camera.distance = distance;
+            let pts = ws.turning_arrow(DVec3::new(10.0, 0.0, 5.0), DVec3::Y, DVec3::Z).unwrap();
+            assert!((pts[0].distance(pts[5]) - 28.0).abs() < 0.5, "{distance}: {pts:?}");
+        }
+    }
+
+    /// Edge-on it would be a sliver: it faces the screen instead, upright where the path comes straight at the viewer.
+    /// With no radius there is no path either.
+    #[test]
+    fn the_turning_arrow_faces_the_screen_edge_on() {
+        let (mut ws, _) = rotating(0.0);
+        let up = |pts: [Pos2; 10]| (pts[0] - pts[5] - vec2(0.0, -28.0)).length() < 0.1;
+        assert!(up(ws.turning_arrow(DVec3::Z * 5.0, DVec3::ZERO, DVec3::Z).unwrap()), "no radius");
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.ortho) = (0.0, 0.0, 1.0);
+        assert!(up(ws.turning_arrow(DVec3::new(10.0, 0.0, 5.0), DVec3::Y, DVec3::Z).unwrap()), "at the viewer");
+        let pts = ws.turning_arrow(DVec3::new(0.0, 10.0, 5.0), -DVec3::X, DVec3::Z).unwrap();
+        assert!((pts[1].distance(pts[9]) - 14.0).abs() < 0.1 && (pts[0].y - pts[5].y).abs() < 0.1, "along the path: {pts:?}");
+    }
+
+    /// Both tools that turn things draw it, where they turned to.
+    #[test]
+    fn rotate_around_axis_and_revolve_draw_the_flat_arrow() {
+        let (mut rot, rot_ctx) = rotating(-65.0);
+        let (mut rev, rev_ctx) = revolving();
+        set_angle(&mut rev, -65.0, 0.0);
+        for (ws, ctx) in [(&mut rot, &rot_ctx), (&mut rev, &rev_ctx)] {
+            let a = (-65f64).to_radians();
+            let want = ws.turning_arrow(DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 5.0), DVec3::new(-a.sin(), a.cos(), 0.0), DVec3::Z);
+            let want = want.unwrap();
+            let drawn = shapes(ctx, ws).iter().any(|s| {
+                matches!(s, egui::Shape::Path(p) if p.points.len() == 10 && p.points.iter().zip(want).all(|(a, b)| a.distance(b) < 0.1))
+            });
+            assert!(drawn, "{:?}", ws.tool);
+        }
+    }
+
+    /// A turn counts on past half a turn, as observed (to -225°), and the next pull goes on from there; a full turn is
+    /// back at the start.
+    #[test]
+    fn a_rotate_around_axis_pull_counts_past_half_a_turn() {
+        for pulls in [&[(0.0, -225.0), (-225.0, -155.0)][..], &[(0.0, 200.0), (200.0, 340.0)], &[(0.0, 360.0)], &[(0.0, -400.0)]] {
+            let (mut ws, ctx) = rotating(0.0);
+            for &(from, to) in pulls {
+                let legs = ((to - from) as f64 / 15.0).abs().ceil();
+                let path: Vec<Pos2> = (0..=legs as i32).map(|k| at(&ws, from + (to - from) * f64::from(k) / legs)).collect();
+                drag(&ctx, &mut ws, &path);
+                let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+                assert_eq!(t.angle, to % 360.0, "{from} to {to}");
+                assert!(t.dragging.is_none(), "let go");
+            }
+        }
+    }
+
+    /// Sketch curves turned around a point at their own middle leave no radius, and still turn with the pointer.
+    #[test]
+    fn rotate_around_axis_turns_without_a_radius() {
+        let (mut ws, ctx) = rotating(0.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.center = t.foot().unwrap();
+        let c = ws.to_screen(DVec3::Z * 5.0).unwrap();
+        drag(&ctx, &mut ws, &[c + vec2(8.0, 0.0), c + vec2(80.0, 0.0), c - vec2(0.0, 80.0)]);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.angle > 45.0 && t.angle < 135.0, "{}", t.angle);
+    }
+
+    /// Edge-on in perspective, far from the axis too, the drawn arrow follows the path all the way round.
+    #[test]
+    fn a_far_turning_arrow_follows_the_path_edge_on() {
+        for angle in [-120.0, -60.0, 30.0, 150.0] {
+            let (mut ws, ctx) = rotating(angle);
+            let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            t.center = DVec3::new(60.0, 0.0, 5.0);
+            (ws.camera.yaw, ws.camera.pitch, ws.camera.distance) = (0.0, 0.0, 290.0);
+            let arrows: Vec<egui::Vec2> = shapes(&ctx, &mut ws)
+                .iter()
+                .filter_map(|s| if let egui::Shape::Path(p) = s { (p.points.len() == 10).then(|| p.points[0] - p.points[5]) } else { None })
+                .collect();
+            assert!(arrows.iter().any(|a| (a.x.abs() - 28.0).abs() < 0.5 && a.y.abs() < 0.5), "turned {angle}: {arrows:?}");
+        }
+    }
+
+    /// A radius that is only rounding noise is none: the arrow stands up, it doesn't point just anywhere.
+    #[test]
+    fn the_turning_arrow_ignores_a_radius_of_rounding_noise() {
+        let (ws, _) = rotating(0.0);
+        let pts = ws.turning_arrow(DVec3::Z * 5.0, DVec3::new(3e-17, 2e-17, 0.0), DVec3::Z).unwrap();
+        assert!((pts[0] - pts[5] - vec2(0.0, -28.0)).length() < 0.1, "{pts:?}");
     }
 }

@@ -1281,8 +1281,8 @@ msgid "Click a straight edge of a view"
 msgstr "Щёлкните прямое ребро вида"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click a straight or round edge, or a round face, to turn around"
-msgstr "Щёлкните прямое или круглое ребро либо круглую грань, вокруг которой поворачивать"
+msgid "Click a straight or round edge, a round face or an axis to turn around"
+msgstr "Щёлкните прямое или круглое ребро, круглую грань или ось, вокруг которой поворачивать"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Click an address to copy it."

@@ -49,6 +49,10 @@ pub enum AppAction {
     YourReports,
 }
 
+/// A picked menu item: its action, the single key that picked it (if one did) with whether that key is held down, and
+/// whether a key picked it at all.
+pub type Picked = (MenuAction, Option<(egui::Key, bool)>, bool);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAction {
     App(AppAction),
@@ -686,7 +690,7 @@ mod native {
     use muda::accelerator::Accelerator;
     use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-    use super::{AppAction, Entry, MenuAction, MenuState, When, home_tree, tree};
+    use super::{AppAction, Entry, MenuAction, MenuState, Picked, When, home_tree, tree};
 
     /// One whole menu bar and its Window menu (which macOS only fills once the bar is the app's).
     struct Bar {
@@ -859,7 +863,7 @@ mod native {
         /// Actions picked since the last frame. An item with a single key that the key itself picked comes back as
         /// that key and whether it's held down, for the workspace to take as typed (a text field, E flipping Sides while
         /// extruding…), and whether a key picked it at all.
-        pub fn poll(&self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
+        pub fn poll(&self) -> Vec<Picked> {
             let mut out = Vec::new();
             while let Ok((ev, keyed)) = self.picked.try_recv() {
                 if let Some((_, action, _, bare)) = self.items.iter().find(|(mi, ..)| *mi.id() == ev.id) {
@@ -941,7 +945,7 @@ impl Menus {
 
     /// Picked items: the action, the single key that picked it (if one did) and whether it's held down, and whether a
     /// key picked it at all.
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
+    pub fn poll(&mut self) -> Vec<Picked> {
         match self {
             #[cfg(target_os = "macos")]
             Menus::Native(b) => b.poll(),
@@ -1007,7 +1011,7 @@ impl WindowMenu {
     }
 
     /// Actions picked since the last frame (never by a single key: those stay the workspace's here).
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
+    pub fn poll(&mut self) -> Vec<Picked> {
         std::mem::take(&mut self.pending).into_iter().map(|a| (a, None, false)).collect()
     }
 

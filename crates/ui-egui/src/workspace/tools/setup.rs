@@ -1255,11 +1255,26 @@ impl RevolveTool {
         }
     }
 
+    /// The way the profile faces.
+    fn normal(&self, s: &Session) -> Option<DVec3> {
+        match self.profile {
+            Pick::Region { sketch, .. } => Some(s.doc.sketch(sketch)?.plane.normal()),
+            Pick::Face { body, face } => Some(s.kernel.face_plane(&s.doc.body(body)?.shape, face).ok()??.normal),
+            _ => None,
+        }
+    }
+
+    /// Whether spinning around this world axis can make a solid: around one square to the profile it stays flat.
+    pub fn spins_around(&self, s: &Session, axis: usize) -> bool {
+        self.normal(s).is_some_and(|n| n.normalize_or_zero().dot(AXES[axis]).abs() < 1.0 - 1e-9)
+    }
+
     /// The axis it spins around in world space (origin, unit direction), as the engine reads `params`.
     pub fn axis_line(&self, s: &Session) -> Option<(DVec3, DVec3)> {
         let sketch = self.sketch().and_then(|id| s.doc.sketch(id));
         let (o, d) = match self.axis {
             None => return None,
+            Some(AxisPick::World(i)) => (DVec3::ZERO, AXES[i]),
             Some(AxisPick::Line(i)) => match sketch?.entities.get(i as usize)? {
                 shapecraft_doc::SketchEntity::Line { a, b } => {
                     let sk = sketch?;

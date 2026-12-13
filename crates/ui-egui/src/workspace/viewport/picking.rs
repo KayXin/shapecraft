@@ -8,7 +8,7 @@ use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, Tool};
+use crate::workspace::tools::{AXES, AxisPick, Tool, sketch_line};
 
 /// A square picked as a splitting tool.
 const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
@@ -202,12 +202,17 @@ impl Workspace {
 
     /// The origin axis whose line runs within a few pixels of the cursor (0 X, 1 Y, 2 Z; either side of the origin).
     pub(in crate::workspace) fn world_axis_under(&self, cursor: Pos2) -> Option<usize> {
+        self.world_axis_among(cursor, |_| true)
+    }
+
+    /// The same among the `usable` ones: an axis the tool can't take doesn't hide another along it on screen.
+    fn world_axis_among(&self, cursor: Pos2, usable: impl Fn(usize) -> bool) -> Option<usize> {
         if !self.settings.show_axes {
             return None;
         }
         let (o, d) = self.camera.ray(self.local(cursor), self.size());
         let mut best: Option<(f32, usize)> = None;
-        for (i, a) in AXES.iter().enumerate() {
+        for (i, a) in AXES.iter().enumerate().filter(|(i, _)| usable(*i)) {
             // The axis point nearest the ray under the cursor.
             let b = a.dot(d);
             let den = 1.0 - b * b;
@@ -222,6 +227,24 @@ impl Workspace {
             }
         }
         best.map(|(_, i)| i)
+    }
+
+    /// The axis a click at `cursor` gives the running tool, if it takes one: what it picks on the model or in its sketch,
+    /// else the world axis there.
+    pub(super) fn axis_under(&self, cursor: Pos2) -> Option<AxisPick> {
+        let sketch = match &self.tool {
+            Tool::Revolve(t) => t.sketch(),
+            // The first axis stays, and sketch curves only turn around a sketch point.
+            Tool::RotateAxis(t) if t.about.is_none() && !t.items.is_empty() => None,
+            _ => return None,
+        };
+        let usable = |i| !matches!(&self.tool, Tool::Revolve(t) if !t.spins_around(&self.session, i));
+        // Bodies turn around a line of any shown sketch.
+        let turns = matches!(self.tool, Tool::RotateAxis(_));
+        let line = |p| (turns && sketch_line(&self.session, p).is_some()).then_some(AxisPick::Topo(p));
+        self.pick_at(cursor)
+            .and_then(|(p, _)| line(p).or_else(|| AxisPick::from_click(&self.session, p, sketch)))
+            .or_else(|| self.world_axis_among(cursor, usable).map(AxisPick::World))
     }
 
     /// Sketch Mirror across an origin axis under the cursor: the plane through it that stands square to the picked

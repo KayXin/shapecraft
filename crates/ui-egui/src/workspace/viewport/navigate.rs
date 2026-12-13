@@ -4,7 +4,7 @@ use egui::Ui;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::Tool;
+use crate::workspace::tools::{AxisPick, Tool};
 
 impl Workspace {
     pub(super) fn navigate(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -150,11 +150,12 @@ impl Workspace {
             || matches!(&self.tool, Tool::Text { at: Some(_), .. })
                 && self.text_handle_points().zip(self.cursor).is_some_and(|(h, c)| h[1..].iter().any(|q| q.distance(c) < 14.0))
             || matches!(&self.tool, Tool::Move(t) if t.dragging.is_some() || t.relocating)
-            || self.section.is_some_and(|s| s.dragging.is_some())
+            || self.section.is_some_and(|s| s.dragging.is_some() || s.turning.is_some())
             || matches!(&self.tool, Tool::Pattern(t) if t.dragging.is_some())
             || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_some() || t.relocating)
             || matches!(&self.tool, Tool::Extrude(t) if t.dragging.is_some() || t.drafting.is_some() || t.two_dragging.is_some())
-            || matches!(&self.tool, Tool::Fillet(t) if t.dragging.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()))
+            || matches!(&self.tool, Tool::Fillet(t) if t.dragging.is_some() || t.slider.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()))
+            || matches!(&self.tool, Tool::Revolve(t) if t.dragging.is_some() || t.lifting.is_some())
             || matches!(&self.tool, Tool::Shell(t) if t.dragging.is_some())
             || matches!(&self.tool, Tool::Primitive(t) if t.dragging.is_some())
             || matches!(&self.tool, Tool::OffsetFace(t) if t.dragging.is_some())
@@ -183,6 +184,7 @@ impl Workspace {
     }
 
     pub(super) fn update_hover(&mut self) {
+        self.hover_axis = None;
         let Some(c) = self.cursor.filter(|_| self.anim.is_none()) else {
             self.hover = None;
             return;
@@ -252,9 +254,15 @@ impl Workspace {
                 self.hover = None;
             }
             t if t.is_sketch_tool() => self.hover = None,
-            // A line's end (a rectangle's corner) lights up itself, as a click or a drag there takes it (as observed).
-            Tool::Idle => self.hover = self.line_end_at(c).or_else(|| self.pick_at(c).map(|(p, _)| p)),
-            _ => self.hover = self.pick_at(c).map(|(p, _)| p),
+            _ => {
+                if let Some(AxisPick::World(i)) = self.axis_under(c) {
+                    self.hover_axis = Some(i);
+                }
+                // A line's end (a rectangle's corner) lights up itself, as a click or a drag there takes it.
+                let end = if matches!(self.tool, Tool::Idle) { self.line_end_at(c) } else { None };
+                // What lies behind the axis doesn't light up with it.
+                self.hover = end.or_else(|| if self.hover_axis.is_none() { self.pick_at(c).map(|(p, _)| p) } else { None });
+            }
         }
     }
 }

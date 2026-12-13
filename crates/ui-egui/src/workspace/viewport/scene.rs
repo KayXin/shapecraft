@@ -583,6 +583,12 @@ impl Workspace {
                 }
             }
         }
+        // The world axis a click would spin or turn around: light blue, both ways from the origin (as two lines: one that
+        // ran all the way to behind the camera didn't show), as far as the axes themselves are drawn.
+        if let Some(i) = self.hover_axis {
+            let axis = crate::workspace::tools::AXES[i] * self.camera.distance * 50.0;
+            out.extend([-axis, axis].map(|b| Overlay::Line { a: DVec3::ZERO, b, color: Rgba::hex(0x4fb3ff), width: 2.5 }));
+        }
         // Sketch Mirror over an origin axis (#104): the axis light blue and the picked curves mirrored across the plane
         // through it that stands square to their sketch.
         if let Tool::Mirror(t) = &self.tool

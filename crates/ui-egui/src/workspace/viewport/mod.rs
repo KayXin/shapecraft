@@ -149,6 +149,7 @@ impl Workspace {
             // A finger on a touch screen only moves the view, as on iPad: no picking, no hover, no
             // handles (the pen does those). A double tap zooms to the face under it.
             self.hover = None;
+            self.hover_axis = None;
             if resp.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
                 self.pen_nudged = Some(self.now);
             }
@@ -359,7 +360,8 @@ impl Workspace {
             Tool::BodyEdgeOffset(t) => t.distance.abs() > 1e-9,
             Tool::OffsetFace(t) => t.whole,
             // Ready to make: without Done only Return would (no way on for a mouse or a finger).
-            Tool::Revolve(t) => t.params(t.angle).is_some(),
+            // Pulled back to 0° there's nothing to make, unless an angle is being typed.
+            Tool::Revolve(t) => t.params(t.angle).is_some() && (t.angle.abs() > 1e-9 || self.numeric.is_some()),
             // Not while the picks make nothing (only Cancel then, as observed).
             Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),

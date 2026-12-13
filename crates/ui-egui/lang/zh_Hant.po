@@ -1281,8 +1281,8 @@ msgid "Click a straight edge of a view"
 msgstr "點選檢視的一條直邊"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click a straight or round edge, or a round face, to turn around"
-msgstr "點選作為旋轉中心的直邊、圓邊或圓面"
+msgid "Click a straight or round edge, a round face or an axis to turn around"
+msgstr "點選作為旋轉中心的直邊、圓邊、圓面或軸"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Click an address to copy it."

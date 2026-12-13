@@ -300,7 +300,8 @@ fn tool_for(id: &str) -> Option<crate::workspace::toolbar::ToolKind> {
         "project_edge" => K::ProjectEdge,
         "split_body" => K::SplitBody,
         "wrap_emboss" => K::WrapEmboss,
-        "rotate" | "move_edge" | "move_faces" => K::Move,
+        "rotate" => K::RotateAxis,
+        "move_edge" | "move_faces" => K::Move,
         "translate" => K::Translate,
         "mirror" => K::Mirror,
         "pattern" => K::Pattern,
@@ -390,7 +391,8 @@ mod tests {
     use shapecraft_doc::Pick;
 
     use super::*;
-    use crate::workspace::toolbar::{self, Action, Category};
+    use crate::workspace::toolbar::{self, Action, Category, ToolKind};
+    use crate::workspace::tools::Tool;
 
     fn workspace() -> Workspace {
         let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Search");
@@ -450,6 +452,24 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Rotate Around Axis picked in Search starts that tool, not Move/Rotate with its gizmo.
+    #[test]
+    fn rotate_in_search_is_rotate_around_axis() {
+        let mut ws = working(1);
+        ws.predict_tool();
+        assert!(matches!(ws.tool, Tool::Move(_)), "a picked body brings the gizmo up");
+        run_by_id(&mut ws, "rotate");
+        assert!(matches!(ws.tool, Tool::RotateAxis(_)), "{:?}", ws.tool);
+
+        let mut ws = workspace();
+        run_by_id(&mut ws, "rotate");
+        assert!(matches!(ws.tool, Tool::Await { kind: ToolKind::RotateAxis, .. }), "{:?}", ws.tool);
+
+        for id in ["move_edge", "move_faces"] {
+            assert!(matches!(tool_for(id), Some(ToolKind::Move)), "{id}");
+        }
     }
 
     #[test]
