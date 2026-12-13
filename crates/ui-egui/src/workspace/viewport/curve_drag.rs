@@ -803,6 +803,33 @@ mod tests {
             assert!((f.width - 30.0).abs() < 1.0 && (f.height - 15.0).abs() < 1.0, "{f:?}");
         }
 
+        /// A rectangle's corner dragged over the opposite side: the offset's copy stays outside it, or inside.
+        #[test]
+        fn a_corner_dragged_across_keeps_the_offset() {
+            for d in [1.5, -1.5] {
+                let (mut ws, ctx) = sketch_with(&[
+                    json!(["rectangle", {"corner": [-5, -6], "opposite": [15, 6]}]),
+                    json!(["offset_edge", {"entities": [0, 1, 2, 3], "distance": d, "dimension": true}]),
+                ]);
+                let (a, b) = (screen(&ws, DVec2::new(15.0, 6.0)), screen(&ws, DVec2::new(-18.0, 7.0)));
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(a)]);
+                frame(&ctx, &mut ws, vec![button(a, true)]);
+                for k in 1..=20 {
+                    frame(&ctx, &mut ws, vec![Event::PointerMoved(a + (b - a) * (k as f32 / 20.0))]);
+                }
+                frame(&ctx, &mut ws, vec![button(b, false)]);
+                frame(&ctx, &mut ws, Vec::new());
+                let es = ws.session.active_sketch().unwrap().entities.clone();
+                let bounds = |es: &[SketchEntity]| {
+                    let points: Vec<DVec2> = es.iter().flat_map(|e| e.outline()).collect();
+                    points.iter().fold((points[0], points[0]), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
+                };
+                let ((lo, hi), (low, high)) = (bounds(&es[..4]), bounds(&es[4..]));
+                assert!(lo.distance(DVec2::new(-18.0, -6.0)) < 1.0 && (hi.x + 5.0).abs() < 1e-6, "it follows the pointer: {lo} {hi}");
+                assert!(low.distance(lo - d) < 1e-5 && high.distance(hi + d) < 1e-5, "{d}: {low} {high}");
+            }
+        }
+
         /// #107, #110: a loose line's end drags, and the line meeting it there follows; the point shows picked.
         #[test]
         fn dragging_a_shared_end_moves_both_lines() {

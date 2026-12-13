@@ -121,6 +121,7 @@ impl Session {
                 continue;
             }
             // Same elements, some reshaped: those stay as the user made them and the rest follow.
+            constraints::reread_offsets(&old.entities, &sk.entities, &mut sk.constraints);
             let pinned: BTreeSet<u32> =
                 old.entities.iter().zip(&sk.entities).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i as u32).collect();
             let solve = |cs: &[Constraint], pinned: &BTreeSet<u32>| constraints::solve(&sk.entities, cs, pinned);
@@ -142,7 +143,10 @@ impl Session {
             let around_hosts = || if hosts.is_empty() { None } else { solve(&sk.constraints, &(&pinned | &hosts)).or_else(sliding) };
             // If the changed elements can't hold still (they're constrained themselves), let everything move a little.
             match around_hosts().or_else(|| solve(&sk.constraints, &pinned)).or_else(|| solve(&sk.constraints, &BTreeSet::new())) {
-                Some(solved) => sk.entities = solved,
+                Some(solved) => {
+                    constraints::reread_offsets(&old.entities, &solved, &mut sk.constraints);
+                    sk.entities = solved;
+                }
                 None => return Err(EngineError::NotAvailable("that change breaks the sketch's constraints".into())),
             }
         }

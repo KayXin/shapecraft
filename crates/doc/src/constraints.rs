@@ -384,6 +384,26 @@ pub fn offset_pair(es: &[SketchEntity], source: u32, copy: u32, value: f64, tol:
     [pair(1), pair(-1)].into_iter().find(|p| pair_residuals(es, p, value).is_some_and(|r| r.iter().all(|v| v.abs() < tol)))
 }
 
+/// Reads the offsets' sides off the sketch again after their copies moved from where they were in `old`: a mirrored
+/// line has its copy on its other hand, and so has an outline turned past its own side. Offsets that hold, or that
+/// don't hold either way, stay as they are.
+pub fn reread_offsets(old: &[SketchEntity], es: &[SketchEntity], cs: &mut [Constraint]) {
+    let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+    let tol = size * 1e-6;
+    for c in cs {
+        let holds = error(es, std::slice::from_ref(c)) < tol;
+        let Constraint::Offset { pairs, value, .. } = c else { continue };
+        let moved = |p: &OffsetPair| es.get(p.copy.entity() as usize) != old.get(p.copy.entity() as usize);
+        if holds || !pairs.iter().any(moved) {
+            continue;
+        }
+        let read = |p: &OffsetPair| offset_pair(es, p.source.entity(), p.copy.entity(), *value, tol);
+        if let Some(now) = pairs.iter().map(read).collect() {
+            *pairs = now;
+        }
+    }
+}
+
 /// How far a pair is from lying `value` apart.
 fn pair_residuals(es: &[SketchEntity], pair: &OffsetPair, value: f64) -> Option<Vec<f64>> {
     let v = f64::from(pair.side) * value;
@@ -463,7 +483,7 @@ pub fn offset_ends(es: &[SketchEntity], c: &Constraint) -> Option<(DVec2, DVec2)
             Some((c + n * r, c + n * (r + v)))
         }
         e @ SketchEntity::Polygon { sides, .. } => {
-            let t = t.unwrap_or(0.5).clamp(0.0, f64::from(*sides) - 1e-9);
+            let t = t.unwrap_or(0.5).clamp(0.0, f64::from((*sides).max(3)) - 1e-9);
             let k = t.floor() as usize;
             // Its corners run counter-clockwise: the outside is to the right.
             Some(straight(*segments(e).get(k)?, *segments(copy).get(k)?, t.fract(), -v))
@@ -952,7 +972,93 @@ fn source_first(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) 
     }
     held.extend(pinned);
     let rest: Vec<Constraint> = cs.iter().filter(|c| !matches!(c, Constraint::Offset { .. })).cloned().collect();
-    solve_together(&solve_together(es, &rest, pinned)?, cs, &held)
+    let mut es = solve_together(es, &rest, pinned)?;
+    let mut cs = cs.to_vec();
+    for c in &mut cs {
+        let locked = |e: u32| rest.iter().any(|c| matches!(c, Constraint::Lock { entity } if *entity == e));
+        if let Constraint::Offset { pairs, value, .. } = c
+            && !pairs.iter().any(|p| held.contains(&p.copy.entity()) || locked(p.copy.entity()))
+            && let Some((turned, sides)) = turn_copy(&es, pairs, *value)
+        {
+            es = turned;
+            *pairs = sides;
+        }
+    }
+    solve_together(&es, &cs, &held)
+}
+
+/// The corners of a closed outline of lines, by the order its offset's copy runs in: for each pair, whether the line
+/// runs that way, and the corner it starts from. `None` when the lines don't close.
+fn outline_corners(lines: &[(DVec2, DVec2)], tol: f64) -> Option<Vec<(usize, bool, DVec2)>> {
+    let mut left: Vec<usize> = (1..lines.len()).collect();
+    let (start, mut at) = *lines.first()?;
+    let mut out = vec![(0, true, start)];
+    while !left.is_empty() {
+        let next = left.iter().position(|&k| lines[k].0.distance(at) < tol || lines[k].1.distance(at) < tol)?;
+        let k = left.swap_remove(next);
+        let along = lines[k].0.distance(at) < tol;
+        out.push((k, along, at));
+        at = if along { lines[k].1 } else { lines[k].0 };
+    }
+    (at.distance(start) < tol).then_some(out)
+}
+
+/// An offset outline whose source was turned past its own side (a rectangle's corner dragged over the opposite one),
+/// with the copy put around it the way it was before, and the pairs' sides to match. `None` when the source runs the
+/// way its copy does, isn't a closed outline of lines, or leaves the copy no room.
+fn turn_copy(es: &[SketchEntity], pairs: &[OffsetPair], value: f64) -> Option<(Vec<SketchEntity>, Vec<OffsetPair>)> {
+    let tol = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())) * 1e-6;
+    let lines = |el: fn(&OffsetPair) -> Element| pairs.iter().map(|p| segment_of(es, el(p))).collect::<Option<Vec<_>>>();
+    let (sources, copies) = (lines(|p| p.source)?, lines(|p| p.copy)?);
+    let order = outline_corners(&copies, tol)?;
+    let n = order.len();
+    if n < 3 {
+        return None;
+    }
+    let was: Vec<DVec2> = order.iter().map(|o| o.2).collect();
+    // The source's corners in the same order: the end each line shares with the one before it.
+    let near = |p: DVec2, s: (DVec2, DVec2)| p.distance(s.0) < tol || p.distance(s.1) < tol;
+    let corner = |i: usize| {
+        let (s, before) = (sources[order[i].0], sources[order[(i + n - 1) % n].0]);
+        [s.0, s.1].into_iter().find(|p| near(*p, before))
+    };
+    let corners: Vec<DVec2> = (0..n).map(corner).collect::<Option<_>>()?;
+    let side = |c: &[DVec2], i: usize| c[(i + 1) % n] - c[i];
+    let same_way = |a: &[DVec2], b: &[DVec2]| (0..n).all(|i| side(a, i).dot(side(b, i)) > 0.0);
+    if same_way(&corners, &was) {
+        return None;
+    }
+    // Around the other way, the outside is on each line's other hand.
+    let area = |c: &[DVec2]| (0..n).map(|i| cross(c[i] - c[0], c[(i + 1) % n] - c[0])).sum::<f64>();
+    let flip = if area(&corners) * area(&was) < 0.0 { -1 } else { 1 };
+    let mut turned = pairs.to_vec();
+    for p in &mut turned {
+        p.side = p.side.saturating_mul(flip);
+    }
+    // Each side moved over by the offset; the copy's corners are where they cross.
+    let moved = |i: usize| {
+        let k = order[i].0;
+        let along = if corners[i].distance(sources[k].0) < tol { 1.0 } else { -1.0 };
+        (side(&corners, i).normalize_or_zero().perp(), along * f64::from(turned[k].side) * value)
+    };
+    let now = |i: usize| {
+        let ((n0, d0), (n1, d1)) = (moved((i + n - 1) % n), moved(i));
+        let det = cross(n0, n1);
+        let by = if det.abs() > 1e-9 { DVec2::new(d0 * n1.y - d1 * n0.y, d1 * n0.x - d0 * n1.x) / det } else { n1 * d1 };
+        corners[i] + by
+    };
+    let now: Vec<DVec2> = (0..n).map(now).collect();
+    if !same_way(&corners, &now) {
+        return None;
+    }
+    // What ends on a corner of the copy goes along.
+    let carried = |q: DVec2| was.iter().position(|p| p.distance(q) < tol).map_or(q, |i| now[i]);
+    let stays = |k: usize| pairs.iter().any(|p| p.source.entity() as usize == k);
+    let es = es.iter().enumerate().map(|(k, e)| match e {
+        SketchEntity::Line { a, b } if !stays(k) => SketchEntity::Line { a: carried(*a), b: carried(*b) },
+        _ => e.clone(),
+    });
+    Some((es.collect(), turned))
 }
 
 /// Moves everything that isn't locked or pinned at once, with no curve leading another.
@@ -1613,6 +1719,14 @@ pub(crate) mod offset_tests {
         let out = solve(&es, &[c], &(0..4).collect()).unwrap();
         let (a, b) = segments(&out[5])[0];
         assert!(near(a, (53.5, -3.5)) && near(b, (53.5, 23.5)), "{a} {b}");
+    }
+
+    #[test]
+    fn a_polygon_without_sides_has_no_offset_ends() {
+        let polygon = |radius: f64, sides| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides, angle: 0.0 };
+        let pair = OffsetPair { source: Element::Curve { entity: 0 }, copy: Element::Curve { entity: 1 }, side: 1 };
+        let c = Constraint::Offset { pairs: vec![pair], value: 2.0, at: OffsetSpot::default() };
+        assert_eq!(offset_ends(&[polygon(10.0, 0), polygon(12.0, 6)], &c), None);
     }
 
     #[test]

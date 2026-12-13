@@ -1382,11 +1382,11 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let first = sketch.entities.len();
     let added = list.len() - first;
     // The lines keep their numbers and the order of their ends, so their constraints still point at them; but the
-    // corners rounded off are no longer where two ends meet (#125: a Coincident left behind pulled the sides
+    // corners rounded off are no longer where two ends meet, or at the origin (#125: a Coincident left behind pulled the sides
     // together, tilting them, at the next solve).
     use shapecraft_doc::constraints::{Element, residuals};
     let broke = |c: &Constraint| {
-        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } })
+        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } | Element::Origin { .. } })
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
@@ -1454,9 +1454,9 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         shapecraft_doc::sketch_ops::chamfer_corners(&sketch.entities, &corners, d1, d2).map_err(|m| EngineError::NotAvailable(m.into()))?;
     let first = sketch.entities.len();
     let added = list.len() - first;
-    // Corners cut off no longer hold two ends together (as with Fillet, #125).
+    // Corners cut off no longer hold two ends together, or at the origin (as with Fillet, #125).
     let broke = |c: &Constraint| {
-        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } })
+        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } | Element::Origin { .. } })
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
@@ -1638,22 +1638,12 @@ fn offset_edge(s: &mut Session, p: &Params) -> Result<Value> {
 /// source nearest `at` (else in the middle of the first). False, adding nothing, when one of them isn't a plain offset
 /// of a source (a spline, say): one number couldn't move them all.
 fn hold_offset(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64, at: Option<DVec2>) -> bool {
-    use shapecraft_doc::constraints::{Element, error, offset_ends, offset_pair, offset_spot, point_of};
-    use shapecraft_doc::{OffsetPair, OffsetSpot};
+    use shapecraft_doc::OffsetSpot;
+    use shapecraft_doc::constraints::{error, offset_ends, offset_spot};
     let es = &sketch.entities;
     let size = es.iter().flat_map(shapecraft_doc::constraints::points).fold(1.0f64, |m, p| m.max(p.length()));
     let tol = size * 1e-6;
-    // Two sides can lie on one line: a copy belongs to the one it runs beside.
-    let apart = |p: &OffsetPair| {
-        let middle = |el: Element| point_of(es, el).unwrap_or_default();
-        middle(p.source).distance(middle(p.copy))
-    };
-    let pairs: Option<Vec<OffsetPair>> = (first..es.len() as u32)
-        .map(|copy| {
-            let fits = sources.iter().filter_map(|&source| offset_pair(es, source, copy, distance, tol));
-            fits.min_by(|a, b| apart(a).total_cmp(&apart(b)))
-        })
-        .collect();
+    let pairs = pair_copies(es, sources, first, distance, tol);
     let Some(pairs) = pairs.filter(|p| !p.is_empty()) else { return false };
     let spot = at.and_then(|at| {
         let held = |spot| Constraint::Offset { pairs: pairs.clone(), value: distance, at: spot };
@@ -1673,6 +1663,45 @@ fn hold_offset(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64, 
         sketch.constraints = all;
     }
     holds
+}
+
+/// Each curve from `first` on with the source it's `distance` away from, or `None` when one has none. A copy can lie
+/// as far from a neighbour of its source as from the source itself (two circles around one center, a step twice the
+/// distance), so the copies that fit the fewest sources choose first, each source goes to one copy while others are
+/// free, and of those left a copy belongs to the one it runs beside.
+fn pair_copies(es: &[SketchEntity], sources: &[u32], first: u32, distance: f64, tol: f64) -> Option<Vec<shapecraft_doc::OffsetPair>> {
+    use shapecraft_doc::constraints::{Element, offset_pair, point_of};
+    let middle = |el: Element| match es.get(el.entity() as usize) {
+        Some(SketchEntity::Arc { mid, .. }) => *mid,
+        _ => point_of(es, el).unwrap_or_default(),
+    };
+    let mut open: Vec<(u32, Vec<_>)> = (first..es.len() as u32)
+        .map(|copy| {
+            let mut fits: Vec<_> = sources
+                .iter()
+                .filter_map(|&source| offset_pair(es, source, copy, distance, tol))
+                .map(|p| (middle(p.source).distance(middle(p.copy)), p))
+                .collect();
+            fits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (copy, fits)
+        })
+        .collect();
+    let mut pairs = Vec::with_capacity(open.len());
+    while !open.is_empty() {
+        let apart = |fits: &[(f64, _)]| fits.first().map_or(0.0, |f| f.0);
+        let order = |a: &(u32, Vec<_>), b: &(u32, Vec<_>)| a.1.len().cmp(&b.1.len()).then(apart(&a.1).total_cmp(&apart(&b.1)));
+        let next = open.iter().enumerate().min_by(|a, b| order(a.1, b.1))?.0;
+        let (_, fits) = open.swap_remove(next);
+        let pair = fits.first()?.1;
+        pairs.push(pair);
+        for (_, fits) in &mut open {
+            if fits.iter().any(|(_, p)| p.source != pair.source) {
+                fits.retain(|(_, p)| p.source != pair.source);
+            }
+        }
+    }
+    pairs.sort_by_key(|p| p.copy.entity());
+    Some(pairs)
 }
 
 /// A new distance for the offset a picked curve is a copy in: every copy moves to it, the curves they came from hold

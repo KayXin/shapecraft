@@ -1915,4 +1915,130 @@ mod offset_dimension {
         let (lo, hi) = bounds(&s, 4..7);
         assert!((lo.x + 5.0).abs() < 1e-5 && (hi - DVec2::new(45.0, 25.0)).length() < 1e-5, "{lo} {hi}");
     }
+
+    fn pick_curves(s: &mut Session, curves: std::ops::Range<u32>) {
+        let sketch = s.active_sketch.unwrap();
+        s.selection = curves.map(|entity| shapecraft_doc::Pick::SketchEntity { sketch, entity }).collect();
+    }
+
+    #[test]
+    fn each_copy_belongs_to_the_curve_it_was_made_from() {
+        for radii in [[28, 20], [20, 28]] {
+            let mut s = sketching();
+            for r in radii {
+                run(&mut s, "circle", json!({"center": [0, 0], "radius": r}));
+            }
+            run(&mut s, "offset_edge", json!({"entities": [0, 1], "distance": 4, "dimension": true}));
+            set(&mut s, 2, 6.0).unwrap();
+            let mut made = [radius(&s, 2).round(), radius(&s, 3).round()];
+            made.sort_by(f64::total_cmp);
+            assert_eq!(made, [26.0, 34.0], "{radii:?}");
+        }
+        // Three level lines 8 apart, each with a copy 4 from it: halfway to the next one.
+        for ys in [[0.0, 8.0, 16.0], [16.0, 8.0, 0.0], [8.0, 0.0, 16.0]] {
+            let mut s = sketching();
+            for y in ys {
+                run(&mut s, "line", json!({"a": [0, y], "b": [30, y]}));
+            }
+            run(&mut s, "offset_edge", json!({"entities": [0, 1, 2], "distance": 4, "dimension": true}));
+            let mut sources: Vec<u32> = offsets(&s)[0].0.iter().map(|p| p.0).collect();
+            sources.sort_unstable();
+            assert_eq!(sources, [0, 1, 2], "{ys:?}");
+        }
+        // An outline of two half circles, joined by steps as long as twice the offset.
+        for (first, by_region) in [(0, false), (2, false), (0, true), (2, true)] {
+            let mut s = sketching();
+            let parts = [
+                ("arc", json!({"a": [24, 0], "mid": [0, 24], "b": [-24, 0]})),
+                ("line", json!({"a": [-24, 0], "b": [-20, 0]})),
+                ("arc", json!({"a": [-20, 0], "mid": [0, -20], "b": [20, 0]})),
+                ("line", json!({"a": [20, 0], "b": [24, 0]})),
+            ];
+            for k in 0..4 {
+                let (id, params) = &parts[(k + first) % 4];
+                run(&mut s, id, params.clone());
+            }
+            let mut params = if by_region { json!({"region": 0}) } else { json!({"entities": [0, 1, 2, 3]}) };
+            params["distance"] = json!(2);
+            params["dimension"] = json!(true);
+            run(&mut s, "offset_edge", params);
+            set(&mut s, 4, 3.0).unwrap();
+            let mut radii: Vec<f64> = entities(&s)[4..].iter().filter_map(curve).map(|c| c.1.round()).collect();
+            radii.sort_by(f64::total_cmp);
+            assert_eq!(radii, [23.0, 27.0], "from {first}, region {by_region}");
+        }
+    }
+
+    #[test]
+    fn a_mirrored_offset_keeps_its_copy_on_the_same_side() {
+        for d in [3.0, -3.0] {
+            let mut s = outline(d);
+            pick_curves(&mut s, 0..8);
+            run(&mut s, "mirror", json!({"origin": [50, 0, 0], "normal": [1, 0, 0], "copy": false}));
+            let (lo, hi) = bounds(&s, 0..4);
+            assert!(near(lo, 60.0, 0.0) && near(hi, 100.0, 20.0), "{lo} {hi}");
+            assert_eq!(offsets(&s)[0].1, 3.0);
+            set(&mut s, 4, 4.0).unwrap();
+            let (lo, hi) = bounds(&s, 4..8);
+            let d = f64::signum(d) * 4.0;
+            assert!(near(lo, 60.0 - d, -d) && near(hi, 100.0 + d, 20.0 + d), "{d}: {lo} {hi}");
+        }
+        // A polygon's sides, each copied as a line.
+        let mut s = sketching();
+        run(&mut s, "polygon", json!({"center": [0, 0], "radius": 10, "sides": 5}));
+        run(&mut s, "offset_edge", json!({"region": 0, "distance": 2, "dimension": true}));
+        pick_curves(&mut s, 0..6);
+        run(&mut s, "mirror", json!({"origin": [30, 0, 0], "normal": [1, 0.3, 0], "copy": false}));
+        let (center, r) = curve(&entities(&s)[0]).unwrap();
+        assert!((r - 10.0).abs() < 1e-6 && offsets(&s).len() == 1);
+        let apothem = 10.0 * (std::f64::consts::PI / 5.0).cos() + 2.0;
+        for (a, b) in entities(&s)[1..].iter().flat_map(segments) {
+            assert!((((a + b) / 2.0).distance(center) - apothem).abs() < 1e-5, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn an_outline_turned_past_its_own_side_keeps_its_offset() {
+        for d in [3.0, -3.0] {
+            // The corner opposite (10, 10) taken across one side, across the other, and across both.
+            for (x, y) in [(-30.0f64, 30.0f64), (50.0, -10.0), (-30.0, -10.0)] {
+                let mut s = sketching();
+                run(&mut s, "rectangle", json!({"corner": [10, 10], "opposite": [50, 30]}));
+                run(&mut s, "offset_edge", json!({"entities": [0, 1, 2, 3], "distance": d, "dimension": true}));
+                let line = |a: (f64, f64), b: (f64, f64)| json!({"type": "line", "a": [a.0, a.1], "b": [b.0, b.1]});
+                let c = [(10.0, 10.0), (x, 10.0), (x, y), (10.0, y)];
+                let edits: Vec<_> = (0..4).map(|k| json!([k, line(c[k], c[(k + 1) % 4])])).collect();
+                let sketch = s.active_sketch.unwrap().0;
+                run(&mut s, "set_entity", json!({"sketch": sketch, "entities": edits}));
+                for v in [3.0, 4.0] {
+                    set(&mut s, 4, v).unwrap();
+                    let (low, high) = (DVec2::new(x.min(10.0), y.min(10.0)), DVec2::new(x.max(10.0), y.max(10.0)));
+                    let (lo, hi) = bounds(&s, 0..4);
+                    assert!(lo.distance(low) < 1e-5 && hi.distance(high) < 1e-5, "the source stays: {lo} {hi}");
+                    let by = DVec2::splat(f64::signum(d) * v);
+                    let (lo, hi) = bounds(&s, 4..8);
+                    assert!(lo.distance(low - by) < 1e-5 && hi.distance(high + by) < 1e-5, "{d} ({x}, {y}) {v}: {lo} {hi}");
+                    offsets(&s);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_cut_off_lets_go_of_the_origin() {
+        for cut in ["sketch_fillet", "sketch_chamfer"] {
+            let params = json!({"entities": [0, 1, 2, 3], "radius": 3, "distance": 3});
+            let mut s = sketching();
+            run(&mut s, "rectangle", json!({"corner": [0, 0], "opposite": [40, 20]}));
+            run(&mut s, cut, params.clone());
+            run(&mut s, "offset_edge", json!({"region": 0, "distance": 2, "dimension": true}));
+            assert_eq!(offsets(&s).iter().map(|o| o.0.len()).collect::<Vec<_>>(), [8], "{cut} first");
+
+            let mut s = outline(4.0);
+            run(&mut s, cut, params);
+            set(&mut s, 4, 6.0).unwrap();
+            let (lo, hi) = bounds(&s, 4..8);
+            assert!(near(lo, -6.0, -6.0) && near(hi, 46.0, 26.0), "{cut} after: {lo} {hi}");
+        }
+    }
 }
