@@ -685,7 +685,8 @@ impl Workspace {
         });
         let Tool::Extrude(t) = &mut self.tool else { return false };
         if let Some(turned) = turned {
-            t.draft = (a0 + turned).round().clamp(-DRAFT_MAX, DRAFT_MAX);
+            // (Adding 0 turns -0 into 0, which the pill would show as "-0°".)
+            t.draft = (a0 + turned).round().clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0;
         }
         if released {
             t.drafting = None;
@@ -1018,5 +1019,8 @@ mod draft_tests {
         ws.draft_drags(false, false, Some(to));
         assert_eq!(tool(&mut ws).draft, 0.0);
         assert!(ws.draft_ring().is_some(), "still in hand at 0°");
+        let a_hair_past = at(&ws, -0.3);
+        ws.draft_drags(false, false, Some(a_hair_past));
+        assert_eq!(tool(&mut ws).draft.to_string(), "0", "not -0°");
     }
 }
