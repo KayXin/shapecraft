@@ -292,7 +292,12 @@ impl Session {
             && let Some(before_doc) = &before.doc
         {
             match self.keep_constraints(before_doc) {
-                Ok(()) => self.refresh_regions(),
+                Ok(()) => {
+                    self.refresh_regions();
+                    if id == "set_entity" {
+                        links::record_edit(self, params, before_doc);
+                    }
+                }
                 Err(e) => result = Ok(Err(e)),
             }
         }

@@ -1455,3 +1455,176 @@ fn a_line_drawn_while_the_links_are_gone_stays_joined_when_they_return() {
     assert_end(&s, 0, 0, 250.0, 0.0);
     assert!(end(&s, 1, 0).distance(end(&s, 0, 0)) < 1e-6, "{:?} {:?}", end(&s, 0, 0), end(&s, 1, 0));
 }
+
+/// Runs every step again from an empty document, with nothing changed.
+fn rebuild_unchanged(s: &mut Session) {
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.replayed = Default::default();
+    s.execute("edit_step", &json!({"step": 0, "params": {"length": 400}})).unwrap();
+    no_errors(s);
+    reopen(s);
+}
+
+/// The open sketch has the curves of `was`, and its constraints in the same order, sizes included.
+fn assert_same(s: &Session, was: &shapecraft_doc::Sketch) {
+    let now = s.active_sketch().unwrap();
+    assert_same_curves(s, was);
+    assert_eq!(now.constraints.len(), was.constraints.len(), "{:?}\n{:?}", now.constraints, was.constraints);
+    for (c, w) in now.constraints.iter().zip(&was.constraints) {
+        let same = match (c, w) {
+            (Constraint::Distance { a, value, .. }, Constraint::Distance { a: b, value: v, .. }) => a == b && (value - v).abs() < 1e-6,
+            _ => c == w,
+        };
+        assert!(same, "{c:?}, not {w:?}");
+    }
+}
+
+fn assert_same_curves(s: &Session, was: &shapecraft_doc::Sketch) {
+    let now = s.active_sketch().unwrap();
+    assert_eq!(now.entities.len(), was.entities.len());
+    for (e, w) in now.entities.iter().zip(&was.entities) {
+        assert!(points(e).iter().zip(points(w)).all(|(p, q)| p.distance(q) < 1e-5), "{e:?}, not {w:?}");
+    }
+}
+
+#[test]
+fn a_rebuild_keeps_the_size_a_linked_ends_drop_gave() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 30.0], [-100.0, 20.0]);
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 100})).unwrap();
+    drop_end(&mut s, 0, 0, [-180.0, 60.0]);
+    let was = s.active_sketch().unwrap().clone();
+    assert!((end(&s, 0, 0).distance(end(&s, 0, 1)) - 7917f64.sqrt()).abs() < 0.01, "{:?}", was.entities);
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &was);
+}
+
+#[test]
+fn a_rebuild_keeps_a_linked_end_on_the_line_it_was_dropped_on() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 35.0], [-142.0, 56.0]);
+    draw(&mut s, [-165.0, -40.0], [-100.0, -60.0]);
+    drop_end(&mut s, 0, 0, [-165.0, -40.0]);
+    assert_end(&s, 0, 0, -200.0, -40.0);
+    assert_end(&s, 1, 0, -200.0, -40.0);
+    let was = s.active_sketch().unwrap().clone();
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &was);
+    grow(&mut s);
+    assert_end(&s, 0, 0, -250.0, -40.0);
+    assert_end(&s, 1, 0, -250.0, -40.0);
+}
+
+/// An end linked to an edge slides along its whole line, past the corner too.
+#[test]
+fn a_rebuild_keeps_an_end_that_slid_past_its_edge() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 30.0], [-100.0, 20.0]);
+    drop_end(&mut s, 0, 0, [-210.0, 140.0]);
+    assert_end(&s, 0, 0, -200.0, 140.0);
+    let was = s.active_sketch().unwrap().clone();
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &was);
+}
+
+/// Draws a line from `a` to `b` while the right edge's fillet is suppressed and drags it to `to`: with the fillet back
+/// the links are gone and the ends are where they were after the drag, and without it everything is as it was.
+fn a_dragged_line_stays_when_its_links_go([a, b]: [[f64; 2]; 2], to: [[f64; 2]; 2], hold: Option<usize>) {
+    let mut s = suppressed(round_right_edge);
+    draw(&mut s, a, b);
+    let linked = links(&s);
+    assert!(linked > 0);
+    let [p, q] = to.map(|[x, y]| uv(&s, x, y));
+    let mut edit = json!({"sketch": s.active_sketch.unwrap().0, "entity": 0, "value": {"type": "line", "a": [p.x, p.y], "b": [q.x, q.y]}});
+    if let Some(index) = hold {
+        edit["hold"] = json!([0, index]);
+    }
+    s.execute("set_entity", &edit).unwrap();
+    let was = s.active_sketch().unwrap().clone();
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+    assert_same_curves(&s, &was);
+    turn_step_1(&mut s, false);
+    assert_eq!(links(&s), linked);
+    assert_same(&s, &was);
+}
+
+#[test]
+fn a_drag_that_its_link_pulled_back_stays_when_the_link_goes() {
+    for hold in [None, Some(0)] {
+        a_dragged_line_stays_when_its_links_go([[200.0, 0.0], [100.0, 20.0]], [[150.0, 60.0], [100.0, 20.0]], hold);
+    }
+}
+
+#[test]
+fn a_push_that_the_links_stopped_stays_when_they_go() {
+    for hold in [None, Some(0)] {
+        a_dragged_line_stays_when_its_links_go([[200.0, 0.0], [200.0, -100.0]], [[160.0, 0.0], [160.0, -100.0]], hold);
+    }
+}
+
+#[test]
+fn a_drag_that_the_links_stopped_never_fails_the_step_when_they_go() {
+    for hold in [None, Some(0)] {
+        a_dragged_line_stays_when_its_links_go([[200.0, 0.0], [200.0, -100.0]], [[-95.0, -100.0], [200.0, -100.0]], hold);
+    }
+}
+
+/// An end dropped on the other end of its own line leaves no length: what's linked beside it stays linked.
+#[test]
+fn a_rebuild_keeps_the_links_beside_a_line_folded_up() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [200.0, 0.0], [-80.0, -58.0]);
+    draw(&mut s, [-28.0, -63.0], [200.0, 0.0]);
+    let moved = json!([[0, line_with_end(&s, 0, 0, [170.0, 88.0])], [1, line_with_end(&s, 1, 1, [170.0, 88.0])]]);
+    s.execute("set_entity", &json!({"sketch": s.active_sketch.unwrap().0, "entities": moved})).unwrap();
+    drop_end(&mut s, 1, 0, [200.0, 0.0]);
+    let live = s.active_sketch().unwrap().clone();
+    assert!(links_of(&s, 0, 0).len() == 1 && end(&s, 1, 0).distance(end(&s, 1, 1)) < 1e-5, "{live:?}");
+
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &live);
+}
+
+/// An arc pulled where its two links can't follow folds up at their corner: they're still its links after a rebuild.
+#[test]
+fn a_rebuild_keeps_the_links_of_an_arc_folded_up() {
+    let mut s = session();
+    board(&mut s);
+    let (a, mid, b) = (uv(&s, 200.0, -100.0), uv(&s, 113.0, -181.0), uv(&s, 26.0, -100.0));
+    s.execute("arc", &json!({"a": a.to_array(), "mid": mid.to_array(), "b": b.to_array(), "hold": true})).unwrap();
+    let to = uv(&s, 200.0, 31.0);
+    let value = json!({"type": "arc", "a": a.to_array(), "mid": mid.to_array(), "b": to.to_array()});
+    s.execute("set_entity", &json!({"sketch": s.active_sketch.unwrap().0, "entity": 0, "value": value, "hold": [0, 1]})).unwrap();
+    let corner = DVec2::new(200.0, -100.0);
+    let folded = |s: &Session| {
+        assert_eq!(links(s), 2);
+        assert!(end(s, 0, 0).distance(corner) < 1e-5 && end(s, 0, 1).distance(corner) < 1e-5);
+        assert!(points(&s.active_sketch().unwrap().entities[0]).iter().all(|p| p.is_finite()));
+    };
+    folded(&s);
+
+    rebuild_unchanged(&mut s);
+    folded(&s);
+}
+
+/// An end drawn onto two lines that lie on each other, but for rounding, stays where it was drawn.
+#[test]
+fn a_rebuild_keeps_an_end_drawn_onto_two_lines_at_once() {
+    let mut s = session();
+    board(&mut s);
+    for [from, to] in [[[100.0000008, -78.0], [100.00000095, 28.0]], [[100.0000003, 90.0], [100.0000006, -83.0]]] {
+        let (a, b) = (uv(&s, from[0], from[1]), uv(&s, to[0], to[1]));
+        s.execute("line", &json!({"a": a.to_array(), "b": b.to_array()})).unwrap();
+    }
+    draw(&mut s, [-200.0, -50.0], [100.0, 0.0]);
+    let live = s.active_sketch().unwrap().clone();
+    assert_eq!((links(&s), live.constraints.len()), (1, 3));
+
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &live);
+}
