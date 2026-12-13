@@ -710,7 +710,9 @@ impl Workspace {
                         .iter()
                         .any(|c| !matches!(c, shapecraft_doc::Constraint::Lock { .. }) && c.entities().contains(&edit.entity))
                 }));
-        let driven = driven || (held && matches!(edit.kind, DimKind::Radius | DimKind::Diameter));
+        // So does a line's length: the lines joined to it follow, and the curves they end on stay.
+        let length = matches!((&e, edit.kind), (SketchEntity::Line { .. }, DimKind::Length));
+        let driven = driven || length || (held && matches!(edit.kind, DimKind::Radius | DimKind::Diameter));
         if driven && v > 1e-9 && !matches!(edit.kind, DimKind::Width | DimKind::Height) {
             let (kind, value) = if edit.kind == DimKind::Diameter {
                 ("radius", v / 2.0)
@@ -818,5 +820,54 @@ mod tangent_tests {
         assert!((curve(&ws, 3).1 - 70.0).abs() < 1e-6, "the arc takes it: {:?}", curve(&ws, 3));
         let SketchEntity::Arc { a, b, .. } = ws.session.active_sketch().unwrap().entities[3] else { panic!() };
         assert!((a.length() - 10.0).abs() < 1e-5 && (b.distance(DVec2::new(77.0, 0.0)) - 17.5).abs() < 1e-5, "{a} {b}");
+    }
+}
+
+#[cfg(test)]
+mod typed_length_tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use shapecraft_doc::{Constraint, ItemId};
+    use std::sync::Arc;
+
+    /// Two lines drawn to one corner, (0, 10) → (20, 10) → (20, -10), the first one level.
+    fn corner() -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Length");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [0, 10], "b": [20, 10]})).unwrap();
+        s.execute("line", &json!({"a": [20, 10], "b": [20, -10]})).unwrap();
+        s.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [0]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        (Workspace::new(s, crate::settings::Settings::default()), sketch)
+    }
+
+    fn line(ws: &Workspace, k: usize) -> (DVec2, DVec2) {
+        let SketchEntity::Line { a, b } = ws.session.active_sketch().unwrap().entities[k] else { panic!("{k}") };
+        (a, b)
+    }
+
+    fn length(sketch: ItemId, entity: u32) -> DimEdit {
+        DimEdit { sketch, entity, kind: DimKind::Length, other: None, pair: None }
+    }
+
+    #[test]
+    fn a_typed_length_becomes_a_dimension_and_the_corner_stays_closed() {
+        let (mut ws, sketch) = corner();
+        ws.apply_dim(length(sketch, 0), 32.0);
+        let ((a, b), (c, _)) = (line(&ws, 0), line(&ws, 1));
+        assert!((a.distance(b) - 32.0).abs() < 1e-5, "{a} {b}");
+        assert!(b.distance(c) < 1e-5, "the corner opened: {b} {c}");
+        let kept = |c: &Constraint| matches!(c, Constraint::Distance { a, value, .. } if a.entity() == 0 && (value - 32.0).abs() < 1e-9);
+        assert!(ws.session.active_sketch().unwrap().constraints.iter().any(kept), "32 is kept as a dimension");
+    }
+
+    #[test]
+    fn a_locked_line_refuses_a_typed_length() {
+        let (mut ws, sketch) = corner();
+        ws.session.execute("constrain", &json!({"kind": "lock", "entities": [0]})).unwrap();
+        let before = line(&ws, 0);
+        ws.apply_dim(length(sketch, 0), 32.0);
+        assert_eq!(line(&ws, 0), before);
+        assert!(ws.toasts.iter().any(|t| t.failure.is_some()), "it says why");
     }
 }
