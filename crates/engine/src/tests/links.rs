@@ -212,3 +212,25 @@ fn an_end_on_the_origin_at_an_edges_middle_links_to_it() {
     assert_eq!(origin_holds(&s), 0, "{cs:?}");
     assert!(matches!(cs[..], [Constraint::Midpoint { b: Element::BodyEdge { .. }, .. }]), "{cs:?}");
 }
+
+#[test]
+fn ends_that_would_meet_at_a_corner_let_go() {
+    let mut s = session();
+    board(&mut s);
+    let (a, b) = (uv(&s, -200.0, 100.0), uv(&s, -200.0005, 100.0004));
+    s.execute("line", &json!({"a": [a.x, a.y], "b": [b.x, b.y], "hold": true})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    assert_eq!(links(&s), 0, "{:?}", sk.constraints);
+    assert_eq!(sk.entities[0], shapecraft_doc::SketchEntity::Line { a, b });
+}
+
+#[test]
+fn an_arc_with_both_ends_at_a_corner_lets_go() {
+    let mut s = session();
+    board(&mut s);
+    let (a, m, b) = (uv(&s, -200.0, 100.0), uv(&s, -150.0, 80.0), uv(&s, -200.0005, 100.0004));
+    s.execute("arc", &json!({"a": [a.x, a.y], "mid": [m.x, m.y], "b": [b.x, b.y], "hold": true})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    assert_eq!(links(&s), 0, "{:?}", sk.constraints);
+    assert_eq!(sk.entities[0], shapecraft_doc::SketchEntity::Arc { a, mid: m, b });
+}

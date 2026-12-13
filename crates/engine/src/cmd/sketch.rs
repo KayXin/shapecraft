@@ -1180,7 +1180,9 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
         return Ok(out);
     };
     let Some(sketch) = s.doc.sketch(ItemId(id)) else { return Ok(out) };
-    let Some((drawn, before)) = sketch.entities.split_last() else { return Ok(out) };
+    let (Some(drawn), Some(before)) = (sketch.entities.get(entity as usize), sketch.entities.get(..entity as usize)) else {
+        return Ok(out);
+    };
     let (mut held_on_curves, mut linked) = (Vec::new(), Vec::new());
     for (end, index) in points(drawn).into_iter().zip(0..2) {
         let a = El::Point { entity, index };
@@ -1200,17 +1202,31 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
             held_on_curves.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
         }
     }
+    // The ends move together: a curve that would be left with no length, or an arc with no circle, keeps all its
+    // links to itself.
+    let mut moved = drawn.clone();
+    for (index, _, to) in &linked {
+        moved = shapecraft_doc::constraints::with_point(&moved, *index as usize, *to).unwrap_or(moved);
+    }
+    let [p, q] = points(&moved)[..2] else { return Ok(out) };
+    let sound = p.distance(q) >= 1e-9
+        && match &moved {
+            SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
+            _ => true,
+        };
+    if !sound {
+        linked.clear();
+        moved = drawn.clone();
+    }
     let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
     sketch.constraints.extend(held_on_curves);
-    for (index, link, to) in linked {
+    for (index, link, _) in linked {
         let a = El::Point { entity, index };
         // A point drawn onto the origin was held there; the body's corner there holds it instead.
         sketch.constraints.retain(|c| !matches!(c, Constraint::Coincident { a: held, b: El::Origin { .. } } if *held == a));
-        if let Some(moved) = sketch.entities.last().and_then(|e| shapecraft_doc::constraints::with_point(e, index as usize, to)) {
-            sketch.entities[entity as usize] = moved;
-        }
         sketch.constraints.push(link);
     }
+    sketch.entities[entity as usize] = moved;
     Ok(out)
 }
 
