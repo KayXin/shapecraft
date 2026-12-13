@@ -101,6 +101,10 @@ pub struct Settings {
     /// A view-only phone's first project showed what it can do ("View and share here").
     pub view_only_seen: bool,
     pub last_export_dir: Option<String>,
+    /// Show Grid, Show World Axes and Show Pinned Measurements: one choice for every project, as observed.
+    pub show_grid: bool,
+    pub show_axes: bool,
+    pub show_pinned: bool,
     /// Screenshot mode's last switches: the grid, a see-through background, body edges (its size is the
     /// "Resolution" tool variant).
     pub shot_grid: bool,
@@ -186,6 +190,9 @@ impl Default for Settings {
             extend_needs_shift: true,
             theme: "System".into(),
             start_with: "Recents".into(),
+            show_grid: false,
+            show_axes: true,
+            show_pinned: true,
             shot_grid: true,
             shot_transparent: false,
             shot_edges: true,
@@ -535,6 +542,15 @@ mod tests {
         assert_eq!(s.orbit_signs(), (1.0, 1.0));
         assert_eq!(Settings { orbit_invert_y: true, pan_invert_x: true, ..s.clone() }.orbit_signs(), (1.0, -1.0));
         assert_eq!(Settings { orbit_invert_y: true, pan_invert_x: true, ..s.clone() }.pan_signs(), (-1.0, 1.0));
+    }
+
+    #[test]
+    fn view_switches_missing_from_an_older_file_get_the_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"nav_preset": "Fusion 360"}"#).unwrap_or_default();
+        assert_eq!(s.preset().name, "Fusion 360");
+        assert!(!s.show_grid);
+        assert!(s.show_axes);
+        assert!(s.show_pinned);
     }
 
     #[test]

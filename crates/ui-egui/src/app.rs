@@ -1938,7 +1938,7 @@ impl ShapeCraftApp {
                 match params.get("panel").and_then(Value::as_str).unwrap_or("") {
                     "items" => ws.show_items = !ws.show_items,
                     "history" => ws.show_history = !ws.show_history,
-                    "grid" => ws.view_opts.grid = !ws.view_opts.grid,
+                    "grid" => ws.settings.show_grid = !ws.settings.show_grid,
                     "drawings" => ws.ui_action(crate::workspace::toolbar::UiAction::Drawings),
                     "visualization" => ws.ui_action(crate::workspace::toolbar::UiAction::Visualization),
                     "print" => ws.ui_action(crate::workspace::toolbar::UiAction::Print),

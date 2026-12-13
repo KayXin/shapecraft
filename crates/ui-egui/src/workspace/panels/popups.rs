@@ -516,7 +516,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
             }
             if resp.clicked() && !ws.pinned.contains(&m) {
                 ws.pinned.push(m);
-                ws.view_opts.pinned = true;
+                ws.settings.show_pinned = true;
             }
         }
     }

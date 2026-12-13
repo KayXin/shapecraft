@@ -176,6 +176,9 @@ impl Workspace {
         let tiles: Vec<PlaneTile> = self.plane_tiles().into_iter().map(|(_, t)| t).collect();
         self.refresh_section_caps();
         let overlays = if self.printing { self.print_overlays() } else { self.overlays() };
+        let ground =
+            [SketchPlane::XY, SketchPlane::YZ, SketchPlane { origin: DVec3::ZERO, x: DVec3::Z, y: DVec3::X }][self.grid_plane.min(2)];
+        let ground_shows = !self.printing && !matches!(self.tool, Tool::PickPlane { .. });
         let grid = self
             .sketch_plane()
             // Choosing a plane: the hovered tile previews its grid. Otherwise an empty project shows none (s11-020),
@@ -187,13 +190,12 @@ impl Workspace {
                 }
                 _ => None,
             })
-            .or((self.view_opts.grid && !self.printing && !matches!(self.tool, Tool::PickPlane { .. })).then(|| {
-                [SketchPlane::XY, SketchPlane::YZ, SketchPlane { origin: DVec3::ZERO, x: DVec3::Z, y: DVec3::X }][self.grid_plane.min(2)]
-            }));
+            .or((self.settings.show_grid && ground_shows).then_some(ground));
         // Going into a sketch the grid fades up as the camera turns to it, and fades away leaving it.
         let (grid, grid_alpha) = match crate::motion::presence(ui.ctx(), "grid", grid, 0.3, 0.22) {
             Some((g, a)) => (Some(g), a),
-            None => (None, 1.0),
+            // A picked Grid Position shows at once and goes at once, as observed.
+            None => ((self.grid_flashing() && ground_shows).then_some(ground), 1.0),
         };
         let live = self.has_live_preview();
         let shown = self.shown_doc().into_owned();
@@ -260,7 +262,7 @@ impl Workspace {
                 c
             },
             // On the printer's plate the build volume stands in for the axes.
-            show_axes: self.view_opts.axes && !self.printing,
+            show_axes: (self.settings.show_axes || self.grid_flashing()) && !self.printing,
             show_edges: self.view_opts.edges,
             // A History step under the pointer: the model goes see-through, its hidden edges showing, so what the
             // step made shows wherever it is (#118).

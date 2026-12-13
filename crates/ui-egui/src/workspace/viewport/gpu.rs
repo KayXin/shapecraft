@@ -214,7 +214,7 @@ impl Workspace {
 
     fn capture_scene(&mut self, backdrop: Option<Rgba>, shadow: bool, bare: bool) -> Result<(u32, u32, Vec<u8>), String> {
         let px = self.shot_px();
-        let grid = (self.view_opts.grid && !self.visualizing && self.settings.shot_grid).then(|| {
+        let grid = (self.settings.show_grid && !self.visualizing && self.settings.shot_grid).then(|| {
             [SketchPlane::XY, SketchPlane::YZ, SketchPlane { origin: DVec3::ZERO, x: DVec3::Z, y: DVec3::X }][self.grid_plane.min(2)]
         });
         let mut doc = self.session.doc.clone();
@@ -241,7 +241,7 @@ impl Workspace {
                     (None, false) => SceneColors::default(),
                 }
             },
-            show_axes: self.view_opts.axes && !self.visualizing && !self.printing,
+            show_axes: self.settings.show_axes && !self.visualizing && !self.printing,
             show_edges: self.view_opts.edges && (self.visualizing || self.settings.shot_edges),
             show_hidden_edges: self.view_opts.hidden_edges && (self.visualizing || self.settings.shot_edges),
             show_decals: self.view_opts.decals,

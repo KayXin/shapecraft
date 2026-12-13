@@ -452,13 +452,11 @@ fn measured_row(p: &egui::Painter, r: Rect, y: f32, m: &Measured) {
     p.text(pos2(r.left() + 40.0, y + 9.0), Align2::LEFT_CENTER, &m.sub, theme::body(10.5), Tokens::text_dim());
 }
 
-/// Pinned measurements in the view: a dot on the model, a leader, the value in a dark box (as observed).
+/// Pinned measurements in the view: a dot on the model, a leader, the value in a dark box (as observed). Then the points
+/// being measured, which show whether or not the pinned ones do.
 pub fn pinned_labels(ws: &Workspace, ui: &Ui) {
-    if !ws.view_opts.pinned {
-        return;
-    }
     let p = ui.painter_at(ws.view_rect);
-    for m in &ws.pinned {
+    for m in ws.pinned.iter().filter(|_| ws.settings.show_pinned) {
         let Some(at) = ws.to_screen(m.anchor) else { continue };
         label(&p, at, m);
     }
@@ -494,11 +492,12 @@ mod point_tests {
     use super::*;
     use std::sync::Arc;
 
-    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) {
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
         let input =
             egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
         out.textures_delta.clear();
+        out.shapes
     }
 
     fn button(at: Pos2, pressed: bool) -> egui::Event {
@@ -548,6 +547,23 @@ mod point_tests {
         frame(&ctx, &mut ws, Vec::new());
         assert_eq!(ws.measure_points.len(), 1, "moved, not a new point");
         assert!(ws.measure_points[0].distance(corner) < 0.05, "moved onto the corner: {:?}", ws.measure_points[0]);
+    }
+
+    /// Show Pinned Measurements, off for every project since it's remembered, hides the pinned ones only: the points
+    /// being measured still show.
+    #[test]
+    fn picked_points_show_with_pinned_measurements_off() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "M");
+        let mut ws = Workspace::new(session, crate::settings::Settings { show_pinned: false, ..Default::default() });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.ui_action(super::super::toolbar::UiAction::Measure);
+        ws.variants.insert("Measure mode".into(), 1);
+        ws.measure_points = vec![DVec3::new(5.0, 0.0, 0.0)];
+        let shapes = frame(&ctx, &mut ws, Vec::new());
+        let at = ws.to_screen(ws.measure_points[0]).unwrap();
+        let dot = |s: &egui::Shape| matches!(s, egui::Shape::Circle(c) if c.center.distance(at) < 0.5 && c.fill == Tokens::accent());
+        assert!(shapes.iter().any(|s| dot(&s.shape)), "the picked point is marked");
     }
 
     /// A pinned measurement comes off again with its bin (#82): the bin stays under the pointer once it's there.

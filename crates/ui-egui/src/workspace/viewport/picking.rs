@@ -165,7 +165,7 @@ impl Workspace {
 
     /// The origin axis whose line runs within a few pixels of the cursor (0 X, 1 Y, 2 Z; either side of the origin).
     pub(in crate::workspace) fn world_axis_under(&self, cursor: Pos2) -> Option<usize> {
-        if !self.view_opts.axes {
+        if !self.settings.show_axes {
             return None;
         }
         let (o, d) = self.camera.ray(self.local(cursor), self.size());

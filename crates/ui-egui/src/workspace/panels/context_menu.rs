@@ -269,8 +269,8 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
         rows = vec![
             ("Select All", false),
             ("", false),
-            ("Show Grid", v.grid),
-            ("Show World Axes", v.axes),
+            ("Show Grid", ws.settings.show_grid),
+            ("Show World Axes", ws.settings.show_axes),
             ("Show Edges", v.edges),
             ("Show Hidden Edges", v.hidden_edges),
             ("Show Hidden Bodies", false),
@@ -296,8 +296,8 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
         rows.extend([
             ("", false),
             ("Zoom to", false),
-            ("Show Grid", v.grid),
-            ("Show World Axes", v.axes),
+            ("Show Grid", ws.settings.show_grid),
+            ("Show World Axes", ws.settings.show_axes),
             ("Show Edges", v.edges),
             ("Show Hidden Edges", v.hidden_edges),
             ("Reveal in Items Sidebar", false),
@@ -440,8 +440,8 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
             });
         }
         "Zoom to" => ws.zoom_to(body),
-        "Show Grid" => ws.view_opts.grid = !v.grid,
-        "Show World Axes" => ws.view_opts.axes = !v.axes,
+        "Show Grid" => ws.settings.show_grid = !ws.settings.show_grid,
+        "Show World Axes" => ws.settings.show_axes = !ws.settings.show_axes,
         "Show Edges" => ws.view_opts.edges = !v.edges,
         "Show Hidden Edges" => ws.view_opts.hidden_edges = !v.hidden_edges,
         "Show Hidden Bodies" => ws.show_hidden_bodies(),

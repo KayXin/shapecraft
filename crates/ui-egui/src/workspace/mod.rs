@@ -141,17 +141,17 @@ impl Default for SnapOptions {
     }
 }
 
-/// Viewport display options (the reference's defaults: axes and edges on).
+/// How long a picked Grid Position shows the grid and the axes when they're off (measured: 0.45 s, no fade).
+const GRID_FLASH_S: f64 = 0.45;
+
+/// Viewport display options that start over with each project (the reference's defaults: edges on). The grid, the
+/// axes and the pinned measurements are in [`crate::settings::Settings`], kept for every project.
 #[derive(Clone, Copy, Debug)]
 pub struct ViewOptions {
-    pub grid: bool,
-    pub axes: bool,
     pub edges: bool,
     pub hidden_edges: bool,
     /// Pictures placed in the scene (the Display Modes popover's Show Decals).
     pub decals: bool,
-    /// View ▸ Show Pinned Measurements.
-    pub pinned: bool,
     /// View ▸ Show Sketches: off (the default) hides sketches in the Visualized look only; while
     /// modeling a sketch shows by its own eye either way.
     pub sketches: bool,
@@ -164,18 +164,7 @@ pub struct ViewOptions {
 
 impl Default for ViewOptions {
     fn default() -> Self {
-        Self {
-            grid: false,
-            axes: true,
-            edges: true,
-            hidden_edges: false,
-            decals: true,
-            pinned: true,
-            sketches: false,
-            combs: false,
-            comb_scale: 1.0,
-            comb_density: 1.0,
-        }
+        Self { edges: true, hidden_edges: false, decals: true, sketches: false, combs: false, comb_scale: 1.0, comb_density: 1.0 }
     }
 }
 
@@ -319,6 +308,9 @@ pub struct Workspace {
     pub(crate) menu_hover: Option<Pick>,
     /// Fancy animations: the bodies Undo or Redo just changed, and when, so they flash and fade back.
     pub(crate) undo_flash: Option<(Vec<ItemId>, f64)>,
+    /// A Grid Position was picked: until when the grid and the axes show whatever their switches say (infinite until
+    /// the first frame that draws them, so time the app sat idle doesn't count).
+    pub(crate) grid_flash: Option<f64>,
     pub camera: Camera,
     /// The selection's box as last worked out, with what it was worked out for ([`Workspace::selection_bounds`]).
     pub(crate) selection_box: std::cell::Cell<camera::KeptBox>,
@@ -728,13 +720,13 @@ impl Workspace {
         let on = [
             (M::Ui(UiAction::ToggleHistory), self.show_history),
             (M::Ui(UiAction::ToggleItems), self.show_items),
-            (M::Ui(UiAction::ToggleGrid), o.grid),
-            (M::Ui(UiAction::ToggleAxes), o.axes),
+            (M::Ui(UiAction::ToggleGrid), self.settings.show_grid),
+            (M::Ui(UiAction::ToggleAxes), self.settings.show_axes),
             (M::Ui(UiAction::ToggleEdges), o.edges),
             (M::Ui(UiAction::ToggleSketches), o.sketches),
             (M::Ui(UiAction::ToggleHiddenEdges), o.hidden_edges),
             (M::Ui(UiAction::ToggleDecals), o.decals),
-            (M::Ui(UiAction::TogglePinned), o.pinned),
+            (M::Ui(UiAction::TogglePinned), self.settings.show_pinned),
             (M::Display(self.display), true),
             (M::Ui(UiAction::Units(units)), true),
             (M::Ui(UiAction::FeetArchitectural(self.feet_architectural)), true),
@@ -866,6 +858,7 @@ impl Workspace {
             through: None,
             menu_hover: None,
             undo_flash: None,
+            grid_flash: None,
             view_opts: ViewOptions::default(),
             snap_opts: SnapOptions::default(),
             right_pop: None,
@@ -1253,6 +1246,11 @@ impl Workspace {
         self.session.selection.iter().any(|p| p.item() == Some(id))
     }
 
+    /// A Grid Position was just picked: the grid and the axes show even when switched off.
+    pub(crate) fn grid_flashing(&self) -> bool {
+        self.grid_flash.is_some()
+    }
+
     /// One frame of the workspace.
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         shapecraft_doc::set_display_formats(self.feet_architectural, self.degrees_fractional);
@@ -1289,6 +1287,11 @@ impl Workspace {
             } else {
                 self.undo_flash = None;
             }
+        }
+        if let Some(until) = self.grid_flash {
+            let until = if until.is_finite() { until } else { self.now + GRID_FLASH_S };
+            self.grid_flash = (until > self.now).then_some(until);
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - self.now).max(0.0)));
         }
 
         let full = ui.max_rect();

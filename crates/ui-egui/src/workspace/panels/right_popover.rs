@@ -4,6 +4,7 @@ use egui::{Pos2, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::theme::{Tokens, radius};
+use crate::workspace::toolbar::UiAction;
 use crate::workspace::{RightPop, Workspace};
 
 /// The right column's popovers, with what each row does.
@@ -205,11 +206,11 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                 Row::Slider { left: "Orthographic", right: "Perspective", value: &fov, min: 0.0, max: 90.0 },
                 Row::Tip("Tip: 0° gives an orthographic view"),
                 Row::Separator,
-                Row::Switch { label: "Show Grid", on: ws.view_opts.grid },
-                Row::Switch { label: "Show World Axes", on: ws.view_opts.axes },
+                Row::Switch { label: "Show Grid", on: ws.settings.show_grid },
+                Row::Switch { label: "Show World Axes", on: ws.settings.show_axes },
                 // The pinned measurements' switch, under its own rule.
                 Row::Separator,
-                Row::Switch { label: "Show Pinned Measurements", on: ws.view_opts.pinned },
+                Row::Switch { label: "Show Pinned Measurements", on: ws.settings.show_pinned },
             ];
             let (c, r) = crate::workspace::popover::show(ui, "pop-view", top_right, bounds, &rows);
             match c {
@@ -220,9 +221,9 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                     let s = ws.settings.clone();
                     s.apply_view(&mut ws.camera);
                 }
-                Some((5, _)) => ws.view_opts.grid = !ws.view_opts.grid,
-                Some((6, _)) => ws.view_opts.axes = !ws.view_opts.axes,
-                Some((8, _)) => ws.view_opts.pinned = !ws.view_opts.pinned,
+                Some((5, _)) => ws.settings.show_grid = !ws.settings.show_grid,
+                Some((6, _)) => ws.settings.show_axes = !ws.settings.show_axes,
+                Some((8, _)) => ws.settings.show_pinned = !ws.settings.show_pinned,
                 _ => {}
             }
             (c, r)
@@ -267,13 +268,14 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                 });
             }
             let grid = FIRST_SLOT + slots.len() + 3;
+            let in_grid = |i: usize| (grid..grid + 3).contains(&i);
             rows.extend([
                 Row::Tip("Saves the camera view with the project"),
                 Row::Separator,
                 Row::Header("Grid Position"),
-                Row::Choice { label: "XY Plane", checked: ws.view_opts.grid && ws.grid_plane == 0, enabled: true },
-                Row::Choice { label: "YZ Plane", checked: ws.view_opts.grid && ws.grid_plane == 1, enabled: true },
-                Row::Choice { label: "ZX Plane", checked: ws.view_opts.grid && ws.grid_plane == 2, enabled: true },
+                Row::Choice { label: "XY Plane", checked: ws.grid_plane == 0, enabled: true },
+                Row::Choice { label: "YZ Plane", checked: ws.grid_plane == 1, enabled: true },
+                Row::Choice { label: "ZX Plane", checked: ws.grid_plane == 2, enabled: true },
             ]);
             let (c, r) = crate::workspace::popover::show(ui, "pop-view", top_right, bounds, &rows);
             // The row under the pointer, for a name field laid over it.
@@ -304,13 +306,11 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                     ws.view_rename = None;
                 }
                 Some((i, _)) if let Some(slot) = slot_of(i) => ws.go_to_saved_view(slot),
-                Some((i, _)) if (grid..grid + 3).contains(&i) => {
-                    ws.grid_plane = i - grid;
-                    ws.view_opts.grid = true;
-                }
+                Some((i, _)) if in_grid(i) => ws.ui_action(UiAction::GridPosition((i - grid) as u8)),
                 _ => {}
             }
-            (c, r)
+            // A Grid Position keeps the popover open, as observed: no click to close it on.
+            (c.filter(|(i, _)| !in_grid(*i)), r)
         }
     };
     let extra = match pop {
@@ -450,5 +450,52 @@ pub(super) fn constraint_settings(ws: &mut Workspace, ui: &mut Ui, at: Pos2, ope
         && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| !rect.contains(q) && !button.contains(q)))
     {
         ws.constraint_pop = None;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use egui::{Event, Shape};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, time: f64, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    /// Where this text is drawn.
+    fn find(shape: &Shape, text: &str) -> Option<Pos2> {
+        match shape {
+            Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+            Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
+            _ => None,
+        }
+    }
+
+    /// A Grid Position picked with the grid off only shows it briefly: Show Grid stays off and the popover open, as observed.
+    #[test]
+    fn picking_a_grid_position_keeps_the_popover_and_the_switch() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "View"), crate::settings::Settings::default());
+        ws.view_tab = 0;
+        ws.right_pop = Some((RightPop::View, pos2(1300.0, 100.0), 0.0));
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        for k in 0..60 {
+            shapes = frame(&ctx, &mut ws, f64::from(k) / 60.0, Vec::new());
+        }
+        let at = shapes.iter().find_map(|s| find(&s.shape, "ZX Plane")).expect("the ZX Plane row");
+        let button =
+            |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for (k, events) in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], Vec::new()].into_iter().enumerate() {
+            frame(&ctx, &mut ws, 1.0 + k as f64 / 60.0, events);
+        }
+        assert_eq!(ws.grid_plane, 2);
+        assert!(ws.grid_flashing());
+        assert!(!ws.settings.show_grid);
+        assert!(ws.right_pop.is_some());
     }
 }
