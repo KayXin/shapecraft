@@ -176,6 +176,20 @@ pub(super) fn sketch_dimension(painter: &egui::Painter, ends: [Pos2; 2], dim: [P
     painter.add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
 }
 
+/// An offset's dimension: a plain line from the curve to its copy with an arrowhead there, and the value (or the field
+/// it's typed into) at `label`.
+pub(super) fn offset_dimension(painter: &egui::Painter, ends: [Pos2; 2], label: Pos2, text: &str, typed: Option<&str>) {
+    let [from, tip] = ends;
+    let u = (tip - from).normalized();
+    let side = u.rot90() * 3.5;
+    painter.line_segment(ends, Stroke::new(1.0, Color32::WHITE));
+    painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * 9.0 + side, tip - u * 9.0 - side], Color32::WHITE, Stroke::NONE));
+    match typed {
+        Some(t) => value_field(painter, label, t),
+        None => sketch_dimension_label(painter, label, u, text, false),
+    }
+}
+
 /// A small white padlock in a dark disc (a fixed value, s11-035).
 pub(super) fn padlock(painter: &egui::Painter, at: Pos2) {
     painter.circle_filled(at, 8.0, Color32::from_black_alpha(200));
