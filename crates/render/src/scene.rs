@@ -576,7 +576,6 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
         let width = if active { 1.7 } else { 1.5 };
         // Construction geometry is drawn dash and dot.
         let construction = sketch.construction.contains(&(i as u32));
-        let dash = sketch.entities.iter().flat_map(|e| e.outline()).fold(0.0f64, |m, p| m.max(p.length())).max(1.0) * 0.015;
         for outline in e.outlines() {
             let points: Vec<DVec3> = outline.iter().map(|p| plane.to_world(*p)).collect();
             // Sketch curves show through bodies (a sketch under a box shows through its sides).
@@ -592,19 +591,8 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
             // As observed: a control spline keeps its control polygon up, dashed purple, with a dot on every pole (not
             // while Trim or Extend runs: there only the curves show, as observed).
             if let shapecraft_doc::SketchEntity::ControlSpline { poles } = e {
-                for w in poles.windows(2) {
-                    for (a, b) in dashes(w[0], w[1], dash * 2.5) {
-                        out.segments.push(Segment {
-                            a: plane.to_world(a),
-                            b: plane.to_world(b),
-                            color: Rgba::hex(0x8b5cf6),
-                            width: 1.0,
-                            overlay: true,
-                            clip: false,
-                            dash: None,
-                        });
-                    }
-                }
+                let points: Vec<DVec3> = poles.iter().map(|p| plane.to_world(*p)).collect();
+                dashed(&mut out.segments, view, &points, Dash::Dashes, Rgba::hex(0x8b5cf6), 1.0);
                 for p in poles.iter().skip(1).take(poles.len().saturating_sub(2)) {
                     out.dots.push((plane.to_world(*p), c.sketch_point, 5.0));
                 }
@@ -651,22 +639,6 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
     if bare {
         out.dots.truncate(dots);
     }
-}
-
-/// The dashes of a dashed segment: `dash` long with gaps of 0.7 dash, the phase running from `a`.
-fn dashes(a: DVec2, b: DVec2, dash: f64) -> Vec<(DVec2, DVec2)> {
-    let len = a.distance(b);
-    if len < 1e-12 || dash <= 0.0 {
-        return Vec::new();
-    }
-    let dir = (b - a) / len;
-    let mut out = Vec::new();
-    let mut t = 0.0;
-    while t < len {
-        out.push((a + dir * t, a + dir * (t + dash).min(len)));
-        t += dash * 1.7;
-    }
-    out
 }
 
 /// Corners, ends, centres and midpoints: the dots the reference app draws on sketch elements.

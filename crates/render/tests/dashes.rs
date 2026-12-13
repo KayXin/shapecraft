@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use shapecraft_doc::{Document, Sketch, SketchEntity, SketchPlane};
 use shapecraft_render::{Camera, Renderer, Rgba, SceneColors, SceneInput, StandardView, set_line_scale};
 
@@ -147,4 +147,17 @@ fn other_sketch_lines_stay_solid() {
     let cam = Camera::standard(StandardView::Top, DVec3::ZERO, 20.0);
     let Some(px) = lit(vec![line((-1000.0, 0.0), (1000.0, 0.0))], &[], false, &cam, (800, 100), false, 1.0) else { return };
     assert!(px.iter().all(|on| *on));
+}
+
+#[test]
+fn a_control_polygon_keeps_its_dashes_at_every_zoom() {
+    for distance in [50.0, 150.0] {
+        let cam = Camera::standard(StandardView::Top, DVec3::ZERO, distance);
+        // The first leg lies on the middle row; the curve has left it well before the middle.
+        let poles = [(-40.0, 0.0), (40.0, 0.0), (40.0, 30.0), (-40.0, 30.0)].map(|(x, y)| DVec2::new(x, y)).to_vec();
+        let Some(px) = lit(vec![SketchEntity::ControlSpline { poles }], &[], true, &cam, (800, 400), false, 1.0) else { return };
+        let runs = runs(&px[350..450]);
+        assert!(runs.len() >= 10, "{distance}: {runs:?}");
+        assert!(runs.iter().all(|(on, n)| if *on { (7..=10).contains(n) } else { (4..=7).contains(n) }), "{distance}: {runs:?}");
+    }
 }
