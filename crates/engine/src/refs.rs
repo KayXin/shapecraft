@@ -110,22 +110,44 @@ fn shared_by(b: &Body, faces: &[TopoRef]) -> Option<Vec<u32>> {
 /// `edge` with the `faces` beside it and how many edges could be taken for it.
 fn sided(b: &Body, edge: TopoRef, faces: Vec<TopoRef>) -> Option<TopoRef> {
     let shared = u32::try_from(shared_by(b, &faces)?.len()).ok()?;
-    let own = direction(b.mesh.edges.get(b.mesh.edge_ids.iter().position(|e| *e == edge.index)?)?);
+    let at = b.mesh.edge_ids.iter().position(|e| *e == edge.index)?;
+    let line = b.mesh.edges.get(at)?;
+    let own = direction(line);
     let alike = |line: &&Vec<[f32; 3]>| match (own, direction(line)) {
         (Some(d), Some(e)) => d.cross(e).length() < 1e-3,
         (None, None) => true,
         _ => false,
     };
     let alike = u32::try_from(b.mesh.edges.iter().filter(alike).count()).ok()?;
-    Some(TopoRef { sides: Some(Box::new(EdgeSides { faces, shared, alike })), ..edge })
+    let looped = b.mesh.edges.iter().enumerate().any(|(k, other)| k != at && same_ends(line, other));
+    Some(TopoRef { sides: Some(Box::new(EdgeSides { faces, shared, alike, looped })), ..edge })
+}
+
+fn mesh_point(p: &[f32; 3]) -> DVec3 {
+    DVec3::from(p.map(f64::from))
+}
+
+/// Whether two edges' polylines meet at both ends, which are apart.
+fn same_ends(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
+    let ends = |l: &[[f32; 3]]| Some((mesh_point(l.first()?), mesh_point(l.last()?)));
+    let near = |p: DVec3, q: DVec3| p.distance(q) < 1e-3 + 1e-6 * p.length();
+    match (ends(a), ends(b)) {
+        (Some((a, b)), Some((p, q))) => !near(a, b) && ((near(a, p) && near(b, q)) || (near(a, q) && near(b, p))),
+        _ => false,
+    }
+}
+
+/// The edges that met another one at both ends when their links were made (see [`EdgeSides::looped`]).
+pub(crate) fn looped(refs: &[TopoRef]) -> BTreeSet<(ItemId, u32)> {
+    refs.iter().filter(|r| r.sides.as_ref().is_some_and(|s| s.looped)).map(|r| (r.body, r.index)).collect()
 }
 
 /// The direction of an edge's polyline, `None` when it's curved.
 fn direction(line: &[[f32; 3]]) -> Option<DVec3> {
-    let at = |p: &[f32; 3]| DVec3::from(p.map(f64::from));
-    let start = at(line.first()?);
-    let dir = (at(line.last()?) - start).try_normalize()?;
-    line.iter().all(|p| (at(p) - start).reject_from_normalized(dir).length() < 1e-3 + 1e-6 * at(p).length()).then_some(dir)
+    let start = mesh_point(line.first()?);
+    let dir = (mesh_point(line.last()?) - start).try_normalize()?;
+    let on = |p: DVec3| (p - start).reject_from_normalized(dir).length() < 1e-3 + 1e-6 * p.length();
+    line.iter().map(mesh_point).all(on).then_some(dir)
 }
 
 /// What face or edge `index` of `body` looks like.
@@ -209,8 +231,42 @@ fn find(s: &Session, r: &TopoRef) -> Option<TopoRef> {
         .map(|(_, c)| c)
 }
 
-/// The edge `r` was recorded for, in the body as it is now: between the same two faces, as many of them as there were,
-/// and either where it was or among as many edges that run its way. `None` when that isn't certain.
+/// Whether two faces look the same way: the same kind with the same normal or axis.
+fn same_way(a: &TopoRef, b: &TopoRef) -> bool {
+    const SAME: f64 = 1.0 - 1e-6;
+    a.kind == b.kind
+        && match (a.dir, b.dir) {
+            (Some(x), Some(y)) => {
+                let dot = DVec3::from(x).dot(DVec3::from(y));
+                if a.kind == "plane" { dot > SAME } else { dot.abs() > SAME }
+            }
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// Whether `now` may not be the face `was` recorded after all, when the edge beside it has moved.
+fn doubtful(s: &Session, b: &Body, was: &TopoRef, now: &TopoRef) -> bool {
+    // The kernel keeps a body's numbers when it's turned: then the face with the old number is the one, and `now` only
+    // looks the way that one did.
+    let turned = |old: TopoRef| old.kind == was.kind && (old.size - was.size).abs() <= 1e-6 * was.size && !same_way(&old, was);
+    if now.index != was.index && look(s, b, false, was.index).is_some_and(turned) {
+        return true;
+    }
+    // At the same place in the body's box it's the same face, whatever else looks like it.
+    if DVec3::from(now.rel).distance(DVec3::from(was.rel)) < 1e-6 {
+        return false;
+    }
+    let about = |size: f64, of: f64| (size - of).abs() <= 0.2 * of;
+    let rival = |f: TopoRef| same_way(&f, now) && (about(f.size, was.size) || about(f.size, now.size));
+    let count = s.kernel.face_count(&b.shape).unwrap_or(u32::MAX);
+    // (`find` doesn't look further than that either.)
+    count > 5000 || (0..count).filter(|i| *i != now.index).filter_map(|i| look(s, b, false, i)).any(rival)
+}
+
+/// The edge `r` was recorded for, in the body as it is now: between the same two faces, as many of them as there were.
+/// Unless it's where it was, there are also as many edges that run its way, and no doubt about its faces. `None` when
+/// it isn't certain.
 fn find_linked(s: &Session, r: &TopoRef) -> Option<TopoRef> {
     let sides = r.sides.as_deref()?;
     let b = s.doc.body(r.body)?;
@@ -223,11 +279,13 @@ fn find_linked(s: &Session, r: &TopoRef) -> Option<TopoRef> {
         .filter(|(d, _)| *d < 10.0)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, e)| e)?;
-    let found = sided(b, edge, faces)?;
-    let now = found.sides.as_deref()?;
+    let mut found = sided(b, edge, faces)?;
+    let now = found.sides.as_deref_mut()?;
+    now.looped = sides.looped;
     // A cut can leave a face that passes for one of the two: a notch's back wall for the side it was cut into.
     let unmoved = DVec3::from(r.center).distance(DVec3::from(found.center)) < 1e-5 && (r.size - found.size).abs() < 1e-5;
-    (now.shared == sides.shared && (unmoved || now.alike == sides.alike)).then_some(found)
+    let certain = || now.alike == sides.alike && !sides.faces.iter().zip(&now.faces).any(|(was, now)| doubtful(s, b, was, now));
+    (now.shared == sides.shared && (unmoved || certain())).then_some(found)
 }
 
 /// [`remap`] for the edges that `holds` names. An edge that can't be found keeps its number, so its link comes back when

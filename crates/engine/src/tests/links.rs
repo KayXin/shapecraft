@@ -724,3 +724,181 @@ fn a_corner_that_could_be_either_stays_linked_where_it_is() {
     let at = points(&sk.entities[0]);
     assert!(at[0].distance(DVec2::new(10.0, 0.0)) < 1e-4 && at[1].distance(DVec2::new(40.0, 30.0)) < 1e-4, "{at:?}");
 }
+
+fn solid(s: &mut Session, params: serde_json::Value) -> ItemId {
+    s.execute("primitive", &params).unwrap();
+    s.doc.bodies.last().unwrap().id
+}
+
+/// The board, and through it a hole 10 wide at each of these places along its middle (a step each, from step 1).
+fn holed_board(s: &mut Session, holes: &[f64]) -> ItemId {
+    let board = solid(s, json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}));
+    for x in holes {
+        solid(s, json!({"kind": "cylinder", "at": [x, 0, -5], "diameter": 10, "height": 40, "result": "subtract"}));
+    }
+    assert_eq!(s.doc.bodies.len(), 1);
+    board
+}
+
+/// A line with one link, from `from` to `to`, in a sketch of its own on a fixed plane at z = 20 where (u, v) is world
+/// (x, y); the sketch is left again.
+fn line_on_plane(s: &mut Session, from: [f64; 2], to: [f64; 2]) -> ItemId {
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    draw(s, from, to);
+    assert_eq!(links(s), 1, "{:?}", s.active_sketch().unwrap().constraints);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    id
+}
+
+/// No step fails, the line of `line_on_plane` has this many links and its ends are at `from` and `to`.
+fn assert_line(s: &Session, id: ItemId, linked: usize, from: [f64; 2], to: [f64; 2]) {
+    no_errors(s);
+    let sk = s.doc.sketch(id).unwrap();
+    let at = points(&sk.entities[0]);
+    let near = |p: DVec2, q: [f64; 2]| p.distance(DVec2::from(q)) < 1e-4;
+    assert!(near(at[0], from) && near(at[1], to), "{at:?}, not {from:?} {to:?}; {:?}", sk.constraints);
+    assert_eq!(sk.constraints.iter().filter(|c| c.on_body()).count(), linked, "{:?}", sk.constraints);
+}
+
+/// With one corner of a half disc cut off, its two edges meet only at the other one.
+#[test]
+fn a_half_discs_cut_corner_lets_go() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [10, 0]})).unwrap();
+    s.execute("arc", &json!({"a": [10, 0], "mid": [0, 10], "b": [-10, 0]})).unwrap();
+    let profile = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("extrude", &json!({"sketch": profile.0, "region": 0, "distance": 20})).unwrap();
+    let disc = s.doc.bodies[0].id;
+    let upright = edges_where(&s, 0, |p| (p[0] - 10.0).abs() < 1e-3 && p[1].abs() < 1e-3);
+    assert_eq!(upright.len(), 1);
+    s.execute("chamfer", &json!({"body": disc.0, "edges": upright, "distance": 2})).unwrap();
+    s.execute("suppress_step", &json!({"step": 2, "suppressed": true})).unwrap();
+    let id = line_on_plane(&mut s, [10.0, 0.0], [40.0, 30.0]);
+    s.execute("suppress_step", &json!({"step": 2, "suppressed": false})).unwrap();
+    assert_line(&s, id, 0, [10.0, 0.0], [40.0, 30.0]);
+    // Another rebuild with the corner still cut off, so the record isn't from before the cut any more.
+    s.execute("edit_step", &json!({"step": 2, "params": {"distance": 3}})).unwrap();
+    assert_line(&s, id, 0, [10.0, 0.0], [40.0, 30.0]);
+    s.execute("suppress_step", &json!({"step": 2, "suppressed": true})).unwrap();
+    assert_line(&s, id, 1, [10.0, 0.0], [40.0, 30.0]);
+}
+
+#[test]
+fn a_hole_in_a_row_that_spreads_lets_go() {
+    let mut s = session();
+    let board = holed_board(&mut s, &[]);
+    let pin = solid(&mut s, json!({"kind": "cylinder", "at": [-100, 0, -5], "diameter": 10, "height": 40}));
+    s.execute("pattern", &json!({"items": [pin.0], "direction": [1, 0, 0], "spacing": 40, "count": 3})).unwrap();
+    let pins: Vec<u64> = s.doc.bodies.iter().map(|b| b.id.0).filter(|id| *id != board.0).collect();
+    assert_eq!(pins.len(), 3);
+    s.execute("subtract", &json!({"target": board.0, "tools": pins})).unwrap();
+    let id = line_on_plane(&mut s, [-60.0, 5.0], [0.0, 60.0]);
+    s.execute("edit_step", &json!({"step": 2, "params": {"spacing": 90}})).unwrap();
+    assert_line(&s, id, 0, [-60.0, 5.0], [0.0, 60.0]);
+}
+
+#[test]
+fn a_hole_moved_past_another_lets_go() {
+    let mut s = session();
+    holed_board(&mut s, &[-50.0, 50.0]);
+    let id = line_on_plane(&mut s, [-50.0, 5.0], [0.0, 60.0]);
+    s.execute("edit_step", &json!({"step": 1, "params": {"at": [100, 0, -5]}})).unwrap();
+    assert_line(&s, id, 0, [-50.0, 5.0], [0.0, 60.0]);
+}
+
+#[test]
+fn a_board_with_holes_takes_its_links_along() {
+    let mut s = session();
+    let board = holed_board(&mut s, &[-50.0, 50.0]);
+    s.execute("translate", &json!({"items": [board.0], "by": [30, 40, 0]})).unwrap();
+    s.execute("suppress_step", &json!({"step": 3, "suppressed": true})).unwrap();
+    let id = line_on_plane(&mut s, [-50.0, 5.0], [0.0, 60.0]);
+    s.execute("suppress_step", &json!({"step": 3, "suppressed": false})).unwrap();
+    assert_line(&s, id, 1, [-20.0, 45.0], [0.0, 60.0]);
+}
+
+/// The groove's wall faces the way the linked side does and is about as big, but the side still ends the body.
+#[test]
+fn a_side_flush_with_the_bodys_box_keeps_its_link() {
+    let mut s = session();
+    holed_board(&mut s, &[]);
+    solid(&mut s, json!({"kind": "box", "at": [100, 0, 2], "length": 10, "width": 300, "height": 40, "result": "subtract"}));
+    let id = line_on_plane(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    s.execute("edit_step", &json!({"step": 0, "params": {"length": 500}})).unwrap();
+    assert_line(&s, id, 1, [-250.0, 30.0], [0.0, 60.0]);
+}
+
+/// The end could also slide along its edge, so the solver has more than one way to make the line upright again.
+#[test]
+fn an_upright_lines_linked_end_goes_all_the_way_with_the_body() {
+    let mut s = session();
+    holed_board(&mut s, &[]);
+    let id = line_on_plane(&mut s, [50.0, 100.0], [50.0, 20.0]);
+    assert!(s.doc.sketch(id).unwrap().constraints.iter().any(|c| matches!(c, Constraint::Vertical { .. })));
+    s.execute("edit_step", &json!({"step": 0, "params": {"at": [30, 40, 0]}})).unwrap();
+    assert_line(&s, id, 1, [80.0, 140.0], [80.0, 20.0]);
+    let cs = &s.doc.sketch(id).unwrap().constraints;
+    assert!(cs.len() == 2 && cs.iter().any(|c| matches!(c, Constraint::Vertical { .. })), "{cs:?}");
+}
+
+/// The middle and area of each face of the first body, by its number.
+fn faces_by_number(s: &Session) -> Vec<(f64, DVec3)> {
+    let shape = &s.doc.bodies[0].shape;
+    let face = |f| s.kernel.measure(shape, shapecraft_kernel::SubShape::Face(f)).unwrap();
+    (0..s.kernel.face_count(shape).unwrap()).map(face).collect()
+}
+
+/// What tells a turned body from one that was resized: the kernel keeps the numbers of its faces.
+#[test]
+fn a_turned_body_keeps_its_face_numbers() {
+    for angle in [30.0f64, 90.0, 180.0] {
+        let mut s = session();
+        let board = holed_board(&mut s, &[-50.0, 70.0]);
+        let was = faces_by_number(&s);
+        s.execute("rotate", &json!({"items": [board.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": angle})).unwrap();
+        let now = faces_by_number(&s);
+        let turn = glam::DQuat::from_rotation_z(angle.to_radians());
+        assert_eq!(was.len(), now.len());
+        for (i, (was, now)) in was.iter().zip(&now).enumerate() {
+            assert!((was.0 - now.0).abs() < 1e-6 && (turn * was.1).distance(now.1) < 1e-6, "{angle}, face {i}: {was:?} {now:?}");
+        }
+    }
+}
+
+/// A line from the board's left edge, at (-200, 30), and the board then turned about z through `origin`.
+fn turned(angle: f64, origin: [f64; 3]) -> (Session, ItemId) {
+    let mut s = session();
+    let board = holed_board(&mut s, &[]);
+    s.execute("rotate", &json!({"items": [board.0], "origin": origin, "axis": [0, 0, 1], "angle": angle})).unwrap();
+    s.execute("suppress_step", &json!({"step": 1, "suppressed": true})).unwrap();
+    let id = line_on_plane(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    s.execute("suppress_step", &json!({"step": 1, "suppressed": false})).unwrap();
+    (s, id)
+}
+
+#[test]
+fn a_turned_body_lets_go() {
+    for (angle, origin) in [(90.0, [0.0, 0.0, 0.0]), (-90.0, [0.0, 0.0, 0.0]), (90.0, [50.0, 0.0, 0.0]), (180.0, [50.0, 0.0, 0.0])] {
+        let (s, id) = turned(angle, origin);
+        assert_line(&s, id, 0, [-200.0, 30.0], [0.0, 60.0]);
+    }
+}
+
+/// Turned half way about its middle, the board has an edge in the same place again: the end stays on it.
+#[test]
+fn a_body_turned_half_way_about_its_middle_moves_nothing() {
+    let (s, id) = turned(180.0, [0.0, 0.0, 0.0]);
+    assert_line(&s, id, 1, [-200.0, 30.0], [0.0, 60.0]);
+}
+
+#[test]
+fn a_board_resized_to_lie_the_other_way_keeps_its_link() {
+    let mut s = session();
+    holed_board(&mut s, &[]);
+    let id = line_on_plane(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    s.execute("edit_step", &json!({"step": 0, "params": {"length": 200, "width": 400}})).unwrap();
+    assert_line(&s, id, 1, [-100.0, 30.0], [0.0, 60.0]);
+}

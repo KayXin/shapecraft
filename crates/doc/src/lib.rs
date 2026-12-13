@@ -778,6 +778,10 @@ pub struct EdgeSides {
     /// How many of the body's edges run its way; for a curved edge, how many are curved. Cutting the edge in two or
     /// setting it back makes more of them.
     pub alike: u32,
+    /// Whether another edge met it at both its ends when the link was made (a half disc's line and arc): nothing tells
+    /// those two corners apart later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

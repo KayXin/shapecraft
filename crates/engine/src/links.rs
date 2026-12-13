@@ -8,7 +8,7 @@ use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
 use shapecraft_doc::constraints::{error, placed, points, residuals, solve, with_point};
 use shapecraft_doc::sketch_ops::lies_on;
-use shapecraft_doc::{Body, Constraint, EdgeShape, Element, ItemId, SketchEntity, SketchPlane, circle_through};
+use shapecraft_doc::{Body, Constraint, EdgeShape, Element, ItemId, Sketch, SketchEntity, SketchPlane, circle_through};
 
 use crate::cmd::{body_edge_entities, edge_entity, edge_on_plane};
 use crate::{EngineError, Params, Result, Session, refs};
@@ -234,9 +234,11 @@ pub(crate) fn now(s: &Session, sketch: ItemId, el: Element) -> Option<Element> {
             let (first, second) = (ends(&shape(body, edges[0])?), ends(&shape(body, edges[1])?));
             let shared = |p: &DVec2| second.iter().any(|q| q.distance(*p) <= reach(plane.to_world(*p)));
             let corners: Vec<DVec2> = first.into_iter().filter(shared).collect();
+            let looped = edges.iter().all(|e| s.looped_links.contains(&(body, *e)));
             let corner = match corners[..] {
-                [corner] => corner,
-                // Edges that meet at both ends (a half disc's): nothing tells which one it was, so only one still in place will do.
+                [corner] if !looped => corner,
+                // Edges that meet at both ends, or did (a half disc's): nothing tells which one it was, so only one still
+                // in place will do.
                 _ => corners.into_iter().find(|p| p.distance(spot(u, v)) < 1e-5)?,
             };
             let Some(Element::Origin { u, v }) = Element::origin_at(corner) else { return None };
@@ -259,15 +261,9 @@ fn with_ends(e: &SketchEntity, [p, q]: [DVec2; 2]) -> SketchEntity {
     }
 }
 
-/// Draws a recorded line or arc again: its ends go where the edges and points they were drawn onto are now. A link that
-/// can't be sure of its edge lets go of its end, and all of them do when they can't hold together with the rest: an end
-/// let go stays at its place in the sketch.
-pub(crate) fn redraw(s: &mut Session, sketch: ItemId, drawn: SketchEntity, holds: &[Constraint], joins: &[[u32; 3]]) -> Result<Value> {
-    let sk = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
-    let entity = u32::try_from(sk.entities.len()).ok().filter(|n| *n < 100_000);
-    let entity = entity.ok_or_else(|| EngineError::BadParams("sketch is full".into()))?;
-    // The end that a constraint holds on the origin or a body, and which of the two.
-    let held = |c: &Constraint| match *c {
+/// The end of curve `entity` that a constraint holds on the origin or a body, and which of the two.
+fn held_end(c: &Constraint, entity: u32) -> Option<(usize, Element)> {
+    match *c {
         Constraint::Coincident { a: Element::Point { entity: e, index }, b }
         | Constraint::Midpoint { a: Element::Point { entity: e, index }, b }
             if e == entity && index < 2 && b.is_fixed() =>
@@ -275,60 +271,109 @@ pub(crate) fn redraw(s: &mut Session, sketch: ItemId, drawn: SketchEntity, holds
             Some((index as usize, b))
         }
         _ => None,
-    };
-    // As it was drawn: a linked end was put exactly where its link has it.
-    let mut as_drawn = drawn;
+    }
+}
+
+/// Where a recorded line or arc goes in a replay.
+struct Placed {
+    /// As it was drawn.
+    was: SketchEntity,
+    /// With its ends where the edges and points they were drawn onto are now.
+    moved: SketchEntity,
+    /// Its constraints as they are now, without the links that let go.
+    holds: Vec<Constraint>,
+}
+
+/// Places the recorded curve `drawn`, which gets number `entity`.
+fn place(s: &Session, sketch: ItemId, entity: u32, drawn: SketchEntity, holds: &[Constraint], joins: &[[u32; 3]]) -> Option<Placed> {
+    // A linked end was put exactly where its link has it.
+    let mut was = drawn;
     for c in holds {
-        if let Some((end, b)) = held(c)
-            && let Some(to) = points(&as_drawn).get(end).and_then(|p| placed(c, *p, b))
+        if let Some((end, b)) = held_end(c, entity)
+            && let Some(to) = points(&was).get(end).and_then(|p| placed(c, *p, b))
         {
-            as_drawn = with_point(&as_drawn, end, to).unwrap_or(as_drawn);
+            was = with_point(&was, end, to).unwrap_or(was);
         }
     }
-    let [a, b, ..] = points(&as_drawn)[..] else { return Err(EngineError::BadParams("only lines and arcs have two ends".into())) };
-    let (was, mut to) = ([a, b], [a, b]);
+    let [a, b, ..] = points(&was)[..] else { return None };
+    let (from, mut to) = ([a, b], [a, b]);
     let mut kept = Vec::new();
     for c in holds {
         let els: Option<Vec<Element>> = c.elements().into_iter().map(|el| now(s, sketch, el)).collect();
         let Some(c_now) = els.and_then(|els| c.with_elements(&els)) else { continue };
-        if let Some((end, b)) = held(&c_now) {
+        if let Some((end, b)) = held_end(&c_now, entity) {
             let at = match b {
                 Element::Origin { u, v } => Some(spot(u, v)),
-                _ => placed(c, was[end], b),
+                _ => placed(c, from[end], b),
             };
             let Some(at) = at else { continue };
             to[end] = at;
         }
         kept.push(c_now);
     }
+    let entities = &s.doc.sketch(sketch)?.entities;
     for &[end, e, index] in joins {
-        if let (Some(to), Some(e)) = (to.get_mut(end as usize), sk.entities.get(e as usize)) {
+        if let (Some(to), Some(e)) = (to.get_mut(end as usize), entities.get(e as usize)) {
             *to = points(e).get(index as usize).copied().unwrap_or(*to);
         }
     }
-    let moved = with_ends(&as_drawn, if s.links_off { was } else { to });
-    let size = sk.entities.iter().chain([&as_drawn, &moved]).flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
-    let with = |e: &SketchEntity| sk.entities.iter().chain([e]).cloned().collect::<Vec<_>>();
-    let fitted = || {
-        let es = with(&moved);
-        if !sound(&moved) || error(&es, &kept) <= size * 1e-9 {
-            return Some(es);
+    let moved = with_ends(&was, if s.links_off { from } else { to });
+    Some(Placed { was, moved, holds: kept })
+}
+
+/// The sketch's curves with the placed one added and moved as little as its constraints need. `None` when they can't
+/// all hold.
+fn fitted(sk: &Sketch, entity: u32, at: &Placed) -> Option<Vec<SketchEntity>> {
+    let entities: Vec<SketchEntity> = sk.entities.iter().chain([&at.moved]).cloned().collect();
+    let size = entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+    if !sound(&at.moved) {
+        return None;
+    }
+    if error(&entities, &at.holds) <= size * 1e-9 {
+        return Some(entities);
+    }
+    let all: Vec<Constraint> = sk.constraints.iter().chain(&at.holds).cloned().collect();
+    let earlier: BTreeSet<u32> = (0..entity).collect();
+    // A linked end may slide along its edge, but first it's held where it was placed and the rest of the curve follows.
+    let with_ends_held = || {
+        let mut held = all.clone();
+        for (end, _) in at.holds.iter().filter_map(|c| held_end(c, entity)).filter(|(_, b)| b.on_body()) {
+            let a = Element::Point { entity, index: end as u32 };
+            held.push(Constraint::Coincident { a, b: Element::origin_at(*points(&at.moved).get(end)?)? });
         }
-        let all: Vec<Constraint> = sk.constraints.iter().chain(&kept).cloned().collect();
-        solve(&es, &all, &(0..entity).collect()).or_else(|| solve(&es, &all, &BTreeSet::new()))
+        solve(&entities, &held, &earlier)
     };
-    let entities = match fitted().filter(|es| es.last().is_some_and(sound)) {
-        Some(es) => es,
+    with_ends_held()
+        .or_else(|| solve(&entities, &all, &earlier))
+        .or_else(|| solve(&entities, &all, &BTreeSet::new()))
+        .filter(|es| es.last().is_some_and(sound))
+}
+
+/// Draws a recorded line or arc again: its ends go where the edges and points they were drawn onto are now. A link that
+/// can't be sure of its edge lets go of its end, and all of them do when they can't hold together with the rest: an end
+/// let go stays at its place in the sketch.
+pub(crate) fn redraw(s: &mut Session, sketch: ItemId, drawn: SketchEntity, holds: &[Constraint], joins: &[[u32; 3]]) -> Result<Value> {
+    let no_sketch = || EngineError::BadParams(format!("no sketch {}", sketch.0));
+    let sk = s.doc.sketch(sketch).ok_or_else(no_sketch)?;
+    let entity = u32::try_from(sk.entities.len()).ok().filter(|n| *n < 100_000);
+    let entity = entity.ok_or_else(|| EngineError::BadParams("sketch is full".into()))?;
+    let at =
+        place(s, sketch, entity, drawn, holds, joins).ok_or_else(|| EngineError::BadParams("only lines and arcs have two ends".into()))?;
+    let fitted = fitted(sk, entity, &at);
+    let sk = s.doc.sketch_mut(sketch).ok_or_else(no_sketch)?;
+    match fitted {
+        Some(entities) => {
+            sk.entities = entities;
+            sk.constraints.extend(at.holds);
+        }
         None => {
+            sk.entities.push(at.was);
             // Of its other constraints, those that hold where it was drawn stay.
-            let es = with(&as_drawn);
-            kept.retain(|c| !c.on_body() && error(&es, std::slice::from_ref(c)) <= size * 1e-7);
-            es
+            let size = sk.entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+            let holds = |c: &Constraint| !c.on_body() && error(&sk.entities, std::slice::from_ref(c)) <= size * 1e-7;
+            sk.constraints.extend(at.holds.into_iter().filter(holds));
         }
-    };
-    let sk = s.doc.sketch_mut(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
-    sk.entities = entities;
-    sk.constraints.extend(kept);
+    }
     sk.visible = true;
     Ok(json!({ "sketch": sketch.0, "entity": entity }))
 }

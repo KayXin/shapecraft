@@ -828,7 +828,7 @@ impl Session {
                 for e in &mut step.entries {
                     // Faces and edges are numbered afresh by every change upstream: point the step at the ones that
                     // look like what it picked, and remember them as they are now.
-                    fresh.lost_links = crate::refs::remap(&fresh, e);
+                    fresh.aim(e);
                     fresh.selection = e.selection.clone();
                     fresh.active_sketch = e.active_sketch;
                     if let Err(err) = fresh.execute(&e.command, &e.params) {
@@ -965,7 +965,7 @@ impl Session {
                     let mut e = Cow::Borrowed(e);
                     // (A link that let go keeps the number its edge had, which can be another edge's by now.)
                     if e.params.get("holds").is_some() {
-                        fresh.lost_links = crate::refs::remap(&fresh, e.to_mut());
+                        fresh.aim(e.to_mut());
                     }
                     fresh.selection = e.selection.clone();
                     fresh.active_sketch = e.active_sketch;
@@ -1050,6 +1050,12 @@ impl Session {
             }
         }
         Some(self.replayed[index - 1].doc.clone())
+    }
+
+    /// Points a command about to be replayed at its faces and edges as they are now, and takes note of its sketch links.
+    fn aim(&mut self, e: &mut LogEntry) {
+        self.lost_links = crate::refs::remap(self, e);
+        self.looped_links = crate::refs::looped(&e.refs);
     }
 
     /// The bodies as they are at the open sketch's own step: while it's edited in the past, `doc.bodies` are the ones
