@@ -596,25 +596,21 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
                     out.dots.push((plane.to_world(p), point_color, 5.0));
                 }
             }
-            // A picked rectangle shows one orange point at its middle, with a soft ring (s11-056); other picked
-            // curves their own center point.
-            let rect = shapecraft_doc::rectangle_loop(&sketch.entities, i as u32);
-            if selected && let Some(lp) = rect {
+            // A rectangle picked whole shows one orange point at its middle, with a soft ring (s11-056), else a plain
+            // one, which snaps (#86, as observed); other picked curves their own center point.
+            if let Some(lp) = shapecraft_doc::rectangle_loop(&sketch.entities, i as u32) {
                 if lp.iter().min() == Some(&(i as u32))
                     && let Some(f) = shapecraft_doc::rectangle_frame(&sketch.entities, lp)
                 {
                     let [p0, _, p2, _] = f.corners();
                     let m = plane.to_world((p0 + p2) / 2.0);
-                    out.dots.push((m, c.selected_pre.with_alpha(110), 16.0));
-                    out.dots.push((m, c.selected_pre, 8.0));
+                    if lp.iter().all(|&entity| scene.selection.contains(&Pick::SketchEntity { sketch: sketch.id, entity })) {
+                        out.dots.push((m, c.selected_pre.with_alpha(110), 16.0));
+                        out.dots.push((m, c.selected_pre, 8.0));
+                    } else {
+                        out.dots.push((m, point_color, 5.0));
+                    }
                 }
-            } else if let Some(lp) = rect
-                && lp.iter().min() == Some(&(i as u32))
-                && let Some(f) = shapecraft_doc::rectangle_frame(&sketch.entities, lp)
-            {
-                // Not picked: a plain point at its middle, which snaps (#86, as observed).
-                let [p0, _, p2, _] = f.corners();
-                out.dots.push((plane.to_world((p0 + p2) / 2.0), point_color, 5.0));
             } else if selected && let Some(center) = center_point(e) {
                 out.dots.push((plane.to_world(center), c.selected_pre, 9.0));
             }
@@ -1014,5 +1010,58 @@ fn mesh_outline(out: &mut Built, f: &shapecraft_doc::Facets, camera: &Camera, co
         if n == 1 || n >= 100 {
             out.segments.push(Segment { a: f.points[a as usize], b: f.points[b as usize], color, width: 1.2, overlay: true, clip: true });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shapecraft_doc::SketchEntity;
+
+    /// One side picked leaves a rectangle's middle a plain point; the whole rectangle picked turns it orange.
+    #[test]
+    fn the_middle_dot_is_orange_only_for_a_whole_rectangle() {
+        let mut doc = shapecraft_doc::Document::new("t");
+        let id = doc.alloc_id();
+        let mut sk = Sketch::new(id, "S".into(), SketchPlane::XY, None);
+        sk.entities = SketchEntity::rectangle_lines(DVec2::ZERO, DVec2::new(10.0, 6.0)).to_vec();
+        doc.sketches.push(sk);
+        let camera = Camera::standard(crate::StandardView::Top, DVec3::ZERO, 50.0);
+        let colors = SceneColors::default();
+        let middle = |selection: &[Pick]| -> Vec<Rgba> {
+            let scene = SceneInput {
+                doc: &doc,
+                selection,
+                hover: None,
+                active_sketch: Some(id),
+                plane_tiles: &[],
+                overlays: &[],
+                colors,
+                show_axes: false,
+                show_edges: true,
+                show_hidden_edges: false,
+                show_decals: false,
+                grid: None,
+                display: Default::default(),
+                section: None,
+                presentation: false,
+                backdrop: Rgba::hex(0x101010),
+                shadow: 0.0,
+                ghosts: &[],
+                tints: &[],
+                drawn: &[],
+                defined: &[],
+                boxing: false,
+                bare: false,
+            };
+            let at = DVec3::new(5.0, 3.0, 0.0);
+            build(&scene, &camera, DVec2::new(800.0, 600.0)).dots.iter().filter(|d| d.0.distance(at) < 1e-9).map(|d| d.1).collect()
+        };
+        let sides: Vec<Pick> = (0..4).map(|entity| Pick::SketchEntity { sketch: id, entity }).collect();
+        assert_eq!(middle(&[]), [colors.sketch_point], "nothing picked");
+        for side in &sides {
+            assert_eq!(middle(&[*side]), [colors.sketch_point], "{side:?}");
+        }
+        assert_eq!(middle(&sides), [colors.selected_pre.with_alpha(110), colors.selected_pre], "the whole rectangle");
     }
 }

@@ -489,7 +489,13 @@ impl Workspace {
         // Nothing picked: what was just drawn shows its sizes.
         let picks = if self.session.selection.is_empty() { &self.just_drawn } else { &self.session.selection };
         for pick in picks {
-            let Pick::SketchEntity { sketch, entity } = *pick else { continue };
+            // A rectangle's corner picked alone shows its sizes too (as observed).
+            let corner = self.line_end_of(*pick).filter(|_| picks.len() == 1);
+            let (sketch, entity) = match *pick {
+                Pick::SketchEntity { sketch, entity } => (sketch, entity),
+                Pick::SketchPoint { sketch, entity, .. } if corner.is_some() => (sketch, entity),
+                _ => continue,
+            };
             if sketch != sk.id {
                 continue;
             }
@@ -524,6 +530,20 @@ impl Workspace {
                         width = (tl, tr, OFF);
                     }
                 }
+                // A corner: along the two sides meeting there, off the rectangle whichever way the sketch is turned.
+                if let Some(q) = corner {
+                    let middle = world((f.corners()[0] + f.corners()[2]) / 2.0);
+                    let side = |a: Option<Pos2>, b: Option<Pos2>| {
+                        let out = a.zip(b).zip(middle).is_none_or(|((a, b), m)| {
+                            let at = a + (b - a) * 0.5;
+                            (dim_label_pos(a, b, 1.0) - at).dot(at - m) >= 0.0
+                        });
+                        (a, b, if out { OFF } else { -OFF })
+                    };
+                    let (along_u, along_v) = ((q - f.origin).dot(f.u), (q - f.origin).dot(f.v));
+                    width = if along_v < f.height / 2.0 { side(bl, br) } else { side(tl, tr) };
+                    height = if along_u < f.width / 2.0 { side(tl, bl) } else { side(tr, br) };
+                }
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
                     if let (Some(a), Some(b)) = (a, b) {
                         out.push(Dim {
@@ -537,6 +557,9 @@ impl Workspace {
                         });
                     }
                 }
+                continue;
+            }
+            if corner.is_some() {
                 continue;
             }
             let mut line_dim = |kind, value, a: Option<Pos2>, b: Option<Pos2>, off: f32| {

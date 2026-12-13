@@ -15,6 +15,13 @@ use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{Handle, Tool};
 
+/// A lit line end, as measured in the reference: a see-through orange disc, a dark gap and a ring.
+fn paint_line_end(painter: &egui::Painter, at: Pos2, ring: Color32) {
+    painter.circle_filled(at, 10.0, Color32::from_rgba_unmultiplied(0xfa, 0xa8, 0x4b, 84));
+    painter.circle_filled(at, 5.0, theme::c(0x1a1a1a));
+    painter.circle_stroke(at, 2.75, Stroke::new(2.5, ring));
+}
+
 impl Workspace {
     /// Dimension labels, handles and the value box, drawn in screen space over the 3D view.
     pub(super) fn draw_annotations(&self, ui: &Ui) {
@@ -1345,10 +1352,21 @@ impl Workspace {
         self.paint_origin_and_starts(&painter);
         self.paint_constraint_badges(&painter, self.cursor);
         self.paint_point_label(&painter);
-        // Picked key points: orange dots with a white ring.
+        // Picked key points: orange dots with a white ring; a line's end a ring on an orange disc, blue while it's only
+        // under the pointer.
         if let Some(pl) = self.sketch_plane() {
-            for q in self.picked_points() {
-                if let Some(sp) = self.to_screen(pl.to_world(q)) {
+            let picked = self.picked_points();
+            if let Some(q) = self.hover.and_then(|h| self.line_end_of(h))
+                && !picked.iter().any(|(p, _)| p.distance(q) < 1e-6)
+                && let Some(sp) = self.to_screen(pl.to_world(q))
+            {
+                paint_line_end(&painter, sp, theme::c(0x2e68ff));
+            }
+            for (q, line_end) in picked {
+                let Some(sp) = self.to_screen(pl.to_world(q)) else { continue };
+                if line_end {
+                    paint_line_end(&painter, sp, theme::c(0xfaa84b));
+                } else {
                     painter.circle_filled(sp, 5.0, theme::c(0xfaa84b));
                     painter.circle_stroke(sp, 5.0, Stroke::new(1.5, Color32::WHITE));
                 }

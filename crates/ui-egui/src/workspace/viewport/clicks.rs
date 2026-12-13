@@ -350,7 +350,10 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
-        self.click_at(c, shift);
+        // In a sketch a press holds what is lit (`track_hover`), so that is what the click picks, even if the pointer
+        // slipped a little before the button went up.
+        let held = self.press_at.filter(|_| self.session.active_sketch.is_some() && matches!(self.tool, Tool::Idle));
+        self.click_at(held.unwrap_or(c), shift);
     }
 
     /// The ↕ on a selected sketch line, as observed (430–432): at the line's middle, pointing out of its rectangle.

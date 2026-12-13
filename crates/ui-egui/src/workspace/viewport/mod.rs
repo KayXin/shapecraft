@@ -159,7 +159,7 @@ impl Workspace {
             }
             self.navigate(ui, &resp);
         } else {
-            self.update_hover();
+            self.track_hover(ui, &resp);
             self.handle_clicks(ui, &resp);
             // A placed measure point picked up and moved takes the whole drag.
             if !self.measure_point_drag(ui, &resp) {
