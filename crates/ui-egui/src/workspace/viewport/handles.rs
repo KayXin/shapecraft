@@ -779,9 +779,17 @@ impl Workspace {
         let Some(held) = t.dragging else { return false };
         let (now, pulled) = pointer.map_or(held, |p| self.turned_by(p, foot, turn, held));
         if let Tool::Revolve(t) = &mut self.tool {
-            let pulled = pulled.clamp(-t.max_angle(), t.max_angle());
             // (Adding 0 turns a -0 into 0.)
-            t.angle = (pulled / STEP).round() * STEP + 0.0;
+            let stepped = |pulled: f64| (pulled / STEP).round() * STEP + 0.0;
+            // Pulled on past a full turn it starts over; one that rises winds on.
+            let pulled = if t.height.abs() > 1e-9 {
+                pulled.clamp(-t.max_angle(), t.max_angle())
+            } else if stepped(pulled).abs() > 360.0 {
+                pulled - 360.0 * pulled.signum()
+            } else {
+                pulled
+            };
+            t.angle = stepped(pulled);
             t.dragging = (!released).then_some((now, pulled));
         }
         true
@@ -1000,11 +1008,14 @@ mod drag_tests {
         assert_eq!(revolve(&ws).angle, 40.0);
     }
 
+    /// Pulled on past a full turn it starts over, the same way round; one that rises winds on.
     #[test]
-    fn a_revolve_pull_stops_at_a_full_turn_unless_it_rises() {
-        let (mut ws, ctx) = revolving();
-        turn(&ctx, &mut ws, 0.0, 400.0);
-        assert_eq!(revolve(&ws).angle, 360.0);
+    fn a_revolve_pull_starts_over_after_a_full_turn_unless_it_rises() {
+        for (to, angle) in [(355.0, 355.0), (360.0, 360.0), (365.0, 5.0), (400.0, 40.0), (-360.0, -360.0), (-400.0, -40.0), (760.0, 40.0)] {
+            let (mut ws, ctx) = revolving();
+            turn(&ctx, &mut ws, 0.0, to);
+            assert_eq!(revolve(&ws).angle, angle, "pulled to {to}");
+        }
         let (mut ws, ctx) = revolving();
         set_angle(&mut ws, 300.0, 30.0);
         turn(&ctx, &mut ws, 300.0, 400.0);
