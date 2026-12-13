@@ -582,6 +582,7 @@ pub fn fully_defined(es: &[SketchEntity], cs: &[Constraint]) -> Vec<bool> {
         return vec![false; es.len()];
     }
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
+    let cs = &with_joins(es, cs, size);
     let h = size * 1e-6;
     // Jacobian rows by central differences, one constraint at a time (only its own elements' columns).
     let mut rows: Vec<Vec<f64>> = Vec::new();
@@ -1222,5 +1223,36 @@ mod definition_tests {
         assert_eq!(fully_defined(&es, &cs), vec![true, false], "the second line can still grow");
         cs.push(Constraint::Distance { a: seg(1), value: 5.0, along: Along::Absolute });
         assert_eq!(fully_defined(&es, &cs), vec![true, true]);
+    }
+
+    #[test]
+    fn lines_drawn_end_to_end_are_defined_through_their_corners() {
+        // Two level lines out from a circle and an upright one across, sized 32 and symmetric about a locked axis.
+        let x = (55.5f64 * 55.5 - 256.0).sqrt();
+        let circle = SketchEntity::Circle { center: DVec2::ZERO, radius: 55.5 };
+        let es = vec![
+            circle,
+            line((0.0, 0.0), (45.0, 0.0)),
+            line((x, 16.0), (95.0, 16.0)),
+            line((95.0, 16.0), (95.0, -16.0)),
+            line((95.0, -16.0), (x, -16.0)),
+        ];
+        let p = |entity, index| Element::Point { entity, index };
+        let seg = |entity| Element::Segment { entity, index: 0 };
+        let rim = Element::Curve { entity: 0 };
+        let mut cs = vec![
+            Constraint::Lock { entity: 0 },
+            Constraint::Lock { entity: 1 },
+            Constraint::Coincident { a: p(2, 0), b: rim },
+            Constraint::Coincident { a: p(4, 1), b: rim },
+            Constraint::Horizontal { a: seg(2) },
+            Constraint::Perpendicular { a: seg(2), b: seg(3) },
+            Constraint::Horizontal { a: seg(4) },
+            Constraint::Symmetric { a: p(2, 1), b: p(4, 0), axis: seg(1) },
+            Constraint::Distance { a: seg(3), value: 32.0, along: Along::Absolute },
+        ];
+        assert_eq!(fully_defined(&es, &cs), vec![true, true, false, false, false], "the upright line can still slide out");
+        cs.push(Constraint::Distance { a: seg(2), value: 95.0 - x, along: Along::Absolute });
+        assert_eq!(fully_defined(&es, &cs), vec![true; 5]);
     }
 }
