@@ -89,6 +89,14 @@ impl Workspace {
                         self.type_numeric(ch);
                     }
                 }
+                // Held down, a sketch tool's key doesn't run through the tool's types.
+                egui::Event::Key {
+                    key: egui::Key::R | egui::Key::C | egui::Key::G | egui::Key::I,
+                    pressed: true,
+                    repeat: true,
+                    modifiers: egui::Modifiers::NONE,
+                    ..
+                } => {}
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     // A customised key runs its command first (Keyboard Shortcuts ▸ Save Changes).
                     let combo = shortcuts::combo(key, modifiers);
@@ -149,6 +157,26 @@ impl Workspace {
         self.numeric_error = None;
         self.key(egui::Key::Enter, egui::Modifiers::NONE);
         Ok(())
+    }
+
+    /// A sketch tool's key: starts the tool as its last picked type; pressed again while it's armed, goes on to the next
+    /// type and around (as the reference does).
+    fn start_or_cycle(&mut self, kind: ToolKind) {
+        use tools::PointShape::{Circle2, Circle3};
+        let (label, armed) = match kind {
+            ToolKind::Rectangle => ("Rectangle", matches!(self.tool, Tool::Rectangle { .. } | Tool::Rect3 { .. })),
+            ToolKind::Circle => ("Circle", matches!(self.tool, Tool::Circle { .. } | Tool::ByPoints { shape: Circle2 | Circle3, .. })),
+            ToolKind::Polygon => ("Polygon", matches!(self.tool, Tool::Polygon { .. })),
+            ToolKind::Spline => ("Spline", matches!(self.tool, Tool::Spline { .. })),
+            _ => return self.start_tool(kind),
+        };
+        // (A lesson stays on the default types, and its instructions cover the banner.)
+        if armed && self.tutorial.is_none() {
+            let count = super::toolbar::variants(label).0.len();
+            self.start_variant(kind, label, (self.variant(label) + 1) % count);
+        } else {
+            self.start_tool(kind);
+        }
     }
 
     pub(super) fn key(&mut self, key: egui::Key, m: egui::Modifiers) {
@@ -485,11 +513,11 @@ impl Workspace {
             // Off leaves letters alone.
             _ if self.settings.single_key_action == "Off" && !matches!(key, Key::Minus | Key::Plus | Key::Equals) => {}
             Key::L => self.start_tool(ToolKind::Line),
-            Key::R => self.start_tool(ToolKind::Rectangle),
-            Key::C => self.start_tool(ToolKind::Circle),
-            Key::G => self.start_tool(ToolKind::Polygon),
+            Key::R => self.start_or_cycle(ToolKind::Rectangle),
+            Key::C => self.start_or_cycle(ToolKind::Circle),
+            Key::G => self.start_or_cycle(ToolKind::Polygon),
             Key::A => self.start_tool(ToolKind::Arc),
-            Key::I => self.start_tool(ToolKind::Spline),
+            Key::I => self.start_or_cycle(ToolKind::Spline),
             // Modeling tools from inside a sketch leave it first and wait for their pick (s24 matrix); a region picked in
             // the sketch stays a profile for Extrude.
             Key::E | Key::F | Key::H | Key::N | Key::V | Key::W
@@ -1122,6 +1150,148 @@ mod undo_in_visualization {
     fn key(k: egui::Key) -> [egui::Event; 2] {
         let e = |pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         [e(true), e(false)]
+    }
+
+    /// The banner says how each Rectangle type is drawn, in a sketch and while its plane is still to be picked (Center
+    /// had Diagonal's words).
+    #[test]
+    fn each_rectangle_type_has_its_own_banner() {
+        let texts = [
+            "Click the center, then a corner. Type to set the size",
+            "Click one corner, then the opposite one. Type to set the size",
+            "Click both ends of one side, then pull out the width. Type to set it",
+        ];
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Banner");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        for sketching in [false, true] {
+            if sketching {
+                ws.session.execute("sketch", &serde_json::json!({"plane": "xy", "look": false})).unwrap();
+            }
+            for (i, text) in texts.iter().enumerate() {
+                ws.start_variant(ToolKind::Rectangle, "Rectangle", i);
+                assert_eq!(matches!(ws.tool, Tool::PickPlane { .. }), !sketching);
+                frame(&ctx, &mut ws, Vec::new());
+                assert_eq!(ws.seen_banner, *text);
+            }
+        }
+    }
+
+    /// A new workspace, with a sketch open on the ground plane or none.
+    fn sketching(open: bool) -> (egui::Context, Workspace) {
+        let mut session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Types");
+        if open {
+            session.execute("sketch", &serde_json::json!({"plane": "xy", "look": false})).unwrap();
+        }
+        (egui::Context::default(), Workspace::new(session, crate::settings::Settings::default()))
+    }
+
+    /// The type the armed sketch tool draws, read from the tool rather than from the remembered type's name.
+    fn armed_type(ws: &Workspace) -> &'static str {
+        use crate::workspace::tools::PointShape;
+        match &ws.tool {
+            Tool::Rectangle { .. } if ws.rect_corner(glam::DVec2::ZERO, glam::DVec2::ONE) != glam::DVec2::ZERO => "Center",
+            Tool::Rectangle { .. } => "Diagonal",
+            Tool::Circle { .. } => "Center",
+            Tool::ByPoints { shape: PointShape::Circle2, .. } => "2 Points",
+            Tool::Rect3 { .. } | Tool::ByPoints { shape: PointShape::Circle3, .. } => "3 Points",
+            Tool::Polygon { .. } => match ws.polygon_sides() {
+                3 => "Triangle",
+                5 => "Pentagon",
+                6 => "Hexagon",
+                8 => "Octagon",
+                _ => "another polygon",
+            },
+            Tool::Spline { control: true, .. } => "Control",
+            Tool::Spline { .. } => "Fit",
+            _ => "another tool",
+        }
+    }
+
+    /// R, C, G and I on the tool they armed go on to its next type and around, as the reference does.
+    #[test]
+    fn a_sketch_tools_key_cycles_its_types() {
+        use egui::Key;
+        let presses: [(Key, &str, &[&str]); 4] = [
+            (Key::R, "Rectangle", &["Diagonal", "3 Points", "Center", "Diagonal"]),
+            (Key::C, "Circle", &["Center", "2 Points", "3 Points", "Center"]),
+            (Key::G, "Polygon", &["Pentagon", "Hexagon", "Octagon", "Triangle", "Pentagon"]),
+            (Key::I, "Spline", &["Fit", "Control", "Fit"]),
+        ];
+        let (ctx, mut ws) = sketching(true);
+        for (k, label, types) in presses {
+            for (i, want) in types.iter().enumerate() {
+                frame(&ctx, &mut ws, key(k).to_vec());
+                assert_eq!(armed_type(&ws), *want, "{label}, press {}: the tool", i + 1);
+                let shown = crate::workspace::toolbar::variants(label).0[ws.variant(label)];
+                assert_eq!(shown, *want, "{label}, press {}: the toolbar's label", i + 1);
+                assert!(ws.cycled.is_none(), "the banner and the toolbar say it, no bubble");
+            }
+        }
+    }
+
+    #[test]
+    fn holding_a_sketch_tools_key_cycles_once() {
+        let (ctx, mut ws) = sketching(true);
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        for repeat in [false, true, true, true, true, true] {
+            let held = egui::Event::Key { key: egui::Key::R, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::NONE };
+            frame(&ctx, &mut ws, vec![held]);
+        }
+        assert_eq!(ws.variant("Rectangle"), 2);
+    }
+
+    /// An ellipse by its box is the same kind of tool as a circle by points, but C isn't its key.
+    #[test]
+    fn c_over_a_boxed_ellipse_arms_circle() {
+        let (ctx, mut ws) = sketching(true);
+        ws.start_variant(ToolKind::Ellipse, "Ellipse", 1);
+        frame(&ctx, &mut ws, key(egui::Key::C).to_vec());
+        assert_eq!(ws.variant("Circle"), 0);
+        assert!(matches!(ws.tool, Tool::Circle { center: None }));
+    }
+
+    #[test]
+    fn a_sketch_tools_key_waits_while_typing() {
+        let (ctx, mut ws) = sketching(true);
+        ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+        ws.numeric = Some("10".into());
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        assert_eq!(ws.variant("Rectangle"), 1);
+        assert!(matches!(ws.tool, Tool::Rectangle { first: Some(_) }));
+    }
+
+    #[test]
+    fn cycling_drops_the_half_drawn_shape() {
+        let (ctx, mut ws) = sketching(true);
+        ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+        frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        assert!(matches!(ws.tool, Tool::Rect3 { a: None, b: None }));
+        assert!(ws.session.active_sketch().unwrap().entities.is_empty());
+    }
+
+    /// A lesson runs on the default types, and its instructions cover the banner that would say one changed.
+    #[test]
+    fn no_cycling_in_a_tutorial() {
+        let (ctx, mut ws) = sketching(true);
+        let lesson = crate::tutorials::lesson("coaster").unwrap();
+        let base = crate::tutorials::snapshot(&ws.session);
+        ws.tutorial = Some(Box::new(crate::workspace::tutorial::TutorialRun::new(lesson, 0, base)));
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, key(egui::Key::C).to_vec());
+        }
+        assert_eq!(ws.variant("Circle"), 0);
+        assert!(matches!(ws.tool, Tool::Circle { center: None }));
+    }
+
+    #[test]
+    fn no_cycling_while_picking_a_plane() {
+        let (ctx, mut ws) = sketching(false);
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, key(egui::Key::R).to_vec());
+        }
+        assert_eq!(ws.variant("Rectangle"), 1);
+        assert!(matches!(ws.tool, Tool::PickPlane { .. }));
     }
 
     /// + and - zoom the view in and out (#34); while a circle waits for its size, "-" is the start of a typed value

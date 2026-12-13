@@ -19,6 +19,16 @@ use crate::workspace::tools::Tool;
 /// A quick measurement's chip under the view: where it is, its label for the view, and the two ends of a distance.
 type QuickTarget = (Rect, crate::workspace::measure::Measured, Option<(glam::DVec3, glam::DVec3)>);
 
+/// A tool's banner words. Center and Diagonal rectangles are the same tool, so the picked type tells them apart.
+fn sketch_hint(ws: &Workspace, tool: &Tool) -> Option<(&'static str, &'static str)> {
+    match tool {
+        Tool::Rectangle { .. } if ws.variant("Rectangle") == 0 => {
+            Some(("Rectangle (R)", "Click the center, then a corner. Type to set the size"))
+        }
+        t => t.hint(),
+    }
+}
+
 pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
     let vp = ws.viewport_rect;
     let p = ui.painter().clone();
@@ -49,8 +59,8 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         (Tool::Idle, SelectionKind::Edges) => Some(("Chamfer/Fillet (F)", "Press F to round the selected edges")),
         // Waiting for a plane, the banner already explains the tool that will start on it; after the
         // Sketch button no tool waits and there is no banner (s23 L-flyout).
-        (Tool::PickPlane { .. }, _) => ws.pending_tool.and_then(|k| ws.sketch_tool(k).hint()),
-        (t, _) => t.hint(),
+        (Tool::PickPlane { .. }, _) => ws.pending_tool.and_then(|k| sketch_hint(ws, &ws.sketch_tool(k))),
+        (t, _) => sketch_hint(ws, t),
     };
     // A tutorial's instruction pill takes the banner's place.
     let predicted = if ws.tutorial.is_some() { None } else { predicted };
@@ -180,12 +190,14 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
             let thumb = Rect::from_min_size(pos2(r.left() + 11.0, r.center().y - 20.5), vec2(56.0, 41.0));
             p.rect_filled(thumb, radius(6), theme::c(0x1a1a1a));
             let icon = match &ws.tool {
-                Tool::Rectangle { .. } => Icon::Rectangle,
+                Tool::Rectangle { .. } | Tool::Rect3 { .. } => {
+                    toolbar::variant_icon("Rectangle", ws.variant("Rectangle")).unwrap_or(Icon::Rectangle)
+                }
                 Tool::Circle { .. } => Icon::Circle,
                 Tool::ByPoints { shape: PointShape::Circle2, .. } => Icon::Circle2,
                 Tool::ByPoints { shape: PointShape::Circle3, .. } => Icon::Circle3,
                 Tool::ByPoints { shape: PointShape::EllipseBox, .. } => Icon::EllipseBox,
-                Tool::Polygon { .. } => Icon::Polygon,
+                Tool::Polygon { .. } => toolbar::variant_icon("Polygon", ws.variant("Polygon")).unwrap_or(Icon::Polygon),
                 Tool::Slot { middle: true, .. } => Icon::SlotCenter,
                 Tool::Slot { .. } => Icon::Slot,
                 Tool::Extend { .. } => Icon::Extend,

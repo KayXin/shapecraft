@@ -704,9 +704,9 @@ mod native {
         state: Option<MenuState>,
         /// The interface language the bars were built in; they're built again when it changes.
         lang: &'static str,
-        /// Picked items, and whether a key press picked them. muda stops filling its own channel once a handler is
-        /// set, so the handler forwards here.
-        picked: std::sync::mpsc::Receiver<(MenuEvent, bool)>,
+        /// Picked items, and for one a key press picked, whether it was a held key's repeat. muda stops filling its own
+        /// channel once a handler is set, so the handler forwards here.
+        picked: std::sync::mpsc::Receiver<(MenuEvent, Option<bool>)>,
     }
 
     /// A native item: plain, or one that shows a check mark.
@@ -736,12 +736,13 @@ mod native {
         }
     }
 
-    /// Whether the menu item being run was picked by a key equivalent rather than by the pointer: AppKit runs it
-    /// while handling that key-down event.
-    fn picked_by_key() -> bool {
+    /// For a menu item picked by a key equivalent (AppKit runs it while handling that key-down event), whether the
+    /// key is being held down; None when the pointer picked it.
+    fn key_repeat() -> Option<bool> {
         use objc2_app_kit::{NSApplication, NSEventType};
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
-        NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|e| e.r#type() == NSEventType::KeyDown)
+        let mtm = objc2::MainThreadMarker::new()?;
+        let e = NSApplication::sharedApplication(mtm).currentEvent()?;
+        (e.r#type() == NSEventType::KeyDown).then(|| e.isARepeat())
     }
 
     /// macOS reads "&" as a mnemonic marker and drops it ("Wrap  Emboss"); "&&" shows one.
@@ -833,7 +834,7 @@ mod native {
             let (send, picked) = std::sync::mpsc::channel();
             let send = std::sync::Mutex::new(send);
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-                let keyed = picked_by_key();
+                let keyed = key_repeat();
                 if let Ok(send) = send.lock() {
                     let _ = send.send((e, keyed));
                 }
@@ -856,12 +857,13 @@ mod native {
         }
 
         /// Actions picked since the last frame. An item with a single key that the key itself picked comes back as
-        /// that key, for the workspace to take as typed (a text field, E flipping Sides while extruding…).
-        pub fn poll(&self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
+        /// that key and whether it's held down, for the workspace to take as typed (a text field, E flipping Sides while
+        /// extruding…), and whether a key picked it at all.
+        pub fn poll(&self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
             let mut out = Vec::new();
             while let Ok((ev, keyed)) = self.picked.try_recv() {
                 if let Some((_, action, _, bare)) = self.items.iter().find(|(mi, ..)| *mi.id() == ev.id) {
-                    out.push((*action, bare.filter(|_| keyed), keyed));
+                    out.push((*action, bare.zip(keyed), keyed.is_some()));
                 }
             }
             out
@@ -937,8 +939,9 @@ impl Menus {
         }
     }
 
-    /// Picked items: the action, the single key that picked it (if one did) and whether a key picked it at all.
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
+    /// Picked items: the action, the single key that picked it (if one did) and whether it's held down, and whether a
+    /// key picked it at all.
+    pub fn poll(&mut self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
         match self {
             #[cfg(target_os = "macos")]
             Menus::Native(b) => b.poll(),
@@ -1004,7 +1007,7 @@ impl WindowMenu {
     }
 
     /// Actions picked since the last frame (never by a single key: those stay the workspace's here).
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
+    pub fn poll(&mut self) -> Vec<(MenuAction, Option<(egui::Key, bool)>, bool)> {
         std::mem::take(&mut self.pending).into_iter().map(|a| (a, None, false)).collect()
     }
 
