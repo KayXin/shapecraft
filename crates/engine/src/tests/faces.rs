@@ -709,3 +709,33 @@ fn an_end_face_moved_across_itself_bends_the_faces_around_it() {
     let after = volume(&mut s);
     assert!(before > after && (after - 1135.82).abs() < 1.0, "{before} → {after}");
 }
+
+/// #116: Include Tangent Edges off rounds (or bevels) the picked edge only: on a slot's top, one straight edge, not the
+/// arcs and the other side it runs into smoothly.
+#[test]
+fn include_tangent_edges_off_rounds_only_the_picked_edge() {
+    if std::env::var("SHAPECRAFT_TEST_KERNEL").as_deref() == Ok("rust") {
+        return;
+    }
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("slot", &json!({"a": [0, 0], "b": [20, 0], "radius": 5})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 10})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    let v0 = volume(&mut s);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let edge = edges_where(&s, 0, |p| near(p[2], 10.0) && near(p[1], 5.0))[0];
+    let corner = 1.0 - std::f64::consts::FRAC_PI_4;
+    // On (the default): the whole top outline, both sides and both ends.
+    s.execute("fillet", &json!({"body": body, "edges": [edge], "radius": 1})).unwrap();
+    // (Both 20 mm sides and the arcs, whose share is less than their length says: the cut sits inside them.)
+    assert!(v0 - volume(&mut s) > corner * 40.0 + 1.0, "{}", v0 - volume(&mut s));
+    s.execute("undo", &json!({})).unwrap();
+    // Off: the 20 mm edge alone.
+    s.execute("fillet", &json!({"body": body, "edges": [edge], "radius": 1, "tangent_edges": false})).unwrap();
+    assert!((v0 - volume(&mut s) - corner * 20.0).abs() < 0.01, "{}", v0 - volume(&mut s));
+    s.execute("undo", &json!({})).unwrap();
+    // A chamfer the same: half of 1 × 1 along 20 mm.
+    s.execute("chamfer", &json!({"body": body, "edges": [edge], "distance": 1, "tangent_edges": false})).unwrap();
+    assert!((v0 - volume(&mut s) - 0.5 * 20.0).abs() < 0.01, "{}", v0 - volume(&mut s));
+}

@@ -119,13 +119,17 @@ fn vs_mesh(v: MeshIn) -> MeshOut {
     return o;
 }
 
+// Fixed indices only: a vector component picked by a variable, read from a uniform, came out as the first one on
+// Windows' software renderer, so of several picked faces only the first lit up (#126).
 fn face_selected(face: u32) -> bool {
-    for (var i = 0u; i < min(b.flags.z, 16u); i = i + 1u) {
-        if (b.sel[i / 4u][i % 4u] == face) {
-            return true;
-        }
-    }
-    return false;
+    let n = vec4<u32>(min(b.flags.z, 16u));
+    let f = vec4<u32>(face);
+    let k = vec4<u32>(0u, 1u, 2u, 3u);
+    let hit = ((b.sel[0] == f) & (k < n))
+        | ((b.sel[1] == f) & (k + vec4<u32>(4u) < n))
+        | ((b.sel[2] == f) & (k + vec4<u32>(8u) < n))
+        | ((b.sel[3] == f) & (k + vec4<u32>(12u) < n));
+    return any(hit);
 }
 
 // The part of a selection (picked faces, a picked body) or of a body hovered in the Items list that's hidden

@@ -292,22 +292,31 @@ impl Workspace {
             Key::Tab if typing || matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) => self.next_numeric_field(),
             Key::Backspace | Key::Delete if matches!(&self.tool, Tool::Spline { points, .. } if !points.is_empty()) => self.escape(),
             // A History step opened (its card up, nothing picked): Backspace suppresses it, as observed (#118).
+            // An Extrude, Fillet, Chamfer or Shell step comes up as its tool on the canvas, with its own picks (#138).
             Key::Backspace | Key::Delete
                 if !cmd
-                    && matches!(self.tool, Tool::Idle)
-                    && self.session.selection.is_empty()
-                    && self.selected_constraint.is_none()
+                    && (self.step_tool_open()
+                        || (matches!(self.tool, Tool::Idle)
+                            && self.session.selection.is_empty()
+                            && self.selected_constraint.is_none()))
                     && self.history.open.is_some_and(|i| self.session.all_steps().get(i).is_some_and(|h| !h.suppressed)) =>
             {
+                self.close_step_tool();
                 if let Some(i) = self.history.open.take() {
                     let _ = self.run("suppress_step", json!({ "step": i }));
                 }
             }
             // Preferences ▸ History (#118): ⌘⌫ deletes the open step (off by default).
             Key::Backspace | Key::Delete
-                if cmd && self.settings.delete_step_key && matches!(self.tool, Tool::Idle) && self.history.open.is_some() =>
+                if cmd
+                    && self.settings.delete_step_key
+                    && (matches!(self.tool, Tool::Idle) || self.step_tool_open())
+                    && self.history.open.is_some() =>
             {
-                if let Some(i) = self.history.open.take() {
+                let open = self.history.open;
+                self.close_step_tool();
+                if let Some(i) = open {
+                    self.history.open = None;
                     let _ = self.run("delete_step", json!({ "step": i }));
                 }
             }
@@ -539,6 +548,20 @@ impl Workspace {
     }
 
     /// No tool running, or a sketch tool armed with nothing drawn yet: Return has nothing to apply.
+    /// Whether the running tool is the History step that's open, brought up on the canvas.
+    fn step_tool_open(&self) -> bool {
+        self.tool.opened_step().is_some_and(|(i, _)| self.history.open == Some(i))
+    }
+
+    /// Puts down the open step's tool, taking back what it changed, before the step itself is suppressed or deleted.
+    fn close_step_tool(&mut self) {
+        if self.step_tool_open() {
+            let open = self.history.open;
+            self.ui_action(super::toolbar::UiAction::ToolCancel);
+            self.history.open = open;
+        }
+    }
+
     fn nothing_to_finish(&self) -> bool {
         match &self.tool {
             Tool::Idle => self.drawings.is_none() && !self.visualizing && !self.printing,
@@ -907,6 +930,121 @@ mod undo_in_visualization {
         assert!(still, "and stayed in Visualization");
         assert!(idle);
     }
+    fn tap(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+    }
+
+    /// #138: an opened Fillet step comes up as the Fillet tool on the canvas; Backspace still suppresses it and ⌘⌫
+    /// (Preferences ▸ History) still deletes it, its tool put down.
+    #[test]
+    fn backspace_and_cmd_backspace_reach_a_step_opened_as_its_tool() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Steps");
+            let mut ws = Workspace::new(session, crate::settings::Settings::default());
+            ws.settings.delete_step_key = true;
+            ws.session.execute("sketch", &serde_json::json!({"plane": "xy"})).unwrap();
+            ws.session.execute("rectangle", &serde_json::json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+            let k = ws.session.active_sketch.unwrap().0;
+            ws.session.execute("extrude", &serde_json::json!({"sketch": k, "region": 0, "distance": 10})).unwrap();
+            ws.session.active_sketch = None;
+            let body = ws.session.doc.bodies[0].id.0;
+            ws.session.execute("fillet", &serde_json::json!({"body": body, "edges": [0], "radius": 2})).unwrap();
+            ws.session.selection.clear();
+            let ctx = egui::Context::default();
+            frame(&ctx, &mut ws, Vec::new());
+            let step = ws.session.all_steps().len() - 1;
+            ws.open_history_step(step);
+            for _ in 0..3 {
+                frame(&ctx, &mut ws, Vec::new());
+            }
+            let as_tool = matches!(ws.tool, Tool::Fillet(_));
+            frame(&ctx, &mut ws, tap(egui::Key::Backspace, egui::Modifiers::NONE));
+            let suppressed = ws.session.all_steps()[step].suppressed;
+            let idle = matches!(ws.tool, Tool::Idle);
+            let _ = ws.run("suppress_step", serde_json::json!({ "step": step }));
+            ws.open_history_step(step);
+            for _ in 0..3 {
+                frame(&ctx, &mut ws, Vec::new());
+            }
+            let again = matches!(ws.tool, Tool::Fillet(_));
+            frame(&ctx, &mut ws, tap(egui::Key::Backspace, egui::Modifiers::COMMAND));
+            for _ in 0..2 {
+                frame(&ctx, &mut ws, Vec::new());
+            }
+            let _ = tx.send((as_tool, suppressed, idle, again, ws.session.all_steps().len(), step, matches!(ws.tool, Tool::Idle)));
+        });
+        let (as_tool, suppressed, idle, again, steps, step, idle_after) =
+            rx.recv_timeout(std::time::Duration::from_secs(60)).expect("frames kept running");
+        assert!(as_tool && again, "the Fillet step came up as its tool");
+        assert!(suppressed, "Backspace suppressed it");
+        assert!(idle && idle_after, "and put its tool down");
+        assert_eq!(steps, step, "⌘⌫ deleted it");
+    }
+
+    /// #138: a widget given the keyboard focus while a tool runs (Tab, an accessibility client) doesn't keep it:
+    /// Return after a pull still finishes the tool instead of clicking that widget.
+    #[test]
+    fn return_finishes_a_pull_even_with_a_widget_focused() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Focus");
+            let mut ws = Workspace::new(session, crate::settings::Settings::default());
+            ws.session.execute("sketch", &serde_json::json!({"plane": "xy"})).unwrap();
+            ws.session.execute("rectangle", &serde_json::json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+            let k = ws.session.active_sketch.unwrap().0;
+            ws.session.execute("extrude", &serde_json::json!({"sketch": k, "region": 0, "distance": 10})).unwrap();
+            ws.session.active_sketch = None;
+            let body = ws.session.doc.bodies[0].id;
+            let top = ws.session.kernel.face_count(&ws.session.doc.bodies[0].shape).unwrap();
+            let top = (0..top)
+                .find(|f| ws.session.kernel.face_plane(&ws.session.doc.bodies[0].shape, *f).unwrap().is_some_and(|p| p.normal.z > 0.9))
+                .unwrap();
+            ws.session.selection = vec![Pick::Face { body, face: top }];
+            ws.start_tool(super::super::toolbar::ToolKind::Extrude);
+            let ctx = egui::Context::default();
+            let clicked = std::cell::Cell::new(0);
+            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>, focus: bool| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ws.ui(ui, None);
+                    let b = ui.button("elsewhere");
+                    if focus {
+                        b.request_focus();
+                    }
+                    if b.clicked() {
+                        clicked.set(clicked.get() + 1);
+                    }
+                });
+                out.textures_delta.clear();
+            };
+            run(&mut ws, Vec::new(), false);
+            let _ = ws.run_live("extrude", serde_json::json!({"body": body.0, "face": top, "distance": 5}), false);
+            run(&mut ws, Vec::new(), true);
+            run(&mut ws, Vec::new(), false);
+            let enter = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            run(&mut ws, enter, false);
+            run(&mut ws, Vec::new(), false);
+            let _ = tx.send((matches!(ws.tool, Tool::Idle), clicked.get(), ws.session.doc.history.len()));
+        });
+        let (idle, clicked, steps) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("frames kept running");
+        assert_eq!(clicked, 0, "Return didn't click the focused widget");
+        assert!(idle, "Return finished the pull");
+        assert_eq!(steps, 3, "and kept it");
+    }
+
     /// #38, as the reporter did it: a material on the body in Visualization, then Ctrl+Z (window menu) twice and
     /// ⌘Z once: the material, then the pick, then the extrude go back, and the window keeps drawing.
     #[test]

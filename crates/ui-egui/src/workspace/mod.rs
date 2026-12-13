@@ -34,7 +34,7 @@ mod shot_dialog;
 mod sketch;
 pub mod slicers;
 mod start_tool;
-mod step_card;
+pub(crate) mod step_card;
 mod step_picks;
 pub mod toolbar;
 mod tools;
@@ -354,7 +354,7 @@ pub struct Workspace {
     /// Last Measure result, keyed by the selection and the model's history length.
     history: history::HistoryUi,
     /// The feature card (Extrude's settings, or a History step's).
-    card: step_card::CardUi,
+    pub(crate) card: step_card::CardUi,
     card_popup_at: Pos2,
     section_caps: section::Caps,
     /// A constraint badge clicked in the active sketch (Delete removes it).
@@ -1257,6 +1257,15 @@ impl Workspace {
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         shapecraft_doc::set_display_formats(self.feet_architectural, self.degrees_fractional);
         self.now = ui.input(|i| i.time);
+        // A button or row holding egui's keyboard focus (Tab, or an accessibility client on macOS) would take every
+        // key from a running tool, and Return would click it: a focused Cancel cancelled the pull (#138). While a
+        // tool runs only text fields keep the focus.
+        if !matches!(self.tool, tools::Tool::Idle)
+            && let Some(id) = ui.memory(|m| m.focused())
+            && !ui.ctx().text_edit_focused()
+        {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
         self.popup_had_keys = self.popup_takes_keys();
         self.poll_import(ui.ctx());
         self.poll_working(ui.ctx());

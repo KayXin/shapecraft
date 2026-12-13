@@ -35,6 +35,17 @@ pub struct CardUi {
     step_tool_for: Option<(usize, u64)>,
 }
 
+impl CardUi {
+    /// Opens a number of the card for typing, as a click on it does (the control channel's `ui.card_edit`); the
+    /// field comes up focused and empty on the next frame. Only the card's own number keys are taken.
+    pub(crate) fn edit(&mut self, key: &str) -> bool {
+        const KEYS: &[&str] = &["distance", "radius", "angle", "thickness", "draft", "offset", "length", "count", "spacing"];
+        let Some(k) = KEYS.iter().find(|k| **k == key) else { return false };
+        self.editing = Some((k, String::new(), true));
+        true
+    }
+}
+
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
@@ -368,6 +379,7 @@ struct Fillet {
     g2: bool,
     setback: bool,
     curvature: f64,
+    tangent: bool,
 }
 
 /// The Fillet card (s29-011): Edge, Type, Radius, Continuity, Corner, Overflow, Curvature, Include Tangent Edges,
@@ -395,8 +407,8 @@ fn fillet_rows(f: &Fillet) -> Vec<Row> {
         ),
         Row::Choice("Overflow", "overflow", "Auto", OVERFLOWS),
         Row::Number("Curvature", "curvature", FieldKind::Factor, f.curvature, None),
-        // OCCT's fillets always run on along tangent edges; no Y-shaped blends.
-        Row::Switch("Include Tangent Edges", "tangent_edges", true),
+        Row::Switch("Include Tangent Edges", "tangent_edges", f.tangent),
+        // No Y-shaped blends.
         Row::Switch("Y-Shaped Blend", "y_blend", false),
     ]
 }
@@ -405,7 +417,7 @@ const CHAMFER_TYPES: &[(&str, &str, bool)] = &[("Equal Distance", "equal", true)
 
 /// The Chamfer card (the manual's list): Edge, Type, Distance (or Distance #1 and #2), Include Tangent Edges.
 /// `key`: the first distance's parameter (the running tool calls it "radius", a step "distance").
-fn chamfer_rows(edges: usize, d1: f64, d2: Option<f64>, key: &'static str) -> Vec<Row> {
+fn chamfer_rows(edges: usize, d1: f64, d2: Option<f64>, key: &'static str, tangent: bool) -> Vec<Row> {
     let mut rows = vec![
         Row::Picks("Edge", "edge", edges),
         Row::Choice("Type", "type", if d2.is_some() { "Two-Distance" } else { "Equal Distance" }, CHAMFER_TYPES),
@@ -417,7 +429,7 @@ fn chamfer_rows(edges: usize, d1: f64, d2: Option<f64>, key: &'static str) -> Ve
         }
         None => rows.push(Row::Number("Distance", key, FieldKind::Length, d1, None)),
     }
-    rows.push(Row::Switch("Include Tangent Edges", "tangent_edges", true));
+    rows.push(Row::Switch("Include Tangent Edges", "tangent_edges", tangent));
     rows
 }
 
@@ -430,6 +442,7 @@ fn tool_fillet(t: &FilletTool) -> Fillet {
         g2: t.g2,
         setback: t.setback,
         curvature: t.curvature,
+        tangent: t.tangent,
     }
 }
 
@@ -447,6 +460,7 @@ fn step_fillet(ws: &Workspace, i: usize) -> Option<Fillet> {
         g2: get("continuity") == Some("g2"),
         setback: get("corner") == Some("setback") || e.params.get("setback").and_then(Value::as_bool) == Some(true),
         curvature: e.params.get("curvature").and_then(Value::as_f64).unwrap_or(0.0),
+        tangent: e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false),
     })
 }
 
@@ -650,7 +664,8 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let edges = e.params.get("edges").and_then(Value::as_array).map_or(1, Vec::len);
         let d1 = e.params.get("distance").and_then(Value::as_f64)?;
         let d2 = e.params.get("distance2").and_then(Value::as_f64);
-        return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance"), String::new()));
+        let tangent = e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
+        return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance", tangent), String::new()));
     }
     if matches!(step.kind.as_str(), "loft" | "sweep")
         || step.kind == "fill" && step.entries.first().is_some_and(|e| e.params.get("body").is_none())
@@ -797,9 +812,11 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             let (rows, sub) = extrude_rows(&tool_extrude(ws, t));
             ("Extrude".to_string(), rows, sub)
         }
-        Source::Fillet(t) if t.chamfer => {
-            ("Chamfer".to_string(), chamfer_rows(t.edges.len().max(1), t.radius, t.two.as_ref().map(|d| d.d2), "radius"), String::new())
-        }
+        Source::Fillet(t) if t.chamfer => (
+            "Chamfer".to_string(),
+            chamfer_rows(t.edges.len().max(1), t.radius, t.two.as_ref().map(|d| d.d2), "radius", t.tangent),
+            String::new(),
+        ),
         Source::Fillet(t) => ("Fillet".to_string(), fillet_rows(&tool_fillet(t)), String::new()),
         Source::Thread(t) => ("Thread".to_string(), thread_rows(&tool_thread(t)), String::new()),
         Source::Shell(t) => ("Shell".to_string(), shell_rows(t.faces.len(), t.thickness, None, t.round), String::new()),
@@ -1079,14 +1096,13 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let knob = if *on { track.right() - 10.0 } else { track.left() + 10.0 };
                     p.circle_filled(pos2(knob, cy), 8.0, Color32::WHITE);
                     if ui.interact(track, ui.scope_id().with(("card-switch", *key)), Sense::click()).clicked() {
-                        if matches!(*key, "keep" | "flip" | "periodic" | "ruled" | "keep_all" | "keep1" | "keep2" | "option") {
+                        if matches!(
+                            *key,
+                            "keep" | "flip" | "periodic" | "ruled" | "keep_all" | "keep1" | "keep2" | "option" | "tangent_edges"
+                        ) {
                             change = Some((key, json!(!*on)));
                         } else {
-                            pick_hint = Some(if *key == "tangent_edges" {
-                                "Fillets always run on along tangent edges here"
-                            } else {
-                                "Y-shaped blends aren't built yet"
-                            });
+                            pick_hint = Some("Y-shaped blends aren't built yet");
                         }
                     }
                 }
@@ -1477,6 +1493,7 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
                     }
                 }
                 "curvature" => t.curvature = value.as_f64().unwrap_or(t.curvature).clamp(-1.0, 1.0),
+                "tangent_edges" => t.tangent = value.as_bool().unwrap_or(t.tangent),
                 _ => return,
             }
             ws.preview = None;
@@ -1901,6 +1918,7 @@ fn fillet_step_tool(ws: &mut Workspace, i: usize, chamfer: bool, params: &Value)
     t.chordal = params.get("mode").and_then(Value::as_str) == Some("chordal");
     t.setback = params.get("corner").and_then(Value::as_str) == Some("setback");
     t.curvature = params.get("curvature").and_then(Value::as_f64).unwrap_or(0.0);
+    t.tangent = params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
     t.step = Some((i, ws.session.undo_depth()));
     ws.predicted = false;
     ws.tool = Tool::Fillet(t);

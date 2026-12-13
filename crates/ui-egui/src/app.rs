@@ -1821,6 +1821,15 @@ impl ShapeCraftApp {
                 ws.ui_action(crate::workspace::toolbar::UiAction::DrawTool(i.min(255) as u8));
                 Ok(Value::Null)
             }
+            "ui.card_edit" => {
+                // Opens a number on the operation card for typing, as a click on its value does: {"key": "distance"}.
+                let ws = self.ws.as_deref_mut().ok_or("no project open")?;
+                let key = params.get("key").and_then(Value::as_str).ok_or("'key' is required")?;
+                if !ws.card.edit(key) {
+                    return Err(format!("no card number '{key}'"));
+                }
+                Ok(Value::Null)
+            }
             "ui.press" => {
                 // A left-column button by its label ("Scale", "Fillet"…), pressed on the next frame like a click.
                 let ws = self.ws.as_deref_mut().ok_or("no project open")?;
@@ -2517,7 +2526,21 @@ impl ShapeCraftApp {
             },
         };
         bar.update(state);
-        for (action, key) in bar.poll() {
+        for (action, key, keyed) in bar.poll() {
+            // ⌘A, ⌘Z or ⇧⌘Z (macOS key equivalents) while a text field is being typed in are the field's (#138).
+            if keyed && ctx.text_edit_focused() && crate::menubar::text_key(&action) {
+                let (key, modifiers) = match action {
+                    MenuAction::Command("select_all") => (egui::Key::A, egui::Modifiers::COMMAND),
+                    MenuAction::Command("undo") => (egui::Key::Z, egui::Modifiers::COMMAND),
+                    _ => (egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+                };
+                ctx.input_mut(|i| {
+                    for pressed in [true, false] {
+                        i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers });
+                    }
+                });
+                continue;
+            }
             // A tool's single key picked the item (macOS key equivalent): hand the key to the workspace as typed, so a
             // text field gets its letter and a running tool its own meaning of the key (E flips Sides…).
             if let Some(key) = key {

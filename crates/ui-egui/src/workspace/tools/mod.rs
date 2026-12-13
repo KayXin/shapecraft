@@ -1613,6 +1613,8 @@ pub struct FilletTool {
     pub setback: bool,
     /// The card's Curvature (profile slider): -1 flat, 0 a true round, 1 sharp.
     pub curvature: f64,
+    /// Include Tangent Edges: on (the default) the round runs on along edges joined smoothly to the picked ones.
+    pub tangent: bool,
     /// The profile slider's knob being dragged: where the drag began and the curvature then.
     pub slider: Option<(egui::Pos2, f64)>,
     /// The picked edges where they were before the step, drawn picked while it's live (as observed).
@@ -1959,6 +1961,9 @@ pub fn fillet_request(t: &FilletTool, size: f64) -> (&'static str, serde_json::V
     }
     if t.curvature.abs() > 1e-9 && !t.chamfer {
         p.insert("curvature".into(), json!(t.curvature));
+    }
+    if !t.tangent {
+        p.insert("tangent_edges".into(), json!(false));
     }
     (if t.chamfer { "chamfer" } else { "fillet" }, serde_json::Value::Object(p))
 }

@@ -2833,6 +2833,174 @@ int sk_offset_faces_way(const SkShape* s, const uint32_t* ids, size_t n, double 
   });
 }
 
+}  // extern "C"
+
+namespace {
+
+// The plane of a flat wall.
+bool wall_plane(const TopoDS_Face& w, gp_Pln& out) {
+  BRepAdaptor_Surface ad(w, Standard_False);
+  if (ad.GetType() != GeomAbs_Plane) return false;
+  out = ad.Plane();
+  return true;
+}
+
+// The point where three planes meet; false when two of them are (nearly) parallel.
+bool three_planes(const gp_Pln& a, const gp_Pln& b, const gp_Pln& c, gp_Pnt& out) {
+  const gp_Vec n1(a.Axis().Direction()), n2(b.Axis().Direction()), n3(c.Axis().Direction());
+  const double d1 = n1.Dot(gp_Vec(a.Location().XYZ())), d2 = n2.Dot(gp_Vec(b.Location().XYZ())),
+               d3 = n3.Dot(gp_Vec(c.Location().XYZ()));
+  const gp_Vec c23 = n2.Crossed(n3), c31 = n3.Crossed(n1), c12 = n1.Crossed(n2);
+  const double det = n1.Dot(c23);
+  if (std::abs(det) < 1e-6) return false;
+  out = gp_Pnt(((c23 * d1 + c31 * d2 + c12 * d3) / det).XYZ());
+  return true;
+}
+
+// The solid between a flat face (straight edges, one outline, flat walls) and its copy moved `distance` along `n`,
+// its sides on the walls.
+bool planar_wedge(const TopoDS_Face& f, const gp_Dir& n, double distance,
+                  const TopTools_IndexedDataMapOfShapeListOfShape& edge_faces, TopoDS_Shape& out) {
+  int wires = 0;
+  for (TopExp_Explorer ex(f, TopAbs_WIRE); ex.More(); ex.Next()) ++wires;
+  if (wires != 1) return false;
+  gp_Pnt o;
+  gp_Dir fn;
+  if (!plane_of(f, o, fn)) return false;
+  const gp_Pln moved(o.Translated(gp_Vec(n) * distance), n);
+  std::vector<gp_Pnt> corners;
+  std::vector<gp_Pln> walls;
+  for (BRepTools_WireExplorer ex(BRepTools::OuterWire(f), f); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = ex.Current();
+    BRepAdaptor_Curve c(e);
+    if (c.GetType() != GeomAbs_Line) return false;
+    const int k = edge_faces.FindIndex(e);
+    if (k == 0) return false;
+    TopoDS_Face wall;
+    for (TopTools_ListIteratorOfListOfShape it(edge_faces(k)); it.More(); it.Next())
+      if (!it.Value().IsSame(f)) wall = TopoDS::Face(it.Value());
+    gp_Pln pl;
+    if (wall.IsNull() || !wall_plane(wall, pl)) return false;
+    walls.push_back(pl);
+    corners.push_back(BRep_Tool::Pnt(ex.CurrentVertex()));
+  }
+  const size_t m = walls.size();
+  if (m < 3 || corners.size() != m) return false;
+  BRepBuilderAPI_MakePolygon low, high;
+  for (size_t i = 0; i < m; ++i) {
+    // CurrentVertex is where edge i starts: walls i-1 and i meet there.
+    gp_Pnt p;
+    if (!three_planes(walls[(i + m - 1) % m], walls[i], moved, p)) return false;
+    low.Add(corners[i]);
+    high.Add(p);
+  }
+  low.Close();
+  high.Close();
+  if (!low.IsDone() || !high.IsDone()) return false;
+  BRepOffsetAPI_ThruSections loft(Standard_True, Standard_True);
+  loft.AddWire(low.Wire());
+  loft.AddWire(high.Wire());
+  loft.Build();
+  if (!loft.IsDone()) return false;
+  out = loft.Shape();
+  return std::abs(volume_of(out)) > 1e-12;
+}
+
+}  // namespace
+
+extern "C" {
+
+// Flat faces whose every bordering face is a wall running along the face's normal (a bolt head's top, a boss's end):
+// moving them is the body with a prism of each face added (outwards) or taken away (inwards). Nothing else of the
+// body is touched, so a thread or other heavy detail elsewhere costs nothing (#141). Fails (for the general ways to
+// try) unless the prisms add or remove exactly their own volume: no overlap with other material, no step in a wall.
+int sk_offset_planar_walls(const SkShape* s, const uint32_t* ids, size_t n, double distance, SkShape** out) {
+  return guard([&] {
+    if (n == 0 || n > 256) return fail("pick 1 to 256 faces");
+    if (distance == 0.0) return fail("offset distance is zero");
+    TopTools_IndexedMapOfShape map;
+    TopExp::MapShapes(s->shape, TopAbs_FACE, map);
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(s->shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+    std::vector<TopoDS_Face> faces;
+    for (size_t i = 0; i < n; ++i) {
+      if (ids[i] >= uint32_t(map.Extent())) return fail("no such face");
+      faces.push_back(TopoDS::Face(map(int(ids[i]) + 1)));
+    }
+    TopoDS_Compound prisms;
+    BRep_Builder bb;
+    bb.MakeCompound(prisms);
+    double expected = 0.0;
+    for (const TopoDS_Face& f : faces) {
+      gp_Pnt o;
+      gp_Dir nd;
+      if (!plane_of(f, o, nd)) return fail("not a flat face");
+      bool along = true;
+      for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && along; ex.Next()) {
+        const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+        if (BRep_Tool::Degenerated(e)) continue;
+        const int k = edge_faces.FindIndex(e);
+        if (k == 0) return fail("an edge with no neighbour");
+        for (TopTools_ListIteratorOfListOfShape it(edge_faces(k)); it.More(); it.Next()) {
+          const TopoDS_Face wall = TopoDS::Face(it.Value());
+          if (wall.IsSame(f)) continue;
+          for (const TopoDS_Face& g : faces)
+            if (wall.IsSame(g)) return fail("picked faces meet");
+          double a, b;
+          Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(e, wall, a, b);
+          if (pc.IsNull()) return fail("an edge without its place on the wall");
+          BRepGProp_Face gf(wall);
+          for (int t = 0; t <= 4; ++t) {
+            const gp_Pnt2d uv = pc->Value(a + (b - a) * t / 4.0);
+            gp_Pnt p;
+            gp_Vec wn;
+            gf.Normal(uv.X(), uv.Y(), p, wn);
+            if (wn.Magnitude() <= 1e-12) return fail("a wall without a normal");
+            if (std::abs(gp_Dir(wn).Dot(nd)) > 1e-7) along = false;
+          }
+        }
+      }
+      if (along) {
+        BRepPrimAPI_MakePrism prism(f, gp_Vec(nd) * distance);
+        prism.Build();
+        if (!prism.IsDone()) return fail("prism failed");
+        bb.Add(prisms, prism.Shape());
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(f, props);
+        expected += props.Mass() * std::abs(distance);
+        continue;
+      }
+      // Flat walls at any angle (a hexagon's sides): each corner slides along the line where its two walls meet, to
+      // the moved plane; the wedge between the face and its moved copy is what's added or taken away.
+      TopoDS_Shape wedge;
+      if (!planar_wedge(f, nd, distance, edge_faces, wedge)) return fail("the walls aren't all flat");
+      bb.Add(prisms, wedge);
+      expected += std::abs(volume_of(wedge));
+    }
+    TopoDS_Shape r;
+    if (distance > 0) {
+      BRepAlgoAPI_Fuse op(s->shape, prisms);
+      if (!op.IsDone() || op.HasErrors()) return fail("union failed");
+      r = merged_result(op);
+    } else {
+      BRepAlgoAPI_Cut op(s->shape, prisms);
+      if (!op.IsDone() || op.HasErrors()) return fail("cut failed");
+      r = merged_result(op);
+    }
+    if (stop_now()) return fail(g_cancel.load() ? "canceled" : "stopped: it took longer than its time limit");
+    if (r.IsNull()) return fail("offset failed");
+    int solids = 0;
+    for (TopExp_Explorer ex(r, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+    if (solids != 1) return fail("the body would come apart");
+    const double before = volume_of(s->shape), after = volume_of(r);
+    const double change = distance > 0 ? after - before : before - after;
+    if (std::abs(change - expected) > 1e-6 * std::max(1.0, before)) return fail("the faces' prisms meet other material");
+    BRepCheck_Analyzer check(r);
+    if (!check.IsValid()) return fail("offset failed");
+    return put(out, r);
+  });
+}
+
 // The solids of a shape, each on its own.
 int sk_solids(const SkShape* s, SkShape*** out, size_t* count) {
   return guard([&] {
@@ -3569,6 +3737,63 @@ int sk_face_edges(const SkShape* s, uint32_t face, uint32_t** out, size_t* n) {
 }
 
 void sk_u32_array_free(uint32_t* arr) { delete[] arr; }
+
+// The edges a fillet on `ids` runs along: the fillet builder takes in every edge joined to a picked one smoothly.
+int sk_tangent_chain(const SkShape* s, const uint32_t* ids, size_t n, uint32_t** out, size_t* count) {
+  return guard([&] {
+    *out = nullptr;
+    *count = 0;
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(s->shape, TopAbs_EDGE, edges);
+    BRepFilletAPI_MakeFillet mk(s->shape);
+    for (size_t i = 0; i < n; ++i) {
+      if (ids[i] >= uint32_t(edges.Extent())) return fail("no such edge");
+      mk.Add(1.0, TopoDS::Edge(edges(int(ids[i]) + 1)));
+    }
+    std::vector<uint32_t> all;
+    for (int c = 1; c <= mk.NbContours(); ++c)
+      for (int e = 1; e <= mk.NbEdges(c); ++e) {
+        const int k = edges.FindIndex(mk.Edge(c, e));
+        if (k > 0) all.push_back(uint32_t(k - 1));
+      }
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    if (all.empty()) return 0;
+    auto arr = new uint32_t[all.size()];
+    for (size_t i = 0; i < all.size(); ++i) arr[i] = all[i];
+    *out = arr;
+    *count = all.size();
+    return 0;
+  });
+}
+
+// A round tube of `radius` along one edge, its ends square to the edge.
+int sk_edge_tube(const SkShape* s, uint32_t edge, double radius, SkShape** out) {
+  return guard([&] {
+    if (!(radius > 0.0)) return fail("tube radius must be positive");
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(s->shape, TopAbs_EDGE, edges);
+    if (edge >= uint32_t(edges.Extent())) return fail("no such edge");
+    const TopoDS_Edge e = TopoDS::Edge(edges(int(edge) + 1));
+    if (BRep_Tool::Degenerated(e)) return fail("a degenerate edge");
+    BRepAdaptor_Curve c(e);
+    gp_Pnt p;
+    gp_Vec d;
+    c.D1(c.FirstParameter(), p, d);
+    if (d.Magnitude() <= 1e-12) return fail("an edge without a direction");
+    const TopoDS_Wire spine = BRepBuilderAPI_MakeWire(e).Wire();
+    gp_Circ circ(gp_Ax2(p, gp_Dir(d)), radius);
+    const TopoDS_Wire ring = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire();
+    BRepBuilderAPI_MakeFace disk(ring, Standard_True);
+    if (!disk.IsDone()) return fail("tube failed");
+    BRepOffsetAPI_MakePipe pipe(spine, disk.Face());
+    pipe.Build();
+    if (!pipe.IsDone()) return fail("tube failed");
+    TopoDS_Shape r = pipe.Shape();
+    if (std::abs(volume_of(r)) <= 1e-12) return fail("tube failed");
+    return put(out, r);
+  });
+}
 
 }  // extern "C"
 

@@ -406,6 +406,7 @@ impl FilletTool {
             chordal: false,
             setback: false,
             curvature: 0.0,
+            tangent: true,
             slider: None,
             lines: Vec::new(),
             step: None,

@@ -52,6 +52,8 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         return Err(EngineError::BadParams("curvature runs from -1 (flat) to 1 (sharp)".into()));
     }
     let shaped = curvature.abs() > 1e-9;
+    // Include Tangent Edges (on by default): off rounds the picked edges only.
+    let tangent = p.bool_or("tangent_edges", true);
     if chordal || setback {
         if shaped {
             return Err(EngineError::NotAvailable("a fillet's curvature works with a radius and rolling-ball corners".into()));
@@ -67,6 +69,7 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         list.dedup();
         // Shapr3D's setback distance isn't on its card; twice the radius reads like its pictures.
         let shape = s.kernel.fillet_edges_ex(&b.shape, &list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
+        let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius)? };
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
@@ -82,9 +85,30 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         ("g2", Some(_)) => return Err(EngineError::NotAvailable("G2 fillets have one radius".into())),
         (other, _) => return Err(EngineError::BadParams(format!("continuity is g1 or g2, not {other:?}"))),
     };
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))
+}
+
+/// Include Tangent Edges off (#116): the kernel's fillets and chamfers run on along every edge joined smoothly to a
+/// picked one. Around those it added, the body comes back as it was (inside a tube a little wider than the round), so
+/// only the picked edges change; the round stops square where a picked edge meets an unpicked one.
+fn picked_only(s: &Session, before: &Shape, edges: &[u32], made: Shape, size: f64) -> Result<Shape> {
+    if edges.is_empty() {
+        return Ok(made);
+    }
+    let extra: Vec<u32> = s.kernel.tangent_chain(before, edges)?.into_iter().filter(|e| !edges.contains(e)).collect();
+    let Some((first, rest)) = extra.split_first() else { return Ok(made) };
+    let reach = size.abs() * 1.5;
+    let mut tubes = s.kernel.edge_tube(before, *first, reach)?;
+    for e in rest {
+        tubes = s.kernel.boolean(BoolOp::Union, &tubes, &s.kernel.edge_tube(before, *e, reach)?)?;
+    }
+    let outside = s.kernel.boolean(BoolOp::Subtract, &made, &tubes)?;
+    let inside = s.kernel.boolean(BoolOp::Intersect, before, &tubes)?;
+    Ok(s.kernel.boolean(BoolOp::Union, &outside, &inside)?)
 }
 
 /// A shaped round cut along each straight edge between two flat faces: the corner is cut away under a clamped
@@ -216,6 +240,13 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         s.kernel.chamfer_edges_two(&b.shape, &edges, distance, d2, face)?
     } else {
         s.kernel.chamfer_edges(&b.shape, &edges, distance)?
+    };
+    // Include Tangent Edges (on by default): off bevels the picked edges only.
+    let shape = if p.bool_or("tangent_edges", true) {
+        shape
+    } else {
+        let size = if p.has("distance2") { distance.max(p.f64("distance2")?) } else { distance };
+        picked_only(s, &b.shape, &edges, shape, size)?
     };
     set_body_shape(s, body, shape)?;
     s.selection.clear();

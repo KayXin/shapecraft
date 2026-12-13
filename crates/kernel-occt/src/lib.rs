@@ -615,6 +615,13 @@ impl Kernel for OcctKernel {
         // past where they'd shrink to nothing. The first believable result wins.
         let levels: Vec<Option<(DVec3, f64)>> = faces.iter().map(|f| self.face_level(shape, *f)).collect::<Result<_>>()?;
         let before = (self.volume_of(shape)?, self.bounds(shape)?);
+        // Flat faces between walls along their normal: a prism added or taken away, nothing else touched (#141).
+        // SAFETY: `faces` outlives the call.
+        match shape_out("offset", |out| unsafe { ffi::sk_offset_planar_walls(s, faces.as_ptr(), faces.len(), distance, out) }) {
+            Ok(r) if offset_check::plausible(before, &levels, distance, (self.volume_of(&r)?, self.bounds(&r)?)) => return Ok(r),
+            Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
+            _ => {}
+        }
         for way in 0..3 {
             // SAFETY: `faces` outlives the call.
             let r = match blend_out("offset", |out| unsafe { ffi::sk_offset_faces_way(s, faces.as_ptr(), faces.len(), distance, way, out) })
@@ -810,6 +817,33 @@ impl Kernel for OcctKernel {
             v
         };
         Ok(ids)
+    }
+
+    fn tangent_chain(&self, shape: &Shape, edges: &[u32]) -> Result<Vec<u32>> {
+        if edges.is_empty() || edges.len() > 100_000 {
+            return Err(KernelError::InvalidInput("pick 1 to 100000 edges".into()));
+        }
+        let s = raw(shape)?;
+        let (mut arr, mut n) = (ptr::null_mut(), 0usize);
+        // SAFETY: `edges` outlives the call; out-pointers valid for the call.
+        check("tangent edges", unsafe { ffi::sk_tangent_chain(s, edges.as_ptr(), edges.len(), &mut arr, &mut n) })?;
+        if arr.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the shim returned `n` ids in `arr`, which we copy once and free.
+        let ids = unsafe {
+            let v = std::slice::from_raw_parts(arr, n).to_vec();
+            ffi::sk_u32_array_free(arr);
+            v
+        };
+        Ok(ids)
+    }
+
+    fn edge_tube(&self, shape: &Shape, edge: u32, radius: f64) -> Result<Shape> {
+        finite("tube", &[radius])?;
+        let s = raw(shape)?;
+        // SAFETY: shape alive for the call.
+        shape_out("tube", |out| unsafe { ffi::sk_edge_tube(s, edge, radius, out) })
     }
 
     fn face(&self, shape: &Shape, face: u32) -> Result<Shape> {

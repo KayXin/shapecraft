@@ -255,3 +255,51 @@ fn printing_90_degree_profile_and_machining_classes() {
         "a nut's class on a bolt"
     );
 }
+
+/// #141: a hexagon head on a threaded shank. Offset Face on the head's top or one of its sides took a minute and then
+/// failed (the general offset works the thread's faces too); a flat face between flat walls now moves on its own.
+#[test]
+fn offset_face_on_a_threaded_bolt_head_is_quick_and_exact() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("polygon", &json!({"center": [0, 0], "radius": 9.2, "sides": 6, "angle": 90})).unwrap();
+    let head = s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 10})).unwrap();
+    let bolt = ItemId(head.value["body"].as_u64().unwrap());
+    let k = s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let sk = k.value["sketch"].as_u64().unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("extrude", &json!({"sketch": sk, "region": 0, "distance": -35})).unwrap();
+    let shank = round_faces(&s, bolt).into_iter().find(|(_, t)| !t.internal).unwrap().0;
+    s.execute("thread", &json!({"body": bolt.0, "faces": [shank]})).unwrap();
+    let faces = s.kernel.face_count(&s.doc.body(bolt).unwrap().shape).unwrap();
+    let face_at = |s: &mut Session, n: [f64; 3], c: [f64; 3]| -> u32 {
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        let f = v["bodies"][0]["faces"].as_array().unwrap().iter().find(|f| {
+            let close = |a: &serde_json::Value, b: [f64; 3]| (0..3).all(|i| (a[i].as_f64().unwrap() - b[i]).abs() < 1e-3);
+            close(&f["normal"], n) && close(&f["center"], c)
+        });
+        f.unwrap()["face"].as_u64().unwrap() as u32
+    };
+    let vol = |s: &Session| s.kernel.mass_props(&s.doc.body(bolt).unwrap().shape).unwrap().volume;
+    let v0 = vol(&s);
+    let started = std::time::Instant::now();
+    // The top 3 mm up: a 9.2 mm hexagon's area × 3.
+    let top = face_at(&mut s, [0.0, 0.0, 1.0], [0.0, 0.0, 10.0]);
+    s.execute("offset_face", &json!({"body": bolt.0, "faces": [top], "distance": 3})).unwrap();
+    let hexagon = 1.5 * 3_f64.sqrt() * 9.2 * 9.2;
+    assert!((vol(&s) - v0 - hexagon * 3.0).abs() < 1e-3, "{} vs {}", vol(&s) - v0, hexagon * 3.0);
+    s.execute("undo", &json!({})).unwrap();
+    // A side 1 mm out: its neighbours lean in, so it gets shorter: (9.2 + 9.2 − 2 tan 30°) / 2 × 10.
+    let a = 9.2 * 3_f64.sqrt() / 2.0;
+    let side = face_at(&mut s, [1.0, 0.0, 0.0], [a, 0.0, 5.0]);
+    s.execute("offset_face", &json!({"body": bolt.0, "faces": [side], "distance": 1})).unwrap();
+    let wedge = (9.2 + 9.2 - 2.0 / 3_f64.sqrt()) / 2.0 * 10.0;
+    assert!((vol(&s) - v0 - wedge).abs() < 1e-3, "{} vs {wedge}", vol(&s) - v0);
+    assert_eq!(s.kernel.face_count(&s.doc.body(bolt).unwrap().shape).unwrap(), faces, "no face added or lost");
+    s.execute("undo", &json!({})).unwrap();
+    // And 1 mm in: longer, (9.2 + 9.2 + 2 tan 30°) / 2 × 10 taken away.
+    s.execute("offset_face", &json!({"body": bolt.0, "faces": [side], "distance": -1})).unwrap();
+    let wedge = (9.2 + 9.2 + 2.0 / 3_f64.sqrt()) / 2.0 * 10.0;
+    assert!((v0 - vol(&s) - wedge).abs() < 1e-3, "{} vs {wedge}", v0 - vol(&s));
+    assert!(started.elapsed().as_secs() < 20, "took {:?}", started.elapsed());
+}

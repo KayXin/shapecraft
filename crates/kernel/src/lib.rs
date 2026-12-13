@@ -525,6 +525,22 @@ pub trait Kernel: Send + Sync {
     /// Bevels the given edges by an equal distance.
     fn chamfer_edges(&self, shape: &Shape, edges: &[u32], distance: f64) -> Result<Shape>;
 
+    /// The edges a fillet or chamfer on `edges` runs along: those and every edge joined to them smoothly (tangent),
+    /// sorted. A kernel that doesn't follow tangent edges gives back `edges`.
+    fn tangent_chain(&self, shape: &Shape, edges: &[u32]) -> Result<Vec<u32>> {
+        let _ = shape;
+        let mut v = edges.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        Ok(v)
+    }
+
+    /// A round solid tube of `radius` along one edge of `shape`, its ends square to the edge.
+    fn edge_tube(&self, shape: &Shape, edge: u32, radius: f64) -> Result<Shape> {
+        let _ = (shape, edge, radius);
+        Err(KernelError::Operation { op: "tube", message: "not available in this kernel".into() })
+    }
+
     /// Spins a closed planar polygon around an axis (radians).
     fn revolve_polygon(&self, points: &[DVec3], axis: Axis, angle: f64) -> Result<Shape>;
 

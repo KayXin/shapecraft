@@ -857,11 +857,11 @@ mod native {
 
         /// Actions picked since the last frame. An item with a single key that the key itself picked comes back as
         /// that key, for the workspace to take as typed (a text field, E flipping Sides while extruding…).
-        pub fn poll(&self) -> Vec<(MenuAction, Option<egui::Key>)> {
+        pub fn poll(&self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
             let mut out = Vec::new();
             while let Ok((ev, keyed)) = self.picked.try_recv() {
                 if let Some((_, action, _, bare)) = self.items.iter().find(|(mi, ..)| *mi.id() == ev.id) {
-                    out.push((*action, bare.filter(|_| keyed)));
+                    out.push((*action, bare.filter(|_| keyed), keyed));
                 }
             }
             out
@@ -937,7 +937,8 @@ impl Menus {
         }
     }
 
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>)> {
+    /// Picked items: the action, the single key that picked it (if one did) and whether a key picked it at all.
+    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
         match self {
             #[cfg(target_os = "macos")]
             Menus::Native(b) => b.poll(),
@@ -1003,8 +1004,8 @@ impl WindowMenu {
     }
 
     /// Actions picked since the last frame (never by a single key: those stay the workspace's here).
-    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>)> {
-        std::mem::take(&mut self.pending).into_iter().map(|a| (a, None)).collect()
+    pub fn poll(&mut self) -> Vec<(MenuAction, Option<egui::Key>, bool)> {
+        std::mem::take(&mut self.pending).into_iter().map(|a| (a, None, false)).collect()
     }
 
     /// The menu titles in a row from `at` (the left end of the row's center line), over whatever the screen drew
@@ -1030,11 +1031,14 @@ impl WindowMenu {
 
     /// This frame's menu shortcuts.
     pub fn take_shortcuts(&mut self, ctx: &egui::Context) {
+        // A text field being typed in keeps its own Ctrl+A, Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y (#138: Ctrl+A in the
+        // card's value picked every body).
+        let typing = ctx.text_edit_focused();
         for (_, entries) in &window_tree(self.state.in_project) {
-            self.shortcuts(ctx, entries);
+            self.shortcuts(ctx, entries, typing);
         }
         // The Windows and Linux redo, beside the reference's Ctrl+Shift+Z.
-        if When::Redo.holds(&self.state) && shortcut("CmdOrCtrl+Y").is_some_and(|sc| pressed(ctx, &sc)) {
+        if !typing && When::Redo.holds(&self.state) && shortcut("CmdOrCtrl+Y").is_some_and(|sc| pressed(ctx, &sc)) {
             self.pending.push(MenuAction::Command("redo"));
         }
     }
@@ -1066,21 +1070,28 @@ impl WindowMenu {
         }
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context, entries: &[Entry]) {
+    fn shortcuts(&mut self, ctx: &egui::Context, entries: &[Entry], typing: bool) {
         for e in entries {
             match e {
-                Entry::Item { accel: Some(a), action, when, .. } if when.holds(&self.state) && bare_key(a).is_none() => {
+                Entry::Item { accel: Some(a), action, when, .. }
+                    if when.holds(&self.state) && bare_key(a).is_none() && !(typing && text_key(action)) =>
+                {
                     if let Some(sc) = shortcut(a)
                         && pressed(ctx, &sc)
                     {
                         self.pending.push(*action);
                     }
                 }
-                Entry::Sub { items, .. } => self.shortcuts(ctx, items),
+                Entry::Sub { items, .. } => self.shortcuts(ctx, items, typing),
                 _ => {}
             }
         }
     }
+}
+
+/// Menu items whose shortcut a text field has its own use for: Select All, Undo and Redo.
+pub fn text_key(action: &MenuAction) -> bool {
+    matches!(action, MenuAction::Command("select_all" | "undo" | "redo"))
 }
 
 /// Whether this frame has exactly this shortcut, which it then consumes. egui's own matching lets extra Shift and Alt
@@ -1196,7 +1207,7 @@ mod tests {
         input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
         let mut out = ctx.run_ui(input, |ui| m.take_shortcuts(ui.ctx()));
         out.textures_delta.clear();
-        m.poll().into_iter().map(|(a, _)| a).collect()
+        m.poll().into_iter().map(|(a, ..)| a).collect()
     }
 
     #[test]
@@ -1208,6 +1219,33 @@ mod tests {
         assert!(matches!(press(egui::Key::Z, shift).as_slice(), [MenuAction::Command("redo")]));
         assert!(matches!(press(egui::Key::Y, ctrl).as_slice(), [MenuAction::Command("redo")]));
         assert!(press(egui::Key::Y, egui::Modifiers::NONE).is_empty());
+    }
+
+    /// #138: Ctrl+A, Ctrl+Z and Ctrl+Y typed into a focused text field stay the field's; Ctrl+S still saves.
+    #[test]
+    fn a_focused_text_field_keeps_its_editing_shortcuts() {
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let ctx = egui::Context::default();
+        let mut m = WindowMenu::default();
+        m.update(MenuState { in_project: true, bodies: 1, selection: true, undo: true, redo: true, ..Default::default() });
+        let mut text = String::from("12");
+        let mut picked = Vec::new();
+        for key in [None, Some(egui::Key::A), Some(egui::Key::Z), Some(egui::Key::Y), Some(egui::Key::S)] {
+            let mut input = egui::RawInput::default();
+            if let Some(key) = key {
+                input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: ctrl });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                m.take_shortcuts(ui.ctx());
+                let r = ui.text_edit_singleline(&mut text);
+                if key.is_none() {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            picked.extend(m.poll().into_iter().map(|(a, ..)| a));
+        }
+        assert!(matches!(picked.as_slice(), [MenuAction::App(AppAction::Save)]), "{picked:?}");
     }
 
     #[test]
