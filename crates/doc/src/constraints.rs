@@ -935,6 +935,28 @@ pub fn hosts(cs: &[Constraint]) -> BTreeSet<u32> {
 /// Moves the elements until every constraint holds. Locked elements and `pinned` ones stay put; the rest move as
 /// little as they can. Returns the new elements, or `None` when the constraints can't all be met.
 pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
+    source_first(es, cs, pinned).or_else(|| solve_together(es, cs, pinned))
+}
+
+/// Solves with each offset's source leading: the sketch settles as if the offsets weren't there, then the copies
+/// follow. `None` without offsets, or when a source has to give way too.
+fn source_first(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
+    let pairs = || cs.iter().filter_map(|c| if let Constraint::Offset { pairs, .. } = c { Some(pairs) } else { None }).flatten();
+    let mut held: BTreeSet<u32> = pairs().map(|p| p.source.entity()).collect();
+    if held.is_empty() {
+        return None;
+    }
+    // A copy that has a copy of its own follows as well.
+    for p in pairs() {
+        held.remove(&p.copy.entity());
+    }
+    held.extend(pinned);
+    let rest: Vec<Constraint> = cs.iter().filter(|c| !matches!(c, Constraint::Offset { .. })).cloned().collect();
+    solve_together(&solve_together(es, &rest, pinned)?, cs, &held)
+}
+
+/// Moves everything that isn't locked or pinned at once, with no curve leading another.
+fn solve_together(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
     let tol = size * 1e-9;
     if error(es, cs) <= tol {
@@ -1591,6 +1613,28 @@ pub(crate) mod offset_tests {
         let out = solve(&es, &[c], &(0..4).collect()).unwrap();
         let (a, b) = segments(&out[5])[0];
         assert!(near(a, (53.5, -3.5)) && near(b, (53.5, 23.5)), "{a} {b}");
+    }
+
+    #[test]
+    fn the_source_leads_and_the_copy_follows() {
+        let (mut es, c) = frame(3.5, OffsetSpot::default());
+        let held = |entity, index, x: f64, y: f64| Constraint::Coincident {
+            a: Element::Point { entity, index },
+            b: Element::origin_at(DVec2::new(x, y)).unwrap(),
+        };
+        // The source's top right corner goes to (46, 23).
+        es[1] = line((40.0, 0.0), (46.0, 23.0));
+        es[2] = line((46.0, 23.0), (0.0, 20.0));
+        let cs = [c, held(1, 1, 46.0, 23.0)];
+        let out = solve(&es, &cs, &BTreeSet::new()).unwrap();
+        assert_eq!(out[..4], es[..4], "the other corners stay");
+        assert!(error(&out, &cs) < 1e-6);
+
+        // A corner of the copy put somewhere else still takes the source along.
+        let (es, c) = frame(3.5, OffsetSpot::default());
+        let cs = [c, held(5, 1, 50.0, 25.0)];
+        let out = solve(&es, &cs, &BTreeSet::new()).unwrap();
+        assert!(error(&out, &cs) < 1e-6 && out[..4] != es[..4]);
     }
 
     #[test]
