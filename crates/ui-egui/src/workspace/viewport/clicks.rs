@@ -1465,6 +1465,8 @@ impl Workspace {
                     return;
                 }
                 let hit = self.pick_at(c);
+                // A curve is picked from a few pixels away: the place on it is what was clicked.
+                self.last_hit = hit.map(|(p, at)| crate::workspace::tools::on_curve(&self.session, p, at).unwrap_or(at));
                 // Outside a sketch, a plain click on a shown sketch's curve opens that sketch with the curve picked, so
                 // its tools (Move/Rotate and the rest) act on it. Measure only picks it (as observed).
                 if let Some((p @ Pick::SketchEntity { sketch, .. }, _)) = hit
@@ -1482,7 +1484,6 @@ impl Workspace {
                         return;
                     }
                 }
-                self.last_hit = hit.map(|(_, at)| at);
                 // A body that is one face all round (a sphere) is picked whole by a plain click (26.202, s40-022).
                 let whole = awaiting.is_none() && (matches!(self.tool, Tool::Idle) || self.predicted);
                 let hit_pick = hit.map(|(p, _)| match p {
@@ -2407,6 +2408,47 @@ mod offset_edge_tests {
             assert_eq!(t.entities.len(), 4);
             assert!(t.anchor.distance(DVec3::new(0.0, y, 0.0)) < 0.05, "{}", t.anchor);
             assert!(t.dir.distance(-DVec3::X) < 1e-9, "{}", t.dir);
+        }
+    }
+
+    #[test]
+    fn a_click_a_few_pixels_off_the_curve_starts_the_handle_beside_it() {
+        let off = |ws: &Workspace, x, y, px| ws.to_screen(DVec3::new(x, y, 0.0)).unwrap() + px;
+        for px in [egui::vec2(4.0, 0.0), egui::vec2(-4.0, 0.0)] {
+            for tool_first in [true, false] {
+                let mut ws = with_outline();
+                let at = off(&ws, 40.0, 15.0, px);
+                if tool_first {
+                    ws.start_tool(ToolKind::OffsetEdge);
+                }
+                ws.click_at(at, false);
+                if !tool_first {
+                    ws.start_tool(ToolKind::OffsetEdge);
+                }
+                let t = running(&ws);
+                assert_eq!(t.entities, [1]);
+                let from = ws.to_screen(t.anchor).unwrap().distance(at);
+                assert!(from < 4.5 && (t.anchor.x - 40.0).abs() < 1e-6, "{px:?} {tool_first}: {from} px from the pointer");
+            }
+            let mut ws = with_circle();
+            let at = off(&ws, 12.0, -9.0, px);
+            ws.start_tool(ToolKind::OffsetEdge);
+            ws.click_at(at, false);
+            let t = running(&ws);
+            let from = ws.to_screen(t.anchor).unwrap().distance(at);
+            assert!(from < 4.5 && (t.anchor.length() - 15.0).abs() < 1e-6, "{px:?}: {from} px from the pointer");
+        }
+    }
+
+    #[test]
+    fn a_click_inside_an_outline_starts_the_handle_on_its_nearest_side() {
+        for (x, y, side) in [(33.0, 11.0, (40.0, 11.0)), (12.0, 16.0, (12.0, 20.0)), (3.0, 8.0, (0.0, 8.0))] {
+            let mut ws = with_outline();
+            ws.start_tool(ToolKind::OffsetEdge);
+            click(&mut ws, x, y);
+            let t = running(&ws);
+            assert!(t.region.is_some());
+            assert!(t.anchor.distance(DVec3::new(side.0, side.1, 0.0)) < 0.05, "({x}, {y}): {}", t.anchor);
         }
     }
 

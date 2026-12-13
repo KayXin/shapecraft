@@ -1526,7 +1526,7 @@ impl SweepTool {
 
 impl OffsetEdgeTool {
     /// The picked curves or region, with the arrow at `at` when that's on one of their curves (where it was clicked),
-    /// else in the middle of the first.
+    /// on the side nearest `at` when that's inside the region, else in the middle of the first.
     pub fn from_selection(s: &Session, at: Option<DVec3>) -> Option<Self> {
         let mut sketch = None;
         let mut entities = Vec::new();
@@ -1563,7 +1563,7 @@ impl OffsetEdgeTool {
         // Where a 1 mm offset lands next to the curve: that's the arrow's direction.
         let probe = shapecraft_engine::offset_entities(s, sketch, &entities, region, 1.0).ok()?;
         let curves = region.map_or_else(|| entities.clone(), |r| sk.region_entities(r));
-        let (p0, to) = if let Some((p, n)) = at.and_then(|at| clicked_on(sk, &curves, at)) {
+        let (p0, to) = if let Some((p, n)) = at.and_then(|at| clicked_on(sk, &curves, region, at)) {
             let gap = |q: DVec2| nearest_on(&probe, q).map_or(f64::INFINITY, |c| c.distance(q));
             (p, if gap(p - n) < gap(p + n) { p - n } else { p + n })
         } else {
@@ -1650,10 +1650,27 @@ impl OffsetEdgeTool {
     }
 }
 
-/// The place on one of a sketch's `curves` that `at` is on, and a unit normal there; `None` when it's on none of them.
-fn clicked_on(sk: &shapecraft_doc::Sketch, curves: &[u32], at: DVec3) -> Option<(DVec2, DVec2)> {
-    use shapecraft_doc::SketchEntity as S;
+/// The place on a picked sketch curve nearest `at`; `None` for anything else.
+pub fn on_curve(s: &Session, pick: Pick, at: DVec3) -> Option<DVec3> {
+    let Pick::SketchEntity { sketch, entity } = pick else { return None };
+    let sk = s.doc.sketch(sketch)?;
+    let (q, _) = nearest_place(sk, &[entity], sk.plane.to_local(at))?;
+    Some(sk.plane.to_world(q))
+}
+
+/// The place on one of a sketch's `curves` that `at` is on, or nearest it inside `region`, and a unit normal there;
+/// `None` when it's neither.
+fn clicked_on(sk: &shapecraft_doc::Sketch, curves: &[u32], region: Option<u32>, at: DVec3) -> Option<(DVec2, DVec2)> {
     let p = sk.plane.to_local(at);
+    let (q, n) = nearest_place(sk, curves, p)?;
+    let tol = sk.outline_points().fold(0.0f64, |m, w| m.max(w.distance(at))) * 1e-3;
+    let inside = || sk.plane.to_world(p).distance(at) < tol && region.and_then(|r| sk.region(r)).is_some_and(|r| r.contains(p));
+    (sk.plane.to_world(q).distance(at) < tol || inside()).then_some((q, n))
+}
+
+/// The place on a sketch's `curves` nearest `p`, and a unit normal there.
+fn nearest_place(sk: &shapecraft_doc::Sketch, curves: &[u32], p: DVec2) -> Option<(DVec2, DVec2)> {
+    use shapecraft_doc::SketchEntity as S;
     let places = curves.iter().filter_map(|&k| sk.entities.get(k as usize)).filter_map(|e| {
         let q = nearest_on(std::slice::from_ref(e), p)?;
         if let (S::Circle { .. } | S::Arc { .. }, Some((c, r))) = (e, shapecraft_doc::constraints::curve(e)) {
@@ -1666,9 +1683,7 @@ fn clicked_on(sk: &shapecraft_doc::Sketch, curves: &[u32], at: DVec3) -> Option<
         let S::Line { a, b } = sides.iter().min_by(|a, b| off(a).total_cmp(&off(b)))? else { return None };
         Some((q, (*b - *a).try_normalize()?.perp()))
     });
-    let (q, n) = places.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)))?;
-    let size = sk.outline_points().fold(0.0f64, |m, w| m.max(w.distance(at)));
-    (sk.plane.to_world(q).distance(at) < size * 1e-3).then_some((q, n))
+    places.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)))
 }
 
 /// The nearest point to `p` on the curves (not just their corners).
