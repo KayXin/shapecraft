@@ -498,7 +498,8 @@ pub fn line_gap(es: &[SketchEntity], a: Element, b: Element) -> Option<f64> {
 pub fn keeps_gap(c: &Constraint, a: Element, b: Element) -> bool {
     let Constraint::PointDistance { a: from, b: to, .. } = *c else { return false };
     let on = |line: Element| from == line || matches!(from, Element::Point { entity, .. } if entity == line.entity());
-    (on(a) && to == b) || (on(b) && to == a)
+    let lines = matches!((a, b), (Element::Segment { .. }, Element::Segment { .. }));
+    lines && ((on(a) && to == b) || (on(b) && to == a))
 }
 
 /// How far from holding a constraint is, as lengths (zero when it holds). `None` if its elements are missing.
@@ -1125,6 +1126,7 @@ mod tests {
             assert!(!keeps_gap(&c, side(0), side(2)));
         }
         assert!(!keeps_gap(&kept(end, Element::Point { entity: 0, index: 0 }), side(0), side(1)), "two points");
+        assert!(!keeps_gap(&kept(end, side(0)), Element::Point { entity: 1, index: 1 }, side(0)), "the other end alone");
     }
 
     #[test]

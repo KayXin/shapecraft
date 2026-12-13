@@ -1188,6 +1188,136 @@ mod tests {
             assert!(ws.entity_dims().is_empty());
         }
 
+        /// A rectangle, `line` to its left (entity 4) and no camera animation, seen from `view`.
+        fn rectangle_beside(line: serde_json::Value, view: shapecraft_render::StandardView) -> (Workspace, egui::Context) {
+            let shapes = [json!(["rectangle", {"corner": [-4, 4], "opposite": [16, 12]}]), json!(["line", line])];
+            let (mut ws, ctx) = sketch_with(&shapes);
+            ws.settings.animate_camera = false;
+            ws.standard_view(view);
+            frame(&ctx, &mut ws, Vec::new());
+            (ws, ctx)
+        }
+
+        /// The rectangle and a line 8 to the left of its side 3, from above.
+        fn rectangle_and_line() -> (Workspace, egui::Context) {
+            rectangle_beside(json!({"a": [-12, 12], "b": [-12, 4]}), shapecraft_render::StandardView::Top)
+        }
+
+        fn pick_lines(ws: &mut Workspace, lines: [u32; 2]) {
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = lines.map(|entity| shapecraft_doc::Pick::SketchEntity { sketch, entity }).to_vec();
+        }
+
+        /// The ends of line `k` of the open sketch.
+        fn ends(ws: &Workspace, k: usize) -> [DVec2; 2] {
+            let SketchEntity::Line { a, b } = ws.session.active_sketch().unwrap().entities[k] else { panic!("{k} is no line") };
+            [a, b]
+        }
+
+        /// Two parallel edges picked show their gap alone; a value typed there is kept, and typed again on the kept one.
+        #[test]
+        fn two_picked_edges_take_a_typed_gap() {
+            let (mut ws, ctx) = rectangle_and_line();
+            pick_lines(&mut ws, [4, 3]);
+            assert!(ws.entity_dims().is_empty());
+            let dims = ws.point_dims();
+            let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
+            assert!(d.live && (d.value - 8.0).abs() < 1e-9, "{}", d.value);
+            for (text, x) in [("10", -2.0), ("14", 2.0)] {
+                let label = ws.point_dims()[0].label;
+                tap(&ctx, &mut ws, label);
+                assert!(ws.dim_edit.is_some(), "{text}: the value opens");
+                frame(&ctx, &mut ws, vec![Event::Text(text.into())]);
+                let away = screen(&ws, DVec2::new(-12.0, 25.0));
+                tap(&ctx, &mut ws, away);
+                assert!(ends(&ws, 4).iter().all(|p| (p.x + 12.0).abs() < 1e-5), "{text}: {:?}", ends(&ws, 4));
+                assert!(ends(&ws, 3).iter().all(|p| (p.x - x).abs() < 1e-5), "{text}: {:?}", ends(&ws, 3));
+                assert!(ws.session.selection.is_empty());
+                let dims = ws.point_dims();
+                let [d] = &dims[..] else { panic!("{text}: {} dimensions", dims.len()) };
+                assert!(!d.live && (d.value - text.parse::<f64>().unwrap()).abs() < 1e-5, "{text}: {}", d.value);
+            }
+        }
+
+        /// The gap runs past the ends of both edges: below while picked and above once kept; for level edges, left and
+        /// right.
+        #[test]
+        fn the_gap_is_drawn_clear_of_both_edges() {
+            use crate::workspace::viewport::dimensions::{DimEdit, DimKind};
+            use shapecraft_render::StandardView;
+            // Where the one gap shown runs, and the four ends it has to clear.
+            let drawn = |ws: &Workspace, lines: [usize; 2]| {
+                let dims = ws.point_dims();
+                let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
+                (d.dim, lines.map(|k| ends(ws, k).map(|p| screen(ws, p))), d.live)
+            };
+            let keep = |ws: &mut Workspace| {
+                let d = ws.point_dims().remove(0);
+                let pair = Some((d.a, d.b));
+                ws.apply_dim(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair }, 10.0);
+            };
+            let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+            for view in [StandardView::Top, StandardView::Bottom] {
+                for line in [json!({"a": [-12, 12], "b": [-12, 4]}), json!({"a": [-12, 30], "b": [-12, 20]})] {
+                    let (mut ws, _) = rectangle_beside(line.clone(), view);
+                    pick_lines(&mut ws, [4, 3]);
+                    for kept in [false, true] {
+                        if kept {
+                            keep(&mut ws);
+                        }
+                        let (dim, edges, live) = drawn(&ws, [4, 3]);
+                        assert_eq!(live, !kept);
+                        let ys = edges.iter().flatten().map(|p| p.y);
+                        let y = if kept { ys.fold(f32::INFINITY, f32::min) - 45.0 } else { ys.fold(f32::NEG_INFINITY, f32::max) + 45.0 };
+                        for (p, edge) in dim.iter().zip(&edges) {
+                            assert!(near(p.y, y) && near(p.x, edge[0].x), "{view:?} {line} kept {kept}: {p}, not y {y} on {edge:?}");
+                        }
+                    }
+                }
+            }
+            let (mut ws, ctx) = sketch_with(&[json!(["line", {"a": [0, 0], "b": [10, 0]}]), json!(["line", {"a": [4, 6], "b": [20, 6]}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            pick_lines(&mut ws, [0, 1]);
+            for kept in [false, true] {
+                if kept {
+                    keep(&mut ws);
+                }
+                let (dim, edges, _) = drawn(&ws, [0, 1]);
+                let xs = edges.iter().flatten().map(|p| p.x);
+                let x = if kept { xs.fold(f32::NEG_INFINITY, f32::max) + 45.0 } else { xs.fold(f32::INFINITY, f32::min) - 45.0 };
+                for (p, edge) in dim.iter().zip(&edges) {
+                    assert!(near(p.x, x) && near(p.y, edge[0].y), "level, kept {kept}: {p}, not x {x} on {edge:?}");
+                }
+            }
+        }
+
+        /// Edges a distance from one's end already holds apart show that one alone.
+        #[test]
+        fn edges_already_held_apart_show_one_gap() {
+            let (mut ws, _) = rectangle_and_line();
+            ws.session.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
+            let from_end = json!([{"kind": "point", "entity": 4, "index": 0}, {"kind": "segment", "entity": 3, "index": 0}]);
+            ws.session.execute("constrain", &json!({"kind": "point_distance", "value": 8, "elements": from_end})).unwrap();
+            pick_lines(&mut ws, [4, 3]);
+            assert_eq!(ws.point_dims().iter().map(|d| d.live).collect::<Vec<_>>(), [false]);
+            assert!(ws.entity_dims().is_empty());
+        }
+
+        /// Edges meeting at a corner, or lying on one line, have no gap: their own sizes show.
+        #[test]
+        fn edges_without_a_gap_show_their_own_sizes() {
+            let (mut corner, _) = rectangle_and_line();
+            pick_lines(&mut corner, [3, 0]);
+            let (mut in_line, _) =
+                sketch_with(&[json!(["line", {"a": [0, 0], "b": [5, 0]}]), json!(["line", {"a": [8, 0], "b": [12, 0]}])]);
+            pick_lines(&mut in_line, [0, 1]);
+            for ws in [corner, in_line] {
+                assert!(ws.picked_gap().is_none() && !ws.entity_dims().is_empty());
+            }
+        }
+
         /// #87: a drag that starts on nothing still draws the selection box.
         #[test]
         fn a_drag_on_nothing_still_boxes() {

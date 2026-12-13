@@ -3,7 +3,8 @@
 use egui::Pos2;
 use glam::{DVec2, DVec3};
 use serde_json::json;
-use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane, constraints};
+use shapecraft_doc::constraints::{self, Element};
+use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane};
 use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::ToolKind;
@@ -36,6 +37,20 @@ impl Workspace {
         let other = if r.distance(c) <= t.distance(c) { *r } else { *t };
         let size = 1.0 + p.length().max(q.length()).max(r.length()).max(t.length());
         (c.distance(other) < 1e-6 * size).then_some((sk.id, e1, e2))
+    }
+
+    /// Two picked parallel lines of the open sketch with a gap between them, in the order picked.
+    pub(in crate::workspace) fn picked_gap(&self) -> Option<(ItemId, Element, Element)> {
+        let sk = self.session.active_sketch()?;
+        let [Pick::SketchEntity { sketch: s1, entity: e1 }, Pick::SketchEntity { sketch: s2, entity: e2 }] = self.session.selection[..]
+        else {
+            return None;
+        };
+        let line = |entity: u32| {
+            matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })).then_some(Element::Segment { entity, index: 0 })
+        };
+        let (a, b) = (line(e1)?, line(e2)?);
+        (s1 == sk.id && s2 == sk.id && constraints::line_gap(&sk.entities, a, b)? > 1e-6).then_some((sk.id, a, b))
     }
 
     /// The angle between the two picked lines (degrees), for the pill's chip.
