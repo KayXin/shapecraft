@@ -16,7 +16,8 @@ struct Globals {
     cam_right: vec4<f32>,
     cam_up: vec4<f32>,
     cam_back: vec4<f32>,
-    // A custom environment (the user's panorama): x 1 when selected, y log2 of its width, z its highest mip level
+    // A custom environment (the user's panorama): x 1 when selected, y log2 of its width, z its highest mip level.
+    // w: how much thicker than usual lines are drawn (dashes grow with them)
     envp: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -273,7 +274,8 @@ struct LineIn {
     @location(0) a: vec3<f32>,
     @location(1) b: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // x: 0 at a, 1 at b; y: side (-1/1); z: width in pixels
+    // x: 0 at a, 1 at b; y: side (-1/1); z: width in pixels; w: 1 if the section plane cuts this line, or dashed, with
+    // p pixels of the curve before a: -(1 + p) for dash and dot, -(1001 + p) for dashes
     @location(3) params: vec4<f32>,
 };
 
@@ -283,6 +285,9 @@ struct ColorOut {
     @location(1) local: vec2<f32>,
     // xyz world position, w: 1 if the section plane cuts this line
     @location(2) world: vec4<f32>,
+    // x: pixels along the line from a, times y; y: clip w, so x / y runs evenly on screen in perspective too;
+    // z: LineIn's params.w
+    @location(3) dash: vec3<f32>,
 };
 
 // Moves a point a little towards the eye, so lines and fills win the depth test against the faces they lie on.
@@ -303,6 +308,7 @@ fn vs_line(v: LineIn) -> ColorOut {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         o.color = vec4<f32>(0.0);
         o.world = vec4<f32>(0.0);
+        o.dash = vec3<f32>(0.0);
         return o;
     }
     if (ca.z < 0.0) {
@@ -329,7 +335,31 @@ fn vs_line(v: LineIn) -> ColorOut {
     o.color = v.color;
     o.local = vec2<f32>(v.params.y * half_w, v.params.z * 0.5);
     o.world = vec4<f32>(mix(v.a, v.b, t), v.params.w);
+    let along = t * length(sb - sa) + (t * 2.0 - 1.0) * half_w;
+    o.dash = vec3<f32>(along * c.w, c.w, v.params.w);
     return o;
+}
+
+// How much of a pixel `p` pixels into the pattern is covered by the dash that goes `reach` either side of `mid`.
+fn dash_cover(p: f32, mid: f32, reach: f32, period: f32) -> f32 {
+    let d = abs(p - mid);
+    return clamp(reach + 0.5 - min(d, period - d), 0.0, 1.0);
+}
+
+// How much of a pixel a dashed line's pattern covers (scene.rs, Dash, has the same periods).
+fn dashes(dash: vec3<f32>) -> f32 {
+    let s = g.envp.w;
+    let along = dash.x / dash.y;
+    if (dash.z > -1000.5) {
+        let period = 25.0 * s;
+        let q = along - dash.z - 1.0;
+        let p = q - floor(q / period) * period;
+        return max(dash_cover(p, 7.0 * s, 7.0 * s, period), dash_cover(p, 19.5 * s, s, period));
+    }
+    let period = 14.0 * s;
+    let q = along - dash.z - 1001.0;
+    let p = q - floor(q / period) * period;
+    return dash_cover(p, 4.0 * s, 4.0 * s, period);
 }
 
 @fragment
@@ -339,7 +369,10 @@ fn fs_line(v: ColorOut) -> @location(0) vec4<f32> {
     }
     // Antialias the long sides.
     let d = abs(v.local.x);
-    let a = clamp(v.local.y + 0.5 - d, 0.0, 1.0);
+    var a = clamp(v.local.y + 0.5 - d, 0.0, 1.0);
+    if (v.dash.z < -0.5) {
+        a *= dashes(v.dash);
+    }
     return vec4<f32>(v.color.rgb, v.color.a * a);
 }
 
@@ -400,6 +433,7 @@ fn vs_fill(v: FillIn) -> ColorOut {
     o.color = v.color;
     o.local = vec2<f32>(0.0);
     o.world = vec4<f32>(v.pos, 0.0);
+    o.dash = vec3<f32>(0.0);
     return o;
 }
 
@@ -411,6 +445,7 @@ fn vs_cap(v: FillIn) -> ColorOut {
     o.color = v.color;
     o.local = vec2<f32>(0.0);
     o.world = vec4<f32>(v.pos, 0.0);
+    o.dash = vec3<f32>(0.0);
     return o;
 }
 

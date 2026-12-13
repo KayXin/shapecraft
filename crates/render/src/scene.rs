@@ -19,6 +19,27 @@ pub struct Segment {
     pub overlay: bool,
     /// Cut away by the section plane (body edges).
     pub clip: bool,
+    /// Drawn dashed: the pattern, and how many pixels of the curve come before `a`.
+    pub dash: Option<(Dash, f32)>,
+}
+
+/// A dashed line's pattern. It's measured in pixels, so it reads the same at any zoom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dash {
+    /// A 14 px dash, a gap, a 2 px dot, a gap: construction curves.
+    DashDot,
+    /// 8 px dashes, 6 px apart: a control spline's polygon.
+    Dashes,
+}
+
+impl Dash {
+    /// How many pixels the pattern takes to repeat, before the line scale (the line shader has the same numbers).
+    pub(crate) fn period(self) -> f32 {
+        match self {
+            Dash::DashDot => 25.0,
+            Dash::Dashes => 14.0,
+        }
+    }
 }
 
 /// One of the translucent plane tiles shown when choosing a sketch plane.
@@ -248,7 +269,7 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
                 for w in line.windows(2) {
                     let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                     let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                    out.push(Segment { a, b, color: c.selected, width: 2.4, overlay: false, clip: true });
+                    out.push(Segment { a, b, color: c.selected, width: 2.4, overlay: false, clip: true, dash: None });
                 }
             }
         }
@@ -280,7 +301,7 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color, width, overlay: true, clip: true });
+                out.push(Segment { a, b, color, width, overlay: true, clip: true, dash: None });
             }
         }
         let (color, width) = if chosen.edge(body.id, edge) {
@@ -295,7 +316,7 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color: g.with_alpha(200), width: 1.4, overlay: true, clip: true });
+                out.push(Segment { a, b, color: g.with_alpha(200), width: 1.4, overlay: true, clip: true, dash: None });
             }
             continue;
         } else if selected_body {
@@ -317,13 +338,13 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color: color.with_alpha(70), width: 1.0, overlay: true, clip: true });
+                out.push(Segment { a, b, color: color.with_alpha(70), width: 1.0, overlay: true, clip: true, dash: None });
             }
         }
         for w in line.windows(2) {
             let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
             let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-            out.push(Segment { a, b, color, width, overlay, clip: true });
+            out.push(Segment { a, b, color, width, overlay, clip: true, dash: None });
         }
     }
 }
@@ -380,7 +401,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         // Bodies hide the axes (s22-002: no trace of the Y axis across two boxes it runs under); they only show
         // through a selected body, which turns see-through.
         for (dir, col) in [(DVec3::X, c.axis_x), (DVec3::Y, c.axis_y), (DVec3::Z, c.axis_z)] {
-            out.segments.push(Segment { a: DVec3::ZERO, b: dir * len, color: col, width: 1.0, overlay: false, clip: false });
+            out.segments.push(Segment { a: DVec3::ZERO, b: dir * len, color: col, width: 1.0, overlay: false, clip: false, dash: None });
         }
     }
     out.under_edges = out.segments.len();
@@ -390,7 +411,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         if !sketch.visible && !active {
             continue;
         }
-        sketch_geometry(&mut out, scene, sketch, active, c);
+        sketch_geometry(&mut out, scene, sketch, active, c, &View { camera, size });
     }
 
     for pl in scene.doc.planes.iter().filter(|p| p.visible) {
@@ -412,7 +433,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         out.fills.push(([a, b, cc], fill, through));
         out.fills.push(([a, cc, d], fill, through));
         for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-            out.segments.push(Segment { a: p, b: q, color: edge, width: 1.2, overlay: through, clip: false });
+            out.segments.push(Segment { a: p, b: q, color: edge, width: 1.2, overlay: through, clip: false, dash: None });
         }
     }
 
@@ -429,7 +450,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         if let Some(edge) = edge {
             let [a, b, cc, d] = im.corners();
             for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-                out.segments.push(Segment { a: p, b: q, color: edge, width: 2.0, overlay: false, clip: false });
+                out.segments.push(Segment { a: p, b: q, color: edge, width: 2.0, overlay: false, clip: false, dash: None });
             }
         }
     }
@@ -444,7 +465,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
             (c.plane_tile.with_alpha(230), 1.6)
         };
         let (a, b) = ax.ends();
-        out.segments.push(Segment { a, b, color, width, overlay: false, clip: false });
+        out.segments.push(Segment { a, b, color, width, overlay: false, clip: false, dash: None });
         out.dots.push((ax.origin, color, 6.0));
     }
 
@@ -464,7 +485,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         if tile.picked.is_none() {
             let color = c.origin_square_edge[usize::from(tile.hovered)];
             for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-                out.segments.push(Segment { a: p, b: q, color, width: 1.0, overlay: true, clip: false });
+                out.segments.push(Segment { a: p, b: q, color, width: 1.0, overlay: true, clip: false, dash: None });
             }
         }
     }
@@ -472,11 +493,11 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
     for o in scene.overlays {
         match o {
             Overlay::Line { a, b, color, width } => {
-                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: true, clip: false })
+                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: true, clip: false, dash: None })
             }
             Overlay::Cap { tris, color } => out.caps.extend(tris.iter().map(|t| (*t, *color))),
             Overlay::Edge { a, b, color, width } => {
-                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: false, clip: false })
+                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: false, clip: false, dash: None })
             }
             Overlay::Dot { p, color, size } => out.dots.push((*p, *color, *size)),
             Overlay::Fill { tris, color } => out.fills.extend(tris.iter().map(|t| (*t, *color, true))),
@@ -486,7 +507,29 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
     out
 }
 
-fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active: bool, c: &SceneColors) {
+/// Where things are seen from, to measure them on screen.
+struct View<'a> {
+    camera: &'a Camera,
+    size: DVec2,
+}
+
+/// A curve through the points as dashed lines over everything, its pattern starting at the first point and running on
+/// from piece to piece.
+fn dashed(out: &mut Vec<Segment>, view: &View, points: &[DVec3], dash: Dash, color: Rgba, width: f32) {
+    let period = f64::from(dash.period() * line_scale());
+    let at = |p: DVec3| view.camera.project(p, view.size).map(|(px, _)| px);
+    let mut run = 0.0;
+    for w in points.windows(2) {
+        let from = (run % period) as f32;
+        out.push(Segment { a: w[0], b: w[1], color, width, overlay: true, clip: false, dash: Some((dash, from)) });
+        // A piece reaching behind the eye has no length on screen to count.
+        if let (Some(a), Some(b)) = (at(w[0]), at(w[1])) {
+            run += a.distance(b);
+        }
+    }
+}
+
+fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active: bool, c: &SceneColors, view: &View) {
     let plane = sketch.plane;
     let bare = scene.bare && active;
     let dots = out.dots.len();
@@ -531,39 +574,25 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
         };
         let point_color = if active && scene.defined.get(i).copied().unwrap_or(false) { DEFINED } else { c.sketch_point };
         let width = if active { 1.7 } else { 1.5 };
-        // Construction geometry is drawn dash and dot (sized to the sketch, so they read at any zoom of it).
+        // Construction geometry is drawn dash and dot.
         let construction = sketch.construction.contains(&(i as u32));
-        let dash = sketch.entities.iter().flat_map(|e| e.outline()).fold(0.0f64, |m, p| m.max(p.length())).max(1.0) * 0.015;
         for outline in e.outlines() {
-            let pieces = if construction { dash_dots(&outline, dash * 5.0) } else { outline.windows(2).map(|w| (w[0], w[1])).collect() };
-            for (a, b) in pieces {
-                out.segments.push(Segment {
-                    a: plane.to_world(a),
-                    b: plane.to_world(b),
-                    color,
-                    width,
-                    // Sketch curves show through bodies, as observed (a sketch under a box shows through its sides).
-                    overlay: true,
-                    clip: false,
-                });
+            let points: Vec<DVec3> = outline.iter().map(|p| plane.to_world(*p)).collect();
+            // Sketch curves show through bodies (a sketch under a box shows through its sides).
+            if construction {
+                dashed(&mut out.segments, view, &points, Dash::DashDot, color, width);
+                continue;
+            }
+            for w in points.windows(2) {
+                out.segments.push(Segment { a: w[0], b: w[1], color, width, overlay: true, clip: false, dash: None });
             }
         }
         if active && !bare {
             // As observed: a control spline keeps its control polygon up, dashed purple, with a dot on every pole (not
             // while Trim or Extend runs: there only the curves show, as observed).
             if let shapecraft_doc::SketchEntity::ControlSpline { poles } = e {
-                for w in poles.windows(2) {
-                    for (a, b) in dashes(w[0], w[1], dash * 2.5) {
-                        out.segments.push(Segment {
-                            a: plane.to_world(a),
-                            b: plane.to_world(b),
-                            color: Rgba::hex(0x8b5cf6),
-                            width: 1.0,
-                            overlay: true,
-                            clip: false,
-                        });
-                    }
-                }
+                let points: Vec<DVec3> = poles.iter().map(|p| plane.to_world(*p)).collect();
+                dashed(&mut out.segments, view, &points, Dash::Dashes, Rgba::hex(0x8b5cf6), 1.0);
                 for p in poles.iter().skip(1).take(poles.len().saturating_sub(2)) {
                     out.dots.push((plane.to_world(*p), c.sketch_point, 5.0));
                 }
@@ -610,52 +639,6 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
     if bare {
         out.dots.truncate(dots);
     }
-}
-
-/// The dashes of a dashed segment: `dash` long with gaps of 0.7 dash, the phase running from `a`.
-/// A dash, a gap, a dot, a gap, running on along the whole of a curve's points.
-fn dash_dots(points: &[DVec2], dash: f64) -> Vec<(DVec2, DVec2)> {
-    let round = dash * 2.1;
-    let mut out = Vec::new();
-    if dash <= 0.0 || !dash.is_finite() {
-        return out;
-    }
-    let mut run = 0.0;
-    for w in points.windows(2) {
-        let len = w[0].distance(w[1]);
-        if len < 1e-12 || len / round > 10_000.0 {
-            continue;
-        }
-        let dir = (w[1] - w[0]) / len;
-        let (from, to) = (run, run + len);
-        let mut k = (from / round).floor() * round;
-        while k < to {
-            for (a, b) in [(k, k + dash), (k + dash * 1.45, k + dash * 1.65)] {
-                let (a, b) = (a.max(from), b.min(to));
-                if a < b {
-                    out.push((w[0] + dir * (a - from), w[0] + dir * (b - from)));
-                }
-            }
-            k += round;
-        }
-        run = to;
-    }
-    out
-}
-
-fn dashes(a: DVec2, b: DVec2, dash: f64) -> Vec<(DVec2, DVec2)> {
-    let len = a.distance(b);
-    if len < 1e-12 || dash <= 0.0 {
-        return Vec::new();
-    }
-    let dir = (b - a) / len;
-    let mut out = Vec::new();
-    let mut t = 0.0;
-    while t < len {
-        out.push((a + dir * t, a + dir * (t + dash).min(len)));
-        t += dash * 1.7;
-    }
-    out
 }
 
 /// Corners, ends, centres and midpoints: the dots the reference app draws on sketch elements.
@@ -756,6 +739,7 @@ fn grid(out: &mut Built, plane: SketchPlane, camera: &Camera, wpp: f64, c: &Scen
                 width: 1.0,
                 overlay: false,
                 clip: false,
+                dash: None,
             });
         }
     }
@@ -965,7 +949,7 @@ fn silhouettes(out: &mut Built, mesh: &Mesh, camera: &Camera, color: Rgba) {
             found = 2;
         }
         if found == 2 {
-            out.segments.push(Segment { a: ends[0], b: ends[1], color, width: 1.2, overlay: true, clip: true });
+            out.segments.push(Segment { a: ends[0], b: ends[1], color, width: 1.2, overlay: true, clip: true, dash: None });
         }
     }
 }
@@ -999,7 +983,15 @@ fn mesh_outline(out: &mut Built, f: &shapecraft_doc::Facets, camera: &Camera, co
     for (&(a, b), &(n, _)) in &edges {
         // Shared by one triangle (an open rim) or by a front and a back one (the silhouette).
         if n == 1 || n >= 100 {
-            out.segments.push(Segment { a: f.points[a as usize], b: f.points[b as usize], color, width: 1.2, overlay: true, clip: true });
+            out.segments.push(Segment {
+                a: f.points[a as usize],
+                b: f.points[b as usize],
+                color,
+                width: 1.2,
+                overlay: true,
+                clip: true,
+                dash: None,
+            });
         }
     }
 }
@@ -1008,6 +1000,66 @@ fn mesh_outline(out: &mut Built, f: &shapecraft_doc::Facets, camera: &Camera, co
 mod tests {
     use super::*;
     use shapecraft_doc::SketchEntity;
+
+    /// A scene with the sketch being edited and nothing else in view.
+    fn scene_of<'a>(doc: &'a Document, sketch: ItemId, selection: &'a [Pick]) -> SceneInput<'a> {
+        SceneInput {
+            doc,
+            selection,
+            hover: None,
+            active_sketch: Some(sketch),
+            plane_tiles: &[],
+            overlays: &[],
+            colors: SceneColors::default(),
+            show_axes: false,
+            show_edges: true,
+            show_hidden_edges: false,
+            show_decals: false,
+            grid: None,
+            display: Default::default(),
+            section: None,
+            presentation: false,
+            backdrop: Rgba::hex(0x101010),
+            shadow: 0.0,
+            ghosts: &[],
+            tints: &[],
+            drawn: &[],
+            defined: &[],
+            boxing: false,
+            bare: false,
+        }
+    }
+
+    /// A circle is many short pieces: each takes the pattern up where the one before it stopped.
+    #[test]
+    fn dashes_run_on_round_a_circle() {
+        let mut doc = shapecraft_doc::Document::new("t");
+        let id = doc.alloc_id();
+        let mut sk = Sketch::new(id, "S".into(), SketchPlane::XY, None);
+        sk.entities = vec![SketchEntity::Circle { center: DVec2::new(3.0, 2.0), radius: 10.0 }];
+        sk.construction.insert(0);
+        doc.sketches.push(sk);
+        let camera = Camera::standard(crate::StandardView::Top, DVec3::ZERO, 50.0);
+        let size = DVec2::new(800.0, 600.0);
+        let built = build(&scene_of(&doc, id, &[]), &camera, size);
+        let dashed: Vec<(&Segment, f32)> = built
+            .segments
+            .iter()
+            .map(|s| match s.dash {
+                Some((Dash::DashDot, from)) => (s, from),
+                other => panic!("drawn with {other:?}"),
+            })
+            .collect();
+        assert!(dashed.len() >= 16);
+        assert_eq!(dashed[0].1, 0.0);
+        let at = |p: DVec3| camera.project(p, size).map(|(px, _)| px).unwrap_or(DVec2::NAN);
+        for w in dashed.windows(2) {
+            let ((piece, from), (_, next)) = (w[0], w[1]);
+            let px = at(piece.a).distance(at(piece.b)) as f32;
+            let off = (from + px - next).rem_euclid(25.0);
+            assert!(off.min(25.0 - off) < 0.01, "{from} + {px} then {next}");
+        }
+    }
 
     /// One side picked leaves a rectangle's middle a plain point; the whole rectangle picked turns it orange.
     #[test]
@@ -1020,31 +1072,7 @@ mod tests {
         let camera = Camera::standard(crate::StandardView::Top, DVec3::ZERO, 50.0);
         let colors = SceneColors::default();
         let middle = |selection: &[Pick]| -> Vec<Rgba> {
-            let scene = SceneInput {
-                doc: &doc,
-                selection,
-                hover: None,
-                active_sketch: Some(id),
-                plane_tiles: &[],
-                overlays: &[],
-                colors,
-                show_axes: false,
-                show_edges: true,
-                show_hidden_edges: false,
-                show_decals: false,
-                grid: None,
-                display: Default::default(),
-                section: None,
-                presentation: false,
-                backdrop: Rgba::hex(0x101010),
-                shadow: 0.0,
-                ghosts: &[],
-                tints: &[],
-                drawn: &[],
-                defined: &[],
-                boxing: false,
-                bare: false,
-            };
+            let scene = scene_of(&doc, id, selection);
             let at = DVec3::new(5.0, 3.0, 0.0);
             build(&scene, &camera, DVec2::new(800.0, 600.0)).dots.iter().filter(|d| d.0.distance(at) < 1e-9).map(|d| d.1).collect()
         };
