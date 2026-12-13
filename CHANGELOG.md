@@ -21,6 +21,10 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **A pen tap on another edge while pulling a Fillet or Chamfer adds it at the same size**, as ⇧-click does with a
   mouse (it started a new fillet at 0 before).
 ### Fixed
+- **Picked faces didn't light up, and labels drifted while zooming, on Windows without a graphics card** (the
+  Windows Sandbox, virtual machines). One shader didn't compile with Windows' older shader compiler, so every frame
+  with something picked failed to draw and the view froze under the labels. Every picked face now lights up there,
+  checked on every build (#126).
 - **The on-screen Undo and Redo always looked greyed out.** They light up when there's something to undo or redo.
 
 ## 0.14.6-alpha

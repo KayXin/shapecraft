@@ -147,6 +147,9 @@ fn fs_through(v: MeshOut) -> @location(0) vec4<f32> {
         return vec4<f32>(b.hover_color.rgb, 0.22);
     }
     discard;
+    // Never reached, but Windows' older shader compiler (FXC: no graphics card, or the Sandbox) refuses a function
+    // that can end without a value, and then every frame with something picked failed to draw (#126).
+    return vec4<f32>(0.0);
 }
 
 // A glass body's reflections stay while the rest of it lets the view through.

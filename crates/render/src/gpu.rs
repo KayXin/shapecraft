@@ -2124,3 +2124,132 @@ mod empty_scene_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod picked_face_tests {
+    use super::*;
+
+    struct NoShape;
+    impl shapecraft_kernel::ShapeData for NoShape {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Every graphics device this machine offers, the software one included (Windows' WARP, Mesa's llvmpipe).
+    fn renderers() -> Vec<(String, crate::Renderer)> {
+        let mut out = Vec::new();
+        for backends in [wgpu::Backends::DX12, wgpu::Backends::VULKAN, wgpu::Backends::METAL, wgpu::Backends::GL] {
+            for fallback in [false, true] {
+                let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+                descriptor.backends = backends;
+                let instance = wgpu::Instance::new(descriptor);
+                let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    force_fallback_adapter: fallback,
+                    compatible_surface: None,
+                    ..Default::default()
+                })) else {
+                    continue;
+                };
+                let info = adapter.get_info();
+                let name = format!("{:?} {} ({:?})", info.backend, info.name, info.device_type);
+                if out.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("picked face test"),
+                    required_limits: adapter.limits(),
+                    ..Default::default()
+                })) else {
+                    continue;
+                };
+                out.push((name, crate::Renderer::new(device, queue, &adapter)));
+            }
+        }
+        out
+    }
+
+    /// Picked faces fill with the selection colour, every one of them and only them, on every device here (#126: on
+    /// Windows' software renderer two picked faces showed no colour at all). Runs on each CI machine.
+    #[test]
+    fn every_picked_face_is_filled_on_every_device() {
+        let mut doc = shapecraft_doc::Document::new("t");
+        // Three side-by-side squares facing the front camera, faces 0, 1 and 2.
+        let mut mesh = Mesh::default();
+        for f in 0..3u32 {
+            let x0 = -30.0 + 20.0 * f as f32;
+            let base = mesh.positions.len() as u32;
+            mesh.positions.extend([[x0, 0.0, -10.0], [x0 + 18.0, 0.0, -10.0], [x0 + 18.0, 0.0, 10.0], [x0, 0.0, 10.0]]);
+            mesh.indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+            mesh.triangle_faces.extend([f, f]);
+        }
+        mesh.normals = vec![[0.0, -1.0, 0.0]; mesh.positions.len()];
+        let id = doc.alloc_id();
+        doc.bodies.push(shapecraft_doc::Body {
+            id,
+            name: "b".into(),
+            shape: shapecraft_kernel::Shape::new(NoShape),
+            mesh: Arc::new(mesh),
+            visible: true,
+            appearance: None,
+            face_colors: Vec::new(),
+            facets: None,
+        });
+        let camera = crate::Camera::standard(crate::StandardView::Front, glam::DVec3::ZERO, 120.0);
+        let devices = renderers();
+        eprintln!("devices: {:?}", devices.iter().map(|(n, _)| n).collect::<Vec<_>>());
+        for (name, mut r) in devices {
+            // The columns of the middle row that come out in the selection's blue.
+            let mut blue_columns = |selection: &[Pick]| -> Vec<u32> {
+                let scene = crate::SceneInput {
+                    doc: &doc,
+                    selection,
+                    hover: None,
+                    active_sketch: None,
+                    plane_tiles: &[],
+                    overlays: &[],
+                    colors: crate::SceneColors::default(),
+                    show_axes: false,
+                    show_edges: false,
+                    show_hidden_edges: false,
+                    show_decals: false,
+                    grid: None,
+                    display: Default::default(),
+                    section: None,
+                    presentation: false,
+                    backdrop: crate::Rgba::hex(0x101010),
+                    shadow: 0.0,
+                    ghosts: &[],
+                    tints: &[],
+                    drawn: &[],
+                    defined: &[],
+                    boxing: false,
+                    bare: false,
+                };
+                r.render(&scene, &camera, (300, 300)).expect("render");
+                let (w, h, px) = r.read_pixels().expect("pixels");
+                let y = h / 2;
+                (0..w)
+                    .filter(|x| {
+                        let i = ((y * w + x) * 4) as usize;
+                        let (red, blue) = (i32::from(px[i]), i32::from(px[i + 2]));
+                        blue > red + 60
+                    })
+                    .collect()
+            };
+            let face = |face| Pick::Face { body: id, face };
+            let none = blue_columns(&[]);
+            let middle = blue_columns(&[face(1)]);
+            let sides = blue_columns(&[face(0), face(2)]);
+            let all = blue_columns(&[face(2), face(1), face(0)]);
+            eprintln!("{name}: blue columns none {} middle {} sides {} all {}", none.len(), middle.len(), sides.len(), all.len());
+            assert!(none.is_empty(), "{name}: nothing picked, nothing blue");
+            assert!(middle.len() > 10, "{name}: one picked face fills");
+            assert!(sides.len() > middle.len() * 3 / 2, "{name}: both picked faces fill");
+            assert!(sides.iter().all(|x| !middle.contains(x)), "{name}: only the picked faces fill");
+            assert!(all.len() >= sides.len() + middle.len() - 2, "{name}: three picked faces fill");
+        }
+    }
+}
