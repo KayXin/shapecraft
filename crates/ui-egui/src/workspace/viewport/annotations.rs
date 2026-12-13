@@ -359,8 +359,8 @@ impl Workspace {
             && let (Some((_, dir)), Some(f)) = (t.axis, t.foot())
         {
             // As observed (340–342): the axis as a long purple line, a dashed radius from it to the handle, and
-            // once turned a dashed arc from the start (white dot) round to the handle; the angle capsule and Copy
-            // run outward from the axis through the handle.
+            // once turned the whole dashed circle the handle travels, with another radius to the start (white dot);
+            // the angle capsule and Copy run outward from the axis through the handle.
             let shown = typed.and_then(|n| self.eval_angle(n)).unwrap_or(t.angle);
             // Long, but not so long an end falls behind the camera.
             let wpp = self.camera.world_per_pixel(self.size().y);
@@ -376,9 +376,13 @@ impl Workspace {
                 painter.add(egui::Shape::dashed_line(&[fs, handle], Stroke::new(1.3, ink), 6.0, 5.0));
                 if shown.abs() > 1e-9 {
                     painter.add(egui::Shape::dashed_line(&[fs, start], Stroke::new(1.3, ink), 6.0, 5.0));
-                    let arc: Vec<Pos2> =
-                        (0..=32).filter_map(|i| t.handle_at(shown * i as f64 / 32.0).and_then(|h| self.to_screen(h))).collect();
-                    painter.add(egui::Shape::dashed_line(&arc, Stroke::new(1.3, ink), 4.0, 4.0));
+                    // 144 dashes, even around the axis (measured), so longer close up.
+                    let on_path = |deg: f64| t.handle_at(deg).and_then(|h| self.to_screen(h));
+                    for deg in (0..144).map(|i| f64::from(i) * 2.5) {
+                        if let (Some(a), Some(b)) = (on_path(deg), on_path(deg + 1.25)) {
+                            painter.line_segment([a, b], Stroke::new(1.3, ink));
+                        }
+                    }
                     painter.circle_filled(start, 4.0, Color32::WHITE);
                 }
                 // The handle: a short blue double arrow across the radius.

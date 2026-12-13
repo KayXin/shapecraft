@@ -1199,4 +1199,38 @@ mod drag_tests {
         assert_eq!(revolve(&ws).height, 0.0);
         assert!(revolve(&ws).angle != 90.0, "it turned");
     }
+
+    /// Rotate Around Axis on a block whose middle goes round `at`'s circle, turned this far around Z.
+    fn rotating(angle: f64) -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, -5], "opposite": [15, 5] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+        ]);
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(mut t) = std::mem::replace(&mut ws.tool, Tool::Idle) else { panic!("not turning") };
+        t.set_world_axis(&ws.session, 2);
+        t.angle = angle;
+        ws.tool = Tool::RotateAxis(t);
+        settle(&ctx, &mut ws);
+        (ws, ctx)
+    }
+
+    /// The path is shown all the way round however far it turned, and not before it turns.
+    #[test]
+    fn rotate_around_axis_shows_the_whole_circle() {
+        for (angle, whole) in [(5.0, true), (-90.0, true), (180.0, true), (0.0, false)] {
+            let (mut ws, ctx) = rotating(angle);
+            let drawn = shapes(&ctx, &mut ws);
+            // 0° is left out: the radius ends there.
+            for deg in (1..24).map(|k| f64::from(k) * 15.0) {
+                let (from, to) = (at(&ws, deg), at(&ws, deg + 1.25));
+                let dash = drawn.iter().any(
+                    |s| matches!(s, egui::Shape::LineSegment { points: [a, b], .. } if a.distance(from) < 0.1 && b.distance(to) < 0.1),
+                );
+                assert_eq!(dash, whole, "turned {angle}, at {deg}");
+            }
+        }
+    }
 }
