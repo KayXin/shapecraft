@@ -58,7 +58,15 @@ impl EdgeShape {
         Some(match e {
             SketchEntity::Line { a, b } => EdgeShape::Line([nm(a.x)?, nm(a.y)?, nm(b.x)?, nm(b.y)?]),
             SketchEntity::Circle { center, radius } => EdgeShape::Circle([nm(center.x)?, nm(center.y)?, nm(*radius)?]),
-            SketchEntity::Arc { a, mid, b } => EdgeShape::Arc([nm(a.x)?, nm(a.y)?, nm(mid.x)?, nm(mid.y)?, nm(b.x)?, nm(b.y)?]),
+            SketchEntity::Arc { a, mid, b } => {
+                // The middle number pair is halfway along the arc, not wherever it was given through: the extreme of the
+                // circle on `mid`'s side of the chord.
+                let (c, r) = circle_through(*a, *mid, *b)?;
+                let n = (*b - *a).perp().normalize_or_zero();
+                let side = if (*mid - (*a + *b) / 2.0).dot(n) < 0.0 { -1.0 } else { 1.0 };
+                let half = c + n * (r * side);
+                EdgeShape::Arc([nm(a.x)?, nm(a.y)?, nm(half.x)?, nm(half.y)?, nm(b.x)?, nm(b.y)?])
+            }
             _ => return None,
         })
     }
@@ -1627,6 +1635,47 @@ mod tests {
         };
         let on = Constraint::Coincident { a: end, b: rim(DVec2::ZERO, 10.0) };
         assert!(placed(&on, DVec2::new(0.0, 10.0), rim(DVec2::new(5.0, 0.0), 20.0)).unwrap().distance(DVec2::new(5.0, 20.0)) < 1e-6);
+    }
+
+    #[test]
+    fn an_arc_edge_is_halfway_and_a_linked_end_stays_on_it() {
+        let at = |deg: f64, r: f64| DVec2::new(r * deg.to_radians().cos(), r * deg.to_radians().sin());
+        let arc = |a: DVec2, mid: DVec2, b: DVec2| EdgeShape::of(&SketchEntity::Arc { a, mid, b }).unwrap();
+        // The middle is halfway along, whichever point the arc was given through: counter-clockwise and clockwise,
+        // under, at and over a half circle.
+        let halfway = |a, mid, b| arc(a, mid, b).middle().unwrap();
+        assert!(halfway(at(0.0, 10.0), at(30.0, 10.0), at(180.0, 10.0)).distance(at(90.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(-30.0, 10.0), at(180.0, 10.0)).distance(at(-90.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(10.0, 10.0), at(90.0, 10.0)).distance(at(45.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(45.0, 10.0), at(270.0, 10.0)).distance(at(135.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(-45.0, 10.0), at(90.0, 10.0)).distance(at(-135.0, 10.0)) < 1e-5);
+        let straight = SketchEntity::Arc { a: DVec2::ZERO, mid: DVec2::new(5.0, 0.0), b: DVec2::new(10.0, 0.0) };
+        assert_eq!(EdgeShape::of(&straight), None);
+
+        // An end that stays inside the arc keeps its direction from the center; one that falls outside goes to the
+        // nearer end.
+        let end = Element::Point { entity: 0, index: 0 };
+        let rim = |shape| Element::BodyEdge { body: ItemId(1), edge: 3, shape };
+        let on =
+            Constraint::Coincident { a: end, b: rim(EdgeShape::of(&SketchEntity::Circle { center: DVec2::ZERO, radius: 10.0 }).unwrap()) };
+        let go = |now: EdgeShape, deg: f64| placed(&on, at(deg, 10.0), rim(now)).unwrap();
+        let (r, e0, e90, e180, e270) = (20.0, at(0.0, 20.0), at(90.0, 20.0), at(180.0, 20.0), at(270.0, 20.0));
+        let ccw_half = arc(e0, at(30.0, r), e180);
+        assert!(go(ccw_half, 90.0).distance(e90) < 1e-5);
+        assert!(go(ccw_half, 280.0).distance(e0) < 1e-5);
+        assert!(go(ccw_half, 260.0).distance(e180) < 1e-5);
+        let cw_half = arc(e0, at(-30.0, r), e180);
+        assert!(go(cw_half, 270.0).distance(e270) < 1e-5);
+        assert!(go(cw_half, 80.0).distance(e0) < 1e-5);
+        assert!(go(cw_half, 100.0).distance(e180) < 1e-5);
+        let ccw_big = arc(e0, at(45.0, r), e270);
+        assert!(go(ccw_big, 200.0).distance(at(200.0, r)) < 1e-5);
+        assert!(go(ccw_big, 300.0).distance(e270) < 1e-5);
+        assert!(go(ccw_big, 340.0).distance(e0) < 1e-5);
+        let cw_big = arc(e0, at(-45.0, r), e90);
+        assert!(go(cw_big, 200.0).distance(at(200.0, r)) < 1e-5);
+        assert!(go(cw_big, 60.0).distance(e90) < 1e-5);
+        assert!(go(cw_big, 20.0).distance(e0) < 1e-5);
     }
 
     #[test]
