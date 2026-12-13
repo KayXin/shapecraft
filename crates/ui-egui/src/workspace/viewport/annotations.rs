@@ -7,8 +7,8 @@ use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 use super::handles::{SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
-    double_arrow, face_arrow, lead_drop, leader_dim, link_pill, padlock, pill, radius_dim, screen_dim, sketch_dimension, target_badge,
-    value_box, value_field,
+    double_arrow, face_arrow, lead_drop, leader_dim, link_pill, padlock, paint_arrow, pill, radius_dim, screen_dim, sketch_dimension,
+    target_badge, value_box, value_field,
 };
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::theme::{self, Tokens, radius};
@@ -385,10 +385,13 @@ impl Workspace {
                     }
                     painter.circle_filled(start, 4.0, Color32::WHITE);
                 }
-                // The handle: a short blue double arrow across the radius.
+                // The handle: a blue double arrow lying on the circle.
                 let out = (handle - fs).normalized();
-                let across = vec2(-out.y, out.x);
-                double_arrow(&painter, handle, across, 9.0, Tokens::accent(), theme::c(0x6e6e73));
+                if let Some(at) = t.handle_at(shown)
+                    && let Some(pts) = self.turning_arrow(at, dir.cross(at - f), dir)
+                {
+                    paint_arrow(&painter, pts, Tokens::accent(), theme::c(0x6e6e73));
+                }
                 // At rest the angle sits along the axis, above the handle; once turned, outward past it (340–341).
                 let along = match (self.to_screen(t.center), self.to_screen(t.center + dir)) {
                     (Some(a), Some(b)) if (b - a).length() > 1e-3 => {
@@ -1024,15 +1027,15 @@ impl Workspace {
                     let head = vec![q + dir * 4.0, q - dir * 6.0 + perp * 4.0, q - dir * 6.0 - perp * 4.0];
                     painter.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::NONE));
                 }
-                // Seen edge-on it goes straight at the viewer: the arrow stands up.
-                let tangent = self.handle_frame(at, along).map_or(vec2(0.0, -1.0), |(_, d, _)| d);
                 let hot = t.dragging.is_some() || self.cursor.is_some_and(|p| (p - s0).length() < 16.0);
                 let fill = match (flat, hot) {
                     (true, _) => Tokens::danger(),
                     (_, true) => Tokens::accent(),
                     _ => Tokens::sketch_blue(),
                 };
-                double_arrow(&painter, s0, tangent, 14.0, fill, theme::c(0x5a5d66));
+                if let Some(pts) = self.turning_arrow(at, along, axis) {
+                    paint_arrow(&painter, pts, fill, theme::c(0x5a5d66));
+                }
                 let out = if (s0 - f).length() > 1.0 { (s0 - f).normalized() } else { vec2(-1.0, 0.0) };
                 let n = self.badges().len() as f32;
                 crate::workspace::badges::paint_row(self, ui, &painter, s0 + out * 30.0, out);

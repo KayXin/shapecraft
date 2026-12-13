@@ -5,6 +5,8 @@ use egui::{Pos2, Ui, vec2};
 use glam::DVec3;
 
 use super::circular::STEP;
+use super::gizmo::EDGE_ON;
+use super::paint::arrow_outline;
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{Handle, RevolveTool, Tool};
@@ -807,6 +809,34 @@ impl Workspace {
         (arm.length() > 1e-9).then(|| (foot + arm, axis.cross(arm).normalize()))
     }
 
+    /// The arrow of a handle that goes round `axis` (unit) from `at`, the way `along`, as it lies on screen: flat in the
+    /// plane it turns in, always the same size. Seen edge-on that would be a sliver, so there it faces the screen,
+    /// upright where it goes straight at the viewer. None with `at` behind the camera.
+    pub(super) fn turning_arrow(&self, at: DVec3, along: DVec3, axis: DVec3) -> Option<[Pos2; 10]> {
+        let s0 = self.to_screen(at)?;
+        let outline = arrow_outline(14.0);
+        let flat = || {
+            let along = along.try_normalize()?;
+            let out = axis.cross(along);
+            let (_, sight) = self.camera.ray(self.local(s0), self.size());
+            if axis.dot(sight).abs() <= EDGE_ON {
+                return None;
+            }
+            // Measured across the view, so the size doesn't depend on which way the arrow points.
+            let (_, _, px_per_mm) = self.handle_frame(at, self.camera.basis().0)?;
+            let mut pts = [s0; 10];
+            for (p, v) in pts.iter_mut().zip(outline) {
+                *p = self.to_screen(at + (along * f64::from(v.x) + out * f64::from(v.y)) / px_per_mm)?;
+            }
+            Some(pts)
+        };
+        flat().or_else(|| {
+            let dir = self.handle_frame(at, along).map_or(vec2(0.0, -1.0), |(_, d, _)| d);
+            let perp = vec2(-dir.y, dir.x);
+            Some(outline.map(|v| s0 + dir * v.x + perp * v.y))
+        })
+    }
+
     /// The profile's middle, the nearest point of the axis to it, and the axis direction.
     pub(super) fn revolve_frame(&self, t: &RevolveTool) -> Option<(DVec3, DVec3, DVec3)> {
         let c = crate::workspace::tools::ExtrudeTool::profile_middle(&self.session, t.profile)?;
@@ -1231,6 +1261,70 @@ mod drag_tests {
                 );
                 assert_eq!(dash, whole, "turned {angle}, at {deg}");
             }
+        }
+    }
+
+    /// Lying in the plane of the turn, pointing along the path, whichever way it's looked at and whatever it turns around.
+    #[test]
+    fn the_turning_arrow_lies_flat_on_the_path() {
+        let (mut ws, _) = rotating(0.0);
+        for (pitch, ortho) in [(50.0f64, 0.0), (-40.0, 0.0), (50.0, 1.0)] {
+            (ws.camera.pitch, ws.camera.ortho) = (pitch.to_radians(), ortho);
+            for axis in [DVec3::Z, DVec3::new(0.3, -0.2, 1.0).normalize()] {
+                for deg in [0.0f64, 70.0, -130.0] {
+                    let arm = glam::DQuat::from_axis_angle(axis, deg.to_radians()) * axis.any_orthonormal_vector() * 10.0;
+                    let (at, along) = (DVec3::Z * 5.0 + arm, axis.cross(arm).normalize());
+                    let pts = ws.turning_arrow(at, along, axis).unwrap();
+                    let flat = pts.map(|p| ws.on_plane(p, at, axis).unwrap() - at);
+                    let (reach, out) = (flat[0].length(), axis.cross(along));
+                    let near = |d: DVec3, x: f64, y: f64| (d - (along * x + out * y) * reach).length() < reach * 0.01;
+                    let case = format!("pitch {pitch}, ortho {ortho}, axis {axis}, {deg}°");
+                    assert!(near(flat[0], 1.0, 0.0) && near(flat[5], -1.0, 0.0), "tips on the path: {case}");
+                    assert!(near(flat[1], 0.5, 0.5) && near(flat[9], 0.5, -0.5), "wings in the plane: {case}");
+                }
+            }
+        }
+    }
+
+    /// Square from above it's as big as ever: 28 px, at any distance.
+    #[test]
+    fn the_turning_arrow_keeps_its_size() {
+        let (mut ws, _) = rotating(0.0);
+        ws.camera.pitch = 90f64.to_radians();
+        for distance in [40.0, 400.0] {
+            ws.camera.distance = distance;
+            let pts = ws.turning_arrow(DVec3::new(10.0, 0.0, 5.0), DVec3::Y, DVec3::Z).unwrap();
+            assert!((pts[0].distance(pts[5]) - 28.0).abs() < 0.5, "{distance}: {pts:?}");
+        }
+    }
+
+    /// Edge-on it would be a sliver: it faces the screen instead, upright where the path comes straight at the viewer.
+    /// With no radius there is no path either.
+    #[test]
+    fn the_turning_arrow_faces_the_screen_edge_on() {
+        let (mut ws, _) = rotating(0.0);
+        let up = |pts: [Pos2; 10]| (pts[0] - pts[5] - vec2(0.0, -28.0)).length() < 0.1;
+        assert!(up(ws.turning_arrow(DVec3::Z * 5.0, DVec3::ZERO, DVec3::Z).unwrap()), "no radius");
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.ortho) = (0.0, 0.0, 1.0);
+        assert!(up(ws.turning_arrow(DVec3::new(10.0, 0.0, 5.0), DVec3::Y, DVec3::Z).unwrap()), "at the viewer");
+        let pts = ws.turning_arrow(DVec3::new(0.0, 10.0, 5.0), -DVec3::X, DVec3::Z).unwrap();
+        assert!((pts[1].distance(pts[9]) - 14.0).abs() < 0.1 && (pts[0].y - pts[5].y).abs() < 0.1, "along the path: {pts:?}");
+    }
+
+    /// Both tools that turn things draw it, where they turned to.
+    #[test]
+    fn rotate_around_axis_and_revolve_draw_the_flat_arrow() {
+        let (mut rot, rot_ctx) = rotating(-65.0);
+        let (mut rev, rev_ctx) = revolving();
+        set_angle(&mut rev, -65.0, 0.0);
+        for (ws, ctx) in [(&mut rot, &rot_ctx), (&mut rev, &rev_ctx)] {
+            let a = (-65f64).to_radians();
+            let want = ws.turning_arrow(DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 5.0), DVec3::new(-a.sin(), a.cos(), 0.0), DVec3::Z);
+            let want = want.unwrap();
+            let drawn = shapes(ctx, ws).iter().any(|s| {
+                matches!(s, egui::Shape::Path(p) if p.points.len() == 10 && p.points.iter().zip(want).all(|(a, b)| a.distance(b) < 0.1))
+            });
+            assert!(drawn, "{:?}", ws.tool);
         }
     }
 }

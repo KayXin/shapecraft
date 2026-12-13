@@ -10,7 +10,7 @@ use crate::workspace::Workspace;
 use crate::workspace::tools::{AXES, GizmoFrame, Handle, Tool};
 
 /// Below this |cos| between a handle's axis and the view, its arc or tab is edge-on (about 80° and more).
-const EDGE_ON: f64 = 0.17;
+pub(super) const EDGE_ON: f64 = 0.17;
 
 impl Workspace {
     /// Screen polylines of the gizmo's handles, for drawing and hit testing. Proportions follow the
