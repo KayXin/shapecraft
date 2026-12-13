@@ -1076,4 +1076,58 @@ mod drag_tests {
         let b = shapecraft_engine::cmd::body_box(&ws.session, body).unwrap();
         assert!(b.max.y > 19.0 && b.min.y > -1.0, "{b:?}");
     }
+
+    /// Everything a frame draws, groups taken apart.
+    fn shapes(ctx: &egui::Context, ws: &mut Workspace) -> Vec<egui::Shape> {
+        fn flat(s: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match s {
+                egui::Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
+                s => out.push(s),
+            }
+        }
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        let mut all = Vec::new();
+        out.shapes.into_iter().for_each(|s| flat(s.shape, &mut all));
+        all
+    }
+
+    /// Whether something filled with this colour is drawn right around a point.
+    fn filled_at(shapes: &[egui::Shape], at: Pos2, fill: egui::Color32) -> bool {
+        shapes.iter().any(|s| matches!(s, egui::Shape::Path(p) if p.fill == fill && p.visual_bounding_rect().expand(1.0).contains(at)))
+    }
+
+    /// The handle and the angle's pill go round with the profile; a white tip stays where it began.
+    #[test]
+    fn revolves_handle_is_drawn_where_it_was_pulled_to() {
+        let (mut ws, ctx) = revolving();
+        set_angle(&mut ws, -65.0, 0.0);
+        let drawn = shapes(&ctx, &mut ws);
+        let (handle, start) = (at(&ws, -65.0), at(&ws, 0.0));
+        let blue = crate::theme::Tokens::sketch_blue();
+        assert!(filled_at(&drawn, handle, blue), "the handle is at -65");
+        assert!(!filled_at(&drawn, start, blue), "and no longer at the start");
+        assert!(filled_at(&drawn, start, egui::Color32::WHITE), "a white tip marks the start");
+        let pill = drawn
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == "-65°" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(pill.distance(handle) < 70.0, "the pill {pill} is by the handle {handle}");
+    }
+
+    #[test]
+    fn revolves_handles_are_red_at_zero_degrees() {
+        let (mut ws, ctx) = revolving();
+        let red = crate::theme::Tokens::danger();
+        let (angle, height) = (at(&ws, 0.0), ws.revolve_height_handle().unwrap().0);
+        let drawn = shapes(&ctx, &mut ws);
+        assert!(!filled_at(&drawn, angle, red) && !filled_at(&drawn, height, red));
+        set_angle(&mut ws, 0.0, 0.0);
+        let drawn = shapes(&ctx, &mut ws);
+        assert!(filled_at(&drawn, angle, red) && filled_at(&drawn, height, red));
+    }
 }

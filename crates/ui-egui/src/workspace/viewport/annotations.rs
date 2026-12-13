@@ -967,31 +967,46 @@ impl Workspace {
         } else if let Tool::Revolve(t) = &self.tool
             && t.params(t.angle).is_some()
             && let Some((c, foot, axis)) = self.revolve_frame(t)
-            && let (Some(s0), Some(f)) = (self.to_screen(c), self.to_screen(foot))
+            && let Some(f) = self.to_screen(foot)
         {
-            // As observed: a blue ↕ on the profile, a dashed radius to the axis and the dashed circle the
-            // handle travels; away from the axis, the Result badge and then the angle.
+            // As observed: a blue ↔ on the dashed circle the profile's middle travels, at the angle reached, with a
+            // dashed radius to the axis; another radius and a white tip where it began. Away from the axis, the Result
+            // badge and then the angle. At 0° there's nothing to make: no circle, and the handles are red.
             let ink = Color32::from_white_alpha(215);
-            let r = c.distance(foot);
-            if r > 1e-9 {
-                let u = (c - foot) / r;
-                let v = axis.cross(u);
-                let ring: Vec<Pos2> = (0..=96)
-                    .filter_map(|i| {
-                        let a = i as f64 / 96.0 * std::f64::consts::TAU;
-                        self.to_screen(foot + (u * a.cos() + v * a.sin()) * r)
-                    })
-                    .collect();
-                for w in ring.chunks(2).filter(|w| w.len() == 2) {
-                    painter.line_segment([w[0], w[1]], Stroke::new(1.3, ink));
+            let flat = t.angle.abs() < 1e-9;
+            if let Some((at, along)) = self.revolve_handle(t)
+                && let Some(s0) = self.to_screen(at)
+            {
+                let (u, v) = (c - foot, axis.cross(c - foot));
+                let on_ring = |a: f64| self.to_screen(foot + u * a.cos() + v * a.sin());
+                if !flat {
+                    let ring: Vec<Pos2> = (0..=96).filter_map(|i| on_ring(f64::from(i) / 96.0 * std::f64::consts::TAU)).collect();
+                    for w in ring.chunks(2).filter(|w| w.len() == 2) {
+                        painter.line_segment([w[0], w[1]], Stroke::new(1.3, ink));
+                    }
                 }
                 if (f - s0).length() > 20.0 {
                     let d = (f - s0).normalized();
                     painter.add(egui::Shape::dashed_line(&[s0 + d * 14.0, f], Stroke::new(1.3, ink), 5.0, 4.0));
                 }
-                let tangent = self.to_screen(c + v * r * 0.05).map_or(vec2(0.0, -1.0), |p| (p - s0).normalized());
+                if (t.angle % 360.0).abs() > 1e-9
+                    && let (Some(q), Some(before)) = (on_ring(0.0), on_ring(0.035 * t.angle.signum()))
+                {
+                    painter.add(egui::Shape::dashed_line(&[q, f], Stroke::new(1.3, ink), 5.0, 4.0));
+                    let dir = (q - before).normalized();
+                    let perp = vec2(-dir.y, dir.x);
+                    let head = vec![q + dir * 4.0, q - dir * 6.0 + perp * 4.0, q - dir * 6.0 - perp * 4.0];
+                    painter.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::NONE));
+                }
+                // Seen edge-on it goes straight at the viewer: the arrow stands up.
+                let tangent = self.handle_frame(at, along).map_or(vec2(0.0, -1.0), |(_, d, _)| d);
                 let hot = t.dragging.is_some() || self.cursor.is_some_and(|p| (p - s0).length() < 16.0);
-                double_arrow(&painter, s0, tangent, 14.0, if hot { Tokens::accent() } else { Tokens::sketch_blue() }, theme::c(0x5a5d66));
+                let fill = match (flat, hot) {
+                    (true, _) => Tokens::danger(),
+                    (_, true) => Tokens::accent(),
+                    _ => Tokens::sketch_blue(),
+                };
+                double_arrow(&painter, s0, tangent, 14.0, fill, theme::c(0x5a5d66));
                 let out = if (s0 - f).length() > 1.0 { (s0 - f).normalized() } else { vec2(-1.0, 0.0) };
                 let n = self.badges().len() as f32;
                 crate::workspace::badges::paint_row(self, ui, &painter, s0 + out * 30.0, out);
@@ -1012,7 +1027,12 @@ impl Workspace {
                     painter.add(egui::Shape::dashed_line(&[f, hs], Stroke::new(1.3, ink), 5.0, 4.0));
                 }
                 let hot = t.lifting.is_some() || t.height_typed || self.cursor.is_some_and(|p| (p - hs).length() < 16.0);
-                double_arrow(&painter, hs, hdir, 12.0, if hot { Tokens::accent() } else { Color32::WHITE }, theme::c(0x5a5d66));
+                let fill = match (flat, hot) {
+                    (true, _) => Tokens::danger(),
+                    (_, true) => Tokens::accent(),
+                    _ => Color32::WHITE,
+                };
+                double_arrow(&painter, hs, hdir, 12.0, fill, theme::c(0x5a5d66));
                 let side = vec2(-hdir.y, hdir.x);
                 let side = if side.x < 0.0 { -side } else { side };
                 if t.height_typed && typed.is_some() {
