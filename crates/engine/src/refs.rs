@@ -247,9 +247,10 @@ fn same_way(a: &TopoRef, b: &TopoRef) -> bool {
 
 /// Whether `now` may not be the face `was` recorded after all, when the edge beside it has moved.
 fn doubtful(s: &Session, b: &Body, was: &TopoRef, now: &TopoRef) -> bool {
-    // The kernel keeps a body's numbers when it's turned: then the face with the old number is the one, and `now` only
-    // looks the way that one did.
-    let turned = |old: TopoRef| old.kind == was.kind && (old.size - was.size).abs() <= 1e-6 * was.size && !same_way(&old, was);
+    // The kernel keeps a body's numbers when it's turned: if the face with the old number still has its kind and size,
+    // that may be the one, and `now` only took its place. Which way it looks doesn't tell: a hole turned about its own
+    // direction still looks the same way.
+    let turned = |old: TopoRef| old.kind == was.kind && (old.size - was.size).abs() <= 1e-6 * was.size;
     if now.index != was.index && look(s, b, false, was.index).is_some_and(turned) {
         return true;
     }

@@ -902,3 +902,41 @@ fn a_board_resized_to_lie_the_other_way_keeps_its_link() {
     s.execute("edit_step", &json!({"step": 0, "params": {"length": 200, "width": 400}})).unwrap();
     assert_line(&s, id, 1, [-100.0, 30.0], [0.0, 60.0]);
 }
+
+/// A plate with holes of one size, turned about z through `about` after a line was drawn from one hole's rim: another
+/// hole is now where that one was in the plate's box.
+fn a_turned_plates_hole_lets_go(size: [f64; 2], holes: &[[f64; 2]], (angle, about): (f64, [f64; 3]), from: [f64; 2]) {
+    let mut s = session();
+    let plate = solid(&mut s, json!({"kind": "box", "at": [0, 0, 0], "length": size[0], "width": size[1], "height": 20}));
+    for [x, y] in holes {
+        solid(&mut s, json!({"kind": "cylinder", "at": [x, y, -5], "diameter": 10, "height": 40, "result": "subtract"}));
+    }
+    s.execute("rotate", &json!({"items": [plate.0], "origin": about, "axis": [0, 0, 1], "angle": angle})).unwrap();
+    let turn = holes.len() + 1;
+    s.execute("suppress_step", &json!({"step": turn, "suppressed": true})).unwrap();
+    let id = line_on_plane(&mut s, from, [0.0, 60.0]);
+    let constraints = s.doc.sketch(id).unwrap().constraints.clone();
+    s.execute("suppress_step", &json!({"step": turn, "suppressed": false})).unwrap();
+    assert_line(&s, id, 0, from, [0.0, 60.0]);
+    s.execute("suppress_step", &json!({"step": turn, "suppressed": true})).unwrap();
+    assert_line(&s, id, 1, from, [0.0, 60.0]);
+    assert_eq!(s.doc.sketch(id).unwrap().constraints, constraints);
+}
+
+#[test]
+fn a_hole_of_a_board_turned_half_way_lets_go() {
+    let holes = [[-50.0, 0.0], [50.0, 0.0]];
+    a_turned_plates_hole_lets_go([400.0, 200.0], &holes, (180.0, [50.0, 0.0, 0.0]), [-50.0, 5.0]);
+}
+
+#[test]
+fn a_hole_of_a_board_turned_about_a_point_beside_it_lets_go() {
+    let holes = [[-50.0, 0.0], [50.0, 0.0]];
+    a_turned_plates_hole_lets_go([400.0, 200.0], &holes, (180.0, [0.0, 150.0, 0.0]), [-50.0, 5.0]);
+}
+
+#[test]
+fn a_hole_of_a_square_plate_turned_a_quarter_lets_go() {
+    let holes = [[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+    a_turned_plates_hole_lets_go([200.0, 200.0], &holes, (90.0, [100.0, 100.0, 0.0]), [-50.0, -45.0]);
+}
