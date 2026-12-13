@@ -4,8 +4,8 @@
 use egui::{Color32, Pos2, Stroke, vec2};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::constraints::Element;
-use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane, format_length};
+use shapecraft_doc::constraints::{Element, keeps_gap, residuals};
+use shapecraft_doc::{Constraint, ItemId, Pick, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::paint::{
     ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, diameter_dim, dim_label_pos, leader_dim, offset_dimension, sketch_dimension,
@@ -25,7 +25,7 @@ pub enum DimKind {
     EllipseY,
     /// Between two lines meeting at a corner (`DimEdit::other` is the second line).
     Angle,
-    /// From a point to another point or to a line (`DimEdit::pair`).
+    /// From a point to another point or to a line, or between two parallel lines (`DimEdit::pair`).
     PointDistance,
     /// A whole offset, from a curve to its copy (`DimEdit::pair`).
     Offset,
@@ -37,7 +37,7 @@ pub struct DimEdit {
     pub entity: u32,
     pub kind: DimKind,
     pub other: Option<u32>,
-    /// A point distance's two elements, or an offset's curve and copy.
+    /// A point distance's two elements (the one that stays first), or an offset's curve and copy.
     pub pair: Option<(Element, Element)>,
 }
 
@@ -52,7 +52,8 @@ pub struct Dim {
     pub prefix: &'static str,
 }
 
-/// A distance from a point on screen: its two ends, where the dimension line runs, and its value's spot.
+/// A distance from a point, or between two parallel lines, on screen: its two ends, where the dimension line runs, and
+/// its value's spot.
 pub(in crate::workspace) struct PointDim {
     pub sketch: ItemId,
     pub a: Element,
@@ -418,7 +419,8 @@ impl Workspace {
     }
 
     /// Distances from points as drawn: the sketches' driving ones, and the live one for two picked points or a picked
-    /// point and line (s15-012, s15-014). Aligned between points, ~45 px to one side; square to a line, beside them.
+    /// point and line (s15-012, s15-014), or two picked parallel lines. Aligned between points, ~45 px to one side; square
+    /// to a line, beside them; between lines, clear of both ([`Self::gap_dim`]).
     pub(super) fn point_dims(&self) -> Vec<PointDim> {
         let mut out = Vec::new();
         let live = self.session.active_sketch().and_then(|sk| {
@@ -439,7 +441,7 @@ impl Workspace {
             match (&pts[..], &lines[..], self.session.selection.len()) {
                 ([a, b], [], 2) => Some((sk.id, *a, *b)),
                 ([a], [b], 2) => Some((sk.id, *a, *b)),
-                _ => None,
+                _ => self.picked_gap(),
             }
         });
         for sk in self.session.doc.sketches.iter().filter(|s| {
@@ -455,6 +457,7 @@ impl Workspace {
             if let Some((s, a, b)) = live
                 && s == sk.id
                 && !pairs.iter().any(|&(x, y, _)| (x, y) == (a, b) || (x, y) == (b, a))
+                && !sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
             {
                 pairs.push((a, b, true));
             }
@@ -465,6 +468,10 @@ impl Workspace {
                 _ => None,
             };
             for (a, b, is_live) in pairs {
+                if let (Element::Segment { .. }, Element::Segment { .. }) = (a, b) {
+                    out.extend(self.gap_dim(sk, a, b, is_live));
+                    continue;
+                }
                 let Some(p) = point(a) else { continue };
                 // The far end: the other point, or the foot of the perpendicular on the line.
                 let q = match b {
@@ -536,10 +543,58 @@ impl Workspace {
         out
     }
 
+    /// The distance between two parallel lines as drawn: square to them, 45 px past the farthest end of either. Below
+    /// them on screen while picked (`live`) and above once kept; for level lines, left and right. A kept one still shows,
+    /// square to the first line, if they have turned.
+    fn gap_dim(&self, sk: &Sketch, a: Element, b: Element, live: bool) -> Option<PointDim> {
+        // How far the lines are from a distance of 0: what the solver measures.
+        let value = residuals(&sk.entities, &Constraint::PointDistance { a, b, value: 0.0 })?.first().copied()?;
+        let line = |el: Element| match sk.entities.get(el.entity() as usize) {
+            Some(SketchEntity::Line { a, b }) => Some([*a, *b]),
+            _ => None,
+        };
+        let (la, lb) = (line(a)?, line(b)?);
+        let screen = |v: DVec2| self.to_screen(sk.plane.to_world(v));
+        let o = la[0];
+        let mut d = (la[1] - o).try_normalize()?;
+        let along = screen(o + d)? - screen(o)?;
+        let px_per_mm = along.length();
+        if px_per_mm < 1e-6 {
+            return None;
+        }
+        // Right counts as up for lines level on screen.
+        let up = if along.y.abs() > 1e-3 * px_per_mm { along.y < 0.0 } else { along.x > 0.0 };
+        if up == live {
+            d = -d;
+        }
+        let t = |p: DVec2| (p - o).dot(d);
+        let far = la.into_iter().chain(lb).map(t).fold(f64::NEG_INFINITY, f64::max) + 45.0 / f64::from(px_per_mm);
+        // Each line's end on that side, where its extension line starts, and the dimension line's end beyond it.
+        let reach = |[p, q]: [DVec2; 2]| {
+            let end = if t(p) > t(q) { p } else { q };
+            Some((screen(end)?, screen(end + d * (far - t(end)))?))
+        };
+        let ((end_a, dim_a), (end_b, dim_b)) = (reach(la)?, reach(lb)?);
+        (dim_a.distance(dim_b) >= 2.0).then(|| PointDim {
+            sketch: sk.id,
+            a,
+            b,
+            value,
+            ends: [end_a, end_b],
+            dim: [dim_a, dim_b],
+            label: dim_a + (dim_b - dim_a) * 0.5,
+            live,
+        })
+    }
+
     /// The dimension labels of the selected sketch elements, with where they sit on screen.
     pub(in crate::workspace) fn entity_dims(&self) -> Vec<Dim> {
         let mut out = Vec::new();
         let Some(sk) = self.session.active_sketch() else { return out };
+        // Two parallel lines show only their gap.
+        if self.picked_gap().is_some() {
+            return out;
+        }
         // A side of a rectangle shows the rectangle's width and height (once per rectangle), as observed (426).
         let mut rects_done: Vec<u32> = Vec::new();
         // Nothing picked: what was just drawn shows its sizes.
@@ -843,6 +898,18 @@ impl Workspace {
                     _ => None,
                 })
                 .collect();
+            // Kept apart already by a distance between the side that stays and the one that moves: that takes the value.
+            let stays = |p: &DVec2| moved(*p).distance(*p) < 1e-6 * (1.0 + p.length());
+            let side = |still: bool| {
+                let whole = |k: &&u32| matches!(sk.entities.get(**k as usize), Some(SketchEntity::Line { a, b }) if [a, b].iter().all(|p| stays(p) == still));
+                lp.iter().find(whole).map(|&entity| Element::Segment { entity, index: 0 })
+            };
+            if let (Some(a), Some(b)) = (side(true), side(false))
+                && sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
+            {
+                let _ = self.run("constrain", json!({ "kind": "point_distance", "value": v, "elements": [a, b], "sketch": edit.sketch.0 }));
+                return;
+            }
             let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits }));
             return;
         }

@@ -583,6 +583,147 @@ fn point_distances_between_points_and_to_a_line() {
     }
 }
 
+/// A 200 × 100 rectangle (entities 0 bottom, 1 right, 2 top, 3 left) and an upright line 90 to its left (entity 4).
+fn rectangle_and_line() -> (Session, shapecraft_doc::ItemId) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [-40, 50], "opposite": [160, -50]})).unwrap();
+    s.execute("line", &json!({"a": [-130, 50], "b": [-130, -50], "hold": true})).unwrap();
+    let id = s.active_sketch.unwrap();
+    (s, id)
+}
+
+/// Types a distance between lines `a` and `b`.
+fn gap(s: &mut Session, a: u32, b: u32, value: f64) -> crate::Result<serde_json::Value> {
+    let side = |entity| json!({"kind": "segment", "entity": entity, "index": 0});
+    s.execute("constrain", &json!({"kind": "point_distance", "value": value, "elements": [side(a), side(b)]})).map(|o| o.value)
+}
+
+/// The x of line `k`, which is upright.
+fn upright(s: &Session, k: usize) -> f64 {
+    let shapecraft_doc::SketchEntity::Line { a, b } = s.active_sketch().unwrap().entities[k] else { panic!("{k} is no line") };
+    assert!((a.x - b.x).abs() < 1e-5, "line {k} isn't upright: {a} {b}");
+    a.x
+}
+
+/// The sketch's distances from points or lines, and how many Parallel constraints tie lines 3 and 4.
+fn distances_and_parallels(s: &Session) -> (Vec<shapecraft_doc::Constraint>, usize) {
+    use shapecraft_doc::Constraint as C;
+    let cs = &s.active_sketch().unwrap().constraints;
+    let ties = |c: &&C| matches!(c, C::Parallel { .. }) && c.entities() == [3, 4].into();
+    (cs.iter().filter(|c| matches!(c, C::PointDistance { .. })).cloned().collect(), cs.iter().filter(ties).count())
+}
+
+#[test]
+fn a_distance_between_two_edges_moves_the_second() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    let (mut s, id) = rectangle_and_line();
+    let before = s.active_sketch().unwrap().clone();
+    s.selection = [4, 3].map(|entity| Pick::SketchEntity { sketch: id, entity }).to_vec();
+    s.execute("constrain", &json!({"kind": "point_distance", "value": 100})).unwrap();
+    for (k, x) in [(4, -130.0), (3, -30.0), (1, 160.0)] {
+        assert!((upright(&s, k) - x).abs() < 1e-5, "line {k} at {}", upright(&s, k));
+    }
+    let side = |entity| E::Segment { entity, index: 0 };
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 100.0 }], 1));
+    s.execute("undo", &json!({})).unwrap();
+    let after = s.active_sketch().unwrap();
+    assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints), "one undo takes it all back");
+}
+
+#[test]
+fn retyping_an_edge_distance_replaces_it() {
+    let (mut s, _) = rectangle_and_line();
+    gap(&mut s, 4, 3, 100.0).unwrap();
+    gap(&mut s, 3, 4, 60.0).unwrap();
+    assert!((upright(&s, 3) + 30.0).abs() < 1e-5 && (upright(&s, 4) + 90.0).abs() < 1e-5, "{} {}", upright(&s, 3), upright(&s, 4));
+    let (distances, parallels) = distances_and_parallels(&s);
+    assert_eq!((distances.len(), parallels), (1, 1), "{distances:?}");
+}
+
+#[test]
+fn an_edge_distance_replaces_one_from_an_end() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    let (mut s, _) = rectangle_and_line();
+    s.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
+    let from_end = json!([{"kind": "point", "entity": 4, "index": 0}, {"kind": "segment", "entity": 3, "index": 0}]);
+    s.execute("constrain", &json!({"kind": "point_distance", "value": 100, "elements": from_end})).unwrap();
+    gap(&mut s, 4, 3, 70.0).unwrap();
+    assert!((upright(&s, 3) + 60.0).abs() < 1e-5, "{}", upright(&s, 3));
+    let side = |entity| E::Segment { entity, index: 0 };
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+}
+
+/// The corner may be the end of the side that meets the edge there.
+#[test]
+fn an_edge_distance_replaces_one_from_a_shared_corner() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    let (mut s, _) = rectangle_and_line();
+    s.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
+    // The top's end is the near side's upper corner.
+    let from_corner = json!([{"kind": "point", "entity": 2, "index": 1}, {"kind": "segment", "entity": 4, "index": 0}]);
+    s.execute("constrain", &json!({"kind": "point_distance", "value": 90, "elements": from_corner})).unwrap();
+    gap(&mut s, 4, 3, 70.0).unwrap();
+    assert!((upright(&s, 4) + 130.0).abs() < 1e-5 && (upright(&s, 3) + 60.0).abs() < 1e-5, "{} {}", upright(&s, 4), upright(&s, 3));
+    let side = |entity| E::Segment { entity, index: 0 };
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+}
+
+/// Without its Parallel constraint a kept distance lets the lines turn; typing it again straightens them.
+#[test]
+fn a_kept_edge_distance_is_retyped_after_its_lines_turn() {
+    use shapecraft_doc::{Constraint as C, Element as E, constraints::line_gap};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [0, 20]})).unwrap();
+    s.execute("line", &json!({"a": [15, 0], "b": [15, 30]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    gap(&mut s, 0, 1, 15.0).unwrap();
+    let parallel = s.active_sketch().unwrap().constraints.iter().position(|c| matches!(c, C::Parallel { .. })).unwrap();
+    s.execute("delete_constraint", &json!({"index": parallel})).unwrap();
+    s.execute("set_entity", &json!({"sketch": id.0, "entity": 1, "value": {"type": "line", "a": [12, 0], "b": [22, 30]}})).unwrap();
+    let between = |s: &Session| {
+        let side = |entity| E::Segment { entity, index: 0 };
+        line_gap(&s.active_sketch().unwrap().entities, side(0), side(1))
+    };
+    assert_eq!(between(&s), None, "turned");
+    gap(&mut s, 0, 1, 12.0).unwrap();
+    assert!(between(&s).is_some_and(|d| (d - 12.0).abs() < 1e-5), "{:?}", between(&s));
+}
+
+#[test]
+fn opposite_sides_of_a_rectangle_take_a_distance() {
+    let (mut s, _) = rectangle_and_line();
+    gap(&mut s, 3, 1, 150.0).unwrap();
+    assert!((upright(&s, 3) + 40.0).abs() < 1e-5 && (upright(&s, 1) - 110.0).abs() < 1e-5, "{} {}", upright(&s, 3), upright(&s, 1));
+    // Its width is a dimension already: another value is refused.
+    let (mut s, _) = rectangle_and_line();
+    s.execute("constrain", &json!({"kind": "distance", "value": 200, "entities": [0]})).unwrap();
+    let before = s.active_sketch().unwrap().clone();
+    let refused = gap(&mut s, 3, 1, 150.0).unwrap_err().to_string();
+    assert!(refused.contains("conflicts"), "{refused}");
+    let after = s.active_sketch().unwrap();
+    assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints));
+}
+
+#[test]
+fn a_locked_second_edge_stays() {
+    let (mut s, _) = rectangle_and_line();
+    s.execute("constrain", &json!({"kind": "lock", "entities": [4]})).unwrap();
+    gap(&mut s, 3, 4, 100.0).unwrap();
+    assert!((upright(&s, 4) + 130.0).abs() < 1e-5 && (upright(&s, 3) + 30.0).abs() < 1e-5, "{} {}", upright(&s, 4), upright(&s, 3));
+}
+
+#[test]
+fn edge_distances_need_two_parallel_lines() {
+    let (mut s, _) = rectangle_and_line();
+    let before = s.active_sketch().unwrap().constraints.clone();
+    for (a, b, value) in [(4, 0, 10.0), (4, 4, 10.0), (4, 3, 0.0), (4, 3, -5.0), (4, 3, f64::NAN)] {
+        assert!(gap(&mut s, a, b, value).is_err(), "{a} to {b}: {value}");
+    }
+    assert_eq!(s.active_sketch().unwrap().constraints, before);
+}
+
 #[test]
 fn a_sketch_mirror_stays_linked_to_its_axis() {
     use shapecraft_doc::SketchEntity;

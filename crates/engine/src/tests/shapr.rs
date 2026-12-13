@@ -837,6 +837,40 @@ fn shapr_offset_dimensions_go_out_side_by_side() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A distance between two parallel edges goes out as one between the two edges, and comes back so.
+#[test]
+fn shapr_edge_distances_go_out_and_come_back() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    use shapecraft_shapr::SketchConstraint as K;
+    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-edge-distances-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [0, 20]})).unwrap();
+    s.execute("line", &json!({"a": [15, 0], "b": [15, 30]})).unwrap();
+    let want = vec![
+        C::Parallel { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 } },
+        C::PointDistance { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 15.0 },
+    ];
+    let sk = s.active_sketch.unwrap();
+    s.doc.sketch_mut(sk).unwrap().constraints = want.clone();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    // A fresh file without our own history, so the constraint rows are what comes back.
+    s.doc.history.clear();
+    s.execute("export_shapr", &json!({"path": dir.join("a.shapr")})).unwrap();
+    let read = shapecraft_shapr::Project::read(&shapecraft_shapr::ShaprFile::read(&dir.join("a.shapr")).unwrap()).unwrap();
+    let rows = &read.sketches[0].constraints;
+    assert!(rows.iter().any(|c| matches!(c, K::LineLine { .. })), "{rows:?}");
+    assert!(!rows.iter().any(|c| matches!(c, K::PointLine { .. })), "{rows:?}");
+    let mut t = session();
+    t.execute("import_file", &json!({"path": dir.join("a.shapr")})).unwrap();
+    let got = &t.doc.sketches[0].constraints;
+    for c in &want {
+        assert!(got.contains(c), "{c:?} missing from {got:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A body made by one Extrude of a plain profile goes out as the format's own Extrude (its loop of whole curves,
 /// counter-clockwise), so it stays editable there; the file alone (without our own history) rebuilds it here too.
 /// A body changed after its extrude goes as the body itself.

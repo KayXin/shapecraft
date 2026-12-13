@@ -1162,7 +1162,7 @@ fn imported_constraints(
                     }
                 }
                 K::PointLine { point, line, value } => vec![C::PointDistance { a: pt(point)?, b: seg(line)?, value }],
-                K::LineLine { a, b, value } => vec![C::PointDistance { a: pt(P::Of(a, R::Start))?, b: seg(b)?, value }],
+                K::LineLine { a, b, value } => vec![C::PointDistance { a: seg(a)?, b: seg(b)?, value }],
                 K::Angle { a, b, value, .. } => vec![C::Angle { a: seg(a)?, b: seg(b)?, value: value.to_degrees() }],
                 K::Symmetric { a, b, axis } => vec![C::Symmetric { a: pt(a)?, b: pt(b)?, axis: seg(axis)? }],
             })
@@ -1265,6 +1265,9 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
                 C::Radius { a, value } => K::Radius { curve: curve(a)?, value },
                 C::PointDistance { a, b: b @ (E::Point { .. } | E::Origin { .. }), value } => {
                     K::Distance { a: point(a)?, b: point(b)?, value, along: 2 }
+                }
+                C::PointDistance { a: a @ E::Segment { .. }, b: b @ E::Segment { .. }, value } => {
+                    K::LineLine { a: curve(a)?, b: curve(b)?, value }
                 }
                 C::PointDistance { a, b, value } => K::PointLine { point: point(a)?, line: curve(b)?, value },
                 C::Angle { a, b, value } => {
