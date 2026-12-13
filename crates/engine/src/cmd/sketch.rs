@@ -1063,7 +1063,7 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
 }
 
-/// A driving distance from a point (s15-012, s15-014): to another point (aligned) or square to a straight line; or
+/// A driving distance from a point: to another point (aligned) or square to a straight line; or
 /// between two parallel lines, kept parallel from then on. The elements come from `elements` or the selection (picked
 /// points, then picked lines); the second one moves to meet the value, the first holds still.
 fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {

@@ -208,8 +208,8 @@ pub enum Constraint {
         b: Element,
         value: f64,
     },
-    /// A driving dimension from a point: to another point (aligned, s15-012), or square to a straight side's line
-    /// (s15-014). Between two straight sides kept parallel, their gap: measured from the first one's middle.
+    /// A driving dimension from a point: to another point (aligned), or square to a straight side's line.
+    /// Between two straight sides kept parallel, their gap: measured from the first one's middle.
     PointDistance {
         a: Element,
         b: Element,

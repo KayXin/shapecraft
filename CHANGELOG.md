@@ -2,6 +2,27 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.7-alpha
+**Touch screens pick and undo the way they should (thanks kryptoniite on Discord for the list), plus three sketching additions.**
+### New
+- **Sketch: an Offset constraint.** Offset Edge links the copy to its source at one distance, shown as one
+  dimension: type a new value and every side of the copy moves. Thanks [@jmtscaff](https://github.com/jmtscaff) (#146).
+- **Sketch: the distance between two parallel lines.** Pick both to see their gap and type a value to keep it. It
+  reads and writes as an edge-to-edge distance in .shapr files. Thanks [@jmtscaff](https://github.com/jmtscaff) (#148).
+- **A picture's opacity from the view:** right-click (or long-press) an inserted picture for Opacity 100/75/50/25 %,
+  for tracing over it.
+### Changed
+- **Construction lines keep their dashes the same size at every zoom**, control-spline polygons too. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#147).
+- **Pen taps pick one thing after another** on a tablet or touch screen (there's no Shift to hold): tap again to
+  take one out, tap empty space to clear.
+- **Points, corners, centers and spline handles are bigger on touch screens.**
+- **Undo while placing a spline's points takes back the last point**, one at a time (Backspace still finishes it).
+- **A pen tap on another edge while pulling a Fillet or Chamfer adds it at the same size**, as ⇧-click does with a
+  mouse (it started a new fillet at 0 before).
+### Fixed
+- **The on-screen Undo and Redo always looked greyed out.** They light up when there's something to undo or redo.
+
 ## 0.14.6-alpha
 **Bambu Studio projects that open and slice, quick Offset Face beside threads, and sketching and modeling fixes.**
 ### New

@@ -280,7 +280,7 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
         ];
     } else {
         rows.extend([("Show/Hide", false), ("Isolate", false)]);
-        // Over a reference picture: how see-through it is, in steps, as in its Items row (for tracing over it).
+        // Over an inserted picture: how see-through it is, in steps, as in its Items row (for tracing over it).
         if let Some(Pick::Image { image }) = under {
             let now = ws.session.doc.images.iter().find(|i| i.id == image).map_or(1.0, |i| i.opacity);
             rows.push(("", false));

@@ -328,7 +328,7 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
-        // A distance from a point, kept or shown for what's picked (s15-012).
+        // A distance from a point, kept or shown for what's picked.
         if let Some(d) = self.point_dims().into_iter().find(|d| (d.label - c).length() < 34.0 && (d.label.y - c.y).abs() < 14.0) {
             self.dim_edit =
                 Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((d.a, d.b)) });
@@ -649,11 +649,12 @@ impl Workspace {
             return;
         }
         // A Fillet or Chamfer still being pulled: ⇧ on another edge of its body adds it to this step, and on
-        // one of its edges takes it out (#116). The edge is found on the model before the step.
+        // one of its edges takes it out (#116); a pen on a touch screen does so with a plain tap (no ⇧ there). The
+        // edge is found on the model before the step.
         if let Tool::Fillet(f) = &self.tool
             && self.is_live()
             && self.working.is_none()
-            && shift
+            && (shift || self.pen_input)
         {
             let mut f = f.clone();
             let old = f.clone();
@@ -2540,6 +2541,32 @@ mod touch_pick_tests {
         ws.click_at(a, false);
         ws.click_at(b, false);
         assert_eq!(ws.session.selection.len(), 1, "a mouse click replaces the pick");
+    }
+
+    /// A pen tap on another edge while a fillet is being pulled adds it to the same fillet at the same radius, as ⇧
+    /// does with a mouse (a tablet has no ⇧).
+    #[test]
+    fn a_pen_tap_adds_an_edge_to_a_running_fillet_at_its_radius() {
+        let mut ws = workspace();
+        let box_at = json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 20, "height": 10});
+        ws.session.execute("primitive", &box_at).unwrap();
+        ws.session.selection.clear();
+        // The top's front and right edges (the box sits on its base centre).
+        let front = ws.to_screen(DVec3::new(0.0, -10.0, 10.0)).unwrap();
+        let right = ws.to_screen(DVec3::new(10.0, 0.0, 10.0)).unwrap();
+        ws.pen_input = true;
+        ws.click_at(front, false);
+        assert!(matches!(ws.session.selection.as_slice(), [Pick::Edge { .. }]), "{:?}", ws.session.selection);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Fillet);
+        let Tool::Fillet(f) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        f.radius = 2.0;
+        let f = f.clone();
+        ws.apply_fillet(&f);
+        assert!(ws.is_live());
+        ws.click_at(right, false);
+        let Tool::Fillet(f) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!((f.edges.len(), f.radius), (2, 2.0), "the tapped edge joined at the same radius");
+        assert!(ws.is_live());
     }
 
     /// The on-screen Undo takes back a spline's last placed point, one at a time, and is ghosted when there's

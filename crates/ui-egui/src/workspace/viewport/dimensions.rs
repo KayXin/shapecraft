@@ -354,7 +354,7 @@ impl Workspace {
                 .filter(|e| e.kind == DimKind::PointDistance && e.sketch == d.sketch && e.pair == Some((d.a, d.b)))
                 .map(|_| self.numeric.as_deref().unwrap_or(""));
             if d.live && matches!(d.b, Element::Point { .. }) {
-                // A faint purple line joins the two picked points (s15-012).
+                // A faint purple line joins the two picked points.
                 painter.line_segment([d.ends[0], d.ends[1]], Stroke::new(1.0, Color32::from_rgba_unmultiplied(161, 98, 248, 150)));
             }
             sketch_dimension(painter, d.ends, d.dim, &format_length(d.value, units), typed, false);
@@ -419,7 +419,7 @@ impl Workspace {
     }
 
     /// Distances from points as drawn: the sketches' driving ones, and the live one for two picked points or a picked
-    /// point and line (s15-012, s15-014), or two picked parallel lines. Aligned between points, ~45 px to one side; square
+    /// point and line, or two picked parallel lines. Aligned between points, ~45 px to one side; square
     /// to a line, beside them; between lines, clear of both ([`Self::gap_dim`]).
     pub(super) fn point_dims(&self) -> Vec<PointDim> {
         let mut out = Vec::new();
@@ -773,7 +773,7 @@ impl Workspace {
 
     /// Applies a typed dimension to its sketch element.
     pub(in crate::workspace) fn apply_dim(&mut self, mut edit: DimEdit, value: f64) {
-        // A point distance: the second element moves to meet it, and it's kept (s15-012).
+        // A point distance: the second element moves to meet it, and it's kept.
         if edit.kind == DimKind::PointDistance {
             if let Some((a, b)) = edit.pair
                 && self
