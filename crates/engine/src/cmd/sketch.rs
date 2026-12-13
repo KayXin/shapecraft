@@ -758,6 +758,20 @@ fn picked_entities(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>)> {
 }
 
 fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = target_sketch(s, p)?;
+    let before = crate::links::start_where_left(s, p, id);
+    let added = add_constraint(s, p);
+    match before {
+        // It may not fit any more from where the curves were left, but from where they are now.
+        Some(entities) if added.is_err() => {
+            s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?.entities = entities;
+            add_constraint(s, p)
+        }
+        _ => added,
+    }
+}
+
+fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     let kind = p.str("kind")?;
     if kind == "point_distance" {
         return point_distance(s, p);

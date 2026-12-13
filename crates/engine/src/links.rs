@@ -537,23 +537,27 @@ fn can_hold(sk: &Sketch, entities: &[SketchEntity], constraints: &[Constraint], 
 }
 
 /// The parameters of an edit that only a replay uses: the curves as they were before it, the links that the dropped end
-/// and those it meets had after it, and the sizes it changed.
-const EDITED: [&str; 3] = ["was", "holds", "sizes"];
+/// and those it meets had after it, the sizes it changed, and the ends it put on points that stayed where they were.
+const EDITED: [&str; 4] = ["was", "holds", "sizes", "joins"];
+
+/// The parameters of a constraint that only a replay uses: the curves it moved as they were before and after it.
+const CONSTRAINED: [&str; 2] = ["was", "to"];
 
 /// The sketch's curves and constraints after a command, not solved yet.
 type Edited = (Vec<SketchEntity>, Vec<Constraint>);
 
 /// Puts the curves `edits` (by number, all there) in the sketch; with "hold", the end dropped links to the body's edge
-/// it's on. A replay moves only what the edit moved, by what [`record_edit`] kept.
+/// it's on. A replay moves only what the edit moved, by what [`record_solved`] kept.
 pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, SketchEntity)]) -> Result<()> {
     let no_sketch = || EngineError::BadParams(format!("no sketch {}", sketch.0));
-    let ([was, holds, sizes], hold) = (EDITED.map(|k| p.raw(k)), p.raw("hold").filter(|v| !v.is_null()));
+    let ([was, holds, sizes, joins], hold) = (EDITED.map(|k| p.raw(k)), p.raw("hold").filter(|v| !v.is_null()));
     let end: Option<[u32; 2]> = parsed(hold);
-    let fits = |was: &Vec<(u32, SketchEntity)>| was.iter().map(|w| w.0).eq(edits.iter().map(|e| e.0));
     let sk = s.doc.sketch(sketch).ok_or_else(no_sketch)?;
     let given = with_curves(&sk.entities, edits);
     let edited = if s.replaying {
-        parsed(was).filter(fits).map(|was| edited_again(s, sk, edits, &was, parsed(sizes), end.zip(parsed(holds))))
+        let joins = parsed(joins).unwrap_or_default();
+        carried_on(&sk.entities, was, edits)
+            .map(|carried| edited_again(s, sk, edits, carried, joins, parsed(sizes), end.zip(parsed(holds))))
     } else if hold.is_some() {
         let joint = end.map(|end| joint(&given, end)).unwrap_or_default();
         let Some(end) = end.filter(|_| !joint.is_empty()) else {
@@ -596,21 +600,52 @@ fn dropped_on(
     can_hold(sk, &entities, &constraints, edits).then_some((entities, constraints))
 }
 
-/// A recorded edit made again: `edits` are the curves as it left them and `was` as it found them. `held` is the end that
-/// was dropped and the links it had then.
+/// The curves with what a recorded command made of some of them, which were as `was` has them before it. `None` when the
+/// two don't go together.
+fn carried_on(entities: &[SketchEntity], was: Option<&Value>, to: &[(u32, SketchEntity)]) -> Option<Vec<SketchEntity>> {
+    let was = parsed(was).filter(|was: &Vec<(u32, SketchEntity)>| was.iter().map(|w| w.0).eq(to.iter().map(|e| e.0)))?;
+    let mut entities = entities.to_vec();
+    for ((k, was), (_, to)) in was.iter().zip(to) {
+        let slot = entities.get_mut(*k as usize)?;
+        *slot = Some(carried(was, to, slot)).filter(sound).unwrap_or_else(|| to.clone());
+    }
+    Some(entities)
+}
+
+/// Has a recorded constraint start from where it left the curves it moved (see [`record_solved`]): they stay there when
+/// their links let go. Gives the curves as they were until then. A live call ignores the keys, and they aren't logged.
+pub(crate) fn start_where_left(s: &mut Session, p: &Params, sketch: ItemId) -> Option<Vec<SketchEntity>> {
+    let [was, to] = CONSTRAINED.map(|k| p.raw(k));
+    if !s.replaying {
+        log(s, p, &CONSTRAINED, Map::new());
+        return None;
+    }
+    let to: Vec<(u32, SketchEntity)> = parsed(to)?;
+    let sk = s.doc.sketch_mut(sketch)?;
+    let carried = carried_on(&sk.entities, was, &to).filter(|es| whole(es, &to))?;
+    Some(std::mem::replace(&mut sk.entities, carried))
+}
+
+/// A recorded edit made again: `edits` are the curves as it left them and `entities` what they make of the sketch's
+/// curves now. `joins` are the ends it put on other curves' points, and `held` the end that was dropped and the links it
+/// had then.
 fn edited_again(
     s: &Session,
     sk: &Sketch,
     edits: &[(u32, SketchEntity)],
-    was: &[(u32, SketchEntity)],
+    mut entities: Vec<SketchEntity>,
+    joins: Vec<[u32; 4]>,
     sizes: Option<Vec<Constraint>>,
     held: Option<([u32; 2], Vec<Constraint>)>,
 ) -> Edited {
     let given = with_curves(&sk.entities, edits);
-    let mut entities = given.clone();
-    for ((k, was), (_, to)) in was.iter().zip(edits) {
-        if let (Some(slot), Some(now)) = (entities.get_mut(*k as usize), sk.entities.get(*k as usize)) {
-            *slot = Some(carried(was, to, now)).filter(sound).unwrap_or_else(|| to.clone());
+    let at = |es: &[SketchEntity], k: u32, index: u32| es.get(k as usize).and_then(|e| points(e).get(index as usize).copied());
+    for &[k, index, other, point] in joins.iter().filter(|j| j[1] < 2 && j[0] != j[2]) {
+        if let (Some(e), Some(to)) = (entities.get(k as usize), at(&entities, other, point)) {
+            let joined = with_end(e, index, to);
+            if let Some(slot) = entities.get_mut(k as usize).filter(|_| sound(&joined)) {
+                *slot = joined;
+            }
         }
     }
     let mut constraints = sk.constraints.clone();
@@ -624,22 +659,24 @@ fn edited_again(
         }
         None => keep_sizes(&mut constraints, &given, edits),
     }
-    let Some((end, links)) = held else { return (entities, constraints) };
-    let joint = joint(&given, end);
-    let Some(spot) = given.get(end[0] as usize).and_then(|e| points(e).get(end[1] as usize).copied()) else {
-        return (entities, constraints);
-    };
+    let Some((end, mut links)) = held else { return (entities, constraints) };
+    let Some(spot) = at(&given, end[0], end[1]) else { return (entities, constraints) };
+    // What the end was dropped on keeps its own links and place, and the end goes there.
+    let mut joint = joint(&given, end);
+    let met = joins.iter().find(|[k, index, ..]| joint.contains(&[*k, *index])).and_then(|j| at(&entities, j[2], j[3]));
+    joint.retain(|a| !joins.iter().any(|[.., other, point]| a == &[*other, *point]));
     // (A curve that the edit left without a length has none to keep.)
     let near = near(&given);
     let has_length = |e: &SketchEntity| sound(e) && !matches!(points(e)[..], [a, b, ..] if a.distance(b) <= near);
     let edits: Vec<_> = edits.iter().filter(|(_, e)| has_length(e)).cloned().collect();
     let ours = |c: &Constraint| body_link(c).map(|(a, _)| a).filter(|a| joint.contains(a));
+    links.retain(|c| ours(c).is_some());
     if !links.is_empty() {
         // A corner or middle took the place of the origin.
         constraints.retain(|c| !on_origin(c, &joint));
     }
     if let Some((to, links)) = placed_again(s, sk.id, &links, &joint, spot) {
-        let (entities, mut constraints) = (with_joint(&entities, &joint, to), constraints.clone());
+        let (entities, mut constraints) = (with_joint(&entities, &joint, met.unwrap_or(to)), constraints.clone());
         let linked: Vec<[u32; 2]> = links.iter().filter_map(ours).collect();
         constraints.retain(|c| ours(c).is_none_or(|a| linked.contains(&a)));
         // (A link that was there already keeps its place in the list.)
@@ -655,33 +692,57 @@ fn edited_again(
     }
     constraints.retain(|c| ours(c).is_none());
     if !links.is_empty() {
-        entities = with_joint(&entities, &joint, spot);
+        entities = with_joint(&entities, &joint, met.unwrap_or(spot));
     }
     (if whole(&entities, &edits) { entities } else { given }, constraints)
 }
 
-/// Has the History keep what the edit that just ran came to, in a sketch with links: every curve it changed, solved, so
-/// that a replay starts from what was on screen, and what only a replay uses (see [`EDITED`]). `before` is the document
-/// until then.
-pub(crate) fn record_edit(s: &mut Session, p: &Value, before: &Document) {
-    let Some(id) = p.get("sketch").and_then(Value::as_u64).map(ItemId).filter(|id| !s.replaying && has_links(s, *id)) else { return };
+/// Has the History keep what the edit or constraint that just ran came to, in a sketch with links: every curve it
+/// changed, solved, so that a replay starts from what was on screen, and what only a replay uses (see [`EDITED`] and
+/// [`CONSTRAINED`]). `before` is the document until then.
+pub(crate) fn record_solved(s: &mut Session, command: &str, p: &Value, before: &Document) {
+    let edit = command == "set_entity";
+    let id = p.get("sketch").and_then(Value::as_u64).map(ItemId).or(s.active_sketch);
+    let Some(id) = id.filter(|id| !s.replaying && (edit || command == "constrain") && has_links(s, *id)) else { return };
     let (Some(old), Some(sk), Some(given)) = (before.sketch(id), s.doc.sketch(id), p.as_object()) else { return };
     let named = |k: u32| match given.get("entities").and_then(Value::as_array) {
         Some(list) => list.iter().any(|e| e.get(0).and_then(Value::as_f64).is_some_and(|n| n as u32 == k)),
         None => given.get("entity").and_then(Value::as_f64).is_some_and(|n| n as u32 == k),
     };
-    let changed = (0..).zip(old.entities.iter().zip(&sk.entities)).filter(|(k, (a, b))| a != b || named(*k));
-    let (was, now): (Vec<_>, Vec<_>) = changed.map(|(k, (a, b))| ((k, a), (k, b))).unzip();
+    let curves = || (0..).zip(old.entities.iter().zip(&sk.entities));
+    let (was, now): (Vec<_>, Vec<_>) = curves().filter(|(k, (a, b))| a != b || named(*k)).map(|(k, (a, b))| ((k, a), (k, b))).unzip();
     // (What `set_entity` takes: not too many, and no line that the solver left without a length.)
     if now.is_empty() || now.len() > 10_000 || !now.iter().all(|(_, e)| sound(e)) {
         return;
     }
-    let sizes: Vec<&Constraint> = sk.constraints.iter().filter(|c| old.constraints.iter().any(|o| alike(o, c) && o != *c)).collect();
     let mut params = given.clone();
-    params.retain(|k, _| !["entity", "value"].contains(&k.as_str()) && !EDITED.contains(&k.as_str()));
-    params.insert("entities".into(), json!(now));
+    params.retain(|k, _| !EDITED.contains(&k.as_str()) && !CONSTRAINED.contains(&k.as_str()));
     params.insert("was".into(), json!(was));
+    if !edit {
+        params.insert("to".into(), json!(now));
+        s.log_params = Some(Value::Object(params));
+        return;
+    }
+    let near = near(&sk.entities);
+    let mut joins: Vec<[u32; 4]> = Vec::new();
+    for ((k, was), (_, now)) in was.iter().zip(&now).filter(|(_, (_, e))| matches!(e, SketchEntity::Line { .. } | SketchEntity::Arc { .. }))
+    {
+        for (index, (_, to)) in (0..2).zip(points(was).into_iter().zip(points(now))).filter(|(_, (a, b))| a.distance(*b) >= 1e-6) {
+            let met =
+                curves().filter(|(other, (_, e))| other != k && !matches!(e, SketchEntity::Text { .. })).find_map(|(other, (a, b))| {
+                    let stayed = |(p, q): (DVec2, DVec2)| p.distance(q) < 1e-6 && q.distance(to) <= near;
+                    Some([*k, index, other, points(a).into_iter().zip(points(b)).position(stayed)? as u32])
+                });
+            joins.extend(met);
+        }
+    }
+    let sizes: Vec<&Constraint> = sk.constraints.iter().filter(|c| old.constraints.iter().any(|o| alike(o, c) && o != *c)).collect();
+    params.retain(|k, _| !["entity", "value"].contains(&k.as_str()));
+    params.insert("entities".into(), json!(now));
     params.insert("sizes".into(), json!(sizes));
+    if !joins.is_empty() {
+        params.insert("joins".into(), json!(joins));
+    }
     if let Some(end) = parsed(given.get("hold")) {
         let joint = joint(&sk.entities, end);
         let ours = |c: &&Constraint| body_link(c).is_some_and(|(a, _)| joint.contains(&a));

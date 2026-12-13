@@ -1628,3 +1628,162 @@ fn a_rebuild_keeps_an_end_drawn_onto_two_lines_at_once() {
     rebuild_unchanged(&mut s);
     assert_same(&s, &live);
 }
+
+/// Draws `lines` while the right edge's fillet is suppressed and adds a constraint that slides the linked end along the
+/// edge: with the fillet back every end stays where the constraint put it, and without it the link is back too.
+fn a_constraint_stays_when_its_links_go(lines: &[[[f64; 2]; 2]], constraint: serde_json::Value) {
+    let mut s = suppressed(round_right_edge);
+    for [a, b] in lines {
+        draw(&mut s, *a, *b);
+    }
+    let (linked, drawn) = (links(&s), s.active_sketch().unwrap().clone());
+    assert!(linked > 0);
+    s.execute("constrain", &constraint).unwrap();
+    let was = s.active_sketch().unwrap().clone();
+    assert_ne!(was.entities, drawn.entities, "{constraint}");
+    let own = was.constraints.last().unwrap();
+
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0);
+    assert_same_curves(&s, &was);
+    assert!(s.active_sketch().unwrap().constraints.contains(own), "{constraint}");
+    turn_step_1(&mut s, false);
+    assert_eq!(links(&s), linked);
+    assert_same(&s, &was);
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &was);
+}
+
+#[test]
+fn a_typed_length_leaves_the_line_in_place_when_its_link_goes() {
+    let length = json!({"kind": "distance", "entities": [0], "value": 320});
+    a_constraint_stays_when_its_links_go(&[[[-33.0, 21.0], [200.0, -78.0]]], length.clone());
+    // The line that goes on from the linked end went along.
+    a_constraint_stays_when_its_links_go(&[[[-33.0, 21.0], [200.0, -78.0]], [[200.0, -78.0], [90.0, 60.0]]], length);
+}
+
+#[test]
+fn other_constraints_leave_the_lines_in_place_when_a_link_goes() {
+    let lines = [[[-33.0, 21.0], [200.0, -78.0]], [[-33.0, 21.0], [50.0, 60.0]]];
+    for constraint in [
+        json!({"kind": "horizontal_vertical", "entities": [0]}),
+        json!({"kind": "perpendicular", "entities": [1, 0]}),
+        json!({"kind": "angle", "entities": [1, 0], "value": 60}),
+        json!({"kind": "horizontal_vertical", "elements": [{"kind": "point", "entity": 1, "index": 1}, {"kind": "point", "entity": 0, "index": 1}]}),
+        json!({"kind": "point_distance", "value": 170, "elements": [{"kind": "point", "entity": 1, "index": 1}, {"kind": "point", "entity": 0, "index": 1}]}),
+    ] {
+        a_constraint_stays_when_its_links_go(&lines, constraint);
+    }
+}
+
+/// Without links nothing new is kept of a constraint, and a live call ignores what only a replay uses.
+#[test]
+fn a_constraint_logs_only_what_was_given_without_links() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [5, 5], "b": [10, 5]})).unwrap();
+    let given = json!({"kind": "distance", "entities": [0], "value": 20});
+    let mut more = given.clone();
+    more["was"] = json!([[0, {"type": "line", "a": [5, 5], "b": [10, 5]}]]);
+    more["to"] = json!([[0, {"type": "line", "a": [5, 5], "b": [5, 25]}]]);
+    s.execute("constrain", &more).unwrap();
+    assert_eq!(last_logged(&s), given);
+    assert!(end_uv(&s, 0, 1).distance(DVec2::new(25.0, 5.0)) < 1e-4, "{:?}", end_uv(&s, 0, 1));
+}
+
+/// Records that don't fit are left alone: the constraint is added from where the curves are.
+#[test]
+fn a_constraint_with_a_bad_record_replays_plainly() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-33.0, 21.0], [200.0, -78.0]);
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 320})).unwrap();
+    let logged = last_logged(&s);
+    assert!(logged["was"].is_array() && logged["to"].is_array(), "{logged}");
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let folded = json!([[0, {"type": "line", "a": [1, 1], "b": [1, 1]}]]);
+    let wrong = [json!(7), json!([]), json!([[9, 9]]), json!([[4_000_000_000u32, 1]]), json!({"a": 1}), folded];
+    for (length, bad) in (401..).zip(&wrong) {
+        for key in ["was", "to"] {
+            let entry = s.doc.history[1].entries.last_mut().unwrap();
+            entry.params = logged.clone();
+            entry.params[key] = bad.clone();
+            s.replayed = Default::default();
+            s.execute("edit_step", &json!({"step": 0, "params": {"length": length}})).unwrap();
+            no_errors(&s);
+            let sk = &s.doc.sketches[0];
+            let ends = points(&sk.entities[0]);
+            assert!((ends[0].distance(ends[1]) - 320.0).abs() < 1e-3, "{key} {bad}: {ends:?}");
+            assert_eq!(sk.constraints.iter().filter(|c| c.on_body()).count(), 1, "{key} {bad}");
+        }
+    }
+}
+
+/// Ends `a` and `b` ([line, end]) of the open sketch are at one spot.
+fn assert_joined(s: &Session, a: [usize; 2], b: [usize; 2]) {
+    let (p, q) = (end(s, a[0], a[1]), end(s, b[0], b[1]));
+    assert!(p.distance(q) < 1e-5, "{a:?} at {p:?}, {b:?} at {q:?}");
+}
+
+/// Drops end `index` of line `k` on end 0 of line 0, with "hold" or without.
+fn drop_on_first(s: &mut Session, k: usize, index: usize, hold: bool) {
+    let to = end(s, 0, 0).to_array();
+    if hold { drop_end(s, k, index, to) } else { drag(s, k, index, to) }
+}
+
+#[test]
+fn an_end_dropped_on_a_linked_end_stays_on_it() {
+    for hold in [true, false] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, 10.0], [100.0, 40.0]);
+        draw(&mut s, [20.0, -60.0], [60.0, -30.0]);
+        drop_on_first(&mut s, 1, 1, hold);
+        let was = s.active_sketch().unwrap().clone();
+        rebuild_unchanged(&mut s);
+        assert_same(&s, &was);
+        grow(&mut s);
+        assert_end(&s, 0, 0, 250.0, 10.0);
+        assert_joined(&s, [1, 1], [0, 0]);
+        assert_end(&s, 1, 0, 20.0, -60.0);
+    }
+}
+
+#[test]
+fn an_outline_closed_by_a_drop_stays_closed() {
+    for hold in [true, false] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, 10.0], [100.0, 40.0]);
+        draw(&mut s, [100.0, 40.0], [120.0, -50.0]);
+        draw(&mut s, [120.0, -50.0], [170.0, -30.0]);
+        drop_on_first(&mut s, 2, 1, hold);
+        grow(&mut s);
+        assert_end(&s, 0, 0, 250.0, 10.0);
+        for [a, b] in [[[0, 1], [1, 0]], [[1, 1], [2, 0]], [[2, 1], [0, 0]]] {
+            assert_joined(&s, a, b);
+        }
+    }
+}
+
+/// The end has a link of its own, but the one it's dropped on slides along the edge to keep its line's length.
+#[test]
+fn a_linked_end_dropped_on_another_goes_where_that_one_goes() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [100.0, -60.0], [200.0, 10.0]);
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 180})).unwrap();
+    draw(&mut s, [20.0, 30.0], [200.0, -40.0]);
+    let to = end(&s, 0, 1).to_array();
+    drop_end(&mut s, 1, 1, to);
+    let was = s.active_sketch().unwrap().clone();
+    assert_eq!((links_of(&s, 0, 1).len(), links_of(&s, 1, 1).len()), (1, 1));
+    rebuild_unchanged(&mut s);
+    assert_same(&s, &was);
+
+    grow(&mut s);
+    let slid = end(&s, 0, 1);
+    assert!((slid.x - 250.0).abs() < 1e-5 && (slid.y - to[1]).abs() > 10.0, "{slid:?}");
+    assert_joined(&s, [1, 1], [0, 1]);
+    assert_eq!((links_of(&s, 0, 1).len(), links_of(&s, 1, 1).len()), (1, 1));
+}

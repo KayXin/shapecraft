@@ -294,9 +294,7 @@ impl Session {
             match self.keep_constraints(before_doc) {
                 Ok(()) => {
                     self.refresh_regions();
-                    if id == "set_entity" {
-                        links::record_edit(self, params, before_doc);
-                    }
+                    links::record_solved(self, id, params, before_doc);
                 }
                 Err(e) => result = Ok(Err(e)),
             }
