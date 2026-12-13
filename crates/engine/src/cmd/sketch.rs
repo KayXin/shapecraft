@@ -1027,6 +1027,8 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
         }
         Element::Origin { .. } => true,
         Element::Center { .. } => shapecraft_doc::constraints::point_of(&sketch.entities, *e).is_some(),
+        // A body's edge is only ever linked by drawing onto it, never named by a caller.
+        Element::BodyEdge { .. } | Element::BodyCorner { .. } => false,
     };
     let is_point = |e: &Element| matches!(e, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. });
     let (a, b) = match els[..] {

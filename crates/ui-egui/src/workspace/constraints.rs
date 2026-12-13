@@ -177,13 +177,13 @@ impl Workspace {
                 els.reverse();
             }
             let count = if matches!(c, Constraint::Offset { .. }) { 2 } else { 1 };
-            for el in els.into_iter().filter(|el| !matches!(el, Element::Origin { .. })).take(count) {
+            for el in els.into_iter().filter(|el| !el.is_fixed()).take(count) {
                 let Some(e) = sk.entities.get(el.entity() as usize) else { continue };
                 let anchor = match el {
                     Element::Point { index, .. } => constraints::points(e).get(index as usize).copied(),
                     Element::Segment { index, .. } => constraints::segments(e).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
                     Element::Curve { .. } => constraints::curve(e).map(|(c, r)| c + DVec2::new(0.0, r)),
-                    Element::Origin { .. } => None,
+                    Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => None,
                     Element::Center { .. } => constraints::point_of(&sk.entities, el),
                 };
                 let Some(at) = anchor.and_then(to_screen) else { continue };
