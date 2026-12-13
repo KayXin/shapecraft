@@ -764,6 +764,20 @@ pub struct TopoRef {
     pub dir: Option<[f64; 3]>,
     /// Area or length.
     pub size: f64,
+    /// For an edge a sketch is linked to: the faces beside it, which tell it from an edge that only looks like it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Box<EdgeSides>>,
+}
+
+/// The faces beside an edge, and how many edges could be taken for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeSides {
+    pub faces: Vec<TopoRef>,
+    /// How many edges those faces share, this one included.
+    pub shared: u32,
+    /// How many of the body's edges run its way; for a curved edge, how many are curved. Cutting the edge in two or
+    /// setting it back makes more of them.
+    pub alike: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

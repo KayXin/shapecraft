@@ -2,12 +2,15 @@
 //! change, so a step that says "edge 11" can find a different edge once an earlier step is edited, deleted or
 //! suppressed. Each step therefore also keeps what its faces and edges looked like when it ran (kind, direction,
 //! where they sit in the body's bounding box, size), and a replay points it at the ones that look most alike.
+//!
+//! The edges a sketch's links hold ends on are matched more strictly, by the faces beside them: a link that can't be
+//! sure of its edge lets go rather than move to another one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::DVec3;
 use serde_json::Value;
-use shapecraft_doc::{ItemId, LogEntry, Pick, TopoRef};
+use shapecraft_doc::{Body, EdgeSides, ItemId, LogEntry, Pick, TopoRef};
 use shapecraft_kernel::{EdgeCurve, SubShape};
 
 use crate::Session;
@@ -58,12 +61,76 @@ pub(crate) fn collect(s: &Session, params: &Value, selection: &[Pick]) -> Vec<To
     if picked.len() > 64 {
         return Vec::new();
     }
-    picked.into_iter().filter_map(|(body, edge, n)| look(s, body, edge, n)).collect()
+    picked.into_iter().filter_map(|(body, edge, n)| look(s, s.doc.body(body)?, edge, n)).collect()
+}
+
+/// The body edges that a command's recorded sketch constraints (`holds`) name, as they look in `bodies`, with the faces
+/// beside them.
+pub(crate) fn of_links(s: &Session, bodies: &[Body], holds: &Value) -> Vec<TopoRef> {
+    let edge_ref = |(id, edge): (ItemId, u32)| {
+        let b = bodies.iter().find(|b| b.id == id)?;
+        let faces: Option<Vec<TopoRef>> = beside(b, edge)?.into_iter().filter(|f| *f != u32::MAX).map(|f| look(s, b, false, f)).collect();
+        sided(b, look(s, b, true, edge)?, faces?)
+    };
+    edges_in(holds).into_iter().filter_map(edge_ref).collect()
+}
+
+/// Every body edge named in `holds`.
+fn edges_in(holds: &Value) -> BTreeSet<(ItemId, u32)> {
+    let mut out = BTreeSet::new();
+    walk(&mut holds.clone(), &mut |body, edge, n| {
+        if let Some(n) = n.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|_| edge) {
+            out.insert((body, n));
+        }
+    });
+    out
+}
+
+/// The two faces beside an edge, lower number first (`u32::MAX` for the one a sheet's border lacks). `None` when it has
+/// no face, or the same one on both sides.
+pub(crate) fn beside(b: &Body, edge: u32) -> Option<[u32; 2]> {
+    let k = b.mesh.edge_ids.iter().position(|e| *e == edge)?;
+    b.mesh.edge_faces.get(k).copied().and_then(face_pair)
+}
+
+fn face_pair([f, g]: [u32; 2]) -> Option<[u32; 2]> {
+    (f != g).then_some([f.min(g), f.max(g)])
+}
+
+/// The edges between these faces, or bordering the only one.
+fn shared_by(b: &Body, faces: &[TopoRef]) -> Option<Vec<u32>> {
+    let pair = match faces {
+        [f] => face_pair([f.index, u32::MAX])?,
+        [f, g] => face_pair([f.index, g.index])?,
+        _ => return None,
+    };
+    Some(b.mesh.edge_faces.iter().zip(&b.mesh.edge_ids).filter(|(f, _)| face_pair(**f) == Some(pair)).map(|(_, e)| *e).collect())
+}
+
+/// `edge` with the `faces` beside it and how many edges could be taken for it.
+fn sided(b: &Body, edge: TopoRef, faces: Vec<TopoRef>) -> Option<TopoRef> {
+    let shared = u32::try_from(shared_by(b, &faces)?.len()).ok()?;
+    let own = direction(b.mesh.edges.get(b.mesh.edge_ids.iter().position(|e| *e == edge.index)?)?);
+    let alike = |line: &&Vec<[f32; 3]>| match (own, direction(line)) {
+        (Some(d), Some(e)) => d.cross(e).length() < 1e-3,
+        (None, None) => true,
+        _ => false,
+    };
+    let alike = u32::try_from(b.mesh.edges.iter().filter(alike).count()).ok()?;
+    Some(TopoRef { sides: Some(Box::new(EdgeSides { faces, shared, alike })), ..edge })
+}
+
+/// The direction of an edge's polyline, `None` when it's curved.
+fn direction(line: &[[f32; 3]]) -> Option<DVec3> {
+    let at = |p: &[f32; 3]| DVec3::from(p.map(f64::from));
+    let start = at(line.first()?);
+    let dir = (at(line.last()?) - start).try_normalize()?;
+    line.iter().all(|p| (at(p) - start).reject_from_normalized(dir).length() < 1e-3 + 1e-6 * at(p).length()).then_some(dir)
 }
 
 /// What face or edge `index` of `body` looks like.
-fn look(s: &Session, body: ItemId, edge: bool, index: u32) -> Option<TopoRef> {
-    let shape = &s.doc.body(body)?.shape;
+fn look(s: &Session, body: &Body, edge: bool, index: u32) -> Option<TopoRef> {
+    let shape = &body.shape;
     let bb = s.kernel.bounds(shape).ok()?;
     let sub = if edge { SubShape::Edge(index) } else { SubShape::Face(index) };
     let (size, center) = s.kernel.measure(shape, sub).ok()?;
@@ -86,7 +153,7 @@ fn look(s: &Session, body: ItemId, edge: bool, index: u32) -> Option<TopoRef> {
         }
     };
     Some(TopoRef {
-        body,
+        body: body.id,
         edge,
         index,
         kind: kind.into(),
@@ -94,6 +161,7 @@ fn look(s: &Session, body: ItemId, edge: bool, index: u32) -> Option<TopoRef> {
         rel: rel.to_array(),
         dir: dir.map(|d| d.to_array()),
         size,
+        sides: None,
     })
 }
 
@@ -124,31 +192,121 @@ fn unlike(a: &TopoRef, b: &TopoRef) -> f64 {
 
 /// The face or edge of the body as it is now that looks most like `r`.
 fn find(s: &Session, r: &TopoRef) -> Option<TopoRef> {
-    let shape = &s.doc.body(r.body)?.shape;
+    let body = s.doc.body(r.body)?;
+    let shape = &body.shape;
     let count = if r.edge { s.kernel.edge_count(shape).ok()? } else { s.kernel.face_count(shape).ok()? };
     if r.index < count
-        && let Some(same) = look(s, r.body, r.edge, r.index)
+        && let Some(same) = look(s, body, r.edge, r.index)
         && unlike(r, &same) < 1e-3
     {
         return Some(same);
     }
     (0..count.min(5000))
-        .filter_map(|i| look(s, r.body, r.edge, i))
+        .filter_map(|i| look(s, body, r.edge, i))
         .map(|c| (unlike(r, &c) + if c.index == r.index { 0.0 } else { 1e-6 }, c))
         .filter(|(d, _)| *d < 10.0)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, c)| c)
 }
 
+/// The edge `r` was recorded for, in the body as it is now: between the same two faces, as many of them as there were,
+/// and either where it was or among as many edges that run its way. `None` when that isn't certain.
+fn find_linked(s: &Session, r: &TopoRef) -> Option<TopoRef> {
+    let sides = r.sides.as_deref()?;
+    let b = s.doc.body(r.body)?;
+    let faces: Vec<TopoRef> = sides.faces.iter().map(|f| find(s, f)).collect::<Option<_>>()?;
+    let edge = shared_by(b, &faces)?
+        .into_iter()
+        .filter_map(|e| look(s, b, true, e))
+        .filter(|e| e.kind == r.kind)
+        .map(|e| (unlike(r, &e), e))
+        .filter(|(d, _)| *d < 10.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, e)| e)?;
+    let found = sided(b, edge, faces)?;
+    let now = found.sides.as_deref()?;
+    // A cut can leave a face that passes for one of the two: a notch's back wall for the side it was cut into.
+    let unmoved = DVec3::from(r.center).distance(DVec3::from(found.center)) < 1e-5 && (r.size - found.size).abs() < 1e-5;
+    (now.shared == sides.shared && (unmoved || now.alike == sides.alike)).then_some(found)
+}
+
+/// [`remap`] for the edges that `holds` names. An edge that can't be found keeps its number, so its link comes back when
+/// the edge does, unless that's now the number of another one here: then it gets one that no edge has.
+fn remap_links(s: &Session, refs: &mut [TopoRef], holds: &mut Value) -> BTreeSet<(ItemId, u32)> {
+    let mut found: BTreeMap<(ItemId, u32), (Option<usize>, Option<TopoRef>)> = BTreeMap::new();
+    for key in edges_in(holds) {
+        let at = refs.iter().position(|r| r.sides.is_some() && (r.body, r.index) == key);
+        let now = at.and_then(|i| refs.get(i)).and_then(|r| find_linked(s, r));
+        found.insert(key, (at, now));
+    }
+    // Two edges that now look like the same one: there's no telling which of them it is.
+    let mut uses: BTreeMap<(ItemId, u32), u32> = BTreeMap::new();
+    for (_, now) in found.values() {
+        if let Some(now) = now {
+            *uses.entry((now.body, now.index)).or_default() += 1;
+        }
+    }
+    let mut taken: BTreeSet<(ItemId, u32)> = uses.keys().copied().collect();
+    let (mut lost, mut moved) = (BTreeSet::new(), BTreeMap::new());
+    for ((body, n), (at, now)) in found {
+        let slot = at.and_then(|i| refs.get_mut(i));
+        let to = match now.filter(|e| uses.get(&(body, e.index)) == Some(&1)) {
+            Some(edge) => {
+                let to = edge.index;
+                if let Some(slot) = slot {
+                    *slot = edge;
+                }
+                to
+            }
+            None => {
+                let free = std::iter::once(n).chain((0..u32::MAX).rev()).find(|k| !taken.contains(&(body, *k))).unwrap_or(n);
+                taken.insert((body, free));
+                lost.insert((body, free));
+                if let Some(slot) = slot {
+                    slot.index = free;
+                }
+                free
+            }
+        };
+        moved.insert((body, n), to);
+    }
+    walk(holds, &mut |body, edge, n| {
+        if let Some(to) = n.as_u64().and_then(|i| u32::try_from(i).ok()).filter(|_| edge).and_then(|i| moved.get(&(body, i))) {
+            *n = Value::from(*to);
+        }
+    });
+    lost
+}
+
 /// Points a logged command at the faces and edges that look like the ones it used, in the model as it is now (a
-/// replay, just before the command runs again), and remembers them as they look now.
-pub(crate) fn remap(s: &Session, e: &mut LogEntry) {
-    if e.refs.is_empty() {
+/// replay, just before the command runs again), and remembers them as they look now. Returns the edges of its sketch
+/// links that can't be found for certain.
+pub(crate) fn remap(s: &Session, e: &mut LogEntry) -> BTreeSet<(ItemId, u32)> {
+    let Some(mut holds) = e.params.get_mut("holds").map(Value::take) else {
+        remap_picks(s, e);
+        return BTreeSet::new();
+    };
+    // (With the links out of the way: what the command's other picks find is no match for them.)
+    remap_picks(s, e);
+    let lost = remap_links(s, &mut e.refs, &mut holds);
+    if let Some(slot) = e.params.get_mut("holds") {
+        *slot = holds;
+    }
+    lost
+}
+
+/// [`remap`] for everything but the sketch links.
+fn remap_picks(s: &Session, e: &mut LogEntry) {
+    if e.refs.iter().all(|r| r.sides.is_some()) {
         return;
     }
     let mut moved: HashMap<(ItemId, bool, u32), u32> = HashMap::new();
     let mut now = Vec::with_capacity(e.refs.len());
     for r in &e.refs {
+        if r.sides.is_some() {
+            now.push(r.clone());
+            continue;
+        }
         match find(s, r) {
             Some(found) => {
                 if found.index != r.index {

@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,6 +86,10 @@ pub struct Session {
     pub keep_sketches: bool,
     /// The steps after a sketch edited in the past took too long to replay for the bodies to follow each edit.
     pub(crate) present_slow: bool,
+    /// The body edges that sketch links of the command being replayed point at and that can't be found for certain.
+    pub(crate) lost_links: BTreeSet<(ItemId, u32)>,
+    /// A replay without any sketch links: curves go where they were drawn.
+    pub(crate) links_off: bool,
 }
 
 #[derive(Clone)]
@@ -133,6 +138,8 @@ impl Session {
             progress: None,
             keep_sketches: false,
             present_slow: false,
+            lost_links: BTreeSet::new(),
+            links_off: false,
         }
     }
 
@@ -175,6 +182,8 @@ impl Session {
             progress: None,
             keep_sketches: self.keep_sketches,
             present_slow: false,
+            lost_links: BTreeSet::new(),
+            links_off: false,
         }
     }
 
@@ -208,6 +217,8 @@ impl Session {
             progress: None,
             keep_sketches: self.keep_sketches,
             present_slow: false,
+            lost_links: BTreeSet::new(),
+            links_off: false,
         }
     }
 
@@ -253,7 +264,7 @@ impl Session {
         };
         let selection_before = self.selection.clone();
         // The faces and edges the command points at, as they look before it runs (a replay finds them again by this).
-        let refs = if self.replaying || !spec.modifies { Vec::new() } else { refs::collect(self, params, &selection_before) };
+        let mut refs = if self.replaying || !spec.modifies { Vec::new() } else { refs::collect(self, params, &selection_before) };
         let vars = self.doc.variables.clone();
         let p = Params::with_variables(params, &vars);
         self.log_params = None;
@@ -285,6 +296,12 @@ impl Session {
                 let mut changed = spec.modifies && before.doc.as_ref().is_some_and(|before_doc| self.doc_changed(before_doc));
                 if changed && !history::UNLOGGED.contains(&spec.id) {
                     let logged = self.log_params.take().unwrap_or_else(|| params.clone());
+                    if !self.replaying
+                        && let Some(holds) = logged.get("holds")
+                        && let Some(bodies) = self.bodies_at_sketch()
+                    {
+                        refs.extend(refs::of_links(self, &bodies, holds));
+                    }
                     self.record(spec.id, spec.label, &logged, selection_before.clone(), before.active_sketch, refs);
                     if self.active_sketch.is_some() {
                         self.show_present();

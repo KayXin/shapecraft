@@ -5,7 +5,7 @@ use serde_json::json;
 use shapecraft_doc::constraints::{fully_defined, points};
 use shapecraft_doc::{Constraint, EdgeShape, Element, ItemId};
 
-use super::{session, top_face};
+use super::{edges_where, session, top_face};
 use crate::Session;
 
 /// A 400 x 200 x 20 board around the world's middle (step 0), and a sketch open on its top.
@@ -233,4 +233,447 @@ fn an_arc_with_both_ends_at_a_corner_lets_go() {
     let sk = s.active_sketch().unwrap();
     assert_eq!(links(&s), 0, "{:?}", sk.constraints);
     assert_eq!(sk.entities[0], shapecraft_doc::SketchEntity::Arc { a, mid: m, b });
+}
+
+/// No step of the History has an error.
+fn no_errors(s: &Session) {
+    for h in &s.doc.history {
+        assert!(h.error.is_none(), "{}: {:?}", h.label, h.error);
+    }
+}
+
+/// Opens the History's first sketch step again.
+fn reopen(s: &mut Session) {
+    let step = s.doc.history.iter().position(|h| h.kind == "sketch").unwrap();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+}
+
+/// Leaves the sketch, changes the first step and opens the sketch again.
+fn edit_first_step(s: &mut Session, params: serde_json::Value) {
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("edit_step", &json!({"step": 0, "params": params})).unwrap();
+    no_errors(s);
+    reopen(s);
+}
+
+/// The board 500 long instead of 400.
+fn grow(s: &mut Session) {
+    edit_first_step(s, json!({"length": 500}));
+}
+
+/// End `index` of line `k` is at world (x, y).
+fn assert_end(s: &Session, k: usize, index: usize, x: f64, y: f64) {
+    let e = end(s, k, index);
+    assert!(e.distance(DVec2::new(x, y)) < 1e-4, "line {k}, end {index}: {e:?}, not ({x}, {y})");
+}
+
+/// End `index` of line `k`, in the sketch.
+fn end_uv(s: &Session, k: usize, index: usize) -> DVec2 {
+    points(&s.active_sketch().unwrap().entities[k])[index]
+}
+
+#[test]
+fn linked_ends_follow_a_longer_board() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    draw(&mut s, [-200.0, 30.0], [0.0, 100.0]);
+    grow(&mut s);
+    assert_end(&s, 0, 0, -250.0, 0.0);
+    assert_end(&s, 0, 1, -250.0, -100.0);
+    assert_end(&s, 1, 0, -250.0, 30.0);
+    assert_end(&s, 1, 1, 0.0, 100.0);
+    assert_eq!(links(&s), 4);
+}
+
+#[test]
+fn linked_ends_go_with_a_moved_body() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1]})).unwrap();
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    draw(&mut s, [-200.0, 30.0], [0.0, 100.0]);
+    assert_eq!(links(&s), 4);
+    edit_first_step(&mut s, json!({"at": [30, 40, 0]}));
+    assert_end(&s, 0, 0, -170.0, 40.0);
+    assert_end(&s, 0, 1, -170.0, -60.0);
+    assert_end(&s, 1, 0, -170.0, 70.0);
+    assert_end(&s, 1, 1, 30.0, 140.0);
+    assert_eq!(links(&s), 4);
+}
+
+#[test]
+fn a_level_line_stays_level() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-50.0, 0.0]);
+    grow(&mut s);
+    let cs = &s.active_sketch().unwrap().constraints;
+    assert!(cs.iter().any(|c| matches!(c, Constraint::Horizontal { .. })), "{cs:?}");
+    assert_end(&s, 0, 0, -250.0, 0.0);
+    let (a, b) = (end_uv(&s, 0, 0), end_uv(&s, 0, 1));
+    assert!((a.y - b.y).abs() < 1e-6, "{a:?} {b:?}");
+}
+
+#[test]
+fn a_chain_stays_closed() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-100.0, 0.0]);
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 100})).unwrap();
+    draw(&mut s, [-100.0, 0.0], [-100.0, 60.0]);
+    grow(&mut s);
+    assert_end(&s, 0, 0, -250.0, 0.0);
+    assert!((end(&s, 0, 0).distance(end(&s, 0, 1)) - 100.0).abs() < 1e-4);
+    assert!(end(&s, 0, 1).distance(end(&s, 1, 0)) < 1e-6, "{:?} {:?}", end(&s, 0, 1), end(&s, 1, 0));
+}
+
+/// A sketch open on top of the board, whose step 1, what `change` does to it, is suppressed.
+fn suppressed(change: impl Fn(&mut Session, ItemId)) -> Session {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20})).unwrap();
+    let body = s.doc.bodies[0].id;
+    change(&mut s, body);
+    assert_eq!((s.doc.history.len(), s.doc.bodies.len()), (2, 1));
+    s.execute("suppress_step", &json!({"step": 1, "suppressed": true})).unwrap();
+    sketch_on_top(&mut s);
+    s
+}
+
+/// Leaves the sketch, brings step 1 back (`on`) or suppresses it, and opens the sketch again.
+fn turn_step_1(s: &mut Session, on: bool) {
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("suppress_step", &json!({"step": 1, "suppressed": !on})).unwrap();
+    no_errors(s);
+    reopen(s);
+}
+
+/// The board's top right edge.
+fn right_edge(s: &Session) -> Vec<u32> {
+    let edge = edges_where(s, 0, |p| (p[0] - 200.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3);
+    assert_eq!(edge.len(), 1);
+    edge
+}
+
+fn round_right_edge(s: &mut Session, body: ItemId) {
+    let edge = right_edge(s);
+    s.execute("fillet", &json!({"body": body.0, "edges": edge, "radius": 5})).unwrap();
+}
+
+/// A line from a place on the board that the suppressed step 1 changes: bringing the step back lets the link go and
+/// leaves the end at its place in the sketch, and suppressing it again brings the link back.
+fn lets_go(change: impl Fn(&mut Session, ItemId), from: [f64; 2]) {
+    let mut s = suppressed(change);
+    draw(&mut s, from, [0.0, 20.0]);
+    assert_eq!(links(&s), 1);
+    let drawn = (end_uv(&s, 0, 0), end_uv(&s, 0, 1));
+    let constraints = s.active_sketch().unwrap().constraints.clone();
+
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+    assert!(end_uv(&s, 0, 0).distance(drawn.0) < 1e-4, "{:?} {drawn:?}", end_uv(&s, 0, 0));
+    assert!(end_uv(&s, 0, 1).distance(drawn.1) < 1e-4, "{:?} {drawn:?}", end_uv(&s, 0, 1));
+
+    turn_step_1(&mut s, false);
+    assert_eq!(s.active_sketch().unwrap().constraints, constraints);
+    assert!(end_uv(&s, 0, 0).distance(drawn.0) < 1e-4, "{:?} {drawn:?}", end_uv(&s, 0, 0));
+}
+
+#[test]
+fn a_filleted_edge_lets_go() {
+    lets_go(round_right_edge, [200.0, 0.0]);
+}
+
+#[test]
+fn a_rounded_corner_lets_go() {
+    lets_go(
+        |s, body| {
+            let edge = edges_where(s, 0, |p| (p[0] - 200.0).abs() < 1e-3 && (p[1] - 100.0).abs() < 1e-3);
+            assert_eq!(edge.len(), 1);
+            s.execute("fillet", &json!({"body": body.0, "edges": edge, "radius": 5})).unwrap();
+        },
+        [200.0, 100.0],
+    );
+}
+
+/// Cuts a 20 x 20 notch, from `z` up past the top, out of the middle of the board's right edge.
+fn notch(s: &mut Session, z: f64) {
+    let cut = json!({"kind": "box", "at": [200, 0, z], "length": 20, "width": 20, "height": 40, "result": "subtract"});
+    s.execute("primitive", &cut).unwrap();
+}
+
+#[test]
+fn an_edge_cut_in_two_lets_go() {
+    lets_go(|s, _| notch(s, 10.0), [200.0, 0.0]);
+}
+
+/// Cut all the way through, the side is in two as well, and each half of the edge has a side of its own.
+#[test]
+fn an_edge_cut_in_two_with_its_side_lets_go() {
+    lets_go(|s, _| notch(s, -10.0), [200.0, 0.0]);
+}
+
+#[test]
+fn an_undone_and_redone_line_keeps_its_links() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    let was = s.active_sketch().unwrap().clone();
+    assert_eq!(links(&s), 2);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.active_sketch().unwrap().entities.is_empty());
+    s.execute("redo", &json!({})).unwrap();
+    let now = s.active_sketch().unwrap();
+    assert_eq!((&now.entities, &now.constraints), (&was.entities, &was.constraints));
+}
+
+/// The project saved and opened again in a new session.
+fn saved_and_loaded(s: &mut Session, name: &str) -> Session {
+    let dir = std::env::temp_dir().join(format!("shapecraft-links-{name}-{}", std::process::id()));
+    s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
+    let doc = shapecraft_doc::project::load(&*super::kernel(), &dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    Session::with_document(super::kernel(), doc, None)
+}
+
+#[test]
+fn saving_keeps_the_links() {
+    let mut s = session();
+    let id = board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let mut loaded = saved_and_loaded(&mut s, "save");
+    assert_eq!(loaded.doc.sketch(id).unwrap().constraints, s.doc.sketch(id).unwrap().constraints);
+    reopen(&mut loaded);
+    grow(&mut loaded);
+    assert_end(&loaded, 0, 0, -250.0, 0.0);
+    assert_end(&loaded, 0, 1, -250.0, -100.0);
+    assert_eq!(links(&loaded), 2);
+}
+
+#[test]
+fn a_reopened_project_still_links() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let mut s = saved_and_loaded(&mut s, "reopen");
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 400, 0], "length": 50, "width": 50, "height": 20})).unwrap();
+    let second = s.doc.bodies[1].id;
+    s.execute("translate", &json!({"items": [second.0], "by": [10, 0, 0]})).unwrap();
+    reopen(&mut s);
+    let before = links(&s);
+    draw(&mut s, [200.0, 30.0], [0.0, 20.0]);
+    assert_eq!(links(&s), before + 1, "{:?}", s.active_sketch().unwrap().constraints);
+}
+
+#[test]
+fn a_reopened_sketch_links_only_to_unchanged_edges() {
+    let mut s = session();
+    let id = board(&mut s);
+    draw(&mut s, [10.0, 10.0], [50.0, 30.0]);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let (body, right) = (s.doc.bodies[0].id, super::face_facing(&s, DVec3::X));
+    s.execute("offset_face", &json!({"body": body.0, "faces": [right], "distance": 30})).unwrap();
+    reopen(&mut s);
+    assert!(s.editing_past());
+    draw(&mut s, [230.0, 0.0], [0.0, 20.0]);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+    draw(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    assert_eq!(links(&s), 1, "{:?}", s.active_sketch().unwrap().constraints);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    no_errors(&s);
+    let sk = s.doc.sketch(id).unwrap();
+    let at = |k: usize| sk.plane.to_world(points(&sk.entities[k])[0]);
+    assert!((at(1).x - 230.0).abs() < 1e-4, "{:?}", at(1));
+    assert!((at(2).x + 200.0).abs() < 1e-4, "{:?}", at(2));
+    let linked: Vec<_> = sk.constraints.iter().filter(|c| c.on_body()).flat_map(|c| c.entities()).collect();
+    assert_eq!(linked, [2], "{:?}", sk.constraints);
+}
+
+#[test]
+fn a_pockets_own_rim_does_not_link() {
+    let mut s = session();
+    let id = board(&mut s);
+    s.execute("rectangle", &json!({"center": [0, 0], "size": [40, 40]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("extrude", &json!({"sketch": id.0, "region": 0, "distance": -5})).unwrap();
+    let body = s.doc.bodies[0].id;
+    let rim = |s: &Session, r: f32| {
+        edges_where(s, 0, |p| {
+            (p[2] - 20.0).abs() < 1e-3 && p[0].abs() < r + 1e-3 && p[1].abs() < r + 1e-3 && p[0].abs().max(p[1].abs()) > r - 1e-3
+        })
+    };
+    let drawn = rim(&s, 20.0);
+    assert_eq!(drawn.len(), 4);
+    s.execute("chamfer", &json!({"body": body.0, "edges": drawn, "distance": 1})).unwrap();
+    assert_eq!(rim(&s, 21.0).len(), 4);
+    reopen(&mut s);
+    draw(&mut s, [21.0, 0.0], [60.0, 30.0]);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+}
+
+#[test]
+fn no_links_no_new_keys() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let given = [json!({"a": [0, 0], "b": [10, 0], "hold": true}), json!({"a": [10, 0], "b": [10, 5], "hold": true})];
+    for p in &given {
+        s.execute("line", p).unwrap();
+    }
+    let entries = &s.doc.history.last().unwrap().entries;
+    assert_eq!(entries.iter().filter(|e| e.command == "line").map(|e| &e.params).collect::<Vec<_>>(), given.iter().collect::<Vec<_>>());
+    let json = serde_json::to_string(&s.doc.history).unwrap();
+    assert!(!json.contains("sides") && !json.contains("refs"), "{json}");
+}
+
+/// The same edge picked when the line was drawn is matched loosely, to the one the fillet leaves; the link isn't.
+#[test]
+fn a_picked_edge_does_not_move_the_link() {
+    let mut s = suppressed(round_right_edge);
+    let (body, edge) = (s.doc.bodies[0].id, right_edge(&s)[0]);
+    s.execute("select", &json!({"picks": [{"kind": "edge", "body": body.0, "edge": edge}]})).unwrap();
+    draw(&mut s, [200.0, 0.0], [0.0, 20.0]);
+    assert_eq!(links(&s), 1);
+    assert_eq!(s.doc.history.last().unwrap().entries.last().unwrap().refs.len(), 2);
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+}
+
+#[test]
+fn one_end_lets_go_and_the_other_follows() {
+    let mut s = suppressed(round_right_edge);
+    draw(&mut s, [200.0, 0.0], [-200.0, 30.0]);
+    assert_eq!(links(&s), 2);
+    let was = end_uv(&s, 0, 0);
+    turn_step_1(&mut s, true);
+    grow(&mut s);
+    assert_eq!(links(&s), 1, "{:?}", s.active_sketch().unwrap().constraints);
+    assert!(end_uv(&s, 0, 0).distance(was) < 1e-4, "{:?} {was:?}", end_uv(&s, 0, 0));
+    assert_end(&s, 0, 1, -250.0, 30.0);
+    turn_step_1(&mut s, false);
+    assert_eq!(links(&s), 2, "{:?}", s.active_sketch().unwrap().constraints);
+    assert_end(&s, 0, 0, 250.0, 0.0);
+    assert_end(&s, 0, 1, -250.0, 30.0);
+}
+
+/// An edge that can't be found keeps a number of its own when another link's edge now has the one it had.
+#[test]
+fn a_lost_edge_and_a_found_one_never_share_a_number() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 30.0], [0.0, 100.0]);
+    let mut entry = s.doc.history.last().unwrap().entries.last().unwrap().clone();
+    let (left, back) = (entry.refs[0].index, entry.refs[1].index);
+    // As if the first edge had been number 77, and the second one, which isn't there any more, had the first's.
+    entry.refs[0].index = 77;
+    entry.refs[1].index = left;
+    entry.refs[1].sides.as_mut().unwrap().shared = 5;
+    let holds = entry.params["holds"].to_string();
+    let (from, to) = (format!("\"edge\":{left},"), format!("\"edge\":{back},"));
+    assert!(holds.contains(&from) && holds.contains(&to), "{holds}");
+    let holds = holds.replace(&from, "\"edge\":77,").replace(&to, &from);
+    entry.params["holds"] = serde_json::from_str(&holds).unwrap();
+    let lost = crate::refs::remap(&s, &mut entry);
+    let [(_, free)] = lost.iter().copied().collect::<Vec<_>>()[..] else { panic!("{lost:?}") };
+    assert!(free != left && free > 1000, "{free}");
+    assert_eq!((entry.refs[0].index, entry.refs[1].index), (left, free));
+    let holds = entry.params["holds"].to_string();
+    assert!(holds.contains(&from) && holds.contains(&format!("\"edge\":{free},")), "{holds}");
+}
+
+#[test]
+fn an_edge_off_the_plane_lets_go() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1]})).unwrap();
+    draw(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    assert_eq!(links(&s), 1);
+    edit_first_step(&mut s, json!({"height": 30, "length": 500}));
+    assert_eq!(links(&s), 0);
+    assert_end(&s, 0, 0, -200.0, 30.0);
+    assert_end(&s, 0, 1, 0.0, 60.0);
+}
+
+#[test]
+fn an_arc_keeps_its_bend() {
+    let mut s = session();
+    board(&mut s);
+    let (a, m, b) = (uv(&s, 0.0, 100.0), uv(&s, 60.0, 20.0), uv(&s, 200.0, 0.0));
+    s.execute("arc", &json!({"a": [a.x, a.y], "mid": [m.x, m.y], "b": [b.x, b.y], "hold": true})).unwrap();
+    // How far the arc's middle point is along its chord and off it, as parts of the chord.
+    let bend = |s: &Session| {
+        let shapecraft_doc::SketchEntity::Arc { a, mid, b } = s.active_sketch().unwrap().entities[0] else { panic!() };
+        DVec2::new((b - a).dot(mid - a), (b - a).perp_dot(mid - a)) / (b - a).length_squared()
+    };
+    let was = bend(&s);
+    grow(&mut s);
+    assert_end(&s, 0, 0, 0.0, 100.0);
+    assert_end(&s, 0, 1, 250.0, 0.0);
+    assert!(bend(&s).distance(was) < 1e-6, "{:?} {was:?}", bend(&s));
+    assert_eq!(links(&s), 2);
+}
+
+/// In a sketch with links, what was drawn from the origin stays on it when the sketch's plane moves.
+#[test]
+fn an_end_on_the_origin_stays_there() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-200.0, -100.0]);
+    draw(&mut s, [0.0, 0.0], [50.0, 30.0]);
+    assert_eq!(origin_holds(&s), 1);
+    edit_first_step(&mut s, json!({"at": [30, 40, 0]}));
+    assert_end(&s, 1, 0, 0.0, 0.0);
+    assert_end(&s, 1, 1, 80.0, 70.0);
+    assert_eq!((origin_holds(&s), links(&s)), (1, 2));
+}
+
+#[test]
+fn links_that_cannot_hold_together_let_go() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [300, 0, 0], "length": 100, "width": 100, "height": 20})).unwrap();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 100, "width": 100, "height": 20})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+    draw(&mut s, [50.0, 0.0], [250.0, 0.0]);
+    assert_eq!(links(&s), 2);
+    edit_first_step(&mut s, json!({"at": [300, 10, 0]}));
+    let cs = &s.active_sketch().unwrap().constraints;
+    assert!(matches!(cs[..], [Constraint::Horizontal { .. }]), "{cs:?}");
+    assert_end(&s, 0, 0, 50.0, 0.0);
+    assert_end(&s, 0, 1, 250.0, 0.0);
+}
+
+/// What a replay uses is ignored in a live call, and isn't kept from one.
+#[test]
+fn a_live_line_ignores_what_a_replay_uses() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 30.0], [0.0, 60.0]);
+    let recorded = s.doc.history.last().unwrap().entries.last().unwrap().params.clone();
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &recorded).unwrap();
+    assert_eq!(links(&s), 0);
+    let logged = &s.doc.history.last().unwrap().entries.last().unwrap().params;
+    assert_eq!(logged, &json!({"a": recorded["a"], "b": recorded["b"], "hold": true}));
+}
+
+/// A curve that gets another number than it had can't use what was recorded: it's drawn where it was, without links.
+#[test]
+fn a_record_for_another_number_is_not_used() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-200.0, 0.0], [-100.0, 0.0]);
+    draw(&mut s, [-100.0, 0.0], [-100.0, 60.0]);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let mut extra = s.doc.history[1].entries[1].clone();
+    (extra.params, extra.refs) = (json!({"a": [5, 5], "b": [9, 7]}), Vec::new());
+    s.doc.history[1].entries.insert(1, extra);
+    s.execute("edit_step", &json!({"step": 0, "params": {"length": 500}})).unwrap();
+    no_errors(&s);
+    reopen(&mut s);
+    assert_eq!(links(&s), 0);
+    assert_end(&s, 1, 0, -200.0, 0.0);
+    assert_end(&s, 2, 0, -100.0, 0.0);
+    assert_end(&s, 2, 1, -100.0, 60.0);
 }

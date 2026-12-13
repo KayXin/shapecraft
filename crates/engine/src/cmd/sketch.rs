@@ -75,7 +75,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues)} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues), "entity", "holds", "joins" (what a replay uses)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -83,8 +83,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("line has zero length".into()));
                 }
-                let out = add_entity(s, p, SketchEntity::Line { a, b })?;
-                if p.bool_or("hold", false) { hold_ends(s, out).and_then(|out| hold_direction(s, out)) } else { Ok(out) }
+                draw_held(s, p, SketchEntity::Line { a, b })
             },
         },
         CommandSpec {
@@ -176,7 +175,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Arc",
             shortcut: Some("A"),
             help: "Click the start, the end, then a point the arc passes through",
-            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch)}  (start, a point on the arc, end)"#,
+            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch), "entity", "holds", "joins" (what a replay uses)}  (start, a point on the arc, end)"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -184,8 +183,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if shapecraft_doc::circle_through(a, mid, b).is_none() || a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("the three points of an arc can't be in a line".into()));
                 }
-                let out = add_entity(s, p, SketchEntity::Arc { a, mid, b })?;
-                if p.bool_or("hold", false) { hold_ends(s, out) } else { Ok(out) }
+                draw_held(s, p, SketchEntity::Arc { a, mid, b })
             },
         },
         CommandSpec {
@@ -1171,6 +1169,25 @@ fn mark_start(s: &mut Session, p: &Params, out: Value, corner: Option<glam::DVec
     Ok(out)
 }
 
+/// Draws a line or arc; "hold" keeps its ends on what they touch. A replay draws one from a sketch with links to body
+/// edges by what was recorded about it.
+fn draw_held(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
+    let (id, hold) = (target_sketch(s, p)?, p.bool_or("hold", false));
+    if let Some((holds, joins)) = crate::links::recorded(s, p, id, &e) {
+        return crate::links::redraw(s, id, e, &holds, &joins);
+    }
+    let (entity, before) = s.doc.sketch(id).map_or((0, 0), |k| (k.entities.len(), k.constraints.len()));
+    let out = add_entity(s, p, e)?;
+    if !hold {
+        return Ok(out);
+    }
+    let out = hold_ends(s, out).and_then(|out| hold_direction(s, out))?;
+    if let Ok(entity) = u32::try_from(entity) {
+        crate::links::record(s, p.all(), id, entity, before);
+    }
+    Ok(out)
+}
+
 /// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does, else on the body
 /// edge or corner there (the end then moves to the exact place). An end drawn onto another curve's point is joined
 /// there already.
@@ -1208,13 +1225,7 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
     for (index, _, to) in &linked {
         moved = shapecraft_doc::constraints::with_point(&moved, *index as usize, *to).unwrap_or(moved);
     }
-    let [p, q] = points(&moved)[..2] else { return Ok(out) };
-    let sound = p.distance(q) >= 1e-9
-        && match &moved {
-            SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
-            _ => true,
-        };
-    if !sound {
+    if !crate::links::sound(&moved) {
         linked.clear();
         moved = drawn.clone();
     }
