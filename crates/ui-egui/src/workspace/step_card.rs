@@ -1658,7 +1658,16 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
                 params.insert((*k).into(), Value::Null);
             }
             params.insert(if key == "start" { "start_offset" } else { key }.into(), value);
-            let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
+            let done = ws.run("edit_step", json!({ "step": i, "params": params })).is_some();
+            // The draft handle on the canvas goes where the card says.
+            if done
+                && key == "draft"
+                && let Some(e) = step_extrude(ws, i)
+                && let Tool::Extrude(t) = &mut ws.tool
+                && t.step.is_some_and(|s| s.0 == i)
+            {
+                t.draft = e.draft;
+            }
         }
     }
 }
@@ -1868,6 +1877,7 @@ fn step_tool(ws: &mut Workspace) {
     ws.session.selection = picks;
     let Some(mut t) = made else { return };
     t.distance = distance;
+    t.draft = step_extrude(ws, i).map_or(0.0, |e| e.draft);
     t.symmetric = get("sides").and_then(Value::as_str) == Some("symmetric");
     t.two = (get("sides").and_then(Value::as_str) == Some("two")).then(|| get("distance2").and_then(Value::as_f64)).flatten();
     t.start_offset = get("start_offset").and_then(Value::as_f64);
@@ -2051,6 +2061,89 @@ mod cut_tests {
             }
             assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none());
         }
+    }
+
+    /// A 20 × 20 profile pulled 10 with a draft of 5, its step opened on the canvas.
+    fn opened_with_draft(kernel: Arc<dyn shapecraft_kernel::Kernel>) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(kernel, "Draft step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "draft": 5, "result": "new"}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    fn extrude_tool(ws: &Workspace) -> ExtrudeTool {
+        let Tool::Extrude(t) = &ws.tool else { panic!("no extrude tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    /// The step's distance and draft.
+    fn pull_of(ws: &Workspace, step: usize) -> (f64, f64) {
+        let p = &ws.session.all_steps()[step].entries[0].params;
+        (p["distance"].as_f64().unwrap(), p["draft"].as_f64().unwrap())
+    }
+
+    #[test]
+    fn an_opened_step_brings_its_draft() {
+        let (ws, _) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        assert_eq!(extrude_tool(&ws).draft, 5.0);
+    }
+
+    #[test]
+    fn a_draft_typed_as_an_expression_still_opens_the_step() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        apply(&mut ws, Source::Step(step), "draft", json!("4 + 3"));
+        assert_eq!(extrude_tool(&ws).draft, 7.0, "the handle follows");
+        ws.finish_live();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(extrude_tool(&ws).draft, 7.0);
+        let t = ExtrudeTool { distance: 15.0, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["draft"], json!("4 + 3"), "a pull keeps the expression");
+    }
+
+    #[test]
+    fn the_canvas_changes_only_the_value_it_worked_on() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        // (Each time the tool's other value is off, to show it isn't sent.)
+        let t = ExtrudeTool { draft: -10.0, draft_active: true, distance: 11.0, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        assert_eq!(pull_of(&ws, step), (10.0, -10.0));
+        let t = ExtrudeTool { distance: 15.0, draft: 1.0, draft_active: false, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        assert_eq!(pull_of(&ws, step), (15.0, -10.0));
+        let t = ExtrudeTool { draft: 0.0, draft_active: true, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        assert_eq!(pull_of(&ws, step), (15.0, 0.0), "back to straight walls");
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0), "Cancel takes it all back");
+    }
+
+    #[test]
+    fn a_typed_draft_the_step_cant_take_leaves_the_handle() {
+        // (The Rust kernel refuses a draft that closes the profile.)
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        ws.tool = Tool::Extrude(ExtrudeTool { draft_active: true, ..extrude_tool(&ws) });
+        ws.numeric = Some("60".into());
+        ws.commit_tool();
+        assert_eq!(extrude_tool(&ws).draft, 5.0);
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+    }
+
+    #[test]
+    fn the_cards_draft_moves_the_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        apply(&mut ws, Source::Step(step), "draft", json!(8));
+        assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (8.0, 8.0));
+        apply(&mut ws, Source::Step(step), "draft", json!(60));
+        assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (8.0, 8.0), "one that can't be built moves nothing");
     }
 
     /// #115 (follow-up): while an Extrude step is open, the view shows each pull as it lands, and after a Cancel the

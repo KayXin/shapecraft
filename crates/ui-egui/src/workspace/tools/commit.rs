@@ -623,10 +623,14 @@ impl Workspace {
 
     /// Applies the pull. False when there was nothing to apply, or it failed (the part stays as it was).
     pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) -> bool {
-        // A History step opened on the canvas: the pull changes that step's distance.
+        // A History step opened on the canvas: the handle worked on changes that step's distance or its draft.
         if let Some((i, _)) = t.step {
-            let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": { "distance": t.distance } })).is_some();
-            self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
+            let params = if t.draft_active { json!({ "draft": t.draft }) } else { json!({ "distance": t.distance }) };
+            let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": params })).is_some();
+            // (An angle that didn't work leaves the handle where it was.)
+            if ok || !t.draft_active {
+                self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
+            }
             return ok;
         }
         if t.distance.abs() < 1e-9 && !self.is_live() {

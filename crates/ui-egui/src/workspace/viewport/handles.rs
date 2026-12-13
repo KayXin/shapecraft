@@ -1,7 +1,7 @@
 //! The other tools' drag handles: the running tool's arrow, Extrude's draft, Section View, patterns, Plane
 //! Through Edge and Offset Edge on a body edge.
 
-use egui::{Pos2, Ui, vec2};
+use egui::{Pos2, Ui};
 use glam::DVec3;
 use shapecraft_doc::format_length;
 
@@ -868,7 +868,7 @@ impl Workspace {
 mod draft_tests {
     use super::*;
     use crate::workspace::tools::ExtrudeTool;
-    use egui::Rect;
+    use egui::{Rect, vec2};
     use serde_json::json;
     use shapecraft_doc::Pick;
     use shapecraft_kernel::Kernel;
