@@ -776,3 +776,154 @@ impl Workspace {
         Some((c, o + d * (c - o).dot(d), d))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod drag_tests {
+    use std::sync::Arc;
+
+    use egui::{Event, Pos2, pos2, vec2};
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use super::SECTION_TURN;
+    use crate::workspace::tools::{AxisPick, RevolveTool, Tool};
+    use crate::workspace::{Section, ToolKind, Workspace};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// Presses at the first point, goes through the others and lets go at the last. Whether a selection box was up
+    /// before letting go.
+    fn drag(ctx: &egui::Context, ws: &mut Workspace, path: &[Pos2]) -> bool {
+        let (first, last) = (path[0], path[path.len() - 1]);
+        frame(ctx, ws, vec![Event::PointerMoved(first)]);
+        frame(ctx, ws, vec![button(first, true)]);
+        for leg in path.windows(2) {
+            for k in 1..=8 {
+                frame(ctx, ws, vec![Event::PointerMoved(leg[0] + (leg[1] - leg[0]) * (k as f32 / 8.0))]);
+            }
+        }
+        let boxed = ws.area.is_some();
+        frame(ctx, ws, vec![button(last, false)]);
+        frame(ctx, ws, Vec::new());
+        boxed
+    }
+
+    /// Which way the camera looks, and at what.
+    fn view(ws: &Workspace) -> (f64, f64, DVec3) {
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.target)
+    }
+
+    /// A workspace with these commands run and the open sketch left, seen from above at an angle.
+    fn ready(setup: &[(&str, serde_json::Value)]) -> (Workspace, egui::Context) {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Handles");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in setup {
+            ws.session.execute(id, params).unwrap();
+        }
+        ws.session.active_sketch = None;
+        ws.session.selection.clear();
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut ws);
+        (ws.camera.target, ws.camera.distance) = (DVec3::new(0.0, 0.0, 5.0), 90.0);
+        (ws.camera.yaw, ws.camera.pitch) = (30f64.to_radians(), 50f64.to_radians());
+        (ws, ctx)
+    }
+
+    fn settle(ctx: &egui::Context, ws: &mut Workspace) {
+        for _ in 0..3 {
+            frame(ctx, ws, Vec::new());
+        }
+        ws.anim = None;
+    }
+
+    /// Revolve on a 20 x 10 rectangle standing on X, around Z.
+    fn revolving() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) =
+            ready(&[("sketch", json!({ "plane": "xz" })), ("rectangle", json!({ "corner": [0, 0], "opposite": [20, 10] }))]);
+        ws.session.selection = vec![Pick::Region { sketch: ws.session.doc.sketches[0].id, region: 0 }];
+        ws.start_tool(ToolKind::Revolve);
+        let Tool::Revolve(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.axis = Some(AxisPick::World(2));
+        settle(&ctx, &mut ws);
+        (ws, ctx)
+    }
+
+    fn revolve(ws: &Workspace) -> &RevolveTool {
+        let Tool::Revolve(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t
+    }
+
+    /// A block 20 on a side.
+    fn block() -> (Workspace, egui::Context) {
+        ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [-10, -10], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 20 })),
+        ])
+    }
+
+    #[test]
+    fn pulling_revolves_height_leaves_the_camera() {
+        let (mut ws, ctx) = revolving();
+        let before = view(&ws);
+        let (at, dir, _) = ws.revolve_height_handle().unwrap();
+        drag(&ctx, &mut ws, &[at, at + dir * 60.0]);
+        assert!(revolve(&ws).height > 0.0 && revolve(&ws).lifting.is_none(), "{:?}", revolve(&ws));
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn dragging_the_fillet_slider_leaves_the_camera() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        // Any edge whose slider has room on screen.
+        let (knob, arrow) = (0..12)
+            .find_map(|edge| {
+                ws.tool = Tool::Idle;
+                ws.session.selection = vec![Pick::Edge { body, edge }];
+                ws.start_tool(ToolKind::Fillet);
+                let Tool::Fillet(t) = &mut ws.tool else { return None };
+                t.radius = 6.0;
+                ws.fillet_slider().map(|(_, arrow, knob)| (knob, arrow))
+            })
+            .unwrap();
+        let before = view(&ws);
+        assert!(!drag(&ctx, &mut ws, &[knob, knob + (arrow - knob).normalized() * 20.0]), "no selection box");
+        let Tool::Fillet(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.curvature != 0.0, "the slider moved");
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn tilting_a_section_leaves_the_camera() {
+        let (mut ws, ctx) = block();
+        let sec = Section::new(DVec3::ZERO, DVec3::X);
+        ws.section = Some(sec);
+        settle(&ctx, &mut ws);
+        let (_, dir, px_per_mm) = ws.handle_frame(sec.origin(), sec.normal).unwrap();
+        let at = ws.to_screen(sec.origin() + sec.axes().0 * SECTION_TURN / px_per_mm).unwrap();
+        let before = view(&ws);
+        assert!(!drag(&ctx, &mut ws, &[at, at + dir * 30.0]), "no selection box");
+        assert!(ws.section.is_some_and(|s| s.normal != DVec3::X && s.turning.is_none()), "it tilted: {:?}", ws.section.map(|s| s.normal));
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn a_drag_beside_revolves_handle_still_orbits() {
+        let (mut ws, ctx) = revolving();
+        let before = view(&ws);
+        drag(&ctx, &mut ws, &[pos2(1000.0, 750.0), pos2(1080.0, 750.0)]);
+        assert!(view(&ws).0 != before.0, "the view turned");
+        assert_eq!(revolve(&ws).angle, 360.0);
+    }
+}
