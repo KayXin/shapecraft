@@ -1404,7 +1404,8 @@ pub struct RotateAxisTool {
     pub center: DVec3,
     /// The picked axis in world space (a point on it and its direction).
     pub axis: Option<(DVec3, DVec3)>,
-    pub dragging: Option<(egui::Pos2, f64)>,
+    /// While pulling: the pointer's angle around the axis and how far it has been pulled, in degrees.
+    pub dragging: Option<(f64, f64)>,
     pub copy: bool,
     /// The Link badge turned off: an Unlinked Copy step.
     pub unlinked: bool,

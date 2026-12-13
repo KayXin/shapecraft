@@ -522,7 +522,7 @@ impl Workspace {
     }
 
     /// Rotate Around Axis: the handle at the items' middle swings around the axis; the angle is how far it went,
-    /// in whole degrees.
+    /// in whole degrees, counting on past half a turn. A full turn is back at the start.
     pub(super) fn rotate_axis_drags(&mut self, ui: &Ui, resp: &egui::Response) {
         let Tool::RotateAxis(t) = &self.tool else { return };
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -530,24 +530,21 @@ impl Workspace {
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
             && let Some(h) = t.handle_at(t.angle).and_then(|h| self.to_screen(h))
             && (p - h).length() < 14.0
+            && let (Some((_, dir)), Some(f)) = (t.axis, t.foot())
+            && let Some(now) = self.angle_about(p, f, (dir, dir.any_orthonormal_vector()))
             && let Tool::RotateAxis(t) = &mut self.tool
         {
-            t.dragging = Some((p, t.angle));
+            t.dragging = Some((now, t.angle));
             self.numeric = None;
         }
         let Tool::RotateAxis(t) = &self.tool else { return };
-        let (Some((p0, a0)), Some(p), Some((_, dir)), Some(f)) = (t.dragging, pointer, t.axis, t.foot()) else { return };
-        let (Some(q0), Some(q1)) = (self.on_plane(p0, f, dir), self.on_plane(p, f, dir)) else { return };
-        let (v0, v1) = (q0 - f, q1 - f);
-        let d = dir.dot(v0.cross(v1)).atan2(v0.dot(v1)).to_degrees();
-        let mut a = (a0 + d).round();
-        if a > 180.0 {
-            a -= 360.0;
-        } else if a < -180.0 {
-            a += 360.0;
-        }
+        let (Some(held), Some(p), Some((_, dir)), Some(f)) = (t.dragging, pointer, t.axis, t.foot()) else { return };
+        // Measured from any way across the axis: the handle may have no radius of its own.
+        let (now, pulled) = self.turned_by(p, f, (dir, dir.any_orthonormal_vector()), held);
         if let Tool::RotateAxis(t) = &mut self.tool {
-            t.angle = a;
+            t.dragging = Some((now, pulled));
+            // (Adding 0 turns a -0 into 0.)
+            t.angle = pulled.round() % 360.0 + 0.0;
         }
         if resp.drag_stopped() {
             self.commit_tool();

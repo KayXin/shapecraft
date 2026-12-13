@@ -1327,4 +1327,33 @@ mod drag_tests {
             assert!(drawn, "{:?}", ws.tool);
         }
     }
+
+    /// A turn counts on past half a turn, as observed (to -225°), and the next pull goes on from there; a full turn is
+    /// back at the start.
+    #[test]
+    fn a_rotate_around_axis_pull_counts_past_half_a_turn() {
+        for pulls in [&[(0.0, -225.0), (-225.0, -155.0)][..], &[(0.0, 200.0), (200.0, 340.0)], &[(0.0, 360.0)], &[(0.0, -400.0)]] {
+            let (mut ws, ctx) = rotating(0.0);
+            for &(from, to) in pulls {
+                let legs = ((to - from) as f64 / 15.0).abs().ceil();
+                let path: Vec<Pos2> = (0..=legs as i32).map(|k| at(&ws, from + (to - from) * f64::from(k) / legs)).collect();
+                drag(&ctx, &mut ws, &path);
+                let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+                assert_eq!(t.angle, to % 360.0, "{from} to {to}");
+                assert!(t.dragging.is_none(), "let go");
+            }
+        }
+    }
+
+    /// Sketch curves turned around a point at their own middle leave no radius, and still turn with the pointer.
+    #[test]
+    fn rotate_around_axis_turns_without_a_radius() {
+        let (mut ws, ctx) = rotating(0.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.center = t.foot().unwrap();
+        let c = ws.to_screen(DVec3::Z * 5.0).unwrap();
+        drag(&ctx, &mut ws, &[c + vec2(8.0, 0.0), c + vec2(80.0, 0.0), c - vec2(0.0, 80.0)]);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.angle > 45.0 && t.angle < 135.0, "{}", t.angle);
+    }
 }
