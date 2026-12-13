@@ -188,7 +188,7 @@ pub enum Constraint {
         value: f64,
     },
     /// A driving dimension from a point: to another point (aligned, s15-012), or square to a straight side's line
-    /// (s15-014).
+    /// (s15-014). Between two straight sides kept parallel, their gap: measured from the first one's middle.
     PointDistance {
         a: Element,
         b: Element,
@@ -481,6 +481,24 @@ fn line_distance(p: DVec2, s: (DVec2, DVec2)) -> f64 {
     let d = s.1 - s.0;
     let len = d.length().max(1e-12);
     cross(d, p - s.0) / len
+}
+
+/// The distance between two parallel straight sides, 0 when they lie on one line.
+///
+/// `None` if either isn't a straight side or has no length, or if they aren't parallel.
+pub fn line_gap(es: &[SketchEntity], a: Element, b: Element) -> Option<f64> {
+    let (s, t) = (segment_of(es, a)?, segment_of(es, b)?);
+    let (d1, d2) = ((s.1 - s.0).try_normalize()?, (t.1 - t.0).try_normalize()?);
+    (cross(d1, d2).abs() <= 1e-5).then(|| line_distance((s.0 + s.1) / 2.0, t).abs())
+}
+
+/// Whether `c` is a distance between the lines `a` and `b`, either way round.
+///
+/// It may run from one line to the other, or from an end of one to the other.
+pub fn keeps_gap(c: &Constraint, a: Element, b: Element) -> bool {
+    let Constraint::PointDistance { a: from, b: to, .. } = *c else { return false };
+    let on = |line: Element| from == line || matches!(from, Element::Point { entity, .. } if entity == line.entity());
+    (on(a) && to == b) || (on(b) && to == a)
 }
 
 /// How far from holding a constraint is, as lengths (zero when it holds). `None` if its elements are missing.
@@ -1084,6 +1102,29 @@ mod tests {
 
     fn line(a: (f64, f64), b: (f64, f64)) -> SketchEntity {
         SketchEntity::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1) }
+    }
+
+    #[test]
+    fn the_gap_between_parallel_lines() {
+        let es = [
+            line((0.0, 0.0), (0.0, 10.0)),
+            line((7.0, 30.0), (7.0, 20.0)), // the other way, not facing it
+            line((0.0, 20.0), (0.0, 30.0)), // on the same line
+            line((3.0, 0.0), (4.0, 10.0)),
+            SketchEntity::Circle { center: DVec2::ZERO, radius: 1.0 },
+        ];
+        let side = |entity| Element::Segment { entity, index: 0 };
+        assert!((line_gap(&es, side(0), side(1)).unwrap() - 7.0).abs() < 1e-9);
+        assert!(line_gap(&es, side(0), side(2)).unwrap() < 1e-9);
+        assert_eq!(line_gap(&es, side(0), side(3)), None, "not parallel");
+        assert_eq!(line_gap(&es, side(0), side(4)), None, "not a line");
+        let end = Element::Point { entity: 1, index: 0 };
+        let kept = |a, b| Constraint::PointDistance { a, b, value: 7.0 };
+        for c in [kept(side(0), side(1)), kept(side(1), side(0)), kept(end, side(0))] {
+            assert!(keeps_gap(&c, side(0), side(1)) && keeps_gap(&c, side(1), side(0)), "{c:?}");
+            assert!(!keeps_gap(&c, side(0), side(2)));
+        }
+        assert!(!keeps_gap(&kept(end, Element::Point { entity: 0, index: 0 }), side(0), side(1)), "two points");
     }
 
     #[test]

@@ -213,7 +213,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line), "value": n? (dimensions), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; horizontal_vertical with two points lines them up)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line), "value": n? (dimensions), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
@@ -1060,11 +1060,11 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
 }
 
-/// A driving distance from a point (s15-012, s15-014): to another point (aligned) or square to a straight line. The
-/// elements come from `elements` or the selection (picked points, then a picked line); the second one moves to meet
-/// the value, the first holds still.
+/// A driving distance from a point (s15-012, s15-014): to another point (aligned) or square to a straight line; or
+/// between two parallel lines, kept parallel from then on. The elements come from `elements` or the selection (picked
+/// points, then picked lines); the second one moves to meet the value, the first holds still.
 fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
-    use shapecraft_doc::constraints::Element;
+    use shapecraft_doc::constraints::{Element, keeps_gap, line_gap};
     let id = target_sketch(s, p)?;
     let value = p.f64("value")?;
     if !(value.is_finite() && value > 1e-9 && value < 1e9) {
@@ -1085,13 +1085,22 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     let ok_line = |e: &Element| matches!(*e, Element::Segment { entity, index } if index == 0 && matches!(sketch.entities.get(entity as usize), Some(SketchEntity::Line { .. })));
     let (a, b) = match els[..] {
         [a, b] if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
-        _ => return Err(EngineError::NotAvailable("pick two points, or a point and a line".into())),
+        [a, b] if ok_line(&a) && ok_line(&b) && a != b && line_gap(&sketch.entities, a, b).is_some() => (a, b),
+        _ => return Err(EngineError::NotAvailable("pick two points, a point and a line, or two parallel lines".into())),
     };
+    let between_lines = ok_line(&a);
     let c = Constraint::PointDistance { a, b, value };
     sketch
         .constraints
         .retain(|o| !matches!(o, Constraint::PointDistance { a: x, b: y, .. } if (*x == a && *y == b) || (*x == b && *y == a)));
     let mut all = sketch.constraints.clone();
+    if between_lines {
+        // One from an end of either line says the same.
+        all.retain(|o| !keeps_gap(o, a, b));
+        if !all.iter().any(|o| matches!(*o, Constraint::Parallel { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a))) {
+            all.push(Constraint::Parallel { a, b });
+        }
+    }
     all.push(c);
     let pinned = pinned_curves(&[a], &[b]);
     let solved = solve_added(&sketch.entities, &all, &pinned)
