@@ -1190,6 +1190,8 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
         if touched.is_empty() {
             if !s.replaying
                 && let Some((link, to)) = crate::links::link_at(s, ItemId(id), a, end)
+                // The origin is a key point: along an edge the end stays on it.
+                && !(held && matches!(link, Constraint::Coincident { b: El::BodyEdge { .. }, .. }))
             {
                 linked.push((index, link, to));
             }

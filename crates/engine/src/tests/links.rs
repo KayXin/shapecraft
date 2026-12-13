@@ -183,3 +183,32 @@ fn body_links_stay_out_of_shapr() {
     assert!(read.sketches[0].constraints.is_empty(), "{:?}", read.sketches[0].constraints);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A line with "hold" from the world origin on the bottom face of a box at `at`.
+fn from_origin_on_bottom(at: [f64; 3]) -> Session {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": at, "length": 400, "width": 200, "height": 20})).unwrap();
+    let (body, face) = (s.doc.bodies[0].id, super::face_facing(&s, DVec3::NEG_Z));
+    s.execute("sketch", &json!({"body": body.0, "face": face})).unwrap();
+    draw(&mut s, [0.0, 0.0], [50.0, 30.0]);
+    s
+}
+
+fn origin_holds(s: &Session) -> usize {
+    let cs = &s.active_sketch().unwrap().constraints;
+    cs.iter().filter(|c| matches!(c, Constraint::Coincident { b: Element::Origin { .. }, .. })).count()
+}
+
+#[test]
+fn an_end_on_the_origin_along_an_edge_stays_on_the_origin() {
+    let s = from_origin_on_bottom([50.0, 100.0, 0.0]);
+    assert_eq!((origin_holds(&s), links(&s)), (1, 0), "{:?}", s.active_sketch().unwrap().constraints);
+}
+
+#[test]
+fn an_end_on_the_origin_at_an_edges_middle_links_to_it() {
+    let s = from_origin_on_bottom([0.0, 100.0, 0.0]);
+    let cs = &s.active_sketch().unwrap().constraints;
+    assert_eq!(origin_holds(&s), 0, "{cs:?}");
+    assert!(matches!(cs[..], [Constraint::Midpoint { b: Element::BodyEdge { .. }, .. }]), "{cs:?}");
+}
