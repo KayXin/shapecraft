@@ -4,7 +4,7 @@ use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec2, DVec3};
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 
-use super::handles::{SECTION_FLIP, SECTION_PILL, SECTION_TURN};
+use super::handles::{DraftRing, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
     double_arrow, face_arrow, lead_drop, leader_dim, link_pill, padlock, pill, radius_dim, screen_dim, sketch_dimension, target_badge,
@@ -902,16 +902,37 @@ impl Workspace {
             && let Some((s0, sdir, _)) = self.handle_frame(t.origin + t.normal * t.distance, t.normal)
         {
             // The reference's look: a ↕ glyph on the cap, the length in a pill on a dashed line back to the
-            // base, and the ↔ draft handle with its angle pill.
-            // The ↕ is blue for a region and for a body face, before and after the pull. A face shows no ↔ draft handle.
+            // base, and the draft handle ahead of it, which swings on a ring.
+            // The ↕ is blue for a region and for a body face, before and after the pull, and white while the draft
+            // handle is the one in use.
             let blue = Tokens::accent();
-            let fresh = matches!(t.target, crate::workspace::tools::Target::Region { .. });
-            let shown_len = t.distance;
+            let ring = self.draft_ring();
+            let on_draft = t.draft_active && ring.is_some();
+            if let Some(ring) = &ring {
+                self.draw_draft_ring(&painter, ring, t.draft);
+            }
+            let text = format_length(t.distance, units);
+            let half = super::paint::pill_half(&text);
+            // The pill row keeps clear of the draft handle, judged where that is at 0° so it stays put during a swing.
+            let row = match ring.and_then(|r| self.to_screen(r.at(0.0))) {
+                Some(rest) => {
+                    let out = if t.distance < 0.0 { -sdir } else { sdir };
+                    let line = self.to_screen(t.origin).map_or(0.0, |b| (s0 - b).length());
+                    let len = self.badges().len() as f32 * 23.0 + 2.0 * half;
+                    if row_inward(line, len, (rest - s0).length()) { -out } else { out }
+                }
+                None => sdir,
+            };
             // The value field (26.202, s39-cut-typed) opens just past the handle, clear of it whichever way the arrow
-            // points, or where the value pill was on the dashed line.
+            // points, or where the value pill was on the dashed line. A typed angle opens it past the draft handle
+            // (unless there's none to see, looking straight down the extrude).
             let field_reach = 30.0 + sdir.x.abs() * 107.0 + sdir.y.abs() * 20.0;
-            let mut field_at = s0 + sdir * field_reach;
-            double_arrow(&painter, s0, sdir, 14.0, blue, theme::c(0x5a5d66));
+            let (angle_typed, length_typed) = if on_draft { (typed, None) } else { (None, typed) };
+            let mut field_at = s0 + row * field_reach;
+            // The one not in use is white in both themes, so its dark rim isn't themed: it would be lost on Light's view.
+            let look = |on: bool| if on { (blue, theme::c(0x5a5d66)) } else { (Color32::WHITE, theme::fixed(0x5a5d66)) };
+            let (fill, rim) = look(!on_draft);
+            double_arrow(&painter, s0, sdir, 14.0, fill, rim);
             // Two-Sided: the other side's arrow, with its length past it.
             if let (Some((s2, dir2, _)), Some(d2)) = (self.two_side_handle(), t.two) {
                 let hot = t.two_dragging.is_some() || self.cursor.is_some_and(|c| (c - s2).length() < 16.0);
@@ -927,41 +948,37 @@ impl Workspace {
                     let d = (s0 - b0) / len;
                     let ink = Color32::from_white_alpha(225);
                     painter.line_segment([b0, s0 - d * 16.0], Stroke::new(1.2, ink));
-                    for (q, w) in [(s0 - d * 16.0, d), (b0, -d)] {
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![q, q - w * 9.0 + w.rot90() * 3.5, q - w * 9.0 - w.rot90() * 3.5],
-                            ink,
-                            Stroke::NONE,
-                        ));
-                    }
+                    line_tip(&painter, s0 - d * 16.0, d, vec2(9.0, 7.0), ink);
+                    line_tip(&painter, b0, -d, vec2(9.0, 7.0), ink);
                 }
                 // From the handle outward: the Result badge, the Sides badge, then the value with a blue edge ("0 mm"
                 // before any pull), as observed (at rest and pulled alike).
-                let text = format_length(shown_len, units);
-                let half = super::paint::pill_half(&text);
-                let reach = crate::workspace::badges::paint_row_back(self, ui, &painter, s0 + sdir * 30.0, sdir);
-                let pill_at = s0 + sdir * (30.0 + reach + if reach > 0.0 { 2.0 } else { -9.0 } + half);
-                if typed.is_none() {
-                    axis_pill(&painter, pill_at, sdir, &text, true);
+                let reach = crate::workspace::badges::paint_row_back(self, ui, &painter, s0 + row * 30.0, row);
+                let pill_at = s0 + row * (30.0 + reach + if reach > 0.0 { 2.0 } else { -9.0 } + half);
+                if length_typed.is_none() {
+                    axis_pill_ex(&painter, pill_at, sdir, &text, !on_draft, true);
                 } else {
-                    field_at = pill_at + sdir * 40.0;
+                    field_at = pill_at + row * 40.0;
                 }
             }
-            if let Some(t) = typed {
+            if let Some(t) = length_typed {
                 value_field(&painter, field_at - vec2(13.0, 0.0), t);
             }
-            if let Some((at, along)) = self.draft_handle() {
-                let hot = t.drafting.is_some() || self.cursor.is_some_and(|c| (c - at).length() < 16.0);
-                double_arrow(
-                    &painter,
-                    at,
-                    along,
-                    11.0,
-                    if hot || !fresh || t.draft.abs() > 1e-9 { blue } else { Color32::WHITE },
-                    theme::c(0x5a5d66),
-                );
-                if !fresh || t.draft.abs() > 1e-9 {
-                    pill(&painter, at - along * 40.0, &format!("{}°", t.draft), true);
+            if let (Some(ring), Some((at, along))) = (&ring, self.draft_handle()) {
+                let (fill, rim) = look(t.draft_active || self.cursor.is_some_and(|c| self.draft_hit(c)));
+                double_arrow(&painter, at, along, 17.0, fill, rim);
+                if t.draft_active || t.draft != 0.0 {
+                    // Past the handle, the ring's way out. (A typed angle can have any number of decimals.)
+                    let beyond = ring.center + (ring.at(t.draft) - ring.center) * 1.1;
+                    let out = self.to_screen(beyond).map_or(along.rot90(), |q| (q - at).normalized());
+                    if let Some(a) = angle_typed {
+                        // Just clear of the handle: beside it or above it, whichever is nearer along the way out.
+                        let reach = (131.0 / out.x.abs().max(1e-3)).min(41.0 / out.y.abs().max(1e-3));
+                        value_field(&painter, at + out * reach - vec2(13.0, 0.0), a);
+                    } else {
+                        let text = format!("{}°", (t.draft * 100.0).round() / 100.0);
+                        axis_pill_ex(&painter, at + out * 36.0, out, &text, t.draft_active, true);
+                    }
                 }
             }
         } else if let Tool::Revolve(t) = &self.tool
@@ -976,13 +993,7 @@ impl Workspace {
             if r > 1e-9 {
                 let u = (c - foot) / r;
                 let v = axis.cross(u);
-                let ring: Vec<Pos2> = (0..=96)
-                    .filter_map(|i| {
-                        let a = i as f64 / 96.0 * std::f64::consts::TAU;
-                        self.to_screen(foot + (u * a.cos() + v * a.sin()) * r)
-                    })
-                    .collect();
-                for w in ring.chunks(2).filter(|w| w.len() == 2) {
+                for w in self.ring_points(foot, u, v, r).chunks(2).filter(|w| w.len() == 2) {
                     painter.line_segment([w[0], w[1]], Stroke::new(1.3, ink));
                 }
                 if (f - s0).length() > 20.0 {
@@ -1534,5 +1545,57 @@ impl Workspace {
             }
         }
         out
+    }
+
+    /// A circle around `center` in the plane of `u` and `v`, as 96 steps on screen.
+    fn ring_points(&self, center: DVec3, u: DVec3, v: DVec3, r: f64) -> Vec<Pos2> {
+        (0..=96)
+            .filter_map(|i| {
+                let a = i as f64 / 96.0 * std::f64::consts::TAU;
+                self.to_screen(center + (u * a.cos() + v * a.sin()) * r)
+            })
+            .collect()
+    }
+
+    /// The ring Extrude's draft handle has swung on, with a white tip where 0° is once the handle is clear of it.
+    /// At 0° there's none, as observed.
+    fn draw_draft_ring(&self, painter: &egui::Painter, ring: &DraftRing, draft: f64) {
+        if draft == 0.0 {
+            return;
+        }
+        let ink = Color32::from_white_alpha(215);
+        let circle = self.ring_points(ring.center, ring.axis, ring.across, ring.radius);
+        painter.add(egui::Shape::dashed_line(&circle, Stroke::new(1.3, ink), 9.0, 7.0));
+        if let (Some(zero), Some(at), Some(past)) =
+            (self.to_screen(ring.at(0.0)), self.to_screen(ring.at(draft)), self.to_screen(ring.at(-draft.signum())))
+            && (zero - at).length() > 17.0
+        {
+            line_tip(painter, zero, (past - zero).normalized(), vec2(17.0, 11.0), ink);
+        }
+    }
+}
+
+/// Whether Extrude's pill row runs from the arrow back towards the profile: the line there has room for it, or outward
+/// it would reach the draft handle. `line` is from the profile to the arrow, `row` the row's length and `handle` from
+/// the arrow to the draft handle, all in points.
+fn row_inward(line: f32, row: f32, handle: f32) -> bool {
+    line >= row + 50.0 || 21.0 + row > handle - 10.0
+}
+
+/// The white tip at the end of a handle's line or ring, pointing `way`, `size` long and wide.
+fn line_tip(painter: &egui::Painter, at: Pos2, way: egui::Vec2, size: egui::Vec2, ink: Color32) {
+    let (back, side) = (at - way * size.x, way.rot90() * (size.y / 2.0));
+    painter.add(egui::Shape::convex_polygon(vec![at, back + side, back - side], ink, Stroke::NONE));
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::row_inward;
+
+    #[test]
+    fn the_pill_row_keeps_off_the_draft_handle() {
+        assert!(row_inward(250.0, 75.0, 110.0), "the line has room for it");
+        assert!(!row_inward(100.0, 75.0, 110.0), "a short pull: between the arrow and the handle");
+        assert!(row_inward(100.0, 100.0, 110.0), "outward it would reach the handle");
     }
 }

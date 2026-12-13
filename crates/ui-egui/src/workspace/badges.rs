@@ -87,7 +87,7 @@ impl Workspace {
                 // As the engine decides it: on a body, pulling out adds and pushing in cuts; elsewhere a new body.
                 let side = self.extrude_auto_side(t);
                 // A typed depth counts before Return, so the cut shows while the value is typed.
-                let d = self.numeric.as_deref().and_then(|t| self.eval_typed(t)).unwrap_or(t.distance);
+                let d = self.numeric_len().unwrap_or(t.distance);
                 // A profile not pulled yet reads New Body ("New Body - Auto" on a face's circle at 0 mm).
                 let unpulled = d.abs() < 1e-9 && matches!(t.target, Target::Region { .. });
                 let auto = match side {
@@ -319,8 +319,11 @@ impl Workspace {
         })
     }
 
-    /// What's being typed, as a length.
-    fn numeric_len(&self) -> Option<f64> {
+    /// What's being typed, as a length: None while it's Extrude's draft angle.
+    pub(in crate::workspace) fn numeric_len(&self) -> Option<f64> {
+        if self.typed_kind() == shapecraft_doc::expr::VarKind::Angle {
+            return None;
+        }
         self.numeric.as_deref().and_then(|t| self.eval_typed(t))
     }
 

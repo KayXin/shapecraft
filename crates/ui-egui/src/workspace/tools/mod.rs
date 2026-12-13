@@ -1568,11 +1568,16 @@ pub enum Target {
     Face { body: ItemId, face: u32 },
 }
 
+/// How far Extrude's walls lean at most, either way, in degrees (the kernels stop at 85).
+pub const DRAFT_MAX: f64 = 84.0;
+
 #[derive(Clone, Debug)]
 pub struct ExtrudeTool {
-    /// Draft angle in degrees (the walls lean in when positive), set with the ↔ handle.
+    /// Draft angle in degrees (the walls lean in when positive), set with the handle on the ring.
     pub draft: f64,
     pub drafting: Option<(egui::Pos2, f64)>,
+    /// The draft handle was used last, not the arrow: the angle is the value being worked on.
+    pub draft_active: bool,
     pub target: Target,
     /// Other selected regions of the target's sketch: they go up with it as one solid.
     pub more: Vec<u32>,
@@ -1915,6 +1920,8 @@ impl Workspace {
             }
             Tool::Arc { .. } | Tool::CircularPattern(_) | Tool::RotateAxis(_) => VarKind::Angle,
             Tool::Revolve(t) if !t.height_typed => VarKind::Angle,
+            // (Out of sight, the draft handle takes no numbers.)
+            Tool::Extrude(t) if t.draft_active && self.draft_ring().is_some() => VarKind::Angle,
             Tool::EdgePlane(t) if t.through => VarKind::Angle,
             Tool::Move(t) if matches!(t.handle, Handle::Ring(_)) => VarKind::Angle,
             _ => VarKind::Length,

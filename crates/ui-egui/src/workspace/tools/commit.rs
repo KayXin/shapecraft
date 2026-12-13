@@ -99,8 +99,10 @@ impl Workspace {
         let typed = self.numeric.take().and_then(|t| self.eval_field(&t, kind).ok());
         match self.tool.clone() {
             Tool::Extrude(mut t) => {
-                if let Some(v) = typed {
-                    t.distance = v;
+                match typed {
+                    Some(v) if kind == VarKind::Angle => t.draft = v.clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0,
+                    Some(v) => (t.distance, t.draft_active) = (v, false),
+                    None => {}
                 }
                 self.apply_extrude(&t);
             }
@@ -619,22 +621,24 @@ impl Workspace {
         self.commit_tool();
     }
 
-    pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) {
-        // A History step opened on the canvas: the pull changes that step's distance.
+    /// Applies the pull. False when there was nothing to apply, or it failed (the part stays as it was); true also
+    /// while a long History goes on rebuilding in the background.
+    pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) -> bool {
+        // A History step opened on the canvas: the handle worked on changes that step's distance or its draft.
         if let Some((i, _)) = t.step {
-            if t.distance.abs() > 1e-9 {
-                let _ = self.run("edit_step", json!({ "step": i, "params": { "distance": t.distance } }));
-            }
+            let params = if t.draft_active { json!({ "draft": t.draft }) } else { json!({ "distance": t.distance }) };
+            let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": params })).is_some();
             self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
-            return;
+            return ok || self.working.is_some();
         }
         if t.distance.abs() < 1e-9 && !self.is_live() {
-            return;
+            return false;
         }
         let (id, params) = t.request(t.distance);
         // The picked region (or face) stays picked while you keep pulling.
         let keep = self.session.selection.clone();
-        if self.run_live(id, params, t.distance.abs() < 1e-9) {
+        let ok = self.run_live(id, params, t.distance.abs() < 1e-9);
+        if ok {
             let shapes_left = keep.iter().all(|p| match *p {
                 Pick::Region { sketch, region } => self.session.doc.sketch(sketch).is_some_and(|s| s.region(region).is_some()),
                 Pick::Face { body, .. } => self.session.doc.body(body).is_some(),
@@ -647,6 +651,7 @@ impl Workspace {
             // same extrusion.
             self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
         }
+        ok
     }
 
     pub(in crate::workspace) fn apply_fillet(&mut self, t: &FilletTool) {

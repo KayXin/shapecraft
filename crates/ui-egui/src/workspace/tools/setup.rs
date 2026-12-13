@@ -98,6 +98,7 @@ impl ExtrudeTool {
         Some(Self {
             draft: 0.0,
             drafting: None,
+            draft_active: false,
             target: Target::Region { sketch, region },
             more: Vec::new(),
             origin: middle_of(&tris).unwrap_or_else(|| plane.to_world(reg.centroid)),
@@ -149,6 +150,7 @@ impl ExtrudeTool {
         Some(Self {
             draft: 0.0,
             drafting: None,
+            draft_active: false,
             target: Target::Face { body, face },
             more: Vec::new(),
             origin: middle - fp.normal * (middle - fp.origin).dot(fp.normal),

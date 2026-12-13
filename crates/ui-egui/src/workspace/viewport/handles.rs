@@ -1,18 +1,40 @@
 //! The other tools' drag handles: the running tool's arrow, Extrude's draft, Section View, patterns, Plane
 //! Through Edge and Offset Edge on a body edge.
 
-use egui::{Pos2, Ui, vec2};
+use egui::{Pos2, Ui};
 use glam::DVec3;
+use shapecraft_doc::format_length;
 
+use super::paint::pill_number;
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{Handle, Tool};
+use crate::workspace::tools::{DRAFT_MAX, Handle, Target, Tool};
 
 /// How far along Section View's arrow its flip button sits, in points.
 pub(super) const SECTION_FLIP: f32 = 92.0;
 /// Where Section View's value pill sits along its arrow, and how far out in the plane its tilt handles are (px).
 pub(super) const SECTION_PILL: f32 = 58.0;
 pub(super) const SECTION_TURN: f64 = 48.0;
+/// How big the ring is that Extrude's draft handle swings on, in points: the same at any zoom, as observed.
+const DRAFT_RING: f64 = 170.0;
+
+/// Extrude's draft ring: the handle swings around the end of the extrude, in a plane facing the viewer.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::workspace) struct DraftRing {
+    pub center: DVec3,
+    /// The way the extrude points: the handle's spot at 0°.
+    pub axis: DVec3,
+    /// Square to `axis` in the ring's plane: where the handle heads as the walls lean in.
+    pub across: DVec3,
+    pub radius: f64,
+}
+
+impl DraftRing {
+    pub(super) fn at(&self, degrees: f64) -> DVec3 {
+        let (s, c) = degrees.to_radians().sin_cos();
+        self.center + (self.axis * c + self.across * s) * self.radius
+    }
+}
 
 impl Workspace {
     /// Screen position and direction (unit, in points) of a tool's arrow handle, and points per mm.
@@ -286,7 +308,10 @@ impl Workspace {
         {
             self.numeric = None;
             match &mut self.tool {
-                Tool::Extrude(t) => t.dragging = Some((p, value)),
+                Tool::Extrude(t) => {
+                    t.dragging = Some((p, value));
+                    t.draft_active = false;
+                }
                 Tool::Fillet(t) => {
                     t.dragging = Some((p, value));
                     self.pull_limit = crate::workspace::PullLimit::default();
@@ -585,6 +610,7 @@ impl Workspace {
             && let Some(d2) = t.two
         {
             t.two_dragging = Some((p, d2));
+            t.draft_active = false;
             self.numeric = None;
         }
         let Tool::Extrude(t) = &mut self.tool else { return false };
@@ -602,39 +628,108 @@ impl Workspace {
         true
     }
 
-    /// Where Extrude's ↔ draft handle sits on screen, and the screen direction it slides along.
-    /// Only once the card gave the walls a draft: none shows on a fresh pull, hovered or not.
-    pub(super) fn draft_handle(&self) -> Option<(Pos2, egui::Vec2)> {
+    /// Where Extrude's draft handle swings, or None when there isn't one: on a profile from the first pull, on a body's
+    /// face only with a draft from the card (both as observed). Never looking straight down the extrude, nor while a
+    /// click picks To Object's or From Plane's face.
+    pub(in crate::workspace) fn draft_ring(&self) -> Option<DraftRing> {
         let Tool::Extrude(t) = &self.tool else { return None };
-        if t.draft == 0.0 {
+        let has_draft = t.draft != 0.0 || t.draft_active;
+        if t.picking.is_some() || t.distance.abs() < 1e-9 || !(has_draft || matches!(t.target, Target::Region { .. })) {
             return None;
         }
-        let (s0, sdir, _) = self.handle_frame(t.origin + t.normal * t.distance, t.normal)?;
-        Some((s0 + sdir * 24.0, vec2(-sdir.y, sdir.x)))
+        let center = t.origin + t.normal * t.distance;
+        let axis = t.normal * t.distance.signum();
+        let back = self.camera.back();
+        let across = axis.cross(back);
+        // `world_per_pixel` is for the view's target: in perspective, what's nearer looks bigger.
+        let nearness = if self.camera.is_ortho() {
+            1.0
+        } else {
+            (self.camera.eye() - center).dot(back) / (self.camera.eye() - self.camera.target).dot(back)
+        };
+        (across.length() > 0.05 && nearness > 0.0).then(|| DraftRing {
+            center,
+            axis,
+            across: across.normalize(),
+            radius: self.camera.world_per_pixel(self.size().y) * nearness * DRAFT_RING,
+        })
     }
 
-    /// Dragging the ↔ handle leans Extrude's walls (a quarter degree per point, in half-degree steps).
+    /// Where the draft handle sits on screen, and which way the ring runs there.
+    pub(super) fn draft_handle(&self) -> Option<(Pos2, egui::Vec2)> {
+        let Tool::Extrude(t) = &self.tool else { return None };
+        let ring = self.draft_ring()?;
+        let at = self.to_screen(ring.at(t.draft))?;
+        let along = self.to_screen(ring.at(t.draft + 1.0))? - at;
+        Some((at, along.normalized()))
+    }
+
+    /// Whether `p` is on the draft handle. Seen nearly along the extrude it lies over the arrow: the nearer one takes it.
+    pub(super) fn draft_hit(&self, p: Pos2) -> bool {
+        let (Some((at, _)), Some(ring)) = (self.draft_handle(), self.draft_ring()) else { return false };
+        let d = (p - at).length();
+        d < 16.0 && self.to_screen(ring.center).is_none_or(|arrow| d < (p - arrow).length())
+    }
+
+    /// Typed numbers go to Extrude's draft angle (or back to its distance). What was typed for the other one is dropped.
+    pub(in crate::workspace) fn set_draft_active(&mut self, on: bool) {
+        if let Tool::Extrude(t) = &mut self.tool
+            && t.draft_active != on
+        {
+            t.draft_active = on;
+            self.numeric = None;
+        }
+    }
+
+    /// Makes Extrude's handle at `c` the one typed numbers go to, and returns the number its value box opens with. None
+    /// when `c` is on neither the draft handle nor the arrow.
+    pub(super) fn take_extrude_handle(&mut self, c: Pos2) -> Option<String> {
+        let draft = self.draft_hit(c);
+        if !draft && !self.single_arrow_hit(c) {
+            return None;
+        }
+        self.set_draft_active(draft);
+        let Tool::Extrude(t) = &self.tool else { return None };
+        if draft { Some(t.draft.to_string()) } else { pill_number(&format_length(t.distance, self.session.doc.units)) }
+    }
+
+    /// Dragging the draft handle leans Extrude's walls by as much as it turns around the ring, in whole degrees; let
+    /// go, the angle is applied.
     fn draft_drags(&mut self, pressed: bool, released: bool, pointer: Option<Pos2>) -> bool {
-        let Some((at, along)) = self.draft_handle() else { return false };
-        // The ↔ sits just past the ↕ (as observed): it takes the press only when that's nearer to it.
-        let arrow = at - vec2(along.y, -along.x) * 24.0;
         if pressed
             && let Some(p) = pointer
-            && (p - at).length() < 12.0
-            && (p - at).length() < (p - arrow).length()
+            && self.draft_hit(p)
             && let Tool::Extrude(t) = &mut self.tool
         {
             t.drafting = Some((p, t.draft));
+            t.draft_active = true;
             self.numeric = None;
         }
-        let Tool::Extrude(t) = &mut self.tool else { return false };
+        let Tool::Extrude(t) = &self.tool else { return false };
         let Some((p0, a0)) = t.drafting else { return false };
-        if let Some(p) = pointer {
-            let a = a0 + (p - p0).dot(along) as f64 * 0.25;
-            t.draft = ((a * 2.0).round() / 2.0).clamp(-80.0, 80.0);
+        let turned = pointer.and_then(|p| {
+            let ring = self.draft_ring()?;
+            let angle = |p: Pos2| {
+                let v = self.on_plane(p, ring.center, ring.axis.cross(ring.across))? - ring.center;
+                Some(v.dot(ring.across).atan2(v.dot(ring.axis)).to_degrees())
+            };
+            // The short way round.
+            Some((angle(p)? - angle(p0)? + 180.0).rem_euclid(360.0) - 180.0)
+        });
+        let Tool::Extrude(t) = &mut self.tool else { return false };
+        if let Some(turned) = turned {
+            // (Adding 0 turns -0 into 0, which the pill would show as "-0°".)
+            t.draft = (a0 + turned).round().clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0;
         }
         if released {
             t.drafting = None;
+            let t = t.clone();
+            // An angle that can't be built leaves the part, and the handle, at the last one that could.
+            if !self.apply_extrude(&t)
+                && let Tool::Extrude(t) = &mut self.tool
+            {
+                t.draft = a0;
+            }
         }
         true
     }
@@ -774,5 +869,289 @@ impl Workspace {
         let c = crate::workspace::tools::ExtrudeTool::profile_middle(&self.session, t.profile)?;
         let (o, d) = t.axis_line(&self.session)?;
         Some((c, o + d * (c - o).dot(d), d))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod draft_tests {
+    use super::*;
+    use crate::workspace::tools::ExtrudeTool;
+    use egui::{Rect, vec2};
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+    use shapecraft_kernel::Kernel;
+    use std::f64::consts::FRAC_PI_2;
+    use std::sync::Arc;
+
+    fn occt() -> Arc<dyn Kernel> {
+        Arc::new(shapecraft_kernel_occt::OcctKernel::new())
+    }
+
+    /// A 29 × 7 profile on the ground with Extrude running on it, not pulled yet, seen from above at a slant.
+    fn profile(kernel: Arc<dyn Kernel>) -> Workspace {
+        let session = shapecraft_engine::Session::new(kernel, "Draft handle");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.session.execute("rectangle", &json!({"corner": [0, 0], "opposite": [29, 7]})).unwrap();
+        let sketch = ws.session.active_sketch.take().unwrap();
+        ws.session.selection = vec![Pick::Region { sketch, region: 0 }];
+        ws.tool = Tool::Extrude(ExtrudeTool::from_selection(&ws.session, None).unwrap());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        ws.camera.fit(DVec3::new(0.0, 0.0, -32.0), DVec3::new(29.0, 7.0, 32.0));
+        (ws.camera.yaw, ws.camera.pitch) = (0.6, 0.5);
+        ws
+    }
+
+    fn tool(ws: &mut Workspace) -> &mut ExtrudeTool {
+        let Tool::Extrude(t) = &mut ws.tool else { panic!("no extrude tool") };
+        t
+    }
+
+    fn pull(ws: &mut Workspace, distance: f64) {
+        tool(ws).distance = distance;
+        let t = tool(ws).clone();
+        assert!(ws.apply_extrude(&t), "pulled to {distance}");
+    }
+
+    fn pulled(kernel: Arc<dyn Kernel>, distance: f64) -> Workspace {
+        let mut ws = profile(kernel);
+        pull(&mut ws, distance);
+        ws
+    }
+
+    /// A box with Extrude running on its top face, not pulled yet.
+    fn on_a_face() -> Workspace {
+        let mut ws = pulled(occt(), 10.0);
+        ws.finish_live();
+        let body = &ws.session.doc.bodies[0];
+        let up = |f: &u32| ws.session.kernel.face_plane(&body.shape, *f).unwrap().is_some_and(|p| p.normal.z > 0.99);
+        let face = (0..ws.session.kernel.face_count(&body.shape).unwrap()).find(up).unwrap();
+        ws.session.selection = vec![Pick::Face { body: body.id, face }];
+        ws.tool = Tool::Extrude(ExtrudeTool::from_selection(&ws.session, None).unwrap());
+        ws
+    }
+
+    fn at(ws: &Workspace, degrees: f64) -> Pos2 {
+        ws.to_screen(ws.draft_ring().unwrap().at(degrees)).unwrap()
+    }
+
+    fn swing(ws: &mut Workspace, from: f64, to: f64) {
+        let (a, b) = (at(ws, from), at(ws, to));
+        assert!(ws.draft_drags(true, false, Some(a)), "the handle is taken at {from}°");
+        ws.draft_drags(false, false, Some(b));
+        ws.draft_drags(false, true, Some(b));
+    }
+
+    fn volume(ws: &Workspace) -> f64 {
+        ws.session.kernel.mass_props(&ws.session.doc.bodies[0].shape).unwrap().volume
+    }
+
+    fn size(ws: &Workspace) -> (DVec3, DVec3) {
+        let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
+        (b.min, b.max)
+    }
+
+    #[test]
+    fn the_handle_shows_once_a_profile_is_pulled() {
+        let mut ws = profile(occt());
+        assert!(ws.draft_ring().is_none(), "not before the pull");
+        for d in [12.0, -12.0] {
+            tool(&mut ws).distance = d;
+            let (origin, normal) = (tool(&mut ws).origin, tool(&mut ws).normal);
+            let ring = ws.draft_ring().unwrap();
+            assert!(ring.center.distance(origin + normal * d) < 1e-9);
+            assert!((ring.at(0.0) - ring.center).dot(normal) * d > 0.0, "ahead of the arrow at {d} mm");
+        }
+        ws.camera.pitch = FRAC_PI_2;
+        assert!(ws.draft_ring().is_none(), "looking straight down the extrude");
+
+        let mut ws = on_a_face();
+        tool(&mut ws).distance = 12.0;
+        assert!(ws.draft_ring().is_none(), "none on a fresh pull of a body's face");
+        tool(&mut ws).draft = 5.0;
+        assert!(ws.draft_ring().is_some(), "but with a draft from the card");
+    }
+
+    #[test]
+    fn a_swing_sets_whole_degrees_and_letting_go_applies_them() {
+        let mut ws = profile(occt());
+        let depth = ws.session.undo_depth();
+        pull(&mut ws, 12.0);
+        swing(&mut ws, 0.0, -23.0);
+        let t = tool(&mut ws);
+        assert_eq!((t.draft, t.draft_active, t.drafting), (-23.0, true, None));
+        assert!(ws.is_live());
+        let (min, max) = size(&ws);
+        let wide = 29.0 + 2.0 * 12.0 * 23f64.to_radians().tan();
+        assert!((max.x - min.x - wide).abs() < 1e-3, "{} wide, not {wide}", max.x - min.x);
+
+        swing(&mut ws, -23.0, 7.0);
+        assert_eq!(tool(&mut ws).draft, 7.0);
+        assert!(volume(&ws) < 29.0 * 7.0 * 12.0 - 1.0, "leans in: {}", volume(&ws));
+        assert_eq!(ws.session.undo_depth(), depth + 1, "still one step");
+    }
+
+    #[test]
+    fn symmetric_leans_both_ends_from_one_handle() {
+        let mut one = pulled(occt(), 8.0);
+        swing(&mut one, 0.0, -15.0);
+        for d in [8.0, -8.0] {
+            let mut ws = profile(occt());
+            tool(&mut ws).symmetric = true;
+            pull(&mut ws, d);
+            let (origin, normal) = (tool(&mut ws).origin, tool(&mut ws).normal);
+            assert!(ws.draft_ring().unwrap().center.distance(origin + normal * d) < 1e-9, "at the pulled end");
+            swing(&mut ws, 0.0, -15.0);
+            let (min, max) = size(&ws);
+            let wide = 29.0 + 2.0 * 8.0 * 15f64.to_radians().tan();
+            assert!((min.z + 8.0).abs() < 1e-3 && (max.z - 8.0).abs() < 1e-3, "{min} {max}");
+            assert!((max.x - min.x - wide).abs() < 1e-3, "{} wide, not {wide}", max.x - min.x);
+            assert!((volume(&ws) - 2.0 * volume(&one)).abs() < 1e-3, "both ends alike: {} {}", volume(&ws), volume(&one));
+        }
+    }
+
+    #[test]
+    fn positive_is_clockwise_on_screen() {
+        for d in [12.0, -12.0] {
+            let ws = pulled(occt(), d);
+            let c = ws.to_screen(ws.draft_ring().unwrap().center).unwrap();
+            let (a, b) = (at(&ws, 0.0) - c, at(&ws, 20.0) - c);
+            assert!(a.x * b.y - a.y * b.x > 0.0, "at {d} mm");
+        }
+    }
+
+    #[test]
+    fn an_angle_that_cant_be_built_goes_back() {
+        // (The Rust kernel refuses a draft that closes the profile.)
+        let mut ws = pulled(shapecraft_kernels::make("rust").unwrap(), 32.0);
+        let before = volume(&ws);
+        swing(&mut ws, 0.0, 12.0);
+        assert_eq!((tool(&mut ws).draft, tool(&mut ws).drafting), (0.0, None));
+        assert!((volume(&ws) - before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_nearer_handle_takes_the_press() {
+        let mut ws = pulled(occt(), 12.0);
+        (ws.camera.pitch, ws.camera.always_ortho) = (FRAC_PI_2 - 0.08, true);
+        let ring = ws.draft_ring().unwrap();
+        let arrow = ws.to_screen(ring.center).unwrap();
+        assert!((at(&ws, 0.0) - arrow).length() < 16.0, "the two are on top of each other");
+        assert!(!ws.draft_drags(true, false, Some(arrow)) && tool(&mut ws).drafting.is_none(), "the arrow keeps its press");
+        assert!(ws.draft_drags(true, false, Some(at(&ws, 0.0))), "and the draft handle its own");
+    }
+
+    #[test]
+    fn a_face_keeps_its_handle_through_zero() {
+        let mut ws = on_a_face();
+        tool(&mut ws).draft = 5.0;
+        pull(&mut ws, 12.0);
+        let (from, to) = (at(&ws, 5.0), at(&ws, 0.0));
+        ws.draft_drags(true, false, Some(from));
+        ws.draft_drags(false, false, Some(to));
+        assert_eq!(tool(&mut ws).draft, 0.0);
+        assert!(ws.draft_ring().is_some(), "still in hand at 0°");
+        let a_hair_past = at(&ws, -0.3);
+        ws.draft_drags(false, false, Some(a_hair_past));
+        assert_eq!(tool(&mut ws).draft.to_string(), "0", "not -0°");
+    }
+
+    fn type_in(ws: &mut Workspace, text: &str) {
+        ws.numeric = Some(text.into());
+        ws.commit_tool();
+    }
+
+    #[test]
+    fn a_typed_number_goes_to_the_working_handle() {
+        let mut ws = pulled(occt(), 12.0);
+        ws.session.doc.units = shapecraft_doc::Units::Inch;
+        tool(&mut ws).draft_active = true;
+        assert_eq!(ws.typed_kind(), shapecraft_doc::expr::VarKind::Angle);
+        // (The last one closes the part to a ridge; degrees stay degrees in an inch project.)
+        for (text, draft) in [("10", 10.0), ("-90", -DRAFT_MAX), ("0", 0.0), ("-0", 0.0), ("15", 15.0)] {
+            type_in(&mut ws, text);
+            let t = tool(&mut ws);
+            assert_eq!((t.draft, t.distance, t.draft_active), (draft, 12.0, true), "typed {text}");
+        }
+        ws.session.doc.units = shapecraft_doc::Units::Millimeter;
+        tool(&mut ws).draft_active = false;
+        assert_eq!(ws.typed_kind(), shapecraft_doc::expr::VarKind::Length);
+        type_in(&mut ws, "20");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (20.0, 15.0));
+    }
+
+    #[test]
+    fn a_typed_angle_isnt_a_depth() {
+        use crate::workspace::badges::Badge;
+        let mut ws = on_a_face();
+        tool(&mut ws).draft = 5.0;
+        pull(&mut ws, 5.0);
+        tool(&mut ws).draft_active = true;
+        ws.numeric = Some("-5".into());
+        assert_eq!(ws.badge_current(Badge::Result), Some(1), "still joins: -5 is the angle");
+        assert_eq!(ws.numeric_len(), None);
+        tool(&mut ws).draft_active = false;
+        assert_eq!(ws.badge_current(Badge::Result), Some(3), "a typed depth of -5 cuts");
+    }
+
+    #[test]
+    fn a_click_on_a_handle_makes_it_the_working_one() {
+        let mut ws = pulled(occt(), 12.0);
+        tool(&mut ws).draft = -8.0;
+        let handle = at(&ws, -8.0);
+        let arrow = ws.to_screen(ws.draft_ring().unwrap().center).unwrap();
+        ws.numeric = Some("3".into());
+        assert_eq!(ws.take_extrude_handle(handle).as_deref(), Some("-8"));
+        assert!(tool(&mut ws).draft_active);
+        assert_eq!(ws.numeric, None, "what was typed for the distance doesn't become the angle");
+        assert_eq!(ws.take_extrude_handle(Pos2::new(2.0, 2.0)), None);
+        assert!(tool(&mut ws).draft_active, "a click on neither changes nothing");
+        assert_eq!(ws.take_extrude_handle(arrow).as_deref(), Some("12"));
+        assert!(!tool(&mut ws).draft_active);
+        ws.numeric = Some("3".into());
+        ws.take_extrude_handle(arrow);
+        assert_eq!(ws.numeric.as_deref(), Some("3"), "the same handle again keeps what's typed");
+    }
+
+    #[test]
+    fn the_ring_keeps_its_size_at_any_zoom() {
+        let mut ws = pulled(occt(), 32.0);
+        for ortho in [false, true] {
+            ws.camera.always_ortho = ortho;
+            for distance in [80.0, 150.0, 400.0] {
+                ws.camera.distance = distance;
+                let ring = ws.draft_ring().unwrap();
+                let out = at(&ws, 90.0) - ws.to_screen(ring.center).unwrap();
+                assert!((f64::from(out.length()) - DRAFT_RING).abs() < 1.0, "{} points from {distance} mm away", out.length());
+            }
+        }
+    }
+
+    #[test]
+    fn no_draft_handle_while_to_object_waits_for_its_face() {
+        let mut ws = pulled(occt(), 12.0);
+        let handle = at(&ws, 0.0);
+        assert!(ws.draft_hit(handle));
+        tool(&mut ws).picking = Some("to");
+        assert!(!ws.draft_hit(handle), "the click is the pick's");
+    }
+
+    #[test]
+    fn typed_numbers_are_the_distance_while_the_draft_handle_is_out_of_sight() {
+        let mut ws = pulled(occt(), 12.0);
+        swing(&mut ws, 0.0, -10.0);
+        ws.camera.pitch = FRAC_PI_2;
+        assert!(ws.draft_ring().is_none());
+        type_in(&mut ws, "20");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (20.0, -10.0));
+    }
+
+    #[test]
+    fn a_lessons_height_button_sets_the_height_after_a_swing() {
+        let mut ws = pulled(occt(), 12.0);
+        swing(&mut ws, 0.0, -10.0);
+        ws.tutorial_value("30");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (30.0, -10.0));
     }
 }
