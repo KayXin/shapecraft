@@ -169,8 +169,13 @@ impl Workspace {
             if !all && self.selected_constraint != Some((sk.id, i)) && !c.elements().iter().any(|el| picked.contains(&el.entity())) {
                 continue;
             }
-            // The badge goes by the element that moved to meet the constraint (the last one; the origin never moves).
-            let Some(el) = c.elements().into_iter().rev().find(|el| !matches!(el, Element::Origin { .. })) else { continue };
+            // The badge goes by the element that moved to meet the constraint (the last one; the origin never moves), a
+            // coincident one by its point.
+            let mut els = c.elements();
+            if !matches!(c, Constraint::Coincident { .. }) {
+                els.reverse();
+            }
+            let Some(el) = els.into_iter().find(|el| !matches!(el, Element::Origin { .. })) else { continue };
             let Some(e) = sk.entities.get(el.entity() as usize) else { continue };
             let anchor = match el {
                 Element::Point { index, .. } => constraints::points(e).get(index as usize).copied(),

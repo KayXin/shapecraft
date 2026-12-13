@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use shapecraft_doc::constraints;
+use shapecraft_doc::constraints::{self, Constraint, Element};
 use shapecraft_doc::{Document, SketchEntity};
 
 use crate::{EngineError, Result, Session};
@@ -123,10 +123,25 @@ impl Session {
             // Same elements, some reshaped: those stay as the user made them and the rest follow.
             let pinned: BTreeSet<u32> =
                 old.entities.iter().zip(&sk.entities).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i as u32).collect();
+            let solve = |cs: &[Constraint], pinned: &BTreeSet<u32>| constraints::solve(&sk.entities, cs, pinned);
+            let hosts = &constraints::hosts(&sk.constraints) - &pinned;
+            // A changed line that ends on a circle slides along it: its other points stay where they were put.
+            let sliding = || {
+                let mut held = sk.constraints.clone();
+                for (&entity, e) in pinned.iter().filter_map(|i| Some((i, sk.entities.get(*i as usize)?))) {
+                    for (index, p) in (0..).zip(constraints::points(e)) {
+                        let a = Element::Point { entity, index };
+                        let on_host = |c: &Constraint| matches!(c, Constraint::Coincident { a: x, b: Element::Curve { .. } } if *x == a);
+                        if !sk.constraints.iter().any(on_host) {
+                            held.push(Constraint::Coincident { a, b: Element::origin_at(p)? });
+                        }
+                    }
+                }
+                solve(&held, &hosts)
+            };
+            let around_hosts = || if hosts.is_empty() { None } else { solve(&sk.constraints, &(&pinned | &hosts)).or_else(sliding) };
             // If the changed elements can't hold still (they're constrained themselves), let everything move a little.
-            match constraints::solve(&sk.entities, &sk.constraints, &pinned)
-                .or_else(|| constraints::solve(&sk.entities, &sk.constraints, &BTreeSet::new()))
-            {
+            match around_hosts().or_else(|| solve(&sk.constraints, &pinned)).or_else(|| solve(&sk.constraints, &BTreeSet::new())) {
                 Some(solved) => sk.entities = solved,
                 None => return Err(EngineError::NotAvailable("that change breaks the sketch's constraints".into())),
             }

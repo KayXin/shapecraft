@@ -725,7 +725,9 @@ impl Workspace {
                         .iter()
                         .any(|c| !matches!(c, shapecraft_doc::Constraint::Lock { .. }) && c.entities().contains(&edit.entity))
                 }));
-        let driven = driven || (held && matches!(edit.kind, DimKind::Radius | DimKind::Diameter));
+        // So does a line's length: the lines joined to it follow, and the curves they end on stay.
+        let length = matches!((&e, edit.kind), (SketchEntity::Line { .. }, DimKind::Length));
+        let driven = driven || length || (held && matches!(edit.kind, DimKind::Radius | DimKind::Diameter));
         if driven && v > 1e-9 && !matches!(edit.kind, DimKind::Width | DimKind::Height) {
             let (kind, value) = if edit.kind == DimKind::Diameter {
                 ("radius", v / 2.0)
@@ -833,5 +835,185 @@ mod tangent_tests {
         assert!((curve(&ws, 3).1 - 70.0).abs() < 1e-6, "the arc takes it: {:?}", curve(&ws, 3));
         let SketchEntity::Arc { a, b, .. } = ws.session.active_sketch().unwrap().entities[3] else { panic!() };
         assert!((a.length() - 10.0).abs() < 1e-5 && (b.distance(DVec2::new(77.0, 0.0)) - 17.5).abs() < 1e-5, "{a} {b}");
+    }
+}
+
+#[cfg(test)]
+mod typed_length_tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use shapecraft_doc::{Constraint, ItemId};
+    use std::sync::Arc;
+
+    /// Two lines drawn to one corner, (0, 10) → (20, 10) → (20, -10), the first one level.
+    fn corner() -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Length");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [0, 10], "b": [20, 10]})).unwrap();
+        s.execute("line", &json!({"a": [20, 10], "b": [20, -10]})).unwrap();
+        s.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [0]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        (Workspace::new(s, crate::settings::Settings::default()), sketch)
+    }
+
+    fn line(ws: &Workspace, k: usize) -> (DVec2, DVec2) {
+        let SketchEntity::Line { a, b } = ws.session.active_sketch().unwrap().entities[k] else { panic!("{k}") };
+        (a, b)
+    }
+
+    fn length(sketch: ItemId, entity: u32) -> DimEdit {
+        DimEdit { sketch, entity, kind: DimKind::Length, other: None, pair: None }
+    }
+
+    #[test]
+    fn a_typed_length_becomes_a_dimension_and_the_corner_stays_closed() {
+        let (mut ws, sketch) = corner();
+        ws.apply_dim(length(sketch, 0), 32.0);
+        let ((a, b), (c, _)) = (line(&ws, 0), line(&ws, 1));
+        assert!((a.distance(b) - 32.0).abs() < 1e-5, "{a} {b}");
+        assert!(b.distance(c) < 1e-5, "the corner opened: {b} {c}");
+        let kept = |c: &Constraint| matches!(c, Constraint::Distance { a, value, .. } if a.entity() == 0 && (value - 32.0).abs() < 1e-9);
+        assert!(ws.session.active_sketch().unwrap().constraints.iter().any(kept), "32 is kept as a dimension");
+    }
+
+    #[test]
+    fn a_locked_line_refuses_a_typed_length() {
+        let (mut ws, sketch) = corner();
+        ws.session.execute("constrain", &json!({"kind": "lock", "entities": [0]})).unwrap();
+        let before = line(&ws, 0);
+        ws.apply_dim(length(sketch, 0), 32.0);
+        assert_eq!(line(&ws, 0), before);
+        assert!(ws.toasts.iter().any(|t| t.failure.is_some()), "it says why");
+    }
+
+    #[test]
+    fn auto_constraining_holds_a_drawn_end_and_one_undo_takes_both() {
+        for on in [true, false] {
+            let (mut ws, _) = corner();
+            ws.settings.auto_constrain = on;
+            ws.session.execute("circle", &json!({"center": [50, 0], "radius": 10})).unwrap();
+            let before = ws.session.active_sketch().unwrap().clone();
+            assert!(ws.add_line(DVec2::new(60.0, 0.0), DVec2::new(90.0, 5.0)));
+            let added = ws.session.active_sketch().unwrap().constraints.len() - before.constraints.len();
+            assert_eq!(added, usize::from(on), "Auto-constraining {on}");
+            ws.session.execute("undo", &json!({})).unwrap();
+            let after = ws.session.active_sketch().unwrap();
+            assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints));
+        }
+    }
+
+    /// The contributor's recording (2026-12-12), drawn with the tools and typed into.
+    #[test]
+    fn a_tab_drawn_on_a_disc_takes_its_width() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Tab");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [0, 0], "radius": 61})).unwrap();
+        s.execute("line", &json!({"a": [0, 0], "b": [125, 0]})).unwrap();
+        s.execute("constrain", &json!({"kind": "lock", "entities": [1]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let on_disc = |y: f64| DVec2::new((61f64 * 61.0 - y * y).sqrt(), y);
+        let (p, q) = (DVec2::new(95.0, 15.0), DVec2::new(95.0, -9.0));
+        // The last line lands slightly off level, as a click on the circle does.
+        assert!(ws.add_line(on_disc(15.0), p) && ws.add_line(p, q) && ws.add_line(q, on_disc(-9.4)));
+        let side = |entity| Element::Segment { entity, index: 0 };
+        let directions: Vec<Constraint> = ws
+            .session
+            .active_sketch()
+            .unwrap()
+            .constraints
+            .iter()
+            .filter(|c| c.entities().iter().any(|e| *e >= 2) && !matches!(c, Constraint::Coincident { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(directions, vec![Constraint::Horizontal { a: side(2) }, Constraint::Perpendicular { a: side(2), b: side(3) }]);
+        ws.session.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [4]})).unwrap();
+        ws.session.execute("constrain", &json!({"kind": "symmetry", "entities": [2, 4, 1]})).unwrap();
+        ws.apply_dim(length(sketch, 3), 32.0);
+        let (center, radius) = shapecraft_doc::constraints::curve(&ws.session.active_sketch().unwrap().entities[0]).unwrap();
+        assert!(center.length() < 1e-6 && (radius - 61.0).abs() < 1e-6, "the circle moved: {center} {radius}");
+        let (top, edge, bottom) = (line(&ws, 2), line(&ws, 3), line(&ws, 4));
+        for (is, want) in [
+            (top.0, on_disc(16.0)),
+            (top.1, DVec2::new(95.0, 16.0)),
+            (edge.0, DVec2::new(95.0, 16.0)),
+            (edge.1, DVec2::new(95.0, -16.0)),
+            (bottom.0, DVec2::new(95.0, -16.0)),
+            (bottom.1, on_disc(-16.0)),
+        ] {
+            assert!(is.distance(want) < 1e-5, "{is} isn't {want}");
+        }
+    }
+
+    /// What dragging a sketch's point by `by` leaves, as the pointer moves it.
+    fn dragged(ws: &Workspace, sketch: ItemId, picked: (u32, u32), by: DVec2) -> Vec<SketchEntity> {
+        let sk = ws.session.active_sketch().unwrap();
+        let at = shapecraft_doc::constraints::points(&sk.entities[picked.0 as usize])[picked.1 as usize];
+        let (base, constraints) = (sk.entities.clone(), sk.constraints.clone());
+        let drag = crate::workspace::tools::PointMove {
+            sketch,
+            at,
+            plane: sk.plane,
+            base,
+            constraints,
+            picked: shapecraft_doc::Element::Point { entity: picked.0, index: picked.1 },
+        };
+        let mut out = sk.entities.clone();
+        for edit in drag.edits(sk.plane.x * by.x + sk.plane.y * by.y) {
+            out[edit[0].as_u64().unwrap() as usize] = serde_json::from_value(edit[1].clone()).unwrap();
+        }
+        out
+    }
+
+    /// An unsized circle at (50, 20) and a line drawn from it to `to`.
+    fn disc_with_a_line(to: DVec2) -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Drag");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [50, 20], "radius": 10})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert!(ws.add_line(DVec2::new(60.0, 20.0), to));
+        (ws, sketch)
+    }
+
+    #[test]
+    fn dragging_a_line_leaves_the_circle_it_ends_on() {
+        let disc = SketchEntity::Circle { center: DVec2::new(50.0, 20.0), radius: 10.0 };
+        let on_disc = |p: DVec2| (p.distance(DVec2::new(50.0, 20.0)) - 10.0).abs() < 1e-5;
+        // The free end of a level line, up 6 mm: the other end slides to the same height.
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        let out = dragged(&ws, sketch, (1, 1), DVec2::new(5.0, 6.0));
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert_eq!(out[0], disc);
+        assert!(b.distance(DVec2::new(95.0, 26.0)) < 1e-5 && (a.y - 26.0).abs() < 1e-5 && on_disc(a), "{a} {b}");
+        // The held end of a slanted line, pulled off the circle: it goes as near as the circle lets it.
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 30.0));
+        let out = dragged(&ws, sketch, (1, 0), DVec2::new(0.0, 5.0));
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert_eq!(out[0], disc);
+        assert!(on_disc(a) && a.distance(DVec2::new(58.94427, 24.47214)) < 0.1, "{a}");
+        assert!(b.distance(DVec2::new(90.0, 30.0)) < 1e-5, "{b}");
+    }
+
+    #[test]
+    fn dragging_a_circles_center_keeps_its_size() {
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        let out = dragged(&ws, sketch, (0, 0), DVec2::new(-10.0, 15.0));
+        let (center, radius) = shapecraft_doc::constraints::curve(&out[0]).unwrap();
+        assert!(center.distance(DVec2::new(40.0, 35.0)) < 1e-5 && (radius - 10.0).abs() < 1e-5, "{center} {radius}");
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert!((a.distance(center) - 10.0).abs() < 1e-5 && (a.y - b.y).abs() < 1e-5, "{a} {b}");
+    }
+
+    /// The Coincident badge shows at the end that's held, not at the circle's top.
+    #[test]
+    fn a_held_ends_badge_sits_at_the_end() {
+        let (mut ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        ws.view_rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 1 }];
+        let badges = ws.constraint_badges();
+        let (rect, ..) = badges.iter().find(|b| matches!(b.3, Constraint::Coincident { .. })).expect("a Coincident badge");
+        let end = ws.to_screen(ws.session.active_sketch().unwrap().plane.to_world(DVec2::new(60.0, 20.0))).unwrap();
+        assert!(rect.center().distance(end) < 25.0, "{rect:?} {end:?}");
     }
 }

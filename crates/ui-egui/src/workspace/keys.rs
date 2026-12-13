@@ -1032,7 +1032,7 @@ mod undo_in_visualization {
             ws.start_tool(super::super::toolbar::ToolKind::Extrude);
             let ctx = egui::Context::default();
             let clicked = std::cell::Cell::new(0);
-            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>, focus: bool| {
+            let run = |ws: &mut Workspace, events: Vec<egui::Event>, focus: bool| {
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
                     events,

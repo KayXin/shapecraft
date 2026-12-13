@@ -2,7 +2,7 @@
 //! (an endpoint, a side, a circle); the solver nudges the elements' parameters until every constraint holds,
 //! moving as little as possible and leaving locked and pinned elements where they are.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,9 @@ impl Element {
         Some(Element::Origin { u: nm(p.x)?, v: nm(p.y)? })
     }
 
-    fn with_entity(self, e: u32) -> Self {
+    /// The same point, side or curve of element `e`. The origin belongs to no element and stays as it is.
+    #[must_use]
+    pub fn with_entity(self, e: u32) -> Self {
         match self {
             Element::Point { index, .. } => Element::Point { entity: e, index },
             Element::Segment { index, .. } => Element::Segment { entity: e, index },
@@ -620,6 +622,7 @@ pub fn fully_defined(es: &[SketchEntity], cs: &[Constraint]) -> Vec<bool> {
         return vec![false; es.len()];
     }
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
+    let cs = &with_joins(es, cs, size);
     let h = size * 1e-6;
     // Jacobian rows by central differences, one constraint at a time (only its own elements' columns).
     let mut rows: Vec<Vec<f64>> = Vec::new();
@@ -731,6 +734,16 @@ pub fn error(es: &[SketchEntity], cs: &[Constraint]) -> f64 {
     cs.iter().filter_map(|c| residuals(es, c)).flatten().map(|r| r * r).sum::<f64>().sqrt()
 }
 
+/// The circles and arcs that points are held on. An edit leaves them as they are for as long as there's a solution
+/// that way: what ends on them slides along.
+pub fn hosts(cs: &[Constraint]) -> BTreeSet<u32> {
+    let host = |c: &Constraint| match c {
+        Constraint::Coincident { a: Element::Point { .. }, b: Element::Curve { entity } } => Some(*entity),
+        _ => None,
+    };
+    cs.iter().filter_map(host).collect()
+}
+
 /// Moves the elements until every constraint holds. Locked elements and `pinned` ones stay put; the rest move as
 /// little as they can. Returns the new elements, or `None` when the constraints can't all be met.
 pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
@@ -745,73 +758,83 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
     // The variables: parameters of constrained elements that may move.
     let mut movable: BTreeSet<u32> = cs.iter().flat_map(|c| c.entities()).collect();
     movable.retain(|e| !locked.contains(e) && !pinned.contains(e) && (*e as usize) < es.len());
-    let slots: Vec<(u32, usize)> = movable.iter().flat_map(|&e| (0..params(&es[e as usize]).len()).map(move |k| (e, k))).collect();
-    if slots.is_empty() {
+    // Where each element's parameters start among the variables.
+    let mut starts: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut x: Vec<f64> = Vec::new();
+    for &e in &movable {
+        starts.insert(e, x.len());
+        x.extend(params(&es[e as usize]));
+    }
+    let n = x.len();
+    if n == 0 {
         return None;
     }
     let mut cur = es.to_vec();
-    let read = |cur: &[SketchEntity]| -> Vec<f64> { slots.iter().map(|&(e, k)| params(&cur[e as usize])[k]).collect() };
-    let write = |cur: &mut Vec<SketchEntity>, x: &[f64]| {
-        for &e in &movable {
-            let mut p = params(&cur[e as usize]);
-            for (i, &(se, k)) in slots.iter().enumerate() {
-                if se == e {
-                    p[k] = x[i];
-                }
-            }
-            cur[e as usize] = with_params(&cur[e as usize], &p);
+    let write = |cur: &mut [SketchEntity], x: &[f64]| {
+        for (&e, &at) in &starts {
+            cur[e as usize] = with_params(&cur[e as usize], &x[at..]);
         }
     };
-    let resid = |cur: &[SketchEntity]| -> Vec<f64> { cs.iter().filter_map(|c| residuals(cur, c)).flatten().collect() };
-    let mut x = read(&cur);
-    let n = x.len();
+    // Each constraint with the variables it depends on: only those are probed for it, so a sketch with a constraint
+    // on every line still solves within a frame.
+    let cs: Vec<(&Constraint, Vec<(u32, usize)>)> =
+        cs.iter().map(|c| (c, c.entities().iter().filter_map(|e| Some((*e, *starts.get(e)?))).collect())).collect();
+    let misfit = |cur: &[SketchEntity]| cs.iter().filter_map(|(c, _)| residuals(cur, c)).flatten().map(|v| v * v).sum::<f64>().sqrt();
+    // Lines of no length satisfy constraints that contradict each other: that's no solution.
+    let shortest = size * 1e-7;
+    let collapsed = |cur: &[SketchEntity]| {
+        let short = |e: &SketchEntity| matches!(e, SketchEntity::Line { a, b } if a.distance(*b) < shortest);
+        movable.iter().any(|&e| short(&cur[e as usize]) && !short(&es[e as usize]))
+    };
+    let h = size * 1e-7;
     let mut mu = 1e-3;
     for _ in 0..200 {
-        let r = resid(&cur);
-        let err: f64 = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let err = misfit(&cur);
         if err <= tol {
-            return Some(cur);
+            return (!collapsed(&cur)).then_some(cur);
         }
-        // Numeric Jacobian.
-        let h = size * 1e-7;
-        let m = r.len();
-        let mut jac = vec![0.0; m * n];
-        for j in 0..n {
-            let mut xp = x.clone();
-            xp[j] += h;
-            let mut probe = cur.clone();
-            write(&mut probe, &xp);
-            let rp = resid(&probe);
-            for i in 0..m.min(rp.len()) {
-                jac[i * n + j] = (rp[i] - r[i]) / h;
+        // Numeric Jacobian, one sparse row per residual, gathered into JᵀJ and −Jᵀr.
+        let mut normal = vec![0.0; n * n];
+        let mut g = vec![0.0; n];
+        for (c, vars) in &cs {
+            let Some(r) = residuals(&cur, c) else { continue };
+            let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); r.len()];
+            for &(e, at) in vars {
+                let e = e as usize;
+                let kept = cur[e].clone();
+                let p = params(&kept);
+                for k in 0..p.len() {
+                    let mut moved = p.clone();
+                    moved[k] += h;
+                    cur[e] = with_params(&kept, &moved);
+                    let Some(rp) = residuals(&cur, c) else { continue };
+                    for ((row, rp), r) in rows.iter_mut().zip(rp).zip(&r) {
+                        row.push((at + k, (rp - r) / h));
+                    }
+                }
+                cur[e] = kept;
+            }
+            for (row, r) in rows.iter().zip(&r) {
+                for &(j, v) in row {
+                    g[j] -= v * r;
+                    for &(k, w) in row {
+                        normal[j * n + k] += v * w;
+                    }
+                }
             }
         }
         // Damped least squares, smallest step first: (JᵀJ + μI) dx = −Jᵀr.
         let mut improved = false;
         for _ in 0..12 {
-            let mut a = vec![0.0; n * n];
-            let mut g = vec![0.0; n];
-            for i in 0..m {
-                for j in 0..n {
-                    let jij = jac[i * n + j];
-                    if jij == 0.0 {
-                        continue;
-                    }
-                    g[j] -= jij * r[i];
-                    for k in 0..n {
-                        a[j * n + k] += jij * jac[i * n + k];
-                    }
-                }
-            }
+            let mut a = normal.clone();
             for j in 0..n {
                 a[j * n + j] += mu;
             }
-            let Some(dx) = linear_solve(a, g, n) else { break };
+            let Some(dx) = linear_solve(a, g.clone(), n) else { break };
             let xn: Vec<f64> = x.iter().zip(&dx).map(|(a, b)| a + b).collect();
             let mut trial = cur.clone();
             write(&mut trial, &xn);
-            let e2: f64 = resid(&trial).iter().map(|v| v * v).sum::<f64>().sqrt();
-            if e2 < err && trial.iter().all(valid) {
+            if misfit(&trial) < err && trial.iter().all(valid) {
                 x = xn;
                 cur = trial;
                 mu = (mu * 0.3).max(1e-12);
@@ -824,7 +847,7 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
             break;
         }
     }
-    (error(&cur, cs) <= size * 1e-6).then_some(cur)
+    (misfit(&cur) <= size * 1e-6 && !collapsed(&cur)).then_some(cur)
 }
 
 /// The constraints plus the joins the sketch holds without saying so: ends drawn onto each other share a spot (a
@@ -905,12 +928,14 @@ fn linear_solve(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> 
             }
             b.swap(piv, col);
         }
+        // A chain of elements leaves most of a row empty: nothing to subtract past its last value.
+        let end = (col..n).rev().find(|&k| a[col * n + k] != 0.0).map_or(n, |k| k + 1);
         for i in col + 1..n {
             let f = a[i * n + col] / a[col * n + col];
             if f == 0.0 {
                 continue;
             }
-            for k in col..n {
+            for k in col..end {
                 a[i * n + k] -= f * a[col * n + k];
             }
             b[i] -= f * b[col];
@@ -1149,6 +1174,46 @@ mod tests {
         assert!(error(&out, &cs) < 1e-6);
     }
 
+    /// Stairs of `n` lines as Auto-constraining keeps them: the first level, each one square to the one before.
+    fn stairs(n: u32) -> (Vec<SketchEntity>, Vec<Constraint>) {
+        let corner = |i: u32| (f64::from(i.div_ceil(2)) * 10.0, f64::from(i / 2) * 7.0);
+        let side = |entity| Element::Segment { entity, index: 0 };
+        let mut cs = vec![Constraint::Horizontal { a: side(0) }];
+        cs.extend((1..n).map(|i| Constraint::Perpendicular { a: side(i - 1), b: side(i) }));
+        ((0..n).map(|i| line(corner(i), corner(i + 1))).collect(), cs)
+    }
+
+    /// A drag solves on every frame: a drawn outline of a hundred lines has to keep up.
+    #[test]
+    fn a_long_chain_follows_a_dragged_corner_at_once() {
+        let (mut es, mut cs) = stairs(100);
+        let to = DVec2::new(253.0, 179.0);
+        for (k, i) in [(49, 1), (50, 0)] {
+            es[k] = with_point(&es[k], i, to).unwrap();
+        }
+        cs.push(Constraint::Coincident { a: Element::Point { entity: 49, index: 1 }, b: Element::origin_at(to).unwrap() });
+        let start = std::time::Instant::now();
+        let out = solve(&es, &cs, &BTreeSet::new()).expect("the chain follows");
+        let took = start.elapsed();
+        assert!(error(&out, &cs) < 1e-5);
+        assert!(points(&out[49])[1].distance(to) < 1e-5);
+        assert!(points(&out[10])[0].distance(points(&es[10])[0]) < 1e-3, "far lines stay: {:?}", out[10]);
+        assert!(took.as_millis() < 1000, "{took:?}");
+    }
+
+    /// Two constraints that contradict each other hold for lines of no length: that's no solution.
+    #[test]
+    fn contradictions_dont_collapse_lines() {
+        let es = vec![line((10.0, 10.0), (50.0, 10.0)), line((50.0, 10.0), (50.0, 40.0))];
+        let side = |entity| Element::Segment { entity, index: 0 };
+        let cs = vec![
+            Constraint::Horizontal { a: side(0) },
+            Constraint::Perpendicular { a: side(0), b: side(1) },
+            Constraint::Parallel { a: side(0), b: side(1) },
+        ];
+        assert!(solve(&es, &cs, &BTreeSet::new()).is_none());
+    }
+
     #[test]
     fn impossible_constraints_fail() {
         let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 5.0), (10.0, 5.0))];
@@ -1198,5 +1263,36 @@ mod definition_tests {
         assert_eq!(fully_defined(&es, &cs), vec![true, false], "the second line can still grow");
         cs.push(Constraint::Distance { a: seg(1), value: 5.0, along: Along::Absolute });
         assert_eq!(fully_defined(&es, &cs), vec![true, true]);
+    }
+
+    #[test]
+    fn lines_drawn_end_to_end_are_defined_through_their_corners() {
+        // Two level lines out from a circle and an upright one across, sized 32 and symmetric about a locked axis.
+        let x = (55.5f64 * 55.5 - 256.0).sqrt();
+        let circle = SketchEntity::Circle { center: DVec2::ZERO, radius: 55.5 };
+        let es = vec![
+            circle,
+            line((0.0, 0.0), (45.0, 0.0)),
+            line((x, 16.0), (95.0, 16.0)),
+            line((95.0, 16.0), (95.0, -16.0)),
+            line((95.0, -16.0), (x, -16.0)),
+        ];
+        let p = |entity, index| Element::Point { entity, index };
+        let seg = |entity| Element::Segment { entity, index: 0 };
+        let rim = Element::Curve { entity: 0 };
+        let mut cs = vec![
+            Constraint::Lock { entity: 0 },
+            Constraint::Lock { entity: 1 },
+            Constraint::Coincident { a: p(2, 0), b: rim },
+            Constraint::Coincident { a: p(4, 1), b: rim },
+            Constraint::Horizontal { a: seg(2) },
+            Constraint::Perpendicular { a: seg(2), b: seg(3) },
+            Constraint::Horizontal { a: seg(4) },
+            Constraint::Symmetric { a: p(2, 1), b: p(4, 0), axis: seg(1) },
+            Constraint::Distance { a: seg(3), value: 32.0, along: Along::Absolute },
+        ];
+        assert_eq!(fully_defined(&es, &cs), vec![true, true, false, false, false], "the upright line can still slide out");
+        cs.push(Constraint::Distance { a: seg(2), value: 95.0 - x, along: Along::Absolute });
+        assert_eq!(fully_defined(&es, &cs), vec![true; 5]);
     }
 }
