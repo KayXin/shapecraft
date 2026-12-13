@@ -284,6 +284,17 @@ impl Trimmed {
     fn element_in_whole(&self, el: Element, old: &[SketchEntity]) -> Option<Element> {
         let entity = match el {
             Element::Origin { .. } => return Some(el),
+            // A rectangle's middle keeps its lines unless one of them is taken apart.
+            Element::Center { lines } => {
+                let mut l = lines;
+                for k in &mut l {
+                    if *k as usize == self.asked && self.sides != 1 {
+                        return None;
+                    }
+                    *k = self.to_whole(*k as usize) as u32;
+                }
+                return Some(Element::Center { lines: l });
+            }
             _ => el.entity() as usize,
         };
         if entity != self.asked || self.sides == 1 {
@@ -311,6 +322,15 @@ impl Trimmed {
     fn elements_now(&self, el: Element) -> Vec<Element> {
         if matches!(el, Element::Origin { .. }) {
             return vec![el];
+        }
+        // A rectangle's middle is nothing once one of its lines is cut.
+        if let Element::Center { lines } = el {
+            if lines.iter().any(|&k| k as usize == self.cut) {
+                return Vec::new();
+            }
+            let mut l = lines.map(|k| self.moved(k as usize) as u32);
+            l.sort_unstable();
+            return vec![Element::Center { lines: l }];
         }
         let entity = el.entity() as usize;
         let at = |entity: usize| match el {

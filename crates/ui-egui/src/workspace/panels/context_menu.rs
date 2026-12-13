@@ -22,6 +22,8 @@ fn pick_label(ws: &Workspace, p: Pick) -> String {
         Pick::Region { sketch, region } => format!("{} · Region {}", name(sketch), region + 1),
         Pick::SketchEntity { sketch, entity } => format!("{} · Curve {}", name(sketch), entity + 1),
         Pick::SketchPoint { sketch, entity, index } => format!("{} · Curve {} · Point {}", name(sketch), entity + 1, index + 1),
+        Pick::SketchOrigin { sketch } => format!("{} · Origin", name(sketch)),
+        Pick::SketchCenter { sketch, .. } => format!("{} · Sketch Center", name(sketch)),
         Pick::Plane { plane } => name(plane),
         Pick::Axis { axis } => name(axis),
         Pick::Image { image } => name(image),
@@ -42,7 +44,12 @@ pub(super) fn select_through(ws: &mut Workspace, ui: &mut Ui) {
             let icon = match p {
                 Pick::Face { .. } => Icon::Body,
                 Pick::Edge { .. } => Icon::Line,
-                Pick::Region { .. } | Pick::SketchEntity { .. } | Pick::SketchPoint { .. } | Pick::Sketch { .. } => Icon::SketchItem,
+                Pick::Region { .. }
+                | Pick::SketchEntity { .. }
+                | Pick::SketchPoint { .. }
+                | Pick::SketchOrigin { .. }
+                | Pick::SketchCenter { .. }
+                | Pick::Sketch { .. } => Icon::SketchItem,
                 Pick::Plane { .. } => Icon::Plane,
                 Pick::Axis { .. } => Icon::Axis,
                 Pick::Body { .. } => Icon::Body,

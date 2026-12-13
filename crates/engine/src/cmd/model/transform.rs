@@ -153,7 +153,7 @@ fn sketch_xform(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), maps: &[DAf
     } else {
         // Curves moved on purpose let go of the origin they were drawn from.
         sk.constraints.retain(
-            |c| !matches!(c, Constraint::Coincident { a, b: shapecraft_doc::Element::Origin { .. } } if ents.contains(&a.entity())),
+            |c| !matches!(c, Constraint::Coincident { a, b: shapecraft_doc::Element::Origin { .. } } if a.curves().iter().any(|e| ents.contains(e))),
         );
         let m = maps.first().copied().unwrap_or(DAffine2::IDENTITY);
         let mut list = Vec::with_capacity(sk.entities.len());
@@ -211,17 +211,20 @@ fn lift_curves(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), copy: bool, 
         let at = |e: u32| map.get(e as usize).copied().flatten();
         let constraints: Vec<Constraint> = old.constraints.iter().filter_map(|c| c.remapped(&at)).collect();
         let construction = old.construction.iter().filter_map(|&e| at(e)).collect();
-        (entities, constraints, construction)
+        let starts: Vec<shapecraft_doc::Element> = old.starts.iter().filter_map(|e| e.remapped(&at)).collect();
+        (entities, constraints, construction, starts)
     };
     let id = s.doc.alloc_id();
     let name = s.doc.next_sketch_name();
     let mut new = shapecraft_doc::Sketch::new(id, name.clone(), moved, None);
-    let (entities, constraints, construction) = side(&lifted);
+    let (entities, constraints, construction, starts) = side(&lifted);
     new.entities = entities;
+    new.starts = starts;
     // The origin stays behind on the old plane.
     new.constraints =
         constraints.into_iter().filter(|c| !c.elements().iter().any(|e| matches!(e, shapecraft_doc::Element::Origin { .. }))).collect();
     new.construction = construction;
+    new.drop_broken();
     // Copy: the curves stay where they were too; only the new sketch is added.
     if copy {
         s.doc.sketches.push(new);
@@ -231,7 +234,7 @@ fn lift_curves(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), copy: bool, 
         s.selection = (0..a).map(|entity| Pick::SketchEntity { sketch: id, entity }).collect();
         return Ok(json!({ "sketch": id.0, "name": name, "entities": (0..a).collect::<Vec<_>>() }));
     }
-    let (entities, constraints, construction) = side(&kept);
+    let (entities, constraints, construction, starts) = side(&kept);
     let at = |e: &u32| kept.get(*e as usize).copied().flatten();
     let patterns: Vec<shapecraft_doc::SketchPattern> = old
         .patterns
@@ -249,6 +252,8 @@ fn lift_curves(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), copy: bool, 
         sk.constraints = constraints;
         sk.construction = construction;
         sk.patterns = patterns;
+        sk.starts = starts;
+        sk.drop_broken();
     }
     s.doc.sketches.push(new);
     if s.active_sketch == Some(sketch) {

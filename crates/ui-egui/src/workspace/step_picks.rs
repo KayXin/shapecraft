@@ -248,7 +248,9 @@ pub(super) fn pick_json(p: &Pick) -> Value {
         Pick::SketchEntity { sketch, entity } => json!({ "sketch": sketch.0, "entities": [entity] }),
         Pick::Plane { plane } => json!({ "plane": plane.0 }),
         Pick::Axis { axis } => json!({ "axis": axis.0 }),
-        Pick::Sketch { sketch } | Pick::SketchPoint { sketch, .. } => json!({ "sketch": sketch.0 }),
+        Pick::Sketch { sketch } | Pick::SketchPoint { sketch, .. } | Pick::SketchOrigin { sketch } | Pick::SketchCenter { sketch, .. } => {
+            json!({ "sketch": sketch.0 })
+        }
         Pick::Image { .. } => Value::Null,
     }
 }

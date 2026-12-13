@@ -91,16 +91,31 @@ impl CurveDrag {
     pub(super) fn point_snap_base(&self) -> Option<(&[SketchEntity], Vec<usize>)> {
         let pm = self.point.as_ref().filter(|_| self.grab == Grab::Point)?;
         let size = pm.base.iter().flat_map(shapecraft_doc::constraints::points).fold(1.0f64, |m, q| m.max(q.length()));
-        let moving = (0..pm.base.len())
-            .filter(|&i| shapecraft_doc::constraints::points(&pm.base[i]).iter().any(|q| q.distance(pm.at) < 1e-7 * size))
-            .collect();
+        let moving = match pm.picked {
+            shapecraft_doc::Element::Center { lines } => lines.iter().map(|&k| k as usize).collect(),
+            _ => (0..pm.base.len())
+                .filter(|&i| shapecraft_doc::constraints::points(&pm.base[i]).iter().any(|q| q.distance(pm.at) < 1e-7 * size))
+                .collect(),
+        };
         Some((&pm.base, moving))
+    }
+
+    /// The four lines of the rectangle being dragged by its middle.
+    pub(super) fn center(&self) -> Option<[u32; 4]> {
+        match self.point.as_ref().filter(|_| self.grab == Grab::Point)?.picked {
+            shapecraft_doc::Element::Center { lines } => Some(lines),
+            _ => None,
+        }
     }
 
     /// What shows as picked while dragging: the point (orange ring, as observed), else the curve.
     fn pick(&self) -> Pick {
         match (&self.point, self.grab) {
-            (Some(pm), Grab::Point) => Pick::SketchPoint { sketch: self.sketch, entity: pm.picked.0, index: pm.picked.1 },
+            (Some(pm), Grab::Point) => match pm.picked {
+                shapecraft_doc::Element::Point { entity, index } => Pick::SketchPoint { sketch: self.sketch, entity, index },
+                shapecraft_doc::Element::Center { lines } => Pick::SketchCenter { sketch: self.sketch, entity: lines[0] },
+                _ => Pick::SketchEntity { sketch: self.sketch, entity: self.entity },
+            },
             _ => Pick::SketchEntity { sketch: self.sketch, entity: self.entity },
         }
     }
@@ -143,7 +158,57 @@ fn corner_moved(base: &[SketchEntity], lines: [u32; 4], k: usize, at: DVec2) -> 
         .collect()
 }
 
+/// A side's or corner's `edits` for a rectangle (`lines`) whose middle stays put: each of its corners also moves
+/// against what the corner across from it does, so what is dragged stays under the pointer.
+fn mirrored(base: &[SketchEntity], lines: [u32; 4], edits: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let line = |k: u32| match base.get(k as usize) {
+        Some(SketchEntity::Line { a, b }) => Some((*a, *b)),
+        _ => None,
+    };
+    let Some(f) = shapecraft_doc::rectangle_frame(base, lines) else { return edits };
+    let old = f.corners();
+    let corner = |p: DVec2| (0..4).min_by(|&i, &j| old[i].distance(p).total_cmp(&old[j].distance(p))).unwrap_or(0);
+    let mut by = [DVec2::ZERO; 4];
+    let mut out = Vec::new();
+    for e in edits {
+        let Some(k) = e[0].as_u64().and_then(|k| u32::try_from(k).ok()).filter(|k| lines.contains(k)) else {
+            out.push(e);
+            continue;
+        };
+        if let (Some((a, b)), Ok(SketchEntity::Line { a: p, b: q })) = (line(k), serde_json::from_value(e[1].clone())) {
+            by[corner(a)] = p - a;
+            by[corner(b)] = q - b;
+        }
+    }
+    let moved = |p: DVec2| p + by[corner(p)] - by[(corner(p) + 2) % 4];
+    for k in lines {
+        let Some((a, b)) = line(k).map(|(a, b)| (moved(a), moved(b))) else { continue };
+        // Dragged onto the middle: no rectangle left.
+        if a.distance(b) < 1e-6 {
+            return Vec::new();
+        }
+        out.push(json!([k, SketchEntity::Line { a, b }]));
+    }
+    out
+}
+
 impl Workspace {
+    /// The `edits` that move `line` (or a corner at its end), kept about the origin when its rectangle's middle is
+    /// held there.
+    pub(super) fn about_held_center(&self, base: &[SketchEntity], line: u32, edits: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+        use shapecraft_doc::{Constraint, Element};
+        let held = self.session.active_sketch().and_then(|sk| {
+            sk.constraints.iter().find_map(|c| match *c {
+                Constraint::Coincident { a: Element::Center { lines }, b: Element::Origin { .. } } if lines.contains(&line) => Some(lines),
+                _ => None,
+            })
+        });
+        match held {
+            Some(lines) if !edits.is_empty() => mirrored(base, lines, edits),
+            _ => edits,
+        }
+    }
+
     /// Where a screen point lands on the sketch being edited.
     fn on_sketch(&self, p: Pos2) -> Option<DVec2> {
         let plane = self.sketch_plane()?;
@@ -181,7 +246,22 @@ impl Workspace {
                 plane: sk.plane,
                 base: sk.entities.clone(),
                 constraints: sk.constraints.clone(),
-                picked: (entity, index),
+                picked: shapecraft_doc::Element::Point { entity, index },
+            };
+            return Some(CurveDrag { start: at, point: Some(point), ..drag(entity, Grab::Point) });
+        }
+        // A rectangle's middle: the whole rectangle goes with it.
+        if let Some(pk @ Pick::SketchCenter { entity, .. }) = self.sketch_point_at(p)
+            && let Some(picked) = pk.point_element(sk)
+            && let Some(at) = shapecraft_doc::constraints::point_of(&sk.entities, picked)
+        {
+            let point = crate::workspace::tools::PointMove {
+                sketch: sk.id,
+                at,
+                plane: sk.plane,
+                base: sk.entities.clone(),
+                constraints: sk.constraints.clone(),
+                picked,
             };
             return Some(CurveDrag { start: at, point: Some(point), ..drag(entity, Grab::Point) });
         }
@@ -223,7 +303,10 @@ impl Workspace {
         if let Some(at) = ui.input(|i| i.pointer.interact_pos()).and_then(|p| self.on_sketch(p)) {
             // A point goes where the sketch's snaps put it (key points, curves, guide lines, the grid).
             let at = if drag.grab == Grab::Point { self.sketch_cursor().unwrap_or(at) } else { self.grid_snapped(at) };
-            let edits = drag.edits(at);
+            let mut edits = drag.edits(at);
+            if matches!(drag.grab, Grab::Side | Grab::Corner(..)) {
+                edits = self.about_held_center(&drag.base, drag.entity, edits);
+            }
             let nothing = edits.is_empty();
             self.run_live("set_entity", json!({ "sketch": drag.sketch.0, "entities": edits }), nothing);
             self.session.selection = vec![drag.pick()];
@@ -415,6 +498,250 @@ mod tests {
             ws.to_screen(plane.to_world(p)).unwrap()
         }
 
+        /// The rectangle line 0 belongs to: its width, height and middle.
+        fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
+            let es = &ws.session.active_sketch().unwrap().entities;
+            let f = shapecraft_doc::rectangle_frame(es, shapecraft_doc::rectangle_loop(es, 0).unwrap()).unwrap();
+            let [p0, _, p2, _] = f.corners();
+            (f.width, f.height, (p0 + p2) / 2.0)
+        }
+
+        /// The origin and a rectangle's middle are picked by a click (⇧ adds), and Coincident joins them.
+        #[test]
+        fn clicking_the_origin_or_a_center_picks_it() {
+            use shapecraft_doc::Pick;
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"center": [10, 8], "size": [12, 8]}])]);
+            let at = screen(&ws, DVec2::ZERO);
+            tap(&ctx, &mut ws, at);
+            assert!(matches!(ws.session.selection.as_slice(), [Pick::SketchOrigin { .. }]), "{:?}", ws.session.selection);
+            // Half a second on (egui steps 1/60 s a frame here), so this isn't a double-click; ⇧ held.
+            for _ in 0..30 {
+                frame(&ctx, &mut ws, Vec::new());
+            }
+            let c = screen(&ws, DVec2::new(10.0, 8.0));
+            let shift = egui::Modifiers::SHIFT;
+            for events in [
+                vec![Event::ModifiersChanged(shift), Event::PointerMoved(c)],
+                vec![Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: true, modifiers: shift }],
+                vec![Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed: false, modifiers: shift }],
+                vec![Event::ModifiersChanged(egui::Modifiers::NONE)],
+            ] {
+                frame(&ctx, &mut ws, events);
+            }
+            assert!(
+                matches!(ws.session.selection.as_slice(), [Pick::SketchOrigin { .. }, Pick::SketchCenter { entity: 0, .. }]),
+                "{:?}",
+                ws.session.selection
+            );
+            ws.run("constrain", json!({"kind": "coincident"})).unwrap();
+            let (w, h, m) = rect_of(&ws);
+            assert!((w - 12.0).abs() < 1e-6 && (h - 8.0).abs() < 1e-6 && m.length() < 1e-6, "{w} × {h} at {m}");
+        }
+
+        /// A rectangle's middle drags the whole rectangle, which stays one; the middle shows picked meanwhile.
+        #[test]
+        fn dragging_a_rectangles_center_moves_the_rectangle() {
+            use shapecraft_doc::Pick;
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            let (from, to) = (screen(&ws, DVec2::new(10.0, 8.0)), screen(&ws, DVec2::new(14.3, 11.2)));
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(from)]);
+            frame(&ctx, &mut ws, vec![button(from, true)]);
+            for k in 1..=8 {
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+            }
+            assert!(matches!(ws.session.selection.as_slice(), [Pick::SketchCenter { entity: 0, .. }]), "{:?}", ws.session.selection);
+            frame(&ctx, &mut ws, vec![button(to, false)]);
+            frame(&ctx, &mut ws, Vec::new());
+            let (w, h, m) = rect_of(&ws);
+            assert!((w - 12.0).abs() < 1e-6 && (h - 8.0).abs() < 1e-6, "{w} × {h}");
+            // Under the pointer, or on the grid point beside it (as a dragged point snaps).
+            assert!(m.distance(DVec2::new(14.3, 11.2)) < 0.5, "middle at {m}");
+            assert!(m.distance(DVec2::new(10.0, 8.0)) > 4.0, "it moved: {m}");
+        }
+
+        /// Review: Auto-constraining off reaches the slot too (it draws through the same path).
+        #[test]
+        fn a_slot_from_the_origin_is_not_held_with_auto_constraining_off() {
+            let (mut ws, _ctx) = sketch_with(&[]);
+            ws.settings.auto_constrain = false;
+            ws.run("slot", json!({"a": [0, 0], "b": [20, 0], "radius": 3})).unwrap();
+            let sk = ws.session.active_sketch().unwrap();
+            assert!(
+                !sk.constraints.iter().any(|c| c.elements().iter().any(|e| matches!(e, shapecraft_doc::Element::Origin { .. }))),
+                "{:?}",
+                sk.constraints
+            );
+        }
+
+        /// Review: big sketches don't look for rectangle middles under the pointer (every line against every
+        /// line), as their middles' snaps don't (`rectangle_centers`).
+        #[test]
+        fn big_sketches_skip_the_rectangle_middle_hit_test() {
+            let mut shapes = vec![json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])];
+            for k in 0..400 {
+                shapes.push(json!(["line", {"a": [100 + k, 50], "b": [100 + k, 60]}]));
+            }
+            let (ws, _ctx) = sketch_with(&shapes);
+            assert!(ws.session.active_sketch().unwrap().entities.len() > 400);
+            let c = screen(&ws, DVec2::new(10.0, 8.0));
+            assert!(!matches!(ws.sketch_point_at(c), Some(shapecraft_doc::Pick::SketchCenter { .. })));
+        }
+
+        /// The start's X shows from a rectangle's first click until it's finished or given up, and not after.
+        #[test]
+        fn the_start_mark_shows_while_a_rectangle_is_drawn() {
+            use crate::workspace::tools::Tool;
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            let p = DVec2::new(-8.0, -6.0);
+            assert_eq!(ws.start_mark(), None, "a finished rectangle has none");
+            ws.tool = Tool::Rectangle { first: None };
+            assert_eq!(ws.start_mark(), None);
+            ws.tool = Tool::Rectangle { first: Some(p) };
+            assert_eq!(ws.start_mark(), Some(p));
+            ws.add_rectangle(p, DVec2::new(-2.0, -1.0));
+            assert_eq!(ws.start_mark(), None, "finished");
+            for b in [None, Some(DVec2::ZERO)] {
+                ws.tool = Tool::Rect3 { a: Some(p), b };
+                assert_eq!(ws.start_mark(), Some(p));
+            }
+            ws.tool = Tool::Idle;
+            assert_eq!(ws.start_mark(), None, "given up");
+        }
+
+        /// Dragging a rectangle's center shows that rectangle's start, moving along; a side or a corner shows none.
+        #[test]
+        fn the_start_mark_shows_while_a_rectangles_center_is_dragged() {
+            // (where it's grabbed, whether the X shows, whether the starts are kept)
+            for (grab, shows, recorded) in [
+                (DVec2::new(10.0, 8.0), true, true),
+                (DVec2::new(10.0, 8.0), false, false), // saved before starts were recorded
+                (DVec2::new(16.0, 6.0), false, true),  // a side, off its middle
+                (DVec2::new(16.0, 12.0), false, true), // a corner
+            ] {
+                let (mut ws, ctx) = sketch_with(&[
+                    json!(["rectangle", {"center": [-10, -8], "size": [8, 6]}]),
+                    json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}]),
+                ]);
+                if !recorded {
+                    let id = ws.session.active_sketch.unwrap();
+                    ws.session.doc.sketch_mut(id).unwrap().starts.clear();
+                }
+                let (from, to) = (screen(&ws, grab), screen(&ws, grab + DVec2::new(4.0, 3.0)));
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(from)]);
+                frame(&ctx, &mut ws, vec![button(from, true)]);
+                for k in 1..=8 {
+                    frame(&ctx, &mut ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+                }
+                assert!(ws.curve_drag.is_some(), "{grab} is being dragged");
+                let mark = ws.start_mark();
+                assert_eq!(mark.is_some(), shows, "{grab}, recorded {recorded}: {mark:?}");
+                if let Some(m) = mark {
+                    // The second rectangle's first corner, carried along with it.
+                    assert!(m.distance(DVec2::new(8.0, 7.0)) < 0.5, "{m}");
+                }
+                frame(&ctx, &mut ws, vec![button(to, false)]);
+                frame(&ctx, &mut ws, Vec::new());
+                assert_eq!(ws.start_mark(), None, "let go");
+            }
+        }
+
+        /// The orange ring marks a rectangle's middle under the pointer; while it's dragged the start's X shows there.
+        #[test]
+        fn the_center_ring_gives_way_to_the_start_mark_in_a_drag() {
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"center": [10, 8], "size": [12, 8]}])]);
+            let rings = |ws: &mut Workspace, events: Vec<Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+                let orange = crate::theme::c(0xfaa84b);
+                out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == 9.0 && c.fill == orange)).count()
+            };
+            let at = screen(&ws, DVec2::new(10.0, 8.0));
+            rings(&mut ws, vec![Event::PointerMoved(at)]);
+            assert_eq!(rings(&mut ws, Vec::new()), 1, "hovered");
+            rings(&mut ws, vec![button(at, true)]);
+            for k in 1..=8 {
+                rings(&mut ws, vec![Event::PointerMoved(at + vec2(8.0, 5.0) * k as f32)]);
+            }
+            assert!(ws.start_mark().is_some(), "dragged");
+            assert_eq!(rings(&mut ws, Vec::new()), 0, "the ring would cover the X");
+        }
+
+        /// A rectangle held at the origin by its middle grows both ways: what is dragged stays under the pointer.
+        #[test]
+        fn a_rectangle_centered_on_the_origin_follows_the_pointer() {
+            let centered = || sketch_with(&[json!(["rectangle", {"center": [0, 0], "size": [20, 12]}])]);
+            let check = |ws: &Workspace, size: DVec2, what: &str| {
+                let (w, h, m) = rect_of(ws);
+                assert!((w - size.x).abs() < 0.5 && (h - size.y).abs() < 0.5 && m.length() < 1e-6, "{what}: {w} × {h} at {m}");
+            };
+            for (what, from, to, size) in [
+                ("side", DVec2::new(10.0, 3.0), DVec2::new(16.0, 3.0), DVec2::new(32.0, 12.0)),
+                ("corner", DVec2::new(10.0, 6.0), DVec2::new(16.0, 11.0), DVec2::new(32.0, 22.0)),
+            ] {
+                let (mut ws, ctx) = centered();
+                let (from, to) = (screen(&ws, from), screen(&ws, to));
+                drag(&ctx, &mut ws, from, to);
+                check(&ws, size, what);
+            }
+            // The picked side's own arrow: that side goes as far as on a rectangle nothing holds.
+            let right_side = |anchor: bool| {
+                let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"center": [0, 0], "size": [20, 12], "anchor": anchor}])]);
+                let sk = ws.session.active_sketch().unwrap();
+                let k = sk.entities.iter().position(|e| matches!(e, SketchEntity::Line { a, b } if a.x > 9.0 && b.x > 9.0)).unwrap();
+                ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch: sk.id, entity: k as u32 }];
+                frame(&ctx, &mut ws, Vec::new());
+                let arrow = ws.side_handle().unwrap().2;
+                let by = screen(&ws, DVec2::new(6.0, 0.0)) - screen(&ws, DVec2::ZERO);
+                drag(&ctx, &mut ws, arrow, arrow + by);
+                let (w, _, m) = rect_of(&ws);
+                (m.x + w / 2.0, m)
+            };
+            let ((free, _), (held, m)) = (right_side(false), right_side(true));
+            assert!(free > 14.0, "the arrow was dragged: {free}");
+            assert!((held - free).abs() < 1e-6 && m.length() < 1e-6, "arrow: {held} held, {free} free, middle {m}");
+        }
+
+        /// A line drawn from the origin keeps its end grabbable there.
+        #[test]
+        fn a_point_on_the_origin_wins_the_click() {
+            use shapecraft_doc::Pick;
+            let (mut ws, ctx) = sketch_with(&[json!(["line", {"a": [0, 0], "b": [10, 0]}])]);
+            let at = screen(&ws, DVec2::ZERO);
+            tap(&ctx, &mut ws, at);
+            assert!(
+                matches!(ws.session.selection.as_slice(), [Pick::SketchPoint { entity: 0, index: 0, .. }]),
+                "{:?}",
+                ws.session.selection
+            );
+        }
+
+        /// A center rectangle started on the origin is held there by its middle, unless Auto-constraining is off.
+        /// Its first click is its middle (the Center variant passes it on as such).
+        #[test]
+        fn a_center_rectangle_drawn_from_the_origin_is_anchored_unless_auto_constraining_is_off() {
+            use shapecraft_doc::{Constraint, Element};
+            for auto in [true, false] {
+                let (mut ws, _ctx) = sketch_with(&[]);
+                ws.settings.auto_constrain = auto;
+                ws.variants.insert("Rectangle".into(), 0);
+                // The tool's second click (the field beside the cursor takes raw test clicks).
+                ws.add_rectangle(DVec2::ZERO, DVec2::new(20.0, 15.0));
+                let sk = ws.session.active_sketch().unwrap();
+                assert_eq!(sk.entities.len(), 4, "{:?}", sk.entities);
+                let held = sk
+                    .constraints
+                    .iter()
+                    .any(|c| matches!(c, Constraint::Coincident { a: Element::Center { .. }, b: Element::Origin { .. } }));
+                let any_origin = sk.constraints.iter().any(|c| c.elements().iter().any(|e| matches!(e, Element::Origin { .. })));
+                assert_eq!((held, any_origin), (auto, auto), "auto {auto}: {:?}", sk.constraints);
+            }
+        }
+
         /// #87: a press on a circle's rim and a drag outward makes it bigger, in one step, with no selection box.
         #[test]
         fn dragging_a_circles_rim_resizes_it() {
@@ -589,7 +916,7 @@ mod tests {
             assert!((radius - 25.0).abs() < 1e-6, "diameter 50 applied: radius {radius}");
         }
 
-        /// #86: a rectangle's middle snaps, named Center.
+        /// #86: a rectangle's middle snaps, named Sketch Center (as observed).
         #[test]
         fn a_rectangles_middle_snaps() {
             let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [20, 10]}])]);
@@ -597,6 +924,7 @@ mod tests {
             frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
             let snap = ws.sketch_snap().unwrap();
             assert!(snap.point && snap.p.distance(DVec2::new(10.0, 5.0)) < 1e-9, "{:?}", snap.p);
+            assert_eq!(snap.name, Some("Sketch Center"));
         }
 
         /// #102: near a curve but away from its key points, the point lands on the curve itself (a side, a circle);

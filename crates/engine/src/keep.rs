@@ -89,7 +89,7 @@ impl Session {
     fn keep_constraints_only(&mut self, before: &Document) -> Result<()> {
         let renumbered = self.renumbered.take();
         for sk in &mut self.doc.sketches {
-            if sk.constraints.is_empty() && sk.construction.is_empty() {
+            if sk.constraints.is_empty() && sk.construction.is_empty() && sk.starts.is_empty() {
                 continue;
             }
             let Some(old) = before.sketches.iter().find(|o| o.id == sk.id) else { continue };
@@ -99,6 +99,13 @@ impl Session {
             if old.entities.len() != sk.entities.len() {
                 // Elements were added, removed or split: follow the unchanged ones, drop what depended on the rest.
                 // (Constraints added by this command already use the new numbering.)
+                // Rectangles' start marks follow too, unless this command set them itself (Trim renumbers its own
+                // constraints but not these).
+                if old.starts == sk.starts {
+                    let map = match_elements(&old.entities, &sk.entities);
+                    let f = |e: u32| map.get(e as usize).copied().flatten();
+                    sk.starts = old.starts.iter().filter_map(|e| e.remapped(&f)).collect();
+                }
                 if old.constraints == sk.constraints && renumbered != Some(sk.id) {
                     let map = match_elements(&old.entities, &sk.entities);
                     let f = |e: u32| map.get(e as usize).copied().flatten();
@@ -109,6 +116,8 @@ impl Session {
                         sk.construction.iter().copied().filter(|&i| i as usize >= old.entities.len() && !images.contains(&i)).collect();
                     sk.construction = old.construction.iter().filter_map(|&e| f(e)).chain(added).collect();
                 }
+                // A rectangle that lost a side has no middle any more.
+                sk.drop_broken();
                 continue;
             }
             // Same elements, some reshaped: those stay as the user made them and the rest follow.

@@ -460,7 +460,7 @@ impl Workspace {
                         }
                         None => c,
                     };
-                    self.add_rectangle(self.rect_corner(a, c), c);
+                    self.add_rectangle(a, c);
                     self.drive_rect(fixed_w, typed);
                 }
             }
@@ -681,9 +681,17 @@ impl Workspace {
         self.just_drawn = entities.into_iter().map(|entity| Pick::SketchEntity { sketch: ItemId(sketch), entity: entity as u32 }).collect();
     }
 
-    pub(in crate::workspace) fn add_rectangle(&mut self, a: DVec2, b: DVec2) {
+    /// The rectangle from its first click to `cursor`: its middle and a corner with Center, else two corners (so
+    /// the engine knows where it was started).
+    pub(in crate::workspace) fn add_rectangle(&mut self, first: DVec2, cursor: DVec2) {
         self.rect_width = None;
-        if let Some(v) = self.run("rectangle", json!({ "corner": [a.x, a.y], "opposite": [b.x, b.y] })) {
+        let params = if self.variant("Rectangle") == 0 {
+            let size = (cursor - first).abs() * 2.0;
+            json!({ "center": [first.x, first.y], "size": [size.x, size.y] })
+        } else {
+            json!({ "corner": [first.x, first.y], "opposite": [cursor.x, cursor.y] })
+        };
+        if let Some(v) = self.run("rectangle", params) {
             self.select_new_entity(&v);
             self.tool = Tool::Rectangle { first: None };
         }

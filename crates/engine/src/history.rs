@@ -243,10 +243,17 @@ impl Session {
             && open.is_some()
             && params.get("items").is_none()
             && !entry.selection.is_empty()
-            && entry
-                .selection
-                .iter()
-                .all(|p| matches!(p, Pick::SketchEntity { .. } | Pick::Region { .. } | Pick::Sketch { .. } | Pick::SketchPoint { .. }));
+            && entry.selection.iter().all(|p| {
+                matches!(
+                    p,
+                    Pick::SketchEntity { .. }
+                        | Pick::Region { .. }
+                        | Pick::Sketch { .. }
+                        | Pick::SketchPoint { .. }
+                        | Pick::SketchOrigin { .. }
+                        | Pick::SketchCenter { .. }
+                )
+            });
         let sketch = if (feat.is_none() || sketch_edit) && !quiet { open } else { None };
         if let Some(sk) = sketch {
             // Only the latest step grows: replaying in a different order could hand out different ids.

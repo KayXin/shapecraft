@@ -20,7 +20,7 @@ pub(super) struct Snap {
     /// Inference lines: from the point we line up with, to the cursor.
     pub(super) guides: Vec<(DVec2, DVec2)>,
     /// What the point is ("Endpoint", "Midpoint", "Center"…), shown in a label while hovering it.
-    name: Option<&'static str>,
+    pub(super) name: Option<&'static str>,
     /// Snapped onto this curve of the sketch somewhere along it (not at one of its key points): it shows orange (#102).
     pub(super) curve: Option<u32>,
 }
@@ -166,7 +166,7 @@ impl Workspace {
             // A rectangle's middle (it is four lines, so no one curve has it): #86, as observed.
             for p in shapecraft_doc::rectangle_centers(entities) {
                 keys.push(p);
-                names.push("Center");
+                names.push("Sketch Center");
             }
             // Where curves cross (small sketches only: every pair is tried).
             if entities.len() <= 200 {
@@ -312,12 +312,16 @@ impl Workspace {
 
     /// The hovered key point's name in a small dark label just above it.
     pub(super) fn paint_point_label(&self, painter: &egui::Painter) {
-        // 26.200: only without a tool running; a drawing tool shows its purple snap mark instead (s11-033/034).
-        if !(matches!(self.tool, Tool::Idle) && self.session.active_sketch.is_some()) || self.sketch_drag.is_some() {
+        // 26.200: only without a tool running; a drawing tool shows its purple snap mark instead (s11-033/034), and
+        // names only the origin (as observed).
+        if self.session.active_sketch.is_none() || self.sketch_drag.is_some() {
             return;
         }
         let Some(snap) = self.sketch_snap() else { return };
         let (Some(name), Some(pl)) = (snap.name, self.sketch_plane()) else { return };
+        if !matches!(self.tool, Tool::Idle) && !(name == "Origin" && self.tool.is_sketch_tool()) {
+            return;
+        }
         let Some(at) = self.to_screen(pl.to_world(snap.p)) else { return };
         let g = painter.layout_no_wrap(name.to_string(), theme::strong(12.5), Color32::WHITE);
         let r = Rect::from_center_size(at - vec2(0.0, 31.0), g.size() + vec2(16.0, 11.0));

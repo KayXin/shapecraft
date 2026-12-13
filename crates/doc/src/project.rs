@@ -146,6 +146,8 @@ struct SketchRecord {
     on_body: Option<ItemId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     constraints: Vec<crate::Constraint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    starts: Vec<crate::Element>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     construction: std::collections::BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -214,6 +216,7 @@ fn file_of(doc: &Document) -> ProjectFile {
                 visible: s.visible,
                 on_body: s.on_body,
                 constraints: s.constraints.clone(),
+                starts: s.starts.clone(),
                 construction: s.construction.clone(),
                 patterns: s.patterns.clone(),
                 bounds: s.bounds.clone(),
@@ -600,6 +603,7 @@ fn build(
             sk.entities = s.entities;
             sk.visible = s.visible;
             sk.constraints = s.constraints;
+            sk.starts = s.starts;
             sk.construction = s.construction;
             sk.patterns = s.patterns;
             sk.bounds = s.bounds.into_iter().take(10_000).collect();
@@ -1135,6 +1139,17 @@ fn read_mesh_file(dir: &Path, name: &str) -> Option<Facets> {
 mod file_ops_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_sketch_saved_before_starts_existed_loads() {
+        let rec: SketchRecord = serde_json::from_value(serde_json::json!({
+            "id": 4, "name": "Sketch 01",
+            "plane": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0]},
+            "entities": [], "visible": true, "on_body": null
+        }))
+        .unwrap();
+        assert!(rec.starts.is_empty());
+    }
 
     #[test]
     fn recently_deleted_lists_restores_and_purges() {

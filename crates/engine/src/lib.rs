@@ -582,6 +582,8 @@ impl Session {
             Pick::Plane { plane } => doc.plane(plane).is_some(),
             Pick::Axis { axis } => doc.axis(axis).is_some(),
             Pick::Image { image } => doc.image(image).is_some(),
+            Pick::SketchOrigin { sketch } => doc.sketch(sketch).is_some(),
+            pk @ Pick::SketchCenter { sketch, .. } => doc.sketch(sketch).is_some_and(|s| pk.point_element(s).is_some()),
         });
         if let Some(id) = self.active_sketch
             && self.doc.sketch(id).is_none()

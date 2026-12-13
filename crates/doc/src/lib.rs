@@ -831,6 +831,15 @@ pub enum Pick {
         entity: u32,
         index: u32,
     },
+    /// The origin as it lies in an open sketch: a point that never moves.
+    SketchOrigin {
+        sketch: ItemId,
+    },
+    /// The middle of a rectangle of four lines (`entity`: the loop's lowest line, see [`rectangle_loop`]).
+    SketchCenter {
+        sketch: ItemId,
+        entity: u32,
+    },
     Plane {
         plane: ItemId,
     },
@@ -865,9 +874,30 @@ impl Pick {
             Pick::Sketch { sketch }
             | Pick::Region { sketch, .. }
             | Pick::SketchEntity { sketch, .. }
-            | Pick::SketchPoint { sketch, .. } => Some(sketch),
+            | Pick::SketchPoint { sketch, .. }
+            | Pick::SketchOrigin { sketch }
+            | Pick::SketchCenter { sketch, .. } => Some(sketch),
             _ => None,
         }
+    }
+
+    /// A picked point of `sk` as a constraint element: a key point, the origin or a rectangle's middle; `None` for
+    /// other picks, another sketch's, or one that no longer resolves.
+    pub fn point_element(&self, sk: &Sketch) -> Option<Element> {
+        let el = match *self {
+            Pick::SketchPoint { sketch, entity, index } if sketch == sk.id => {
+                let e = sk.entities.get(entity as usize)?;
+                ((index as usize) < constraints::points(e).len()).then_some(Element::Point { entity, index })?
+            }
+            Pick::SketchOrigin { sketch } if sketch == sk.id => return Element::origin_at(sk.plane.to_local(DVec3::ZERO)),
+            Pick::SketchCenter { sketch, entity } if sketch == sk.id => {
+                let mut lines = rectangle_loop(&sk.entities, entity)?;
+                lines.sort_unstable();
+                Element::Center { lines }
+            }
+            _ => return None,
+        };
+        constraints::point_of(&sk.entities, el).map(|_| el)
     }
 }
 
@@ -1436,6 +1466,62 @@ pub fn v2(x: f64, y: f64) -> DVec2 {
 
 #[cfg(test)]
 mod tests {
+    use super::{Element, ItemId, Pick, Sketch, SketchEntity, SketchPlane, constraints::point_of};
+    use glam::{DVec2, DVec3};
+    use serde_json::json;
+
+    #[test]
+    fn new_picks_serialize_and_name_their_sketch() {
+        let o = Pick::SketchOrigin { sketch: ItemId(3) };
+        let c = Pick::SketchCenter { sketch: ItemId(3), entity: 0 };
+        assert_eq!(serde_json::to_value(o).unwrap(), json!({"kind": "sketch_origin", "sketch": 3}));
+        assert_eq!(serde_json::to_value(c).unwrap(), json!({"kind": "sketch_center", "sketch": 3, "entity": 0}));
+        assert_eq!(c.sketch(), Some(ItemId(3)));
+        assert_eq!(o.sketch(), Some(ItemId(3)));
+    }
+
+    /// A sketch on a plane off the world origin (the origin lies at (-5, -7) in it) with a 20 × 10 rectangle.
+    fn offset_sketch() -> Sketch {
+        let plane = SketchPlane { origin: DVec3::new(5.0, 7.0, 0.0), x: DVec3::X, y: DVec3::Y };
+        let mut sk = Sketch::new(ItemId(1), "S".into(), plane, None);
+        sk.entities = SketchEntity::rectangle_lines(DVec2::ZERO, DVec2::new(20.0, 10.0)).to_vec();
+        sk
+    }
+
+    #[test]
+    fn point_element_maps_points_origin_and_center() {
+        let sk = offset_sketch();
+        assert_eq!(Pick::SketchOrigin { sketch: ItemId(1) }.point_element(&sk), Element::origin_at(DVec2::new(-5.0, -7.0)));
+        let c = Pick::SketchCenter { sketch: ItemId(1), entity: 0 }.point_element(&sk);
+        assert_eq!(c, Some(Element::Center { lines: [0, 1, 2, 3] }));
+        assert_eq!(point_of(&sk.entities, Element::Center { lines: [0, 1, 2, 3] }), Some(DVec2::new(10.0, 5.0)));
+        assert_eq!(
+            Pick::SketchPoint { sketch: ItemId(1), entity: 0, index: 1 }.point_element(&sk),
+            Some(Element::Point { entity: 0, index: 1 })
+        );
+        assert_eq!(Pick::SketchPoint { sketch: ItemId(1), entity: 0, index: 9 }.point_element(&sk), None);
+        assert_eq!(Pick::SketchOrigin { sketch: ItemId(2) }.point_element(&sk), None);
+        assert_eq!(Pick::Sketch { sketch: ItemId(1) }.point_element(&sk), None);
+    }
+
+    #[test]
+    fn a_center_of_lines_that_are_no_longer_a_rectangle_is_nothing() {
+        let mut sk = offset_sketch();
+        sk.entities.remove(2);
+        assert!(!crate::constraints::center_holds(&sk.entities, [0, 1, 2, 3]));
+        assert_eq!(Pick::SketchCenter { sketch: ItemId(1), entity: 0 }.point_element(&sk), None);
+        let origin = Element::origin_at(DVec2::ZERO).unwrap();
+        sk.constraints = vec![
+            crate::Constraint::Coincident { a: Element::Center { lines: [0, 1, 2, 3] }, b: origin },
+            crate::Constraint::Coincident { a: Element::Point { entity: 0, index: 0 }, b: origin },
+        ];
+        sk.starts = vec![Element::Center { lines: [0, 1, 2, 3] }, Element::Point { entity: 0, index: 0 }];
+        sk.drop_broken();
+        assert_eq!(sk.constraints.len(), 1, "only the corner's stays: {:?}", sk.constraints);
+        // A broken rectangle loses its start mark, whichever point it was started from.
+        assert_eq!(sk.starts, vec![]);
+    }
+
     #[test]
     fn other_picture_formats_become_png() {
         let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]));

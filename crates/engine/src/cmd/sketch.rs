@@ -90,7 +90,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Rectangle",
             shortcut: Some("R"),
             help: "Click one corner, then the opposite one",
-            params: r#"{"corner":[u,v], "opposite":[u,v]} | {"center":[u,v], "size":[w,h]} | {"points":[[u,v],[u,v],[u,v]]} (3 Points: one side, then the width; a turned rectangle is four lines)"#,
+            params: r#"{"corner":[u,v], "opposite":[u,v]} | {"center":[u,v], "size":[w,h]} | {"points":[[u,v],[u,v],[u,v]]} (3 Points: one side, then the width; a turned rectangle is four lines); "anchor": false: a point drawn on the origin isn't held there"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -105,13 +105,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     }
                     let corners = [a, b, b + n * w, a + n * w];
                     let out = add_lines(s, p, [0, 1, 2, 3].map(|i| SketchEntity::Line { a: corners[i], b: corners[(i + 1) % 4] }))?;
-                    return hold_rectangle(s, out, false);
+                    let out = hold_rectangle(s, out, false)?;
+                    return mark_start(s, p, out, Some(a));
                 }
-                let (a, b) = if p.has("center") {
+                let (a, b, start) = if p.has("center") {
                     let (c, size) = (p.vec2("center")?, p.vec2("size")?);
-                    (c - size.abs() / 2.0, c + size.abs() / 2.0)
+                    (c - size.abs() / 2.0, c + size.abs() / 2.0, None)
                 } else {
-                    (p.vec2("corner")?, p.vec2("opposite")?)
+                    let corner = p.vec2("corner")?;
+                    (corner, p.vec2("opposite")?, Some(corner))
                 };
                 let size = (b - a).abs();
                 if size.x < 1e-9 || size.y < 1e-9 {
@@ -119,7 +121,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 }
                 // Four lines, as the reference draws it: each side can be picked on its own.
                 let out = add_lines(s, p, SketchEntity::rectangle_lines(a, b))?;
-                hold_rectangle(s, out, true)
+                let out = hold_rectangle(s, out, true)?;
+                mark_start(s, p, out, start)
             },
         },
         CommandSpec {
@@ -871,33 +874,48 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
 /// The picked points of the target sketch, in selection order.
 fn picked_points(s: &Session, p: &Params) -> Result<Vec<shapecraft_doc::constraints::Element>> {
     let id = target_sketch(s, p)?;
-    Ok(s.selection
-        .iter()
-        .filter_map(|pk| match *pk {
-            Pick::SketchPoint { sketch, entity, index } if sketch == id => {
-                Some(shapecraft_doc::constraints::Element::Point { entity, index })
-            }
-            _ => None,
-        })
-        .collect())
+    let Some(sk) = s.doc.sketch(id) else { return Ok(Vec::new()) };
+    Ok(s.selection.iter().filter_map(|pk| pk.point_element(sk)).collect())
+}
+
+/// The curves that hold while the others move: `hold`'s, less any of `moving`'s.
+fn pinned_curves(
+    hold: &[shapecraft_doc::constraints::Element],
+    moving: &[shapecraft_doc::constraints::Element],
+) -> std::collections::BTreeSet<u32> {
+    let moves: std::collections::BTreeSet<u32> = moving.iter().flat_map(|e| e.curves()).collect();
+    hold.iter().flat_map(|e| e.curves()).filter(|e| !moves.contains(e)).collect()
+}
+
+/// A rectangle's middle and a corner or side of that same rectangle: tying them would flatten it.
+fn shares_rectangle(a: &shapecraft_doc::constraints::Element, b: &shapecraft_doc::constraints::Element) -> bool {
+    use shapecraft_doc::constraints::Element;
+    (matches!(a, Element::Center { .. }) || matches!(b, Element::Center { .. })) && a.curves().iter().any(|e| b.curves().contains(e))
+}
+
+/// Whether an element is a point that lies somewhere in the sketch (a key point, the origin, a rectangle's middle).
+fn is_point_of(es: &[SketchEntity], e: &shapecraft_doc::constraints::Element) -> bool {
+    use shapecraft_doc::constraints::Element;
+    matches!(e, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. })
+        && shapecraft_doc::constraints::point_of(es, *e).is_some()
 }
 
 /// Horizontal/Vertical on two points: they line up across the sketch, level when they're more side by side
 /// than one above the other, else one above the other. The first holds still. Points come from `elements` or the
 /// picked points.
 fn level_points(s: &mut Session, p: &Params) -> Result<Value> {
-    use shapecraft_doc::constraints::{Element, points};
+    use shapecraft_doc::constraints::Element;
     let id = target_sketch(s, p)?;
     let els: Vec<Element> = if p.has("elements") { p.parse("elements")? } else { picked_points(s, p)? };
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-    let at = |e: &Element| match *e {
-        Element::Point { entity, index } => sketch.entities.get(entity as usize).and_then(|x| points(x).get(index as usize).copied()),
-        _ => None,
-    };
+    let at = |e: &Element| is_point_of(&sketch.entities, e).then(|| shapecraft_doc::constraints::point_of(&sketch.entities, *e)).flatten();
     let (a, b) = match els[..] {
         [a, b] if a != b => (a, b),
         _ => return Err(EngineError::NotAvailable("pick two points".into())),
     };
+    if shares_rectangle(&a, &b) {
+        return Err(EngineError::NotAvailable("pick a point of another element".into()));
+    }
     let (Some(pa), Some(pb)) = (at(&a), at(&b)) else { return Err(EngineError::NotAvailable("pick two points".into())) };
     let d = pb - pa;
     let c = if d.x.abs() >= d.y.abs() { Constraint::HorizontalPoints { a, b } } else { Constraint::VerticalPoints { a, b } };
@@ -906,7 +924,7 @@ fn level_points(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let mut all = sketch.constraints.clone();
     all.push(c.clone());
-    let pinned: std::collections::BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
+    let pinned = pinned_curves(&[a], &[b]);
     let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
         .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
         .ok_or_else(|| {
@@ -949,9 +967,12 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
             matches!(sketch.entities.get(entity as usize), Some(SketchEntity::Circle { .. } | SketchEntity::Arc { .. }))
         }
         Element::Origin { .. } => true,
+        Element::Center { .. } => shapecraft_doc::constraints::point_of(&sketch.entities, *e).is_some(),
     };
-    let is_point = |e: &Element| matches!(e, Element::Point { .. } | Element::Origin { .. });
+    let is_point = |e: &Element| matches!(e, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. });
     let (a, b) = match els[..] {
+        // The origin holds: it goes second, as a point drawn onto it is kept (`add_entity`).
+        [o @ Element::Origin { .. }, b] if b != o && ok(&b) && is_point(&b) => (b, o),
         [a, b] if a != b && ok(&a) && ok(&b) && is_point(&a) => (a, b),
         [a, b] if a != b && ok(&a) && ok(&b) && is_point(&b) => (b, a),
         _ => return Err(EngineError::NotAvailable("pick two points, or a point and a line or curve".into())),
@@ -961,7 +982,7 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
         "midpoint" => return Err(EngineError::NotAvailable("pick a point and a line".into())),
         _ => Constraint::Coincident { a, b },
     };
-    if !is_point(&b) && a.entity() == b.entity() {
+    if (!is_point(&b) && a.entity() == b.entity()) || shares_rectangle(&a, &b) {
         return Err(EngineError::NotAvailable("pick a point of another element".into()));
     }
     if sketch.constraints.contains(&c) {
@@ -969,10 +990,12 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
     }
     let mut all = sketch.constraints.clone();
     all.push(c.clone());
-    // The line or curve (or the first point) holds; the picked point moves onto it.
-    let hold = if is_point(&b) { a.entity() } else { b.entity() };
-    let moving = if is_point(&b) { b.entity() } else { a.entity() };
-    let pinned: std::collections::BTreeSet<u32> = [hold].into_iter().filter(|e| *e != moving).collect();
+    // The line or curve (or the first point) holds; the picked point moves onto it. The origin never moves.
+    let pinned = match b {
+        Element::Origin { .. } => Default::default(),
+        _ if is_point(&b) => pinned_curves(&[a], &[b]),
+        _ => pinned_curves(&[b], &[a]),
+    };
     let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
         .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
         .ok_or_else(|| {
@@ -987,7 +1010,7 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
 /// elements come from `elements` or the selection (picked points, then a picked line); the second one moves to meet
 /// the value, the first holds still.
 fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
-    use shapecraft_doc::constraints::{Element, points};
+    use shapecraft_doc::constraints::Element;
     let id = target_sketch(s, p)?;
     let value = p.f64("value")?;
     if !(value.is_finite() && value > 1e-9 && value < 1e9) {
@@ -996,10 +1019,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     let els: Vec<Element> = if p.has("elements") {
         p.parse("elements")?
     } else {
-        let pts = s.selection.iter().filter_map(|pk| match *pk {
-            Pick::SketchPoint { sketch, entity, index } if sketch == id => Some(Element::Point { entity, index }),
-            _ => None,
-        });
+        let pts = picked_points(s, p)?.into_iter();
         let lines = s.selection.iter().filter_map(|pk| match *pk {
             Pick::SketchEntity { sketch, entity } if sketch == id => Some(Element::Segment { entity, index: 0 }),
             _ => None,
@@ -1007,7 +1027,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         pts.chain(lines).collect()
     };
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-    let ok_point = |e: &Element| matches!(*e, Element::Point { entity, index } if sketch.entities.get(entity as usize).is_some_and(|x| (index as usize) < points(x).len()));
+    let ok_point = |e: &Element| is_point_of(&sketch.entities, e);
     let ok_line = |e: &Element| matches!(*e, Element::Segment { entity, index } if index == 0 && matches!(sketch.entities.get(entity as usize), Some(SketchEntity::Line { .. })));
     let (a, b) = match els[..] {
         [a, b] if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
@@ -1019,7 +1039,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         .retain(|o| !matches!(o, Constraint::PointDistance { a: x, b: y, .. } if (*x == a && *y == b) || (*x == b && *y == a)));
     let mut all = sketch.constraints.clone();
     all.push(c);
-    let pinned: std::collections::BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
+    let pinned = pinned_curves(&[a], &[b]);
     let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
         .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
         .ok_or_else(|| EngineError::NotAvailable("Distance can't be added: it conflicts with the sketch's other constraints".into()))?;
@@ -1042,7 +1062,8 @@ fn add_entity(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
     // the origin with its sizes typed is fully defined.
     let origin = sketch.plane.to_local(glam::DVec3::ZERO);
     let index = sketch.entities.len();
-    let anchor = shapecraft_doc::constraints::points(&e).iter().position(|p| p.distance(origin) < 1e-9);
+    let anchor =
+        shapecraft_doc::constraints::points(&e).iter().position(|p| p.distance(origin) < 1e-9).filter(|_| p.bool_or("anchor", true));
     if let (Some(at), Some(o)) = (anchor, shapecraft_doc::Element::origin_at(origin)) {
         let a = shapecraft_doc::Element::Point { entity: index as u32, index: at as u32 };
         sketch.constraints.push(Constraint::Coincident { a, b: o });
@@ -1050,6 +1071,36 @@ fn add_entity(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
     sketch.entities.push(e);
     sketch.visible = true;
     Ok(json!({ "sketch": id.0, "entity": index }))
+}
+
+/// Records where a new rectangle (`out` from [`hold_rectangle`]) was started, for its mark: the corner at `corner`,
+/// else its middle, which a rectangle started on the origin is held at (unless `anchor` is off).
+fn mark_start(s: &mut Session, p: &Params, out: Value, corner: Option<glam::DVec2>) -> Result<Value> {
+    use shapecraft_doc::{Constraint as C, Element as El};
+    let (Some(id), Some(ents)) = (out["sketch"].as_u64(), out["entities"].as_array()) else { return Ok(out) };
+    let e: Vec<u32> = ents.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect();
+    let Ok(mut lines) = <[u32; 4]>::try_from(e) else { return Ok(out) };
+    lines.sort_unstable();
+    let anchor = p.bool_or("anchor", true);
+    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    let start = match corner {
+        Some(c) => lines.iter().find_map(|&k| {
+            let i = shapecraft_doc::constraints::points(sketch.entities.get(k as usize)?).iter().position(|q| q.distance(c) < 1e-9)?;
+            Some(El::Point { entity: k, index: i as u32 })
+        }),
+        None => Some(El::Center { lines }),
+    };
+    let Some(start) = start else { return Ok(out) };
+    sketch.starts.push(start);
+    let origin = sketch.plane.to_local(glam::DVec3::ZERO);
+    if anchor
+        && matches!(start, El::Center { .. })
+        && shapecraft_doc::constraints::point_of(&sketch.entities, start).is_some_and(|m| m.distance(origin) < 1e-9)
+        && let Some(o) = El::origin_at(origin)
+    {
+        sketch.constraints.push(C::Coincident { a: start, b: o });
+    }
+    Ok(out)
 }
 
 /// Keeps four new lines a rectangle when one of them is dimensioned or dragged: corners joined, sides level and

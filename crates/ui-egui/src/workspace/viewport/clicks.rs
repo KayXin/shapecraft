@@ -402,7 +402,7 @@ impl Workspace {
         let Some((sketch, entity, base, start)) = self.side_drag.clone() else { return false };
         if let (Some((.., ns, n, px)), Some(p)) = (self.side_handle(), ui.input(|i| i.pointer.interact_pos())) {
             let d = (p - start).dot(ns) as f64 / px;
-            let edits = moved_side(&base, entity, n * d);
+            let edits = self.about_held_center(&base, entity, moved_side(&base, entity, n * d));
             let nothing = d.abs() < 1e-9 || edits.is_empty();
             self.run_live("set_entity", json!({ "sketch": sketch.0, "entities": edits }), nothing);
             self.session.selection = vec![Pick::SketchEntity { sketch, entity }];
@@ -1074,7 +1074,7 @@ impl Workspace {
                         Some(a) => {
                             let p = self.rect_cursor(a, p);
                             let fixed = self.rect_width;
-                            self.add_rectangle(self.rect_corner(a, p), p);
+                            self.add_rectangle(a, p);
                             self.drive_rect(fixed, None);
                         }
                     }

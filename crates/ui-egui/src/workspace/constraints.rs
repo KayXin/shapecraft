@@ -45,7 +45,13 @@ impl Workspace {
     /// How many points of the active sketch are picked.
     fn picked_sketch_points(&self) -> usize {
         let Some(id) = self.session.active_sketch else { return 0 };
-        self.session.selection.iter().filter(|p| matches!(p, Pick::SketchPoint { sketch, .. } if *sketch == id)).count()
+        self.session
+            .selection
+            .iter()
+            .filter(|p| {
+                matches!(p, Pick::SketchPoint { sketch, .. } | Pick::SketchOrigin { sketch } | Pick::SketchCenter { sketch, .. } if *sketch == id)
+            })
+            .count()
     }
 
     /// Every picked element is locked (Lock then reads Unlock).
@@ -171,6 +177,7 @@ impl Workspace {
                 Element::Segment { index, .. } => constraints::segments(e).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
                 Element::Curve { .. } => constraints::curve(e).map(|(c, r)| c + DVec2::new(0.0, r)),
                 Element::Origin { .. } => None,
+                Element::Center { .. } => constraints::point_of(&sk.entities, el),
             };
             let Some(at) = anchor.and_then(to_screen) else { continue };
             let key = ((at.x / 12.0) as i32, (at.y / 12.0) as i32);

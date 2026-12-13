@@ -3,7 +3,7 @@
 use egui::Pos2;
 use glam::{DVec2, DVec3};
 use serde_json::json;
-use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane};
+use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane, constraints};
 use shapecraft_render::{PickContext, PlaneTile, pick};
 
 use crate::workspace::Workspace;
@@ -53,9 +53,25 @@ impl Workspace {
         Some(shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees())
     }
 
-    /// The open sketch's key point under the cursor (within 8 px), as a pick.
+    /// The open sketch's key point under the cursor (within 8 px), as a pick; else a rectangle's middle, else the
+    /// origin. A point lying on either wins, so a shape drawn from the origin stays grabbable there.
     pub(in crate::workspace) fn sketch_point_at(&self, c: Pos2) -> Option<Pick> {
-        self.point_in_sketch(self.session.active_sketch()?, c)
+        let sk = self.session.active_sketch()?;
+        if let Some(p) = self.point_in_sketch(sk, c) {
+            return Some(p);
+        }
+        let near = |q: DVec2| self.to_screen(sk.plane.to_world(q)).is_some_and(|sp| sp.distance(c) < 8.0);
+        // Every line against every line, so big sketches skip it, as `rectangle_centers` does (400).
+        let few = sk.entities.len() <= 400;
+        let centers = (0..sk.entities.len() as u32).filter(|_| few).filter_map(|i| {
+            let lp = shapecraft_doc::rectangle_loop(&sk.entities, i)?;
+            (lp.iter().min() == Some(&i)).then_some(Pick::SketchCenter { sketch: sk.id, entity: i })
+        });
+        let mut found = centers.filter(|p| p.point_element(sk).and_then(|el| constraints::point_of(&sk.entities, el)).is_some_and(near));
+        if let Some(p) = found.next() {
+            return Some(p);
+        }
+        near(sk.plane.to_local(DVec3::ZERO)).then_some(Pick::SketchOrigin { sketch: sk.id })
     }
 
     /// Outside a sketch: a key point (a circle's centre, a line's end) of a shown sketch under the pointer; clicking it
@@ -92,16 +108,7 @@ impl Workspace {
     /// The picked points of the open sketch (in sketch coordinates), for painting them.
     pub(super) fn picked_points(&self) -> Vec<DVec2> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
-        self.session
-            .selection
-            .iter()
-            .filter_map(|p| match *p {
-                Pick::SketchPoint { sketch, entity, index } if sketch == sk.id => {
-                    sk.entities.get(entity as usize).and_then(|e| shapecraft_doc::constraints::points(e).get(index as usize).copied())
-                }
-                _ => None,
-            })
-            .collect()
+        self.session.selection.iter().filter_map(|p| p.point_element(sk).and_then(|el| constraints::point_of(&sk.entities, el))).collect()
     }
 
     /// Mirror's three planes through the selection's center (YZ, XZ, XY).
@@ -292,12 +299,14 @@ impl Workspace {
     pub(in crate::workspace) fn face_under(&self, cursor: Pos2) -> Option<(shapecraft_doc::ItemId, u32)> {
         match self.pick_at(cursor)?.0 {
             Pick::Face { body, face } => Some((body, face)),
-            Pick::Region { .. } | Pick::SketchEntity { .. } | Pick::SketchPoint { .. } => {
-                self.picks_through(cursor).into_iter().find_map(|p| match p {
-                    Pick::Face { body, face } => Some((body, face)),
-                    _ => None,
-                })
-            }
+            Pick::Region { .. }
+            | Pick::SketchEntity { .. }
+            | Pick::SketchPoint { .. }
+            | Pick::SketchOrigin { .. }
+            | Pick::SketchCenter { .. } => self.picks_through(cursor).into_iter().find_map(|p| match p {
+                Pick::Face { body, face } => Some((body, face)),
+                _ => None,
+            }),
             _ => None,
         }
     }

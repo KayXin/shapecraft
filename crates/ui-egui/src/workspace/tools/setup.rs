@@ -496,11 +496,12 @@ impl MoveTool {
                 items.push(b);
             }
         }
-        // One sketch point: the gizmo on it, in its sketch's plane; it moves and what meets there follows.
-        if let [Pick::SketchPoint { sketch, entity, index }] = s.selection.as_slice()
+        // One sketch point (or a rectangle's middle): the gizmo on it, in its sketch's plane; it moves and what meets
+        // there follows. The origin never moves.
+        if let [pk @ (Pick::SketchPoint { sketch, .. } | Pick::SketchCenter { sketch, .. })] = s.selection.as_slice()
             && let Some(sk) = s.doc.sketch(*sketch)
-            && let Some(at) =
-                sk.entities.get(*entity as usize).and_then(|e| shapecraft_doc::constraints::points(e).get(*index as usize).copied())
+            && let Some(picked) = pk.point_element(sk)
+            && let Some(at) = shapecraft_doc::constraints::point_of(&sk.entities, picked)
         {
             return Some(Self {
                 items: Vec::new(),
@@ -512,7 +513,7 @@ impl MoveTool {
                     plane: sk.plane,
                     base: sk.entities.clone(),
                     constraints: sk.constraints.clone(),
-                    picked: (*entity, *index),
+                    picked,
                 })),
                 frame: GizmoFrame { axes: [sk.plane.x, sk.plane.y, sk.plane.normal()], planar: true, turns: false, flips: None },
                 pivot: sk.plane.to_world(at),

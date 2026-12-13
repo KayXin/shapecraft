@@ -395,15 +395,7 @@ impl Workspace {
     pub(super) fn point_dims(&self) -> Vec<PointDim> {
         let mut out = Vec::new();
         let live = self.session.active_sketch().and_then(|sk| {
-            let pts: Vec<Element> = self
-                .session
-                .selection
-                .iter()
-                .filter_map(|p| match *p {
-                    Pick::SketchPoint { sketch, entity, index } if sketch == sk.id => Some(Element::Point { entity, index }),
-                    _ => None,
-                })
-                .collect();
+            let pts: Vec<Element> = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
             let lines: Vec<Element> = self
                 .session
                 .selection
@@ -440,8 +432,8 @@ impl Workspace {
                 pairs.push((a, b, true));
             }
             let point = |el: Element| match el {
-                Element::Point { entity, index } => {
-                    sk.entities.get(entity as usize).and_then(|e| shapecraft_doc::constraints::points(e).get(index as usize).copied())
+                Element::Point { .. } | Element::Origin { .. } | Element::Center { .. } => {
+                    shapecraft_doc::constraints::point_of(&sk.entities, el)
                 }
                 _ => None,
             };

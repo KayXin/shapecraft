@@ -83,6 +83,13 @@ impl Workspace {
         {
             map.insert("construction".into(), Value::Bool(true));
         }
+        // Auto-constraining off: what is drawn on the origin isn't held there.
+        if !self.settings.auto_constrain
+            && (DRAWS.contains(&id) || id == "slot")
+            && let Value::Object(map) = &mut params
+        {
+            map.insert("anchor".into(), Value::Bool(false));
+        }
         // While an import runs on its own thread, its result replaces the project: nothing else may change it.
         if self.importing.is_some() || self.working.is_some() {
             return None;
