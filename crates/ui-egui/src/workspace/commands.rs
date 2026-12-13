@@ -246,7 +246,7 @@ impl Workspace {
             }
             Tool::OffsetEdge(t) => {
                 let d = t.distance;
-                (d.abs() > 1e-9).then(|| t.request(d))
+                (d.abs() > 1e-9).then(|| t.request(&self.session, d))
             }
             Tool::OffsetPlane(t) => Some(t.request(t.distance)),
             Tool::Loft(t) => t.request(),

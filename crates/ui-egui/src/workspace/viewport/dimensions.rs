@@ -8,7 +8,7 @@ use shapecraft_doc::constraints::Element;
 use shapecraft_doc::{ItemId, Pick, SketchEntity, SketchPlane, format_length};
 
 use super::paint::{
-    ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, diameter_dim, dim_label_pos, leader_dim, sketch_dimension,
+    ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, diameter_dim, dim_label_pos, leader_dim, offset_dimension, sketch_dimension,
     sketch_dimension_label, value_field,
 };
 use crate::theme;
@@ -27,6 +27,8 @@ pub enum DimKind {
     Angle,
     /// From a point to another point or to a line (`DimEdit::pair`).
     PointDistance,
+    /// A whole offset, from a curve to its copy (`DimEdit::pair`).
+    Offset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct DimEdit {
     pub entity: u32,
     pub kind: DimKind,
     pub other: Option<u32>,
-    /// A point distance's two elements.
+    /// A point distance's two elements, or an offset's curve and copy.
     pub pair: Option<(Element, Element)>,
 }
 
@@ -61,6 +63,24 @@ pub(in crate::workspace) struct PointDim {
     pub label: Pos2,
     /// Shown for the picked elements, not kept yet.
     pub live: bool,
+}
+
+/// An offset's one dimension on screen: the curve and the copy it runs between, its end on each, and its value's spot.
+pub(in crate::workspace) struct OffsetDim {
+    pub sketch: ItemId,
+    pub pair: (Element, Element),
+    pub value: f64,
+    pub ends: [Pos2; 2],
+    pub label: Pos2,
+}
+
+impl OffsetDim {
+    /// Whether `p` is on the value. Closer than the other dimensions' reach: both curves run right beside it.
+    pub(super) fn on_label(&self, p: Pos2) -> bool {
+        let u = (self.ends[1] - self.ends[0]).normalized();
+        let d = p - self.label;
+        d.dot(u).abs() < 26.0 && d.dot(u.rot90()).abs() < 9.0
+    }
 }
 
 /// The dimension arc's radius around the corner, as measured (s15-006: about 50 px).
@@ -338,6 +358,13 @@ impl Workspace {
             }
             sketch_dimension(painter, d.ends, d.dim, &format_length(d.value, units), typed, false);
         }
+        for d in self.offset_dims() {
+            let typed = self
+                .dim_edit
+                .filter(|e| e.kind == DimKind::Offset && e.sketch == d.sketch && e.pair == Some(d.pair))
+                .map(|_| self.numeric.as_deref().unwrap_or(""));
+            offset_dimension(painter, d.ends, d.label, &format_length(d.value, units), typed);
+        }
         for a in self.angle_dims() {
             let typed = self
                 .dim_edit
@@ -475,6 +502,35 @@ impl Workspace {
                     label: dim[0] + (dim[1] - dim[0]) * 0.5,
                     live: is_live,
                 });
+            }
+        }
+        out
+    }
+
+    /// The shown sketches' offsets, each with its one dimension where it was made (none when too small to see).
+    pub(super) fn offset_dims(&self) -> Vec<OffsetDim> {
+        let mut out = Vec::new();
+        for sk in self.session.doc.sketches.iter().filter(|s| {
+            s.visible
+                && self.session.doc.item_shown(s.id)
+                && (self.session.active_sketch.is_none() || self.session.active_sketch == Some(s.id))
+        }) {
+            let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
+            for c in &sk.constraints {
+                let shapecraft_doc::Constraint::Offset { pairs, value, at } = c else { continue };
+                let (Some(pair), Some((from, to))) =
+                    (pairs.get(at.pair as usize), shapecraft_doc::constraints::offset_ends(&sk.entities, c))
+                else {
+                    continue;
+                };
+                let (Some(from), Some(to)) = (s(from), s(to)) else { continue };
+                if from.distance(to) < 2.0 {
+                    continue;
+                }
+                // The value sits just above the line.
+                let n = (to - from).normalized().rot90();
+                let label = from + (to - from) * 0.5 + if n.y > 0.0 { -n } else { n } * 9.0;
+                out.push(OffsetDim { sketch: sk.id, pair: (pair.source, pair.copy), value: *value, ends: [from, to], label });
             }
         }
         out
@@ -669,6 +725,20 @@ impl Workspace {
                     .run(
                         "constrain",
                         json!({ "kind": "point_distance", "value": value.abs(), "elements": [a, b], "sketch": edit.sketch.0 }),
+                    )
+                    .is_some()
+            {
+                self.session.selection.clear();
+            }
+            return;
+        }
+        // An offset: the whole copy moves to it, and its source stays.
+        if edit.kind == DimKind::Offset {
+            if let Some((_, copy)) = edit.pair
+                && self
+                    .run(
+                        "constrain",
+                        json!({ "kind": "offset", "value": value.abs(), "entities": [copy.entity()], "sketch": edit.sketch.0 }),
                     )
                     .is_some()
             {

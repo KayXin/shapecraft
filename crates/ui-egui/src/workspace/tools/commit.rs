@@ -239,9 +239,10 @@ impl Workspace {
             Tool::OffsetEdge(t) => {
                 let d = typed.unwrap_or(t.distance);
                 if d.abs() > 1e-9 {
-                    let (id, params) = t.request(d);
+                    let (id, params) = t.request(&self.session, d);
                     if self.run(id, params).is_some() {
                         self.tool = Tool::Idle;
+                        self.session.selection.clear();
                     }
                 }
             }

@@ -171,34 +171,48 @@ impl Workspace {
             }
             // The badge goes by the element that moved to meet the constraint (the last one; the origin never moves), a
             // coincident one by its point.
+            // An offset has one by a curve and one by its copy.
             let mut els = c.elements();
             if !matches!(c, Constraint::Coincident { .. }) {
                 els.reverse();
             }
-            let Some(el) = els.into_iter().find(|el| !matches!(el, Element::Origin { .. })) else { continue };
-            let Some(e) = sk.entities.get(el.entity() as usize) else { continue };
-            let anchor = match el {
-                Element::Point { index, .. } => constraints::points(e).get(index as usize).copied(),
-                Element::Segment { index, .. } => constraints::segments(e).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
-                Element::Curve { .. } => constraints::curve(e).map(|(c, r)| c + DVec2::new(0.0, r)),
-                Element::Origin { .. } => None,
-                Element::Center { .. } => constraints::point_of(&sk.entities, el),
-            };
-            let Some(at) = anchor.and_then(to_screen) else { continue };
-            let key = ((at.x / 12.0) as i32, (at.y / 12.0) as i32);
-            let slot = used.entry(key).or_insert(0);
-            let r = Rect::from_center_size(at + vec2(12.0 + *slot as f32 * 19.0, 16.0), vec2(17.0, 17.0));
-            *slot += 1;
-            out.push((r, sk.id, i, c.clone()));
+            let count = if matches!(c, Constraint::Offset { .. }) { 2 } else { 1 };
+            for el in els.into_iter().filter(|el| !matches!(el, Element::Origin { .. })).take(count) {
+                let Some(e) = sk.entities.get(el.entity() as usize) else { continue };
+                let anchor = match el {
+                    Element::Point { index, .. } => constraints::points(e).get(index as usize).copied(),
+                    Element::Segment { index, .. } => constraints::segments(e).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
+                    Element::Curve { .. } => constraints::curve(e).map(|(c, r)| c + DVec2::new(0.0, r)),
+                    Element::Origin { .. } => None,
+                    Element::Center { .. } => constraints::point_of(&sk.entities, el),
+                };
+                let Some(at) = anchor.and_then(to_screen) else { continue };
+                let key = ((at.x / 12.0) as i32, (at.y / 12.0) as i32);
+                let slot = used.entry(key).or_insert(0);
+                let r = Rect::from_center_size(at + vec2(12.0 + *slot as f32 * 19.0, 16.0), vec2(17.0, 17.0));
+                *slot += 1;
+                out.push((r, sk.id, i, c.clone()));
+            }
         }
         out
+    }
+
+    /// Whether an offset's badge was clicked and is still selected.
+    pub(super) fn offset_selected(&self) -> bool {
+        self.selected_constraint.is_some_and(|(sketch, i)| {
+            let sk = self.session.active_sketch().filter(|sk| sk.id == sketch);
+            matches!(sk.and_then(|sk| sk.constraints.get(i)), Some(Constraint::Offset { .. }))
+        })
     }
 
     pub(super) fn paint_constraint_badges(&self, painter: &egui::Painter, hover: Option<Pos2>) {
         for (r, sketch, i, c) in self.constraint_badges() {
             let selected = self.selected_constraint == Some((sketch, i));
             let hot = hover.is_some_and(|h| r.contains(h));
-            let fill = if selected {
+            let fill = if selected && matches!(c, Constraint::Offset { .. }) {
+                // As picked curves are.
+                theme::c(0xfaa84b)
+            } else if selected {
                 Tokens::accent()
             } else if hot {
                 theme::c(0x4a4a4e)
@@ -236,6 +250,7 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
             p.line_segment([pos2(l, cy - 2.5), pos2(rt, cy - 2.5)], s);
             p.line_segment([pos2(l, cy + 2.5), pos2(rt, cy + 2.5)], s);
         }
+        Constraint::Offset { .. } => crate::icons::paint(p, r.expand(2.0), crate::icons::Icon::OffsetEdge, Color32::WHITE),
         Constraint::Coincident { .. } => {
             p.circle_filled(r.center(), 3.0, Color32::WHITE);
         }

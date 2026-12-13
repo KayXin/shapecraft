@@ -1525,7 +1525,9 @@ impl SweepTool {
 }
 
 impl OffsetEdgeTool {
-    pub fn from_selection(s: &Session) -> Option<Self> {
+    /// The picked curves or region, with the arrow at `at` when that's on one of their curves (where it was clicked),
+    /// on the side nearest `at` when that's inside the region, else in the middle of the first.
+    pub fn from_selection(s: &Session, at: Option<DVec3>) -> Option<Self> {
         let mut sketch = None;
         let mut entities = Vec::new();
         let mut region = None;
@@ -1560,14 +1562,20 @@ impl OffsetEdgeTool {
         let sk = s.doc.sketch(sketch)?;
         // Where a 1 mm offset lands next to the curve: that's the arrow's direction.
         let probe = shapecraft_engine::offset_entities(s, sketch, &entities, region, 1.0).ok()?;
-        let base: Vec<DVec2> = match region {
-            Some(r) => sk.region(r)?.mesh.edges.first()?.iter().map(|p| sk.plane.to_local(v3(*p))).collect(),
-            None => sk.entities.get(*entities.first()? as usize)?.outline(),
+        let curves = region.map_or_else(|| entities.clone(), |r| sk.region_entities(r));
+        let (p0, to) = if let Some((p, n)) = at.and_then(|at| clicked_on(sk, &curves, region, at)) {
+            let gap = |q: DVec2| nearest_on(&probe, q).map_or(f64::INFINITY, |c| c.distance(q));
+            (p, if gap(p - n) < gap(p + n) { p - n } else { p + n })
+        } else {
+            let base: Vec<DVec2> = match region {
+                Some(r) => sk.region(r)?.mesh.edges.first()?.iter().map(|p| sk.plane.to_local(v3(*p))).collect(),
+                None => sk.entities.get(*entities.first()? as usize)?.outline(),
+            };
+            let p0 = (*base.first()? + *base.get(1)?) / 2.0;
+            (p0, nearest_on(&probe, p0)?)
         };
-        let p0 = (*base.first()? + *base.get(1)?) / 2.0;
-        let nearest = nearest_on(&probe, p0)?;
         let w0 = sk.plane.to_world(p0);
-        let dir = (sk.plane.to_world(nearest) - w0).try_normalize()?;
+        let dir = (sk.plane.to_world(to) - w0).try_normalize()?;
         let picked = entities.clone();
         Some(Self { sketch, entities, region, face: None, edges: Vec::new(), distance: 0.0, anchor: w0, dir, dragging: None, picked })
     }
@@ -1621,7 +1629,8 @@ impl OffsetEdgeTool {
         })
     }
 
-    pub fn request(&self, distance: f64) -> (&'static str, serde_json::Value) {
+    /// Curves and regions get the offset's one dimension, at the arrow's start.
+    pub fn request(&self, s: &Session, distance: f64) -> (&'static str, serde_json::Value) {
         if let Some((body, face)) = self.face {
             return ("offset_edge", json!({ "body": body.0, "face": face, "distance": distance }));
         }
@@ -1629,11 +1638,52 @@ impl OffsetEdgeTool {
             let edges: Vec<serde_json::Value> = self.edges.iter().map(|(b, e)| json!({ "body": b.0, "edge": e })).collect();
             return ("offset_edge", json!({ "sketch": self.sketch.0, "edges": edges, "distance": distance }));
         }
-        match self.region {
-            Some(r) => ("offset_edge", json!({ "sketch": self.sketch.0, "region": r, "distance": distance })),
-            None => ("offset_edge", json!({ "sketch": self.sketch.0, "entities": self.entities, "distance": distance })),
+        let mut params = json!({ "sketch": self.sketch.0, "distance": distance, "dimension": true });
+        if let Some(sk) = s.doc.sketch(self.sketch) {
+            params["at"] = json!(sk.plane.to_local(self.anchor).to_array());
         }
+        match self.region {
+            Some(r) => params["region"] = json!(r),
+            None => params["entities"] = json!(self.entities),
+        }
+        ("offset_edge", params)
     }
+}
+
+/// The place on a picked sketch curve nearest `at`; `None` for anything else.
+pub fn on_curve(s: &Session, pick: Pick, at: DVec3) -> Option<DVec3> {
+    let Pick::SketchEntity { sketch, entity } = pick else { return None };
+    let sk = s.doc.sketch(sketch)?;
+    let (q, _) = nearest_place(sk, &[entity], sk.plane.to_local(at))?;
+    Some(sk.plane.to_world(q))
+}
+
+/// The place on one of a sketch's `curves` that `at` is on, or nearest it inside `region`, and a unit normal there;
+/// `None` when it's neither.
+fn clicked_on(sk: &shapecraft_doc::Sketch, curves: &[u32], region: Option<u32>, at: DVec3) -> Option<(DVec2, DVec2)> {
+    let p = sk.plane.to_local(at);
+    let (q, n) = nearest_place(sk, curves, p)?;
+    let tol = sk.outline_points().fold(0.0f64, |m, w| m.max(w.distance(at))) * 1e-3;
+    let inside = || sk.plane.to_world(p).distance(at) < tol && region.and_then(|r| sk.region(r)).is_some_and(|r| r.contains(p));
+    (sk.plane.to_world(q).distance(at) < tol || inside()).then_some((q, n))
+}
+
+/// The place on a sketch's `curves` nearest `p`, and a unit normal there.
+fn nearest_place(sk: &shapecraft_doc::Sketch, curves: &[u32], p: DVec2) -> Option<(DVec2, DVec2)> {
+    use shapecraft_doc::SketchEntity as S;
+    let places = curves.iter().filter_map(|&k| sk.entities.get(k as usize)).filter_map(|e| {
+        let q = nearest_on(std::slice::from_ref(e), p)?;
+        if let (S::Circle { .. } | S::Arc { .. }, Some((c, r))) = (e, shapecraft_doc::constraints::curve(e)) {
+            let n = (q - c).try_normalize()?;
+            return Some((c + n * r, n));
+        }
+        // Square to the side it's on.
+        let sides = e.outline().windows(2).map(|w| S::Line { a: w[0], b: w[1] }).collect::<Vec<_>>();
+        let off = |side: &S| nearest_on(std::slice::from_ref(side), p).map_or(f64::INFINITY, |q| q.distance(p));
+        let S::Line { a, b } = sides.iter().min_by(|a, b| off(a).total_cmp(&off(b)))? else { return None };
+        Some((q, (*b - *a).try_normalize()?.perp()))
+    });
+    places.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)))
 }
 
 /// The nearest point to `p` on the curves (not just their corners).

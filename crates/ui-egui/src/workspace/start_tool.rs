@@ -708,7 +708,9 @@ impl Workspace {
                 if self.variant("Offset Edge") == 1 {
                     self.select_chains();
                 }
-                match tools::OffsetEdgeTool::from_selection(&self.session).or_else(|| tools::OffsetEdgeTool::from_face(&self.session)) {
+                match tools::OffsetEdgeTool::from_selection(&self.session, self.last_hit)
+                    .or_else(|| tools::OffsetEdgeTool::from_face(&self.session))
+                {
                     Some(mut t) => {
                         if !picked.is_empty() {
                             t.picked = picked;

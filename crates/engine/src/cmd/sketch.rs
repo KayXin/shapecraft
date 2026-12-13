@@ -213,7 +213,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line), "value": n? (dimensions), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; horizontal_vertical with two points lines them up)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; horizontal_vertical with two points lines them up)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
@@ -347,7 +347,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Offset Edge/Single",
             shortcut: Some("O"),
             help: "Draw a parallel copy of the selected sketch curves",
-            params: r#"{"distance": mm, "entities": [n]? | "region": n | "edges": [{"body": id, "edge": n}], "sketch": id? | "body": id, "face": n}  (default: the selected curves or region; connected curves offset as one chain; positive is outwards, or left of a line; edges of bodies on the sketch's plane add only their offset; a flat body face's outline goes into a new sketch on it)"#,
+            params: r#"{"distance": mm, "entities": [n]? | "region": n | "edges": [{"body": id, "edge": n}], "sketch": id?, "dimension": true? (curves and regions: one dimension holds the whole offset), "at": [u, v]? (where on the source it goes) | "body": id, "face": n}  (default: the selected curves or region; connected curves offset as one chain; positive is outwards, or left of a line; edges of bodies on the sketch's plane add only their offset; a flat body face's outline goes into a new sketch on it)"#,
             modifies: true,
             enabled: |s| {
                 s.active_sketch.is_some()
@@ -759,6 +759,9 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
     let kind = p.str("kind")?;
     if kind == "point_distance" {
         return point_distance(s, p);
+    }
+    if kind == "offset" {
+        return set_offset(s, p);
     }
     if kind == "horizontal_vertical" && !p.has("entities") && (p.has("elements") || picked_points(s, p)?.len() == 2) {
         return level_points(s, p);
@@ -1379,11 +1382,11 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let first = sketch.entities.len();
     let added = list.len() - first;
     // The lines keep their numbers and the order of their ends, so their constraints still point at them; but the
-    // corners rounded off are no longer where two ends meet (#125: a Coincident left behind pulled the sides
+    // corners rounded off are no longer where two ends meet, or at the origin (#125: a Coincident left behind pulled the sides
     // together, tilting them, at the next solve).
     use shapecraft_doc::constraints::{Element, residuals};
     let broke = |c: &Constraint| {
-        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } })
+        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } | Element::Origin { .. } })
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
@@ -1451,9 +1454,9 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         shapecraft_doc::sketch_ops::chamfer_corners(&sketch.entities, &corners, d1, d2).map_err(|m| EngineError::NotAvailable(m.into()))?;
     let first = sketch.entities.len();
     let added = list.len() - first;
-    // Corners cut off no longer hold two ends together (as with Fillet, #125).
+    // Corners cut off no longer hold two ends together, or at the origin (as with Fillet, #125).
     let broke = |c: &Constraint| {
-        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } })
+        matches!(c, Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } | Element::Origin { .. } })
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
@@ -1612,6 +1615,8 @@ fn offset_edge(s: &mut Session, p: &Params) -> Result<Value> {
     if entities.len() > 10_000 {
         return Err(EngineError::BadParams("too many curves".into()));
     }
+    let dimension = p.bool_or("dimension", false);
+    let at = if dimension && p.has("at") { Some(p.vec2("at")?) } else { None };
     let added = offset_entities(s, id, &entities, region, distance)?;
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     if sketch.entities.len() + added.len() > 100_000 {
@@ -1619,11 +1624,109 @@ fn offset_edge(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let first = sketch.entities.len() as u32;
     let n = added.len() as u32;
+    let sources = if let (Some(r), true) = (region, dimension) { sketch.region_entities(r) } else { entities };
     sketch.entities.extend(added);
     sketch.visible = true;
-    link_offsets(sketch, &entities, first, distance.abs());
+    if !(dimension && hold_offset(sketch, &sources, first, distance.abs(), at)) && region.is_none() {
+        link_offsets(sketch, &sources, first, distance.abs());
+    }
     s.selection = (first..first + n).map(|entity| Pick::SketchEntity { sketch: id, entity }).collect();
     Ok(json!({ "sketch": id.0, "entities": (first..first + n).collect::<Vec<_>>() }))
+}
+
+/// Holds the curves from `first` on at `distance` from the sources they were offset from, with one dimension on the
+/// source nearest `at` (else in the middle of the first). False, adding nothing, when one of them isn't a plain offset
+/// of a source (a spline, say): one number couldn't move them all.
+fn hold_offset(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64, at: Option<DVec2>) -> bool {
+    use shapecraft_doc::OffsetSpot;
+    use shapecraft_doc::constraints::{error, offset_ends, offset_spot};
+    let es = &sketch.entities;
+    let size = es.iter().flat_map(shapecraft_doc::constraints::points).fold(1.0f64, |m, p| m.max(p.length()));
+    let tol = size * 1e-6;
+    let pairs = pair_copies(es, sources, first, distance, tol);
+    let Some(pairs) = pairs.filter(|p| !p.is_empty()) else { return false };
+    let spot = at.and_then(|at| {
+        let held = |spot| Constraint::Offset { pairs: pairs.clone(), value: distance, at: spot };
+        (0..)
+            .zip(&pairs)
+            .filter_map(|(pair, p)| {
+                let spot = OffsetSpot { pair, t: Some(offset_spot(es, p.source, at)?) };
+                Some((offset_ends(es, &held(spot))?.0.distance(at), spot))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, spot)| spot)
+    });
+    let mut all = sketch.constraints.clone();
+    all.push(Constraint::Offset { pairs, value: distance, at: spot.unwrap_or_default() });
+    let holds = error(es, &all) < tol * 100.0;
+    if holds {
+        sketch.constraints = all;
+    }
+    holds
+}
+
+/// Each curve from `first` on with the source it's `distance` away from, or `None` when one has none. A copy can lie
+/// as far from a neighbour of its source as from the source itself (two circles around one center, a step twice the
+/// distance), so the copies that fit the fewest sources choose first, each source goes to one copy while others are
+/// free, and of those left a copy belongs to the one it runs beside.
+fn pair_copies(es: &[SketchEntity], sources: &[u32], first: u32, distance: f64, tol: f64) -> Option<Vec<shapecraft_doc::OffsetPair>> {
+    use shapecraft_doc::constraints::{Element, offset_pair, point_of};
+    let middle = |el: Element| match es.get(el.entity() as usize) {
+        Some(SketchEntity::Arc { mid, .. }) => *mid,
+        _ => point_of(es, el).unwrap_or_default(),
+    };
+    let mut open: Vec<(u32, Vec<_>)> = (first..es.len() as u32)
+        .map(|copy| {
+            let mut fits: Vec<_> = sources
+                .iter()
+                .filter_map(|&source| offset_pair(es, source, copy, distance, tol))
+                .map(|p| (middle(p.source).distance(middle(p.copy)), p))
+                .collect();
+            fits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (copy, fits)
+        })
+        .collect();
+    let mut pairs = Vec::with_capacity(open.len());
+    while !open.is_empty() {
+        let apart = |fits: &[(f64, _)]| fits.first().map_or(0.0, |f| f.0);
+        let order = |a: &(u32, Vec<_>), b: &(u32, Vec<_>)| a.1.len().cmp(&b.1.len()).then(apart(&a.1).total_cmp(&apart(&b.1)));
+        let next = open.iter().enumerate().min_by(|a, b| order(a.1, b.1))?.0;
+        let (_, fits) = open.swap_remove(next);
+        let pair = fits.first()?.1;
+        pairs.push(pair);
+        for (_, fits) in &mut open {
+            if fits.iter().any(|(_, p)| p.source != pair.source) {
+                fits.retain(|(_, p)| p.source != pair.source);
+            }
+        }
+    }
+    pairs.sort_by_key(|p| p.copy.entity());
+    Some(pairs)
+}
+
+/// A new distance for the offset a picked curve is a copy in: every copy moves to it, the curves they came from hold
+/// still.
+fn set_offset(s: &mut Session, p: &Params) -> Result<Value> {
+    let (id, ents) = picked_entities(s, p)?;
+    let value = p.f64("value")?;
+    if !(value.is_finite() && value > 1e-9 && value < 1e9) {
+        return Err(EngineError::BadParams("a dimension must be a positive number".into()));
+    }
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let mut all = sketch.constraints.clone();
+    let found = all.iter_mut().enumerate().find_map(|(index, c)| match c {
+        Constraint::Offset { pairs, value, .. } if pairs.iter().any(|p| ents.contains(&p.copy.entity())) => Some((index, pairs, value)),
+        _ => None,
+    });
+    let Some((index, pairs, held)) = found else {
+        return Err(EngineError::NotAvailable("pick a curve made by Offset Edge".into()));
+    };
+    *held = value;
+    let sources: BTreeSet<u32> = pairs.iter().map(|p| p.source.entity()).collect();
+    sketch.entities = shapecraft_doc::constraints::solve(&sketch.entities, &all, &sources)
+        .ok_or_else(|| EngineError::NotAvailable("that distance doesn't fit the offset or the sketch's other constraints".into()))?;
+    sketch.constraints = all;
+    Ok(json!({ "constraint": index, "kind": "Offset" }))
 }
 
 /// Offset copies stay linked to their curves: a line keeps parallel at the offset (a driving distance), a circle or

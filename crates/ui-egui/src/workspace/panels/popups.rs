@@ -348,11 +348,14 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         || matches!(ws.tool, Tool::SketchFillet { .. })
         || ws.is_live() && !matches!(ws.tool, Tool::Idle)
         || ws.picked_modify_tool();
-    if let Some(text) = ws
-        .session
-        .selection_summary()
-        .filter(|_| !matches!(ws.tool, Tool::OffsetEdge(_)) && !sketch_move && !matches!(ws.tool, Tool::Text { .. }))
-    {
+    let free = !matches!(ws.tool, Tool::OffsetEdge(_)) && !sketch_move && !matches!(ws.tool, Tool::Text { .. });
+    if free && ws.offset_selected() {
+        let g = p.layout_no_wrap(crate::i18n::tr_s("Offset constraint"), theme::body(11.0), Tokens::text_strong());
+        let at = pos2(vp.center().x, crate::tablet::above_home_strip(ui.ctx(), vp.bottom()) - 28.0);
+        let r = Rect::from_center_size(at, g.size() + vec2(16.0, 8.0));
+        p.rect_filled(r, radius(6), theme::c(0x2c2c2f));
+        p.galley(r.center() - g.size() / 2.0, g, Tokens::text_strong());
+    } else if let Some(text) = ws.session.selection_summary().filter(|_| free) {
         // Edges and sketch curves add their total length in an inner chip, and a round button that opens Measure
         // (as observed: "1 edge | ∿ 7.4 mm | ‹").
         // A single round face shows its diameter in the same chip instead ("1 face | ⌀ 10 mm | ‹" for a 10 mm

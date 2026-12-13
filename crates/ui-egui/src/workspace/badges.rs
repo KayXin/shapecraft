@@ -535,7 +535,7 @@ impl Workspace {
             }
             // Chain takes in every curve connected to the picked ones; Single goes back to what was picked. Remembered.
             (Badge::OffsetType, Tool::OffsetEdge(t)) => {
-                let (sketch, distance, picked) = (t.sketch, t.distance, t.picked.clone());
+                let (sketch, distance, picked, at) = (t.sketch, t.distance, t.picked.clone(), t.anchor);
                 self.variants.insert("Offset Edge".into(), i);
                 if picked.is_empty() {
                     return;
@@ -544,7 +544,7 @@ impl Workspace {
                 if i == 1 {
                     self.select_chains();
                 }
-                if let Some(mut n) = crate::workspace::tools::OffsetEdgeTool::from_selection(&self.session) {
+                if let Some(mut n) = crate::workspace::tools::OffsetEdgeTool::from_selection(&self.session, Some(at)) {
                     n.distance = distance;
                     n.picked = picked;
                     self.tool = Tool::OffsetEdge(n);

@@ -336,6 +336,13 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
+        // An offset's one dimension.
+        if let Some(d) = self.offset_dims().into_iter().find(|d| d.on_label(c)) {
+            self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::Offset, other: None, pair: Some(d.pair) });
+            self.numeric = Some(String::new());
+            self.numpad_at = Some(c);
+            return;
+        }
         // An angle between two lines, kept or shown for the two picked ones (s15-007).
         if let Some(a) = self.angle_dims().into_iter().find(|a| (a.label - c).length() < 30.0) {
             self.dim_edit = Some(DimEdit { sketch: a.sketch, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None });
@@ -1458,6 +1465,8 @@ impl Workspace {
                     return;
                 }
                 let hit = self.pick_at(c);
+                // A curve is picked from a few pixels away: the place on it is what was clicked.
+                self.last_hit = hit.map(|(p, at)| crate::workspace::tools::on_curve(&self.session, p, at).unwrap_or(at));
                 // Outside a sketch, a plain click on a shown sketch's curve opens that sketch with the curve picked, so
                 // its tools (Move/Rotate and the rest) act on it. Measure only picks it (as observed).
                 if let Some((p @ Pick::SketchEntity { sketch, .. }, _)) = hit
@@ -1475,7 +1484,6 @@ impl Workspace {
                         return;
                     }
                 }
-                self.last_hit = hit.map(|(_, at)| at);
                 // A body that is one face all round (a sphere) is picked whole by a plain click (26.202, s40-022).
                 let whole = awaiting.is_none() && (matches!(self.tool, Tool::Idle) || self.predicted);
                 let hit_pick = hit.map(|(p, _)| match p {
@@ -2208,5 +2216,283 @@ mod world_axis_tests {
             let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
             assert!(((b.min + b.max) / 2.0 - DVec3::from(want)).length() < 1e-3, "x {x}: {b:?}");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod offset_edge_tests {
+    use std::sync::Arc;
+
+    use glam::DVec3;
+    use serde_json::{Value, json};
+    use shapecraft_doc::{Constraint, constraints::offset_ends};
+
+    use super::super::dimensions::DimKind;
+    use crate::workspace::badges::Badge;
+    use crate::workspace::tools::{OffsetEdgeTool, Tool};
+    use crate::workspace::{ToolKind, Workspace};
+
+    /// A workspace in an open sketch on XY with these commands run, drawn once so model points have a place on screen.
+    fn sketching(setup: &[(&str, Value)]) -> Workspace {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Offsets");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        for (id, params) in setup {
+            ws.session.execute(id, params).unwrap();
+        }
+        frame(&egui::Context::default(), &mut ws, Vec::new());
+        ws.session.selection.clear();
+        ws.tool = Tool::Idle;
+        ws
+    }
+
+    /// Draws a frame with this input and returns the words in it.
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        let words = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(words).collect()
+    }
+
+    /// A click anywhere on the view, badges and dimensions included; the words on screen after it.
+    fn tap(ws: &mut Workspace, at: egui::Pos2) -> Vec<String> {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, ws, Vec::new());
+        }
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, ws, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, ws, vec![button(true)]);
+        frame(&ctx, ws, vec![button(false)]);
+        frame(&ctx, ws, Vec::new())
+    }
+
+    /// A circle of radius 15 (curve 0) offset by `d` at (12, -9) (curve 1).
+    fn with_ring(d: f64) -> Workspace {
+        sketching(&[
+            ("circle", json!({"center": [0, 0], "radius": 15})),
+            ("offset_edge", json!({"entities": [0], "distance": d, "dimension": true, "at": [12, -9]})),
+        ])
+    }
+
+    fn radius(ws: &Workspace, k: usize) -> f64 {
+        shapecraft_doc::constraints::curve(&ws.session.active_sketch().unwrap().entities[k]).unwrap().1
+    }
+
+    fn offsets(ws: &Workspace) -> usize {
+        ws.session.active_sketch().unwrap().constraints.iter().filter(|c| matches!(c, Constraint::Offset { .. })).count()
+    }
+
+    #[test]
+    fn an_offset_shows_one_dimension_where_it_was_made() {
+        let ws = sketching(&[
+            ("rectangle", json!({"corner": [0, 0], "opposite": [40, 20]})),
+            ("offset_edge", json!({"entities": [0, 1, 2, 3], "distance": 3.5, "dimension": true, "at": [0, 8]})),
+        ]);
+        let dims = ws.offset_dims();
+        let [d] = &dims[..] else { panic!("{}", dims.len()) };
+        assert_eq!(d.value, 3.5);
+        for (end, x) in d.ends.iter().zip([0.0, -3.5]) {
+            let want = ws.to_screen(DVec3::new(x, 8.0, 0.0)).unwrap();
+            assert!(end.distance(want) < 0.5, "{end:?} {want:?}");
+        }
+        assert!(ws.point_dims().is_empty());
+    }
+
+    #[test]
+    fn typing_into_an_offset_dimension_moves_the_copy() {
+        let mut ws = with_ring(5.0);
+        let label = ws.offset_dims()[0].label;
+        tap(&mut ws, label);
+        assert!(ws.dim_edit.is_some_and(|e| e.kind == DimKind::Offset), "{:?}", ws.dim_edit);
+        ws.numeric = Some("8".into());
+        ws.commit_dim_edit();
+        assert!((radius(&ws, 0) - 15.0).abs() < 1e-9 && (radius(&ws, 1) - 23.0).abs() < 1e-6, "{}", radius(&ws, 1));
+        // An inward copy has no room for 20: it stays, and a note says why.
+        let mut ws = with_ring(-5.0);
+        let label = ws.offset_dims()[0].label;
+        tap(&mut ws, label);
+        ws.numeric = Some("20".into());
+        ws.commit_dim_edit();
+        assert!((radius(&ws, 1) - 10.0).abs() < 1e-9);
+        assert!(ws.toasts.iter().any(|t| t.failure.is_some()));
+    }
+
+    #[test]
+    fn a_click_on_the_copy_by_its_dimension_picks_the_copy() {
+        let mut ws = with_ring(5.0);
+        let [from, to] = ws.offset_dims()[0].ends;
+        // Just along the copy from the arrowhead, on the side away from the value.
+        let side = (to - ws.offset_dims()[0].label).dot((to - from).rot90()).signum();
+        tap(&mut ws, to + (to - from).rot90().normalized() * side * 12.0);
+        assert!(ws.dim_edit.is_none(), "{:?}", ws.dim_edit);
+        assert!(matches!(ws.session.selection[..], [shapecraft_doc::Pick::SketchEntity { entity: 1, .. }]), "{:?}", ws.session.selection);
+    }
+
+    #[test]
+    fn an_offset_wears_a_badge_on_both_curves() {
+        let mut ws = with_ring(5.0);
+        assert!(ws.constraint_badges().is_empty(), "nothing picked");
+        ws.settings.always_show_constraints = true;
+        let badges: Vec<_> = ws.constraint_badges().into_iter().filter(|b| matches!(b.3, Constraint::Offset { .. })).collect();
+        let [a, b] = &badges[..] else { panic!("{}", badges.len()) };
+        assert_eq!(a.2, b.2);
+        for y in [15.0, 20.0] {
+            let top = ws.to_screen(DVec3::new(0.0, y, 0.0)).unwrap();
+            assert!([a, b].iter().any(|badge| badge.0.center().distance(top) < 45.0), "{:?} {:?} {top:?}", a.0, b.0);
+        }
+        ws.selected_constraint = Some((a.1, a.2));
+        ws.delete_selection();
+        assert_eq!(offsets(&ws), 0);
+        assert_eq!(ws.session.active_sketch().unwrap().entities.len(), 2);
+    }
+
+    #[test]
+    fn a_clicked_offset_badge_lights_both() {
+        let mut ws = with_ring(5.0);
+        ws.settings.always_show_constraints = true;
+        let named = |words: &[String]| words.iter().any(|w| w == "Offset constraint");
+        let (at, sketch, index, _) = ws.constraint_badges().into_iter().find(|b| matches!(b.3, Constraint::Offset { .. })).unwrap();
+        let words = tap(&mut ws, at.center());
+        assert_eq!(ws.selected_constraint, Some((sketch, index)));
+        assert!(named(&words), "{words:?}");
+        let empty = ws.to_screen(DVec3::new(18.0, -18.0, 0.0)).unwrap();
+        let words = tap(&mut ws, empty);
+        assert_eq!(ws.selected_constraint, None);
+        assert!(!named(&words));
+    }
+
+    fn with_circle() -> Workspace {
+        sketching(&[("circle", json!({"center": [0, 0], "radius": 15}))])
+    }
+
+    fn with_outline() -> Workspace {
+        sketching(&[("rectangle", json!({"corner": [0, 0], "opposite": [40, 20]}))])
+    }
+
+    fn click(ws: &mut Workspace, x: f64, y: f64) {
+        ws.click_at(ws.to_screen(DVec3::new(x, y, 0.0)).unwrap(), false);
+    }
+
+    fn running(ws: &Workspace) -> &OffsetEdgeTool {
+        let Tool::OffsetEdge(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t
+    }
+
+    #[test]
+    fn offset_edge_starts_where_the_curve_was_clicked() {
+        let mut ws = with_circle();
+        ws.start_tool(ToolKind::OffsetEdge);
+        click(&mut ws, 12.0, -9.0);
+        let t = running(&ws);
+        assert!(t.anchor.distance(DVec3::new(12.0, -9.0, 0.0)) < 0.05, "{}", t.anchor);
+        assert!(t.dir.distance(DVec3::new(0.8, -0.6, 0.0)) < 0.01, "{}", t.dir);
+        // Beside a corner it still points straight out of the clicked side.
+        for y in [4.0, 0.5] {
+            let mut ws = with_outline();
+            ws.variants.insert("Offset Edge".into(), 1);
+            ws.start_tool(ToolKind::OffsetEdge);
+            click(&mut ws, 0.0, y);
+            let t = running(&ws);
+            assert_eq!(t.entities.len(), 4);
+            assert!(t.anchor.distance(DVec3::new(0.0, y, 0.0)) < 0.05, "{}", t.anchor);
+            assert!(t.dir.distance(-DVec3::X) < 1e-9, "{}", t.dir);
+        }
+    }
+
+    #[test]
+    fn a_click_a_few_pixels_off_the_curve_starts_the_handle_beside_it() {
+        let off = |ws: &Workspace, x, y, px| ws.to_screen(DVec3::new(x, y, 0.0)).unwrap() + px;
+        for px in [egui::vec2(4.0, 0.0), egui::vec2(-4.0, 0.0)] {
+            for tool_first in [true, false] {
+                let mut ws = with_outline();
+                let at = off(&ws, 40.0, 15.0, px);
+                if tool_first {
+                    ws.start_tool(ToolKind::OffsetEdge);
+                }
+                ws.click_at(at, false);
+                if !tool_first {
+                    ws.start_tool(ToolKind::OffsetEdge);
+                }
+                let t = running(&ws);
+                assert_eq!(t.entities, [1]);
+                let from = ws.to_screen(t.anchor).unwrap().distance(at);
+                assert!(from < 4.5 && (t.anchor.x - 40.0).abs() < 1e-6, "{px:?} {tool_first}: {from} px from the pointer");
+            }
+            let mut ws = with_circle();
+            let at = off(&ws, 12.0, -9.0, px);
+            ws.start_tool(ToolKind::OffsetEdge);
+            ws.click_at(at, false);
+            let t = running(&ws);
+            let from = ws.to_screen(t.anchor).unwrap().distance(at);
+            assert!(from < 4.5 && (t.anchor.length() - 15.0).abs() < 1e-6, "{px:?}: {from} px from the pointer");
+        }
+    }
+
+    #[test]
+    fn a_click_inside_an_outline_starts_the_handle_on_its_nearest_side() {
+        for (x, y, side) in [(33.0, 11.0, (40.0, 11.0)), (12.0, 16.0, (12.0, 20.0)), (3.0, 8.0, (0.0, 8.0))] {
+            let mut ws = with_outline();
+            ws.start_tool(ToolKind::OffsetEdge);
+            click(&mut ws, x, y);
+            let t = running(&ws);
+            assert!(t.region.is_some());
+            assert!(t.anchor.distance(DVec3::new(side.0, side.1, 0.0)) < 0.05, "({x}, {y}): {}", t.anchor);
+        }
+    }
+
+    #[test]
+    fn changing_the_offset_type_keeps_the_handle() {
+        let mut ws = with_outline();
+        ws.variants.insert("Offset Edge".into(), 1);
+        ws.start_tool(ToolKind::OffsetEdge);
+        click(&mut ws, 0.0, 4.0);
+        let was = running(&ws).anchor;
+        assert!(was.distance(DVec3::new(0.0, 4.0, 0.0)) < 0.05, "{was}");
+        for (kind, n) in [(0, 1), (1, 4)] {
+            ws.badge_pick(Badge::OffsetType, kind);
+            let t = running(&ws);
+            assert_eq!(t.entities.len(), n);
+            assert!(t.anchor.distance(was) < 1e-9, "{}", t.anchor);
+        }
+    }
+
+    #[test]
+    fn offset_edge_without_a_click_on_the_curve_starts_at_its_middle() {
+        for hit in [None, Some(DVec3::new(100.0, 100.0, 0.0)), Some(DVec3::new(10.0, 0.0, 30.0))] {
+            let mut ws = with_outline();
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = (0..4).map(|entity| shapecraft_doc::Pick::SketchEntity { sketch, entity }).collect();
+            ws.last_hit = hit;
+            ws.start_tool(ToolKind::OffsetEdge);
+            assert!(running(&ws).anchor.distance(DVec3::new(20.0, 0.0, 0.0)) < 1e-9, "{hit:?}: {}", running(&ws).anchor);
+        }
+    }
+
+    #[test]
+    fn a_finished_offset_leaves_its_dimension_and_nothing_picked() {
+        let mut ws = with_circle();
+        ws.start_tool(ToolKind::OffsetEdge);
+        click(&mut ws, 12.0, -9.0);
+        ws.numeric = Some("5".into());
+        ws.commit_tool();
+        let sk = ws.session.active_sketch().unwrap();
+        let offsets: Vec<&Constraint> =
+            sk.constraints.iter().filter(|c| matches!(c, Constraint::Offset { value, .. } if *value == 5.0)).collect();
+        let [offset] = offsets[..] else { panic!("{:?}", sk.constraints) };
+        let (from, _) = offset_ends(&sk.entities, offset).unwrap();
+        assert!(from.distance(glam::DVec2::new(12.0, -9.0)) < 0.05, "{from}");
+        assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
     }
 }

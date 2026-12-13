@@ -13,10 +13,13 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// 2: sketches on faces line up with the standard views (older files keep their frame: `legacy_face_axes`).
-pub const FILE_VERSION: u32 = 3;
-/// What projects without mesh bodies are still saved as, so earlier versions keep opening them; a project with mesh
-/// bodies (version 3) tells an earlier version it was made by a newer ShapeCraft instead of being misread.
+/// The newest version, which only a project with an offset dimension is saved as. Each project gets the lowest version
+/// that can hold it, so earlier versions keep opening it, and one they would misread says it was made by a newer
+/// ShapeCraft instead.
+pub const FILE_VERSION: u32 = 4;
+/// Projects with mesh bodies.
+const FILE_VERSION_MESHES: u32 = 3;
+/// All others: sketches on faces line up with the standard views (older files keep their frame: `legacy_face_axes`).
 const FILE_VERSION_NO_MESHES: u32 = 2;
 /// The folder mesh bodies' triangles are kept in, one file each (`Facets::to_bytes`).
 pub const MESHES_DIR: &str = "meshes";
@@ -180,11 +183,26 @@ pub fn save(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<(), Proje
     save_file(doc, file, kernel, dir)
 }
 
+/// The lowest version that can hold the document (see [`FILE_VERSION`]).
+fn version_of(doc: &Document) -> u32 {
+    // Its step counts too: a replay makes the dimension again.
+    let makes_offset = |e: &crate::LogEntry| e.command == "offset_edge" && e.params["dimension"] == true;
+    if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
+        || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(makes_offset)
+    {
+        FILE_VERSION
+    } else if doc.bodies.iter().any(Body::is_mesh) {
+        FILE_VERSION_MESHES
+    } else {
+        FILE_VERSION_NO_MESHES
+    }
+}
+
 /// The document as `project.json` holds it (the bodies' shapes go to STEP separately).
 fn file_of(doc: &Document) -> ProjectFile {
     let (next_id, body_counter, sketch_counter, plane_counter, axis_counter) = doc.counters();
     ProjectFile {
-        version: if doc.bodies.iter().any(Body::is_mesh) { FILE_VERSION } else { FILE_VERSION_NO_MESHES },
+        version: version_of(doc),
         legacy_face_axes: doc.legacy_face_axes,
         name: doc.name.clone(),
         units: doc.units,
@@ -1286,6 +1304,34 @@ mod file_ops_tests {
         assert!(rename(&root.join("Not there"), "New").is_err());
         assert!(fs::read_dir(&renamed).unwrap().flatten().all(|e| !e.path().to_string_lossy().ends_with(".tmp")));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_with_an_offset_dimension_says_it_needs_a_newer_app() {
+        let mut doc = Document::new("Part");
+        assert_eq!(file_of(&doc).version, 2);
+        let mut offset = |params| {
+            doc.history = vec![HistoryStep {
+                entries: vec![crate::LogEntry {
+                    command: "offset_edge".into(),
+                    params,
+                    selection: Vec::new(),
+                    active_sketch: None,
+                    refs: Vec::new(),
+                }],
+                ..Default::default()
+            }];
+            file_of(&doc).version
+        };
+        assert_eq!(offset(serde_json::json!({"entities": [0], "distance": 5})), 2);
+        assert_eq!(offset(serde_json::json!({"entities": [0], "distance": 5, "dimension": true})), 4, "a replay needs it");
+        doc.history.clear();
+        let id = doc.alloc_id();
+        let held = crate::Constraint::Offset { pairs: Vec::new(), value: 5.0, at: crate::OffsetSpot::default() };
+        let mut sketch = Sketch::new(id, "Sketch 01".into(), SketchPlane::XY, None);
+        sketch.constraints.push(held);
+        doc.sketches.push(sketch);
+        assert_eq!(file_of(&doc).version, 4);
     }
 
     #[test]

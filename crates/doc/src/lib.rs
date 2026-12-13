@@ -15,7 +15,7 @@ mod sketch;
 pub mod sketch_curve;
 pub mod sketch_ops;
 pub mod text;
-pub use constraints::{Along, Constraint, Element};
+pub use constraints::{Along, Constraint, Element, OffsetPair, OffsetSpot};
 pub use expr::{VarKind, Variable};
 pub use sketch::{
     RectFrame, Region, Sketch, SketchEntity, SketchPattern, SketchPlane, arc_points, bspline_points, circle_through, rectangle_centers,
