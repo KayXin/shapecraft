@@ -128,7 +128,8 @@ fn dashes_stay_even_in_perspective() {
         let Some(px) = lit(vec![line((0.0, from), (0.0, 400.0))], &[0], false, &cam, (100, 1200), true, 1.0) else { return };
         let s = starts(&px, 8);
         assert!(s.len() >= 5, "{from}: {s:?}");
-        assert!(s.windows(2).all(|w| (24..=26).contains(&(w[1] - w[0]))), "{from}: {s:?}");
+        // The line's far end can cut the first dash short, so the gap after it doesn't count.
+        assert!(s.windows(2).skip(1).all(|w| (24..=26).contains(&(w[1] - w[0]))), "{from}: {s:?}");
     }
 }
 
