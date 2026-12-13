@@ -739,6 +739,8 @@ impl Workspace {
         if pressed
             && let Some(p) = pointer
             && (p - at).length() < 14.0
+            // Where they overlap (a quarter turn seen edge-on) the nearer handle takes it, the angle's on a tie.
+            && self.arrow_handle().and_then(|(turned, ..)| self.to_screen(turned)).is_none_or(|main| p.distance(at) < p.distance(main) - 0.5)
             && let Tool::Revolve(t) = &mut self.tool
         {
             t.lifting = Some((p, t.height));
@@ -777,19 +779,21 @@ impl Workspace {
         }
         let Tool::Revolve(t) = &self.tool else { return false };
         let Some(held) = t.dragging else { return false };
-        let (now, pulled) = pointer.map_or(held, |p| self.turned_by(p, foot, turn, held));
+        let (now, mut pulled) = pointer.map_or(held, |p| self.turned_by(p, foot, turn, held));
         if let Tool::Revolve(t) = &mut self.tool {
-            // (Adding 0 turns a -0 into 0.)
-            let stepped = |pulled: f64| (pulled / STEP).round() * STEP + 0.0;
-            // Pulled on past a full turn it starts over; one that rises winds on.
-            let pulled = if t.height.abs() > 1e-9 {
-                pulled.clamp(-t.max_angle(), t.max_angle())
-            } else if stepped(pulled).abs() > 360.0 {
-                pulled - 360.0 * pulled.signum()
-            } else {
-                pulled
-            };
-            t.angle = stepped(pulled);
+            let rises = t.height.abs() > 1e-9;
+            if rises {
+                pulled = pulled.clamp(-t.max_angle(), t.max_angle());
+            }
+            let stepped = |pulled: f64| (pulled / STEP).round() * STEP;
+            let a = stepped(pulled);
+            // Held without reaching another step, the angle stays as it was (a full turn, or one typed between steps).
+            if a != stepped(held.1) {
+                // Pulled on past a full turn it starts over (360, then 5), and back again; one that rises winds on.
+                let a = if rises || a.abs() <= 360.0 { a } else { a.signum() * ((a.abs() - STEP).rem_euclid(360.0) + STEP) };
+                // (Adding 0 turns a -0 into 0.)
+                t.angle = a + 0.0;
+            }
             t.dragging = (!released).then_some((now, pulled));
         }
         true
@@ -1140,5 +1144,59 @@ mod drag_tests {
         set_angle(&mut ws, 0.0, 0.0);
         let drawn = shapes(&ctx, &mut ws);
         assert!(filled_at(&drawn, angle, red) && filled_at(&drawn, height, red));
+    }
+
+    /// A press held long enough counts as a drag; until the pointer has moved a step the angle stays as it was.
+    #[test]
+    fn holding_revolves_handle_still_keeps_the_angle() {
+        for angle in [360.0, -360.0, 47.0] {
+            let (mut ws, ctx) = revolving();
+            set_angle(&mut ws, angle, 0.0);
+            let p = at(&ws, angle);
+            let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+            for (time, events) in [
+                (10.0, vec![Event::PointerMoved(p)]),
+                (10.1, vec![button(p, true)]),
+                (11.0, Vec::new()),
+                (12.0, Vec::new()),
+                (12.1, vec![button(p, false)]),
+            ] {
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            }
+            assert_eq!(revolve(&ws).angle, angle);
+        }
+    }
+
+    /// Overshooting a full turn and coming back gives the full turn again.
+    #[test]
+    fn a_revolve_pull_comes_back_over_a_full_turn() {
+        for (out, back, angle) in [(365.0, 360.0, 360.0), (400.0, 300.0, 300.0), (-365.0, -355.0, -355.0), (725.0, 720.0, 360.0)] {
+            let (mut ws, ctx) = revolving();
+            let way = |from: f64, to: f64| {
+                let legs = ((to - from).abs() / 15.0).ceil();
+                (0..=legs as i32).map(move |k| from + (to - from) * f64::from(k) / legs)
+            };
+            let path: Vec<Pos2> = way(0.0, out).chain(way(out, back)).map(|a| at(&ws, a)).collect();
+            drag(&ctx, &mut ws, &path);
+            assert_eq!(revolve(&ws).angle, angle, "out to {out}, back to {back}");
+        }
+    }
+
+    /// Edge-on a quarter turn puts the handle right on the height arrow: the handle is on top and is the one pulled.
+    #[test]
+    fn revolves_handle_is_taken_before_the_height_arrow_under_it() {
+        let (mut ws, ctx) = revolving();
+        set_angle(&mut ws, 90.0, 0.0);
+        (ws.camera.yaw, ws.camera.pitch, ws.camera.ortho) = (0.0, 0.0, 1.0);
+        let p = at(&ws, 90.0);
+        assert!(ws.revolve_height_handle().unwrap().0.distance(p) < 1.0, "they meet");
+        let drawn = shapes(&ctx, &mut ws);
+        let last = |fill| (0..drawn.len()).rev().find(|i| filled_at(&drawn[*i..=*i], p, fill));
+        assert!(last(crate::theme::Tokens::sketch_blue()) > last(egui::Color32::WHITE), "the angle's is on top");
+        drag(&ctx, &mut ws, &[p, p + vec2(60.0, -60.0)]);
+        assert_eq!(revolve(&ws).height, 0.0);
+        assert!(revolve(&ws).angle != 90.0, "it turned");
     }
 }

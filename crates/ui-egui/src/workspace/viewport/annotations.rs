@@ -974,6 +974,28 @@ impl Workspace {
             // badge and then the angle. At 0° there's nothing to make: no circle, and the handles are red.
             let ink = Color32::from_white_alpha(215);
             let flat = t.angle.abs() < 1e-9;
+            // The height arrow on the axis: pulled along it, the profile rises as it turns (a helix); its length in
+            // a pill beside it, or the value field once Tab moved on to it.
+            if let Some((hs, hdir, _)) = self.revolve_height_handle() {
+                if t.height.abs() > 1e-9 {
+                    painter.add(egui::Shape::dashed_line(&[f, hs], Stroke::new(1.3, ink), 5.0, 4.0));
+                }
+                let hot = t.lifting.is_some() || t.height_typed || self.cursor.is_some_and(|p| (p - hs).length() < 16.0);
+                let fill = match (flat, hot) {
+                    (true, _) => Tokens::danger(),
+                    (_, true) => Tokens::accent(),
+                    _ => Color32::WHITE,
+                };
+                double_arrow(&painter, hs, hdir, 12.0, fill, theme::c(0x5a5d66));
+                let side = vec2(-hdir.y, hdir.x);
+                let side = if side.x < 0.0 { -side } else { side };
+                if t.height_typed && typed.is_some() {
+                    value_box(&painter, hs + side * 70.0, "", typed);
+                } else if t.height.abs() > 1e-9 || t.height_typed {
+                    let text = format_length(t.height, units);
+                    pill(&painter, hs + side * (24.0 + text.chars().count() as f32 * 3.3), &text, true);
+                }
+            }
             if let Some((at, along)) = self.revolve_handle(t)
                 && let Some(s0) = self.to_screen(at)
             {
@@ -1018,28 +1040,6 @@ impl Workspace {
                     value_box(&painter, at + out * 40.0, "", typing_angle);
                 } else {
                     axis_pill(&painter, at, out, &shown, true);
-                }
-            }
-            // The height arrow on the axis: pulled along it, the profile rises as it turns (a helix); its length in
-            // a pill beside it, or the value field once Tab moved on to it.
-            if let Some((hs, hdir, _)) = self.revolve_height_handle() {
-                if t.height.abs() > 1e-9 {
-                    painter.add(egui::Shape::dashed_line(&[f, hs], Stroke::new(1.3, ink), 5.0, 4.0));
-                }
-                let hot = t.lifting.is_some() || t.height_typed || self.cursor.is_some_and(|p| (p - hs).length() < 16.0);
-                let fill = match (flat, hot) {
-                    (true, _) => Tokens::danger(),
-                    (_, true) => Tokens::accent(),
-                    _ => Color32::WHITE,
-                };
-                double_arrow(&painter, hs, hdir, 12.0, fill, theme::c(0x5a5d66));
-                let side = vec2(-hdir.y, hdir.x);
-                let side = if side.x < 0.0 { -side } else { side };
-                if t.height_typed && typed.is_some() {
-                    value_box(&painter, hs + side * 70.0, "", typed);
-                } else if t.height.abs() > 1e-9 || t.height_typed {
-                    let text = format_length(t.height, units);
-                    pill(&painter, hs + side * (24.0 + text.chars().count() as f32 * 3.3), &text, true);
                 }
             }
         } else if let Some((base, dir, value, _)) = handle
