@@ -3,6 +3,7 @@
 //! coupon, printers and real spool colours.
 
 pub mod analysis;
+pub mod bambu;
 pub mod mesh;
 pub mod objects;
 pub mod orient;

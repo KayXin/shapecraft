@@ -93,7 +93,12 @@ pub struct BambuProfile {
     /// Per nozzle: its extruder type and the variants Bambu Studio keeps filament settings for.
     pub extruders: &'static [&'static str],
     pub variants: &'static [&'static str],
+    /// A printer with two nozzles: where each one reaches (Bambu's "0x0,325x0,…" outline) and how high. Bambu Studio's
+    /// slicer needs these in a project when it can't take them from the printer's preset.
+    pub reach: &'static [(&'static str, &'static str)],
 }
+
+const H2D_REACH: &[(&str, &str)] = &[("0x0,325x0,325x320,0x320", "320"), ("25x0,350x0,350x320,25x320", "325")];
 
 const DD: &str = "Direct Drive";
 const V2: &str = "Direct Drive Standard,Direct Drive High Flow";
@@ -101,37 +106,54 @@ const V3: &str = "Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D 
 
 /// The Bambu Studio profiles of one of our Bambu Lab printers (none for other brands).
 pub fn bambu(id: &str) -> Option<BambuProfile> {
-    let b =
-        |machine, model, process, filament, extruders, variants| BambuProfile { machine, model, process, filament, extruders, variants };
+    let b = |machine, model, process, filament, extruders, variants| BambuProfile {
+        machine,
+        model,
+        process,
+        filament,
+        extruders,
+        variants,
+        reach: &[],
+    };
     Some(match id {
         "bambu-h2s" => b("Bambu Lab H2S 0.4 nozzle", "Bambu Lab H2S", "0.20mm Standard @BBL H2S", "Bambu PLA Basic @BBL H2S", &[DD], &[V3]),
-        "bambu-h2d" => b(
-            "Bambu Lab H2D 0.4 nozzle",
-            "Bambu Lab H2D",
-            "0.20mm Standard @BBL H2D",
-            "Bambu PLA Basic @BBL H2D",
-            &[DD, DD],
-            &[V3, "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow,Direct Drive E3D High Flow"],
-        ),
-        "bambu-h2d-pro" => b(
-            "Bambu Lab H2D Pro 0.4 nozzle",
-            "Bambu Lab H2D Pro",
-            "0.20mm Standard @BBL H2DP",
-            "Bambu PLA Basic @BBL H2DP",
-            &[DD, DD],
-            &[V2, "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow"],
-        ),
-        "bambu-h2c" => {
-            b("Bambu Lab H2C 0.4 nozzle", "Bambu Lab H2C", "0.20mm Standard @BBL H2C", "Bambu PLA Basic @BBL H2C", &[DD, DD], &[V3, V2])
-        }
-        "bambu-x2d" => b(
-            "Bambu Lab X2D 0.4 nozzle",
-            "Bambu Lab X2D",
-            "0.20mm Standard @BBL X2D",
-            "Bambu PLA Basic @BBL X2D 0.4 nozzle",
-            &[DD, "Bowden"],
-            &[V3, "Bowden Standard,Bowden High Flow,Bowden E3D High Flow"],
-        ),
+        "bambu-h2d" => BambuProfile {
+            reach: H2D_REACH,
+            ..b(
+                "Bambu Lab H2D 0.4 nozzle",
+                "Bambu Lab H2D",
+                "0.20mm Standard @BBL H2D",
+                "Bambu PLA Basic @BBL H2D",
+                &[DD, DD],
+                &[V3, "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow,Direct Drive E3D High Flow"],
+            )
+        },
+        "bambu-h2d-pro" => BambuProfile {
+            reach: H2D_REACH,
+            ..b(
+                "Bambu Lab H2D Pro 0.4 nozzle",
+                "Bambu Lab H2D Pro",
+                "0.20mm Standard @BBL H2DP",
+                "Bambu PLA Basic @BBL H2DP",
+                &[DD, DD],
+                &[V2, "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow"],
+            )
+        },
+        "bambu-h2c" => BambuProfile {
+            reach: &[("0x0,325x0,325x320,0x320", "320"), ("25x0,330x0,330x320,25x320", "325")],
+            ..b("Bambu Lab H2C 0.4 nozzle", "Bambu Lab H2C", "0.20mm Standard @BBL H2C", "Bambu PLA Basic @BBL H2C", &[DD, DD], &[V3, V2])
+        },
+        "bambu-x2d" => BambuProfile {
+            reach: &[("0x0,256x0,256x256,0x256", "261"), ("20.5x0,256x0,256x256,20.5x256", "256")],
+            ..b(
+                "Bambu Lab X2D 0.4 nozzle",
+                "Bambu Lab X2D",
+                "0.20mm Standard @BBL X2D",
+                "Bambu PLA Basic @BBL X2D 0.4 nozzle",
+                &[DD, "Bowden"],
+                &[V3, "Bowden Standard,Bowden High Flow,Bowden E3D High Flow"],
+            )
+        },
         "bambu-x1c" => {
             b("Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 Carbon", "0.20mm Standard @BBL X1C", "Bambu PLA Basic @BBL X1C", &[DD], &[V2])
         }

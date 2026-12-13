@@ -393,6 +393,14 @@ fn what_one_plate_cant_hold_goes_on_more_and_the_3mf_keeps_them() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The project settings in a stored (uncompressed) 3MF's text.
+fn project_settings(text: &str) -> serde_json::Value {
+    let at = text.find("Metadata/project_settings.config").unwrap();
+    let start = at + text[at..].find("{\n").unwrap();
+    let end = start + text[start..].find("\n}").unwrap() + 2;
+    serde_json::from_str(&text[start..end]).unwrap()
+}
+
 #[test]
 fn for_bambu_studio_the_3mf_is_a_project_on_the_printers_own_presets() {
     let mut s = session();
@@ -415,16 +423,18 @@ fn for_bambu_studio_the_3mf_is_a_project_on_the_printers_own_presets() {
     let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
     assert!(text.contains("<metadata name=\"Application\">BambuStudio-02.00.00.00</metadata>"));
     assert!(text.contains("Metadata/project_settings.config"));
-    let start = text.find("\"from\": \"project\"").map(|i| text[..i].rfind('{').unwrap()).unwrap();
-    let end = start + text[start..].find("\n}").unwrap() + 2;
-    let cfg: serde_json::Value = serde_json::from_str(&text[start..end]).unwrap();
+    let cfg = project_settings(&text);
     assert_eq!(cfg["printer_settings_id"], "Bambu Lab X1 Carbon 0.4 nozzle");
     assert_eq!(cfg["print_settings_id"], "0.20mm Standard @BBL X1C");
     // White, red, the grey block, then the painted black: four filaments, each Bambu PLA Basic.
     assert_eq!(cfg["filament_colour"], json!(["#FFFFFF", "#CC1A1A", "#B3B3B8", "#000000"]), "{cfg}");
     assert_eq!(cfg["filament_settings_id"].as_array().unwrap().len(), 4);
-    assert_eq!(cfg["inherits_group"].as_array().unwrap().len(), 6);
+    // Process, four filaments, printer (with Bambu Studio installed here, no inherited group: every setting is in).
+    if let Some(g) = cfg.get("inherits_group") {
+        assert_eq!(g.as_array().unwrap().len(), 6);
+    }
     assert_eq!(cfg["different_settings_to_system"].as_array().unwrap().len(), 6);
+    assert!(cfg["printable_height"].as_str().is_some(), "Bambu Studio crashes reading a project without it (#145)");
     let variants = cfg["filament_extruder_variant"].as_array().unwrap().len();
     assert_eq!(variants, cfg["filament_self_index"].as_array().unwrap().len());
     assert_eq!(variants, 8, "two variants per filament on the X1C");
@@ -521,4 +531,76 @@ fn the_slicer_gets_every_object_where_the_print_workspace_shows_it() {
     s.execute("export_3mf", &one).unwrap();
     assert_eq!(footprints(&path), vec![("Body 02".into(), 240.0, 190.0, 260.0, 210.0)]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tiny Bambu Lab preset folder: a printer, its process and three filaments.
+fn bambu_fixture(dir: &std::path::Path) {
+    let put = |kind: &str, name: &str, v: serde_json::Value| {
+        let d = dir.join(kind);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{name}.json")), v.to_string()).unwrap();
+    };
+    put(
+        "machine",
+        "Bambu Lab A1 mini 0.4 nozzle",
+        json!({"name": "Bambu Lab A1 mini 0.4 nozzle", "instantiation": "true", "printable_height": "180",
+               "printable_area": ["0x0", "180x0", "180x180", "0x180"], "machine_start_gcode": "{if x}G28{endif}"}),
+    );
+    put("process", "0.20mm Standard @BBL A1M", json!({"name": "0.20mm Standard @BBL A1M", "enable_prime_tower": "1", "wall_loops": "2"}));
+    let fil = |name: &str, ty: &str, id: &str, temp: &str| {
+        json!({"name": name, "instantiation": "true", "filament_id": id, "filament_type": [ty], "nozzle_temperature": [temp],
+               "compatible_printers": ["Bambu Lab A1 mini 0.4 nozzle"]})
+    };
+    put("filament", "Bambu PLA Basic @BBL A1M", fil("Bambu PLA Basic @BBL A1M", "PLA", "GFA00", "220"));
+    put("filament", "Generic PETG @BBL A1M", fil("Generic PETG @BBL A1M", "PETG", "GFG99", "255"));
+    put("filament", "Generic TPU @BBL A1M", fil("Generic TPU @BBL A1M", "TPU", "GFU99", "230"));
+}
+
+#[test]
+fn each_material_gets_its_own_filament_preset_in_a_bambu_project() {
+    let mut s = session();
+    let a = cube(&s, [0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    let a = add(&mut s, a);
+    let b = cube(&s, [40.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    let b = add(&mut s, b);
+    let c = cube(&s, [80.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    let c = add(&mut s, c);
+    let d = cube(&s, [120.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let d = add(&mut s, d);
+    s.execute("print_material", &json!({"items": [b.0, c.0], "material": "PETG"})).unwrap();
+    s.execute("print_material", &json!({"items": [d.0], "material": "TPU"})).unwrap();
+    assert!(s.execute("print_material", &json!({"items": [d.0], "material": "<x>"})).is_err());
+    let dir = std::env::temp_dir().join(format!("shapecraft-bambu-mat-{}", std::process::id()));
+    let presets = dir.join("BBL");
+    bambu_fixture(&presets);
+    let path = dir.join("m.3mf");
+    let export = |s: &mut crate::Session, presets: &str| {
+        s.execute(
+            "export_3mf",
+            &json!({"path": path, "print_pose": true, "printer": "bambu-a1-mini", "slicer": "Bambu Studio", "bambu_presets": presets}),
+        )
+        .unwrap();
+        project_settings(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()))
+    };
+    let cfg = export(&mut s, presets.to_str().unwrap());
+    // All four the same grey: PLA, PETG (two bodies, one slot), TPU.
+    assert_eq!(cfg["filament_type"], json!(["PLA", "PETG", "TPU"]), "{cfg}");
+    assert_eq!(cfg["filament_settings_id"], json!(["Bambu PLA Basic @BBL A1M", "Generic PETG @BBL A1M", "Generic TPU @BBL A1M"]));
+    assert_eq!(cfg["filament_ids"], json!(["GFA00", "GFG99", "GFU99"]));
+    assert_eq!(cfg["nozzle_temperature"], json!(["220", "255", "230"]), "each slot's own preset settings");
+    assert_eq!(cfg["wall_loops"], "2", "the process preset's");
+    assert_eq!(cfg["machine_start_gcode"], "{if x}G28{endif}", "the printer preset's");
+    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+    assert_eq!(text.matches("key=\"extruder\" value=\"2\"").count(), 2, "both PETG bodies on slot 2");
+    // No Bambu Studio: the preset names (Generic by Bambu's naming) and what its slicer needs.
+    let cfg = export(&mut s, "none");
+    assert_eq!(cfg["filament_settings_id"], json!(["Bambu PLA Basic @BBL A1M", "Generic PETG @BBL A1M", "Generic TPU @BBL A1M"]));
+    assert_eq!(cfg["printable_height"], "180");
+    assert!(cfg.get("wall_loops").is_none());
+    // The material goes with the project and its undo.
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.doc.print.material(d), None);
+    assert_eq!(s.doc.print.material(b), Some("PETG"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = a;
 }

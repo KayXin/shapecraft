@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use glam::DVec3;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use shapecraft_kernel::Mesh;
@@ -25,6 +25,9 @@ pub struct ExportBody<'a> {
     pub paint: Vec<[f32; 3]>,
     /// The print object it's a part of (an index into [`PrintGroups::objects`]), when laid out for printing.
     pub group: Option<usize>,
+    /// The filament type it prints in ("PETG"), when it was chosen; PLA otherwise. Bodies of one colour and one
+    /// material share a filament slot.
+    pub material: Option<String>,
 }
 
 /// Bodies laid out for printing: the objects they make up (name, plate) and the plates' names.
@@ -51,29 +54,66 @@ pub struct BambuProject {
     /// A prime tower at all: off when some plate has no room left for one (Bambu Studio can't turn it off for one
     /// plate, and its printers flush colour changes into their purge chute without it).
     pub prime_tower: bool,
+    /// The build volume (mm), written as the printable area when the printer's own settings aren't at hand.
+    pub bed: [f64; 3],
+    /// For two nozzles: where each reaches and how high (Bambu's outline text, mm), for the same case.
+    pub reach: Vec<(String, String)>,
+    /// Every setting of the printer and process presets, flattened from the Bambu Studio installed here; `None`
+    /// when it isn't installed (then only the preset names go in, and Bambu Studio fills in the rest).
+    pub machine_settings: Option<Map<String, Value>>,
+    pub process_settings: Option<Map<String, Value>>,
+    /// The filament preset for each material used ("PETG" → Generic PETG for this printer).
+    pub filaments: Vec<(String, BambuFilament)>,
+}
+
+/// A filament preset of Bambu Studio: its name, Bambu's id, and (from an installed Bambu Studio) its settings.
+#[derive(Clone, Debug, Default)]
+pub struct BambuFilament {
+    pub name: String,
+    pub id: String,
+    pub settings: Option<Map<String, Value>>,
 }
 
 /// The Bambu Studio version the project says it's from: the 2.0 format (per-nozzle filament variants), old enough
 /// that any 2.x opens it without asking about a newer file.
 const BAMBU_VERSION: &str = "02.00.00.00";
 
-/// The filaments a print uses: each distinct colour, the bodies' in the order they come, then painted ones.
-fn filament_colours(bodies: &[ExportBody]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |c: String| {
-        if !out.contains(&c) {
-            out.push(c);
+/// One filament a print uses: its material ("PLA", "PETG" …) and colour ("#RRGGBB").
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Slot {
+    material: String,
+    colour: String,
+}
+
+fn material_of(b: &ExportBody) -> String {
+    b.material.as_deref().map(crate::print::bambu::filament_type).unwrap_or_else(|| "PLA".into())
+}
+
+/// The filaments a print uses: each distinct material and colour, the bodies' in the order they come, then painted
+/// ones (a painted face is the body's material in its own colour).
+fn filament_colours(bodies: &[ExportBody]) -> Vec<Slot> {
+    let mut out: Vec<Slot> = Vec::new();
+    let mut add = |material: String, colour: String| {
+        let s = Slot { material, colour };
+        if !out.contains(&s) {
+            out.push(s);
         }
     };
     for b in bodies {
-        add(hex(b.color));
+        add(material_of(b), hex(b.color));
     }
     for b in bodies.iter().filter(|b| b.paint.len() == b.mesh.positions.len()) {
         for c in &b.paint {
-            add(hex(*c));
+            add(material_of(b), hex(*c));
         }
     }
     out
+}
+
+/// The slot (1-based) a body's own colour prints from.
+fn slot_of(slots: &[Slot], b: &ExportBody, colour: &str) -> Option<usize> {
+    let m = material_of(b);
+    slots.iter().position(|s| s.material == m && s.colour == colour).map(|k| k + 1)
 }
 
 /// A whole triangle painted with filament `slot` (1-based), in the slicers' triangle-selector code: two split bits
@@ -125,39 +165,175 @@ fn flush_volume(from: &str, to: &str) -> f64 {
     (v * 1.3 + 107.0).min(900.0).round()
 }
 
-/// `Metadata/project_settings.config` for Bambu Studio: the printer, process and filament system presets by name
-/// (each filament inheriting the PLA one), and per preset one setting said to differ from it. That list is what
-/// makes Bambu Studio take every other setting from the named preset instead of its built-in defaults.
-fn bambu_settings(bp: &BambuProject, filaments: &[String]) -> String {
-    let n = filaments.len().max(1);
-    let colours: Vec<String> = if filaments.is_empty() { vec!["#FFFFFF".into()] } else { filaments.to_vec() };
+/// Bambu's id for its generic filament of a type, for when Bambu Studio isn't installed to say.
+fn generic_id(material: &str) -> &'static str {
+    match material {
+        "PETG" => "GFG99",
+        "ABS" => "GFB99",
+        "ASA" => "GFB98",
+        "TPU" => "GFU99",
+        "PA" => "GFN99",
+        "PC" => "GFC99",
+        "PLA-CF" => "GFL98",
+        _ => "GFL99",
+    }
+}
+
+/// Filament settings Bambu Studio's slicer needs in a project even when they only say "as the printer has it"
+/// (each per filament variant): without them, Bambu Studio 2.6 crashes slicing.
+const FILAMENT_OVERRIDES: &[(&str, &str)] = &[
+    ("filament_deretraction_speed", "nil"),
+    ("filament_long_retractions_when_cut", "nil"),
+    ("filament_retract_before_wipe", "nil"),
+    ("filament_retract_restart_extra", "nil"),
+    ("filament_retract_when_changing_layer", "nil"),
+    ("filament_retraction_distances_when_cut", "nil"),
+    ("filament_retraction_length", "nil"),
+    ("filament_retraction_minimum_travel", "nil"),
+    ("filament_retraction_speed", "nil"),
+    ("filament_wipe", "nil"),
+    ("filament_wipe_distance", "nil"),
+    ("filament_z_hop", "nil"),
+    ("filament_z_hop_types", "nil"),
+];
+
+/// `Metadata/project_settings.config` for Bambu Studio, as Bambu Studio writes it: every printer and process setting,
+/// each slot's filament settings (per filament, and per nozzle variant where Bambu keeps them so), then ShapeCraft's
+/// own on top: the slots' presets, colours and purge volumes, the prime tower. `different_settings_to_system` names
+/// per preset (process, each filament, printer) what differs from it, `;`-joined, as Bambu Studio keeps it.
+///
+/// Without an installed Bambu Studio to read the presets from, only their names go in with the few settings its
+/// slicer can't do without (the printable area, the filament overrides), and each preset names one setting as
+/// changed, which makes Bambu Studio take every other one from that preset rather than its built-in defaults.
+fn bambu_settings(bp: &BambuProject, slots: &[Slot]) -> String {
+    let n = slots.len().max(1);
+    let slots: Vec<Slot> = if slots.is_empty() { vec![Slot { material: "PLA".into(), colour: "#FFFFFF".into() }] } else { slots.to_vec() };
+    let colours: Vec<String> = slots.iter().map(|s| s.colour.clone()).collect();
+    let preset = |m: &str| -> BambuFilament {
+        bp.filaments.iter().find(|(k, _)| k == m).map(|(_, f)| f.clone()).unwrap_or_else(|| {
+            if m == "PLA" {
+                BambuFilament { name: bp.filament.clone(), id: "GFA00".into(), settings: None }
+            } else {
+                // Bambu's generic one by its usual name ("Generic PETG @BBL A1M").
+                let at = bp.filament.split_once(" @").map_or(String::new(), |(_, r)| format!(" @{r}"));
+                BambuFilament { name: format!("Generic {m}{at}"), id: generic_id(m).into(), settings: None }
+            }
+        })
+    };
+    let presets: Vec<BambuFilament> = slots.iter().map(|s| preset(&s.material)).collect();
     let first: Vec<&str> = bp.variants.first().map_or(vec!["Direct Drive Standard"], |v| v.split(',').collect());
+    let full = bp.machine_settings.is_some() && bp.process_settings.is_some() && presets.iter().all(|p| p.settings.is_some());
+    let mut cfg = Map::new();
+    if full {
+        if let Some(m) = &bp.machine_settings {
+            cfg.extend(m.clone());
+        }
+        if let Some(p) = &bp.process_settings {
+            cfg.extend(p.clone());
+        }
+        // Each slot's filament settings one after the other (a list per slot: one value, one per nozzle variant, or
+        // one per AMS kind). A setting only some slots' presets have is left to Bambu Studio's own default: an
+        // empty value there ("nil") is only allowed for settings that mean "as the printer has it".
+        let mut keys: Vec<String> = Vec::new();
+        for p in &presets {
+            for k in p.settings.iter().flat_map(|s| s.keys()) {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
+                }
+            }
+        }
+        for k in keys {
+            let mut list: Vec<Value> = Vec::new();
+            let mut scalar = None;
+            let mut everywhere = true;
+            for p in &presets {
+                match p.settings.as_ref().and_then(|s| s.get(&k)) {
+                    Some(Value::Array(a)) => list.extend(a.iter().cloned()),
+                    Some(v) => {
+                        scalar.get_or_insert_with(|| v.clone());
+                    }
+                    None => everywhere = false,
+                }
+            }
+            match scalar {
+                Some(v) if list.is_empty() => {
+                    cfg.insert(k, v);
+                }
+                _ if everywhere && !list.is_empty() => {
+                    cfg.insert(k, Value::Array(list));
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let [x, y, z] = bp.bed;
+        let num = |v: f64| format!("{}", (v * 1000.0).round() / 1000.0);
+        cfg.insert(
+            "printable_area".into(),
+            json!(["0x0", format!("{}x0", num(x)), format!("{}x{}", num(x), num(y)), format!("0x{}", num(y))]),
+        );
+        cfg.insert("printable_height".into(), json!(num(z)));
+        if !bp.reach.is_empty() {
+            cfg.insert("extruder_printable_area".into(), json!(bp.reach.iter().map(|r| r.0.clone()).collect::<Vec<_>>()));
+            cfg.insert("extruder_printable_height".into(), json!(bp.reach.iter().map(|r| r.1.clone()).collect::<Vec<_>>()));
+        }
+        for (k, v) in FILAMENT_OVERRIDES {
+            cfg.insert((*k).into(), json!(vec![*v; n * first.len()]));
+        }
+        let mut inherits = vec![String::new()];
+        inherits.extend(presets.iter().map(|p| p.name.clone()));
+        inherits.push(String::new());
+        cfg.insert("inherits_group".into(), json!(inherits));
+        cfg.insert("printer_model".into(), json!(bp.model));
+        cfg.insert("printer_variant".into(), json!("0.4"));
+        cfg.insert("nozzle_diameter".into(), json!(vec!["0.4"; bp.extruders.len().max(1)]));
+        cfg.insert("extruder_type".into(), json!(bp.extruders));
+        cfg.insert("extruder_variant_list".into(), json!(bp.variants));
+    }
     let mut variant = Vec::new();
     let mut self_index = Vec::new();
-    for k in 0..n {
-        for v in &first {
-            variant.push(v.to_string());
+    for (k, p) in presets.iter().enumerate() {
+        let own: Vec<String> = p
+            .settings
+            .as_ref()
+            .and_then(|s| s.get("filament_extruder_variant"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| first.iter().map(|v| v.to_string()).collect());
+        for v in own {
+            variant.push(v);
             self_index.push((k + 1).to_string());
         }
     }
     let towers: Vec<[f64; 2]> = if bp.towers.is_empty() { vec![[0.0, 0.0]] } else { bp.towers.clone() };
     let num = |v: f64| format!("{}", (v * 1000.0).round() / 1000.0);
-    let mut inherits = vec![String::new()];
-    inherits.extend(std::iter::repeat_n(bp.filament.clone(), n));
-    inherits.push(String::new());
-    let mut different = vec!["enable_prime_tower".to_string()];
-    different.extend(std::iter::repeat_n("filament_type".to_string(), n));
-    different.push("printer_model".into());
     let nozzles = bp.extruders.len().max(1);
     let mut flush = Vec::with_capacity(n * n * nozzles);
+    // Nothing to purge into the same slot; between two slots (even of one colour, in two materials) at least what
+    // the colour rule asks.
     for _ in 0..nozzles {
-        for a in &colours {
-            for b in &colours {
-                flush.push(if a == b { "0".to_string() } else { format!("{}", flush_volume(a, b)) });
+        for (i, a) in colours.iter().enumerate() {
+            for (j, b) in colours.iter().enumerate() {
+                flush.push(if i == j { "0".to_string() } else { format!("{}", flush_volume(a, b)) });
             }
         }
     }
-    let v = json!({
+    let tower = if bp.prime_tower { "1" } else { "0" };
+    // What differs from each preset: the process's prime tower when ShapeCraft turned it off; nothing else.
+    let tower_changed = match &bp.process_settings {
+        Some(p) if full => p.get("enable_prime_tower").and_then(Value::as_str) != Some(tower),
+        _ => true,
+    };
+    let mut different = vec![if tower_changed { "enable_prime_tower".to_string() } else { String::new() }];
+    if full {
+        different.extend(std::iter::repeat_n(String::new(), n));
+        different.push(String::new());
+    } else {
+        different.extend(std::iter::repeat_n("filament_type".to_string(), n));
+        different.push("printer_model".into());
+    }
+    let ours = json!({
         "flush_volumes_matrix": flush,
         "flush_volumes_vector": vec!["140"; 2 * n],
         "flush_multiplier": vec!["1"; nozzles],
@@ -166,27 +342,27 @@ fn bambu_settings(bp: &BambuProject, filaments: &[String]) -> String {
         "name": "project_settings",
         "version": BAMBU_VERSION,
         "printer_settings_id": bp.machine,
-        "printer_model": bp.model,
-        "printer_variant": "0.4",
-        "nozzle_diameter": vec!["0.4"; bp.extruders.len().max(1)],
-        "extruder_type": bp.extruders,
-        "extruder_variant_list": bp.variants,
         "print_settings_id": bp.process,
-        "filament_settings_id": vec![bp.filament.clone(); n],
-        "filament_ids": vec!["GFA00"; n],
-        "filament_type": vec!["PLA"; n],
+        "filament_settings_id": presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "filament_ids": presets.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+        "filament_type": slots.iter().map(|s| s.material.clone()).collect::<Vec<_>>(),
         "filament_colour": colours,
         "filament_extruder_variant": variant,
         "filament_self_index": self_index,
         "filament_map": vec!["1"; n],
         "filament_map_mode": "Auto For Flush",
-        "inherits_group": inherits,
         "different_settings_to_system": different,
-        "enable_prime_tower": if bp.prime_tower { "1" } else { "0" },
+        "enable_prime_tower": tower,
+        // The plate every Bambu Lab printer comes with (Bambu Studio's default for them, and what the Print view
+        // shows); its default otherwise is the Cool Plate, which PETG, ABS, TPU and the rest won't slice on.
+        "curr_bed_type": "Textured PEI Plate",
         "wipe_tower_x": towers.iter().map(|t| num(t[0])).collect::<Vec<_>>(),
         "wipe_tower_y": towers.iter().map(|t| num(t[1])).collect::<Vec<_>>(),
     });
-    serde_json::to_string_pretty(&v).unwrap_or_default()
+    if let Value::Object(o) = ours {
+        cfg.extend(o);
+    }
+    serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default()
 }
 
 fn clean(name: &str) -> String {
@@ -345,7 +521,7 @@ pub fn write_3mf_print(bodies: &[ExportBody], print: Option<&PrintGroups>) -> Op
             let Some(t) = t else { continue };
             match painted.get(i).and_then(|v| v.get(k)).copied().flatten() {
                 Some(c) if bambu.is_some() => {
-                    let slot = colours.get(c).and_then(|h| filaments.iter().position(|f| f == h)).map_or(0, |p| p + 1);
+                    let slot = colours.get(c).and_then(|h| slot_of(&filaments, b, h)).unwrap_or(0);
                     match paint_code(slot) {
                         Some(code) => {
                             let _ =
@@ -406,12 +582,12 @@ pub fn write_3mf_print(bodies: &[ExportBody], print: Option<&PrintGroups>) -> Op
 /// first appear); a multi-part object's parts each with theirs; the plates with their names and objects.
 fn filament_slots(
     bodies: &[ExportBody],
-    filaments: &[String],
+    filaments: &[Slot],
     print: Option<&PrintGroups>,
     objects: &[(usize, Vec<usize>)],
     component_id: &dyn Fn(usize) -> usize,
 ) -> String {
-    let slots: Vec<usize> = bodies.iter().map(|b| filaments.iter().position(|f| *f == hex(b.color)).map_or(1, |k| k + 1)).collect();
+    let slots: Vec<usize> = bodies.iter().map(|b| slot_of(filaments, b, &hex(b.color)).unwrap_or(1)).collect();
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     let in_group = |i: usize| objects.iter().any(|(_, parts)| parts.len() > 1 && parts.contains(&i));
     // The file object each print object went out as, for the plates below.
@@ -685,7 +861,113 @@ mod tests {
             emission: 0.0,
             paint: Vec::new(),
             group: None,
+            material: None,
         }
+    }
+
+    #[test]
+    fn bodies_of_one_colour_in_two_materials_get_two_slots() {
+        let red = [0.9, 0.1, 0.1];
+        let mut petg = body("B", red);
+        petg.material = Some("petg".into());
+        let bodies = [body("A", red), petg, body("C", red)];
+        let slots = filament_colours(&bodies);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[1], Slot { material: "PETG".into(), colour: "#E61A1A".into() });
+        let cfg = filament_slots(&bodies, &slots, None, &[], &|k| k);
+        assert!(cfg.contains("value=\"B\"/>\n    <metadata key=\"extruder\" value=\"2\"/>"), "{cfg}");
+        assert!(cfg.contains("value=\"C\"/>\n    <metadata key=\"extruder\" value=\"1\"/>"), "{cfg}");
+    }
+
+    fn project(full: bool) -> BambuProject {
+        let mut m = Map::new();
+        m.insert("printable_height".into(), json!("180"));
+        m.insert("printer_extruder_variant".into(), json!(["Direct Drive Standard", "Direct Drive High Flow"]));
+        let mut pr = Map::new();
+        pr.insert("enable_prime_tower".into(), json!("1"));
+        pr.insert("sparse_infill_density".into(), json!("15%"));
+        let fil = |ty: &str, len: f64| {
+            let mut f = Map::new();
+            f.insert("filament_type".into(), json!([ty]));
+            f.insert("filament_extruder_variant".into(), json!(["Direct Drive Standard", "Direct Drive High Flow"]));
+            f.insert("filament_retraction_length".into(), json!([format!("{len}"), "nil"]));
+            f.insert("nozzle_temperature".into(), json!(["220", "230"]));
+            f.insert("filament_density".into(), json!(["1.24"]));
+            f.insert("filament_dev_ams_drying_temperature".into(), json!(["45", "55"]));
+            if ty == "PETG" {
+                f.insert("fins_extrude_safe_temp".into(), json!(["57"]));
+            }
+            f
+        };
+        BambuProject {
+            machine: "P 0.4 nozzle".into(),
+            model: "P".into(),
+            process: "0.20mm Standard @BBL P".into(),
+            filament: "Bambu PLA Basic @BBL P".into(),
+            extruders: vec!["Direct Drive".into()],
+            variants: vec!["Direct Drive Standard,Direct Drive High Flow".into()],
+            towers: vec![[10.0, 20.0]],
+            prime_tower: false,
+            bed: [180.0, 170.0, 160.0],
+            reach: vec![("0x0,170x0,170x170,0x170".into(), "150".into()), ("10x0,180x0,180x170,10x170".into(), "160".into())],
+            machine_settings: full.then_some(m),
+            process_settings: full.then_some(pr),
+            filaments: if full {
+                vec![
+                    (
+                        "PLA".into(),
+                        BambuFilament { name: "Bambu PLA Basic @BBL P".into(), id: "GFA00".into(), settings: Some(fil("PLA", 0.8)) },
+                    ),
+                    (
+                        "PETG".into(),
+                        BambuFilament { name: "Generic PETG @BBL P".into(), id: "GFG99".into(), settings: Some(fil("PETG", 1.2)) },
+                    ),
+                ]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    #[test]
+    fn a_bambu_project_carries_every_preset_setting_per_slot_and_variant() {
+        let slots =
+            vec![Slot { material: "PLA".into(), colour: "#FFFFFF".into() }, Slot { material: "PETG".into(), colour: "#000000".into() }];
+        let cfg: Value = serde_json::from_str(&bambu_settings(&project(true), &slots)).unwrap();
+        assert_eq!(cfg["printable_height"], "180", "the printer's");
+        assert_eq!(cfg["sparse_infill_density"], "15%", "the process's");
+        assert_eq!(cfg["filament_settings_id"], json!(["Bambu PLA Basic @BBL P", "Generic PETG @BBL P"]));
+        assert_eq!(cfg["filament_ids"], json!(["GFA00", "GFG99"]));
+        assert_eq!(cfg["filament_type"], json!(["PLA", "PETG"]));
+        assert_eq!(cfg["filament_retraction_length"], json!(["0.8", "nil", "1.2", "nil"]), "per slot and variant");
+        assert_eq!(cfg["nozzle_temperature"], json!(["220", "230", "220", "230"]));
+        assert_eq!(cfg["filament_density"], json!(["1.24", "1.24"]), "per slot");
+        assert!(cfg.get("fins_extrude_safe_temp").is_none(), "only the PETG preset has it: left to Bambu's default");
+        assert_eq!(cfg["filament_dev_ams_drying_temperature"], json!(["45", "55", "45", "55"]), "a list per slot, kept whole");
+        assert_eq!(cfg["filament_self_index"], json!(["1", "1", "2", "2"]));
+        assert_eq!(cfg["enable_prime_tower"], "0");
+        assert_eq!(cfg["different_settings_to_system"], json!(["enable_prime_tower", "", "", ""]), "process, 2 filaments, printer");
+        assert!(cfg.get("inherits_group").is_none());
+        assert_eq!(cfg["curr_bed_type"], "Textured PEI Plate", "PETG won't slice on the Cool Plate");
+        let same =
+            vec![Slot { material: "PLA".into(), colour: "#FFFFFF".into() }, Slot { material: "PETG".into(), colour: "#FFFFFF".into() }];
+        let cfg: Value = serde_json::from_str(&bambu_settings(&project(true), &same)).unwrap();
+        assert_eq!(cfg["flush_volumes_matrix"], json!(["0", "185", "185", "0"]), "one colour, two slots: still a purge");
+    }
+
+    #[test]
+    fn without_bambu_studio_a_project_still_has_what_its_slicer_needs() {
+        let slots =
+            vec![Slot { material: "PLA".into(), colour: "#FFFFFF".into() }, Slot { material: "TPU".into(), colour: "#000000".into() }];
+        let cfg: Value = serde_json::from_str(&bambu_settings(&project(false), &slots)).unwrap();
+        // Without the printable height Bambu Studio crashes reading the file (#145).
+        assert_eq!(cfg["printable_height"], "160");
+        assert_eq!(cfg["printable_area"], json!(["0x0", "180x0", "180x170", "0x170"]));
+        assert_eq!(cfg["filament_retraction_length"].as_array().unwrap().len(), 4, "2 slots × 2 variants");
+        assert_eq!(cfg["extruder_printable_height"], json!(["150", "160"]), "two nozzles: each one's reach");
+        assert_eq!(cfg["filament_settings_id"], json!(["Bambu PLA Basic @BBL P", "Generic TPU @BBL P"]));
+        assert_eq!(cfg["filament_ids"], json!(["GFA00", "GFU99"]));
+        assert_eq!(cfg["different_settings_to_system"].as_array().unwrap().len(), 4);
     }
 
     #[test]

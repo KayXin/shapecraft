@@ -3150,6 +3150,7 @@ fn fill_export(d: &mut ExportDialog, ws: &crate::workspace::Workspace) {
     d.printer = ws.settings.print.printer.clone();
     d.printer_size = ws.settings.print.custom_size;
     d.slots = crate::workspace::print::slots(&ws.settings.print);
+    d.material = ws.settings.print.material.clone();
 }
 
 fn svg_from_settings(d: &mut ExportDialog, s: &crate::settings::Settings, session: &shapecraft_engine::Session) {

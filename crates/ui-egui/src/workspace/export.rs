@@ -198,6 +198,8 @@ pub struct ExportDialog {
     /// The printer the Print workspace uses (its plate lays the bodies out), and a custom one's size.
     pub printer: String,
     pub printer_size: [f64; 3],
+    /// The Print panel's material, for bodies without one of their own.
+    pub material: String,
     /// An "Open in …" row was clicked: export now, into that slicer.
     go: bool,
     scroll: f32,
@@ -241,6 +243,7 @@ impl ExportDialog {
             slots: 4,
             printer: String::new(),
             printer_size: [256.0; 3],
+            material: String::new(),
             go: false,
             scroll: 0.0,
             list_scroll: 0.0,
@@ -317,6 +320,9 @@ impl ExportDialog {
             p["slots"] = serde_json::json!(self.slots);
             // The slicer it's for: Bambu Studio gets a project on the printer's own presets.
             p["slicer"] = serde_json::json!(self.slicer);
+            if !self.material.is_empty() {
+                p["material"] = serde_json::json!(self.material);
+            }
         }
         if matches!(
             f,

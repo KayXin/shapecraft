@@ -109,6 +109,17 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             run: fit_meant_cmd,
         },
         CommandSpec {
+            id: "print_material",
+            label: "Print Material",
+            menu: "",
+            shortcut: None,
+            help: "Set the material bodies print in (PLA, PETG, ABS, ASA, TPU, PA, PC, PLA-CF…); a Bambu Studio project gets that printer's filament preset for it, and bodies of one material and colour share a filament. No material: the default one",
+            params: r#"{"items": [ids]? (default: the selected bodies), "material": "PETG" | null}"#,
+            modifies: true,
+            enabled: has_bodies,
+            run: material_cmd,
+        },
+        CommandSpec {
             id: "print_join",
             label: "Print Together",
             menu: "",
@@ -485,6 +496,36 @@ fn fit_meant_cmd(s: &mut Session, p: &Params) -> Result<Value> {
     let meant = p.bool_or("meant", true);
     s.doc.print.set_fit_meant(*a, *b, meant);
     Ok(json!({ "items": [a.0, b.0], "meant": meant }))
+}
+
+fn material_cmd(s: &mut Session, p: &Params) -> Result<Value> {
+    let ids = if p.has("items") {
+        p.ids("items")?
+    } else {
+        let mut v: Vec<ItemId> = Vec::new();
+        for b in s.selection.iter().filter_map(Pick::body) {
+            if !v.contains(&b) {
+                v.push(b);
+            }
+        }
+        v
+    };
+    if ids.is_empty() {
+        return Err(EngineError::BadParams("pick the bodies (items) to set the material of".into()));
+    }
+    for id in &ids {
+        s.doc.body(*id).ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)))?;
+    }
+    let material = p.opt_str("material").map(str::trim).filter(|m| !m.is_empty());
+    if let Some(m) = material
+        && (m.chars().count() > 24 || !m.chars().all(|c| c.is_alphanumeric() || " -+()".contains(c)))
+    {
+        return Err(EngineError::BadParams(format!("\"{m}\" isn't a material name (letters, digits, - + ( ), at most 24)")));
+    }
+    for id in &ids {
+        s.doc.print.set_material(*id, material);
+    }
+    Ok(json!({ "items": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "material": material }))
 }
 
 fn plate_index(p: &Params) -> Result<usize> {

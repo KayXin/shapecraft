@@ -41,6 +41,16 @@ pub struct PrintSettings {
     pub spots: Vec<(ItemId, [f64; 3])>,
     /// Pairs of bodies whose snug fit (or overlap) was meant: the Print checks don't warn about them.
     pub fits_meant: Vec<(ItemId, ItemId)>,
+    /// The material a body prints in ("PETG"), when it isn't the Print panel's default material.
+    pub materials: Vec<(ItemId, String)>,
+}
+
+/// Longest material name kept.
+const MAX_MATERIAL: usize = 24;
+
+/// A material name as kept: letters, digits, spaces, `-`, `+`, `(`, `)`, at most 24 of them.
+fn material_name(m: &str) -> String {
+    m.trim().chars().filter(|c| c.is_alphanumeric() || " -+()".contains(*c)).take(MAX_MATERIAL).collect()
 }
 
 impl PrintSettings {
@@ -109,6 +119,20 @@ impl PrintSettings {
         }
     }
 
+    /// The material a body was set to print in, if it was.
+    pub fn material(&self, body: ItemId) -> Option<&str> {
+        self.materials.iter().find(|(id, _)| *id == body).map(|(_, m)| m.as_str())
+    }
+
+    /// Sets the material a body prints in (`None` or an empty name: the default one).
+    pub fn set_material(&mut self, body: ItemId, material: Option<&str>) {
+        self.materials.retain(|(id, _)| *id != body);
+        let m = material.map(material_name).unwrap_or_default();
+        if !m.is_empty() && self.materials.len() < MAX_POSES {
+            self.materials.push((body, m));
+        }
+    }
+
     /// A plate's name as shown: its own, else "Plate N".
     pub fn plate_name(&self, i: usize) -> String {
         match self.plates.get(i) {
@@ -172,6 +196,12 @@ impl PrintSettings {
         self.spots.truncate(MAX_POSES);
         self.fits_meant.retain(|(a, b)| alive(*a) && alive(*b) && a != b);
         self.fits_meant.truncate(MAX_POSES);
+        self.materials.retain(|(id, _)| alive(*id));
+        for (_, m) in &mut self.materials {
+            *m = material_name(m);
+        }
+        self.materials.retain(|(_, m)| !m.is_empty());
+        self.materials.truncate(MAX_POSES);
         self
     }
 }
@@ -190,6 +220,20 @@ pub fn pose_with_down(down: DVec3) -> DQuat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_material_is_kept_clean_and_cleared_by_an_empty_name() {
+        let mut p = PrintSettings::default();
+        p.set_material(ItemId(2), Some(" PETG\u{7}<x> "));
+        assert_eq!(p.material(ItemId(2)), Some("PETGx"));
+        p.set_material(ItemId(2), Some("TPU"));
+        assert_eq!(p.materials.len(), 1);
+        p.set_material(ItemId(2), Some(""));
+        assert_eq!(p.material(ItemId(2)), None);
+        p.set_material(ItemId(3), Some("PA (Nylon)"));
+        let p = p.sanitized(|id| id != ItemId(3));
+        assert!(p.materials.is_empty(), "gone with its body");
+    }
 
     #[test]
     fn a_pose_brings_its_down_to_the_plate_and_the_identity_is_not_kept() {

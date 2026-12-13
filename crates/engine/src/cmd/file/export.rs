@@ -76,7 +76,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "File/Export to/3MF…",
             shortcut: None,
             help: "Export bodies as a 3MF package for 3D printing, with their colors",
-            params: r#"{"path": "/out.3mf", "items": [ids]?, "hidden": false, "resolution": "high"|"low", "tolerance": mm? (0.001–10: how far the triangles may be off the exact surface, instead of a resolution), "colors": true (body and face colours; slicers offer to match them to filaments), "print_pose": false (each body in its print pose, laid out on the plate of "printer"/"size"), "slicer": name? ("Bambu Studio" with a Bambu Lab printer: a Bambu Studio project that opens on that printer's presets, plates and filaments)}"#,
+            params: r#"{"path": "/out.3mf", "items": [ids]?, "hidden": false, "resolution": "high"|"low", "tolerance": mm? (0.001–10: how far the triangles may be off the exact surface, instead of a resolution), "colors": true (body and face colours; slicers offer to match them to filaments), "print_pose": false (each body in its print pose, laid out on the plate of "printer"/"size"), "slicer": name? ("Bambu Studio" with a Bambu Lab printer: a Bambu Studio project that opens on that printer's presets, plates and filaments, with every setting of those presets when Bambu Studio is installed here), "material": "PLA" (for bodies without one of their own, print_material), "bambu_presets": folder? (Bambu Studio's BBL presets to read; "none": as if it weren't installed)}"#,
             modifies: false,
             enabled: |s| !s.doc.bodies.is_empty(),
             run: export_3mf,
@@ -529,7 +529,10 @@ fn export_bodies_laid_out<'a>(s: &'a Session, p: &Params) -> Result<(Vec<formats
                 Vec::new()
             };
             let group = layout.as_ref().and_then(|l| l.objects.iter().position(|o| o.object.parts.contains(&b.id)));
+            // Its own material, else the one "material" names (the Print panel's), else PLA.
+            let material = s.doc.print.material(b.id).or(p.opt_str("material")).map(str::to_string);
             Ok(formats::ExportBody {
+                material,
                 group,
                 paint,
                 name: &b.name,
@@ -569,6 +572,27 @@ fn export_3mf(s: &mut Session, p: &Params) -> Result<Value> {
     // Going to Bambu Studio for one of its printers: a Bambu Studio project on that printer's own presets.
     let to_bambu = p.opt_str("slicer") == Some("Bambu Studio");
     let profile = if to_bambu { p.opt_str("printer").and_then(crate::print::printers::bambu) } else { None };
+    // Bambu Studio's own presets, when it's installed here: the project then carries every setting (#131) and each
+    // material its filament preset for this printer (#132).
+    let presets = match p.opt_str("bambu_presets") {
+        _ if profile.is_none() => None,
+        Some("none") => None,
+        Some(dir) => Some(
+            crate::print::bambu::Presets::at(std::path::Path::new(dir))
+                .ok_or_else(|| EngineError::BadParams(format!("{dir} doesn't hold Bambu Studio's machine presets")))?,
+        ),
+        None => crate::print::bambu::Presets::find(),
+    };
+    let materials: Vec<String> = {
+        let mut m: Vec<String> = Vec::new();
+        for b in &bodies {
+            let t = b.material.as_deref().map(crate::print::bambu::filament_type).unwrap_or_else(|| "PLA".into());
+            if !m.contains(&t) {
+                m.push(t);
+            }
+        }
+        m
+    };
     let print = layout.map(|l| formats::PrintGroups {
         objects: l.objects.iter().map(|o| (s.doc.body(o.object.root).map(|b| b.name.clone()).unwrap_or_default(), o.plate)).collect(),
         plates: l.plates.iter().map(|pl| pl.name.clone()).collect(),
@@ -592,6 +616,17 @@ fn export_3mf(s: &mut Session, p: &Params) -> Result<Value> {
                     })
                     .collect(),
                 prime_tower: !l.plates.iter().any(|pl| pl.no_tower_room),
+                bed: l.bed,
+                reach: bp.reach.iter().map(|(a, h)| (a.to_string(), h.to_string())).collect(),
+                machine_settings: presets.as_ref().and_then(|ps| ps.flat(crate::print::bambu::Kind::Machine, bp.machine)),
+                process_settings: presets.as_ref().and_then(|ps| ps.flat(crate::print::bambu::Kind::Process, bp.process)),
+                filaments: materials
+                    .iter()
+                    .filter_map(|m| {
+                        let f = presets.as_ref()?.filament_for(bp.machine, m, (m == "PLA").then_some(bp.filament))?;
+                        Some((m.clone(), formats::BambuFilament { name: f.name, id: f.id, settings: Some(f.settings) }))
+                    })
+                    .collect(),
             }
         }),
     });

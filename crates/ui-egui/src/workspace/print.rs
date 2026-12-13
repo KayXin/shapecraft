@@ -58,6 +58,8 @@ pub enum PrintMenu {
     Printer,
     Slicer,
     Material,
+    /// The material the selected objects print in.
+    BodyMaterial,
     /// Which plate the selected object goes on.
     MoveTo,
     /// A plate's own menu (rename, take away, let its objects go anywhere).
@@ -1213,6 +1215,21 @@ fn menus(ws: &mut Workspace, ui: &mut Ui, panel: Rect) {
                 .collect();
             (e, MATERIALS.iter().map(|(n, _)| (*n).to_string()).collect())
         }
+        PrintMenu::BodyMaterial => {
+            let now = ws.print_selected().and_then(|r| ws.session.doc.print.material(r).map(str::to_string));
+            let default = ws.settings.print.material.clone();
+            let mut e = vec![Entry::Item {
+                label: crate::i18n::tr_s(format!("Default ({default})")),
+                detail: String::new(),
+                current: now.is_none(),
+            }];
+            let mut ids = vec![String::new()];
+            for (n, _) in MATERIALS {
+                e.push(Entry::Item { label: (*n).to_string(), detail: String::new(), current: now.as_deref() == Some(*n) });
+                ids.push((*n).to_string());
+            }
+            (e, ids)
+        }
         PrintMenu::MoveTo => {
             let layout = ws.print_layout();
             let sel = ws.print_selected();
@@ -1263,6 +1280,17 @@ fn menus(ws: &mut Workspace, ui: &mut Ui, panel: Rect) {
                     ws.settings.print.material = (*n).to_string();
                     ws.settings.print.density = *d;
                 }
+            }
+            PrintMenu::BodyMaterial => {
+                // Every body of the picked objects (an object's parts print in its material).
+                let layout = ws.print_layout();
+                let mut items: Vec<u64> = Vec::new();
+                for r in ws.print_selected_all() {
+                    let parts = layout.placed(r).map_or(vec![r], |o| o.object.parts.clone());
+                    items.extend(parts.iter().map(|p| p.0));
+                }
+                let material = if id.is_empty() { serde_json::Value::Null } else { json!(id) };
+                let _ = ws.run("print_material", json!({ "items": items, "material": material }));
             }
             PrintMenu::MoveTo => {
                 let roots: Vec<u64> = ws.print_selected_all().iter().map(|r| r.0).collect();
@@ -1743,6 +1771,15 @@ fn plates_section(ws: &mut Workspace, ui: &mut Ui, sum: &Summary) {
         let open = ws.print.menu.is_some_and(|m| m.0 == PrintMenu::MoveTo);
         if let Some(r) = picker_row(ui, "Plate", &choice, "", open) {
             toggle_menu(ws, PrintMenu::MoveTo, r);
+        }
+        ui.add_space(4.0);
+        // What it prints in: its own material, else the Estimate's. A Bambu Studio project gets the printer's preset
+        // for it, and each material its own filament.
+        let own = ws.session.doc.print.material(first).map(str::to_string);
+        let shown = own.unwrap_or_else(|| crate::i18n::tr_s(format!("Default ({})", ws.settings.print.material)));
+        let open = ws.print.menu.is_some_and(|m| m.0 == PrintMenu::BodyMaterial);
+        if let Some(r) = picker_row(ui, "Material", &shown, "", open) {
+            toggle_menu(ws, PrintMenu::BodyMaterial, r);
         }
         ui.add_space(4.0);
         let parts = layout.placed(first).map_or(1, |o| o.object.parts.len());
