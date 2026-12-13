@@ -9,7 +9,7 @@ use shapecraft_kernel::Mesh;
 use wgpu::util::DeviceExt;
 
 use crate::blur::Blur;
-use crate::scene::{Built, Chosen, Segment, build, edges_key, edges_of, edges_of_key};
+use crate::scene::{Built, Chosen, Dash, Segment, build, edges_key, edges_of, edges_of_key};
 use crate::{Camera, DisplayMode, SceneInput};
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -72,7 +72,8 @@ struct Globals {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     cam_back: [f32; 4],
-    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level.
+    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level. w: how much
+    /// thicker than usual lines are drawn (dashes grow with them).
     envp: [f32; 4],
 }
 
@@ -210,9 +211,16 @@ fn line_vertices(segments: &[Segment]) -> (Vec<LineVertex>, Vec<LineVertex>) {
         let (a, b) = (s.a.as_vec3().to_array(), s.b.as_vec3().to_array());
         let quad = [(0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, -1.0), (1.0, 1.0), (0.0, 1.0)];
         let dst = if s.overlay { &mut overlays } else { &mut lines };
-        let clip = if s.clip { 1.0 } else { 0.0 };
+        // Dashed lines are never cut by the section plane, so one number says both and body edges stay as small as they
+        // are: 1 for cut, from -1 down for dash and dot, from -1001 down for dashes (`from` stays under 100).
+        let style = match s.dash {
+            Some((Dash::DashDot, from)) => -(1.0 + from),
+            Some((Dash::Dashes, from)) => -(1001.0 + from),
+            None if s.clip => 1.0,
+            None => 0.0,
+        };
         for (t, side) in quad {
-            dst.push(LineVertex { a, b, color, params: [t, side, s.width * scale, clip] });
+            dst.push(LineVertex { a, b, color, params: [t, side, s.width * scale, style] });
         }
     }
     (lines, overlays)
@@ -1087,7 +1095,7 @@ impl Renderer {
             cam_right: [cam_r.x as f32, cam_r.y as f32, cam_r.z as f32, tan_y * aspect],
             cam_up: [cam_u.x as f32, cam_u.y as f32, cam_u.z as f32, tan_y],
             cam_back: [back.x, back.y, back.z, backdrop_lod],
-            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, 0.0],
+            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::line_scale()],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
