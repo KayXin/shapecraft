@@ -1095,7 +1095,8 @@ fn on_arc(c: DVec2, a: DVec2, mid: DVec2, b: DVec2, q: DVec2) -> bool {
     if ccw(ta, tm) <= ccw(ta, tb) { ccw(ta, angle(q)) <= ccw(ta, tb) } else { ccw(angle(q), ta) <= ccw(tb, ta) }
 }
 
-/// The constraints that hold the joint at this point (any end at the same spot) on something other than a point.
+/// The constraints that hold the joint at this point (any end at the same spot) on a curve or on a body's edge or corner.
+/// Joins to other curves' points and the origin don't count.
 pub fn holds_at(es: &[SketchEntity], cs: &[Constraint], entity: u32, index: u32) -> Vec<usize> {
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
     let Some(at) = point_of(es, Element::Point { entity, index }) else { return Vec::new() };
@@ -1103,7 +1104,7 @@ pub fn holds_at(es: &[SketchEntity], cs: &[Constraint], entity: u32, index: u32)
         .enumerate()
         .filter(|(_, c)| match c {
             Constraint::Coincident { a, b } => {
-                !matches!(b, Element::Point { .. } | Element::Origin { .. } | Element::BodyCorner { .. })
+                !matches!(b, Element::Point { .. } | Element::Origin { .. })
                     && point_of(es, *a).is_some_and(|p| matches!(a, Element::Point { .. }) && p.distance(at) <= size * 1e-7)
             }
             Constraint::Midpoint { a, .. } => {
@@ -1687,6 +1688,20 @@ mod tests {
         ];
         assert_eq!(holds_at(&es, &cs, 1, 0), vec![0], "the join itself isn't a hold");
         assert_eq!(holds_at(&es, &cs, 1, 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_corner_holds_a_joint_and_the_origin_does_not() {
+        let es = [line((0.0, 0.0), (10.0, 0.0)), line((10.0, 0.0), (10.0, 5.0))];
+        let end = |entity, index| Element::Point { entity, index };
+        let corner = Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 10_000_000, v: 0 };
+        let cs = [
+            Constraint::Coincident { a: end(0, 0), b: Element::Origin { u: 0, v: 0 } },
+            Constraint::Coincident { a: end(0, 1), b: corner },
+        ];
+        assert_eq!(holds_at(&es, &cs, 0, 1), [1]);
+        assert_eq!(holds_at(&es, &cs, 1, 0), [1]);
+        assert!(holds_at(&es, &cs, 0, 0).is_empty() && holds_at(&es, &cs, 1, 1).is_empty());
     }
 
     #[test]

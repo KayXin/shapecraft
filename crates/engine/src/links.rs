@@ -173,7 +173,7 @@ const KEYS: [&str; 3] = ["entity", "holds", "joins"];
 pub(crate) fn record(s: &mut Session, p: &Value, sketch: ItemId, entity: u32, before: usize) {
     let Some(sk) = s.doc.sketch(sketch).filter(|_| !s.replaying) else { return };
     let (Some(drawn), Some(earlier)) = (sk.entities.get(entity as usize), sk.entities.get(..entity as usize)) else { return };
-    if !sk.constraints.iter().any(Constraint::on_body) {
+    if !has_links(s, sketch) {
         return;
     }
     let joins: Vec<[u32; 3]> = (0..2)
@@ -461,8 +461,7 @@ fn dropped(s: &Session, sketch: ItemId, entities: &[SketchEntity], joint: &[[u32
     let sk = s.doc.sketch(sketch)?;
     let [entity, index] = hold;
     let at = points(entities.get(entity as usize)?).get(index as usize).copied()?;
-    let linked = sk.constraints.iter().filter_map(body_link).any(|(a, _)| joint.contains(&a));
-    if linked || !holds_at(entities, &sk.constraints, entity, index).is_empty() {
+    if !holds_at(entities, &sk.constraints, entity, index).is_empty() {
         return None;
     }
     let others = (0..).zip(entities).filter(|(k, _)| !joint.iter().any(|[e, _]| e == k));

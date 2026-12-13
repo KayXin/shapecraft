@@ -1438,3 +1438,20 @@ fn edits_without_links_log_what_was_given() {
     s.execute("delete_constraint", &json!({"index": 0})).unwrap();
     assert_eq!(last_logged(&s), json!({"index": 0}));
 }
+
+/// The second line is drawn while a fillet has taken the first one's link, and goes along when the link is back.
+#[test]
+fn a_line_drawn_while_the_links_are_gone_stays_joined_when_they_return() {
+    let mut s = suppressed(round_right_edge);
+    draw(&mut s, [200.0, 0.0], [0.0, 20.0]);
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0);
+    let from = end(&s, 0, 0);
+    draw(&mut s, from.to_array(), [60.0, -50.0]);
+    assert!(end(&s, 1, 0).distance(from) < 1e-9);
+    turn_step_1(&mut s, false);
+    grow(&mut s);
+    assert_eq!((s.active_sketch().unwrap().entities.len(), links(&s)), (2, 1), "{:?}", s.active_sketch().unwrap().constraints);
+    assert_end(&s, 0, 0, 250.0, 0.0);
+    assert!(end(&s, 1, 0).distance(end(&s, 0, 0)) < 1e-6, "{:?} {:?}", end(&s, 0, 0), end(&s, 1, 0));
+}
