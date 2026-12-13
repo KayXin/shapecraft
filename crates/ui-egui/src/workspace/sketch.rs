@@ -363,9 +363,9 @@ mod edge_chain_tests {
         ws.session.selection = vec![Pick::Edge { body, edge: m.edge_ids[k] }];
         ws.select_chains();
         assert_eq!(ws.session.selection.len(), 4, "{:?}", ws.session.selection);
-        let t = crate::workspace::tools::OffsetEdgeTool::from_selection(&ws.session).unwrap();
+        let t = crate::workspace::tools::OffsetEdgeTool::from_selection(&ws.session, None).unwrap();
         assert_eq!(t.edges.len(), 4);
-        let (id, params) = t.request(-1.0);
+        let (id, params) = t.request(&ws.session, -1.0);
         assert_eq!(id, "offset_edge");
         assert_eq!(params["edges"].as_array().unwrap().len(), 4);
     }
