@@ -1306,3 +1306,41 @@ fn an_end_held_on_the_origin_is_held_once() {
     let on = held_on(&s, 1, 0);
     assert!(matches!(on[..], [shapecraft_doc::Element::Origin { .. }]), "{on:?}");
 }
+
+#[test]
+fn drawn_lines_keep_their_direction() {
+    use shapecraft_doc::{Constraint as C, Element as El};
+    let side = |entity| El::Segment { entity, index: 0 };
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let mut added = |a: [f64; 2], b: [f64; 2], hold: bool| {
+        let before = s.active_sketch().unwrap().constraints.len();
+        s.execute("line", &json!({"a": a, "b": b, "hold": hold})).unwrap();
+        s.active_sketch().unwrap().constraints[before..].to_vec()
+    };
+    assert_eq!(added([10.0, 10.0], [50.0, 10.0], true), vec![C::Horizontal { a: side(0) }]);
+    assert_eq!(added([50.0, 10.0], [50.0, 30.0], true), vec![C::Perpendicular { a: side(0), b: side(1) }]);
+    assert_eq!(added([50.0, 30.0], [20.0, 30.01], true), vec![], "slightly off square and off level");
+    assert_eq!(added([80.0, 10.0], [80.0, 30.0], true), vec![C::Vertical { a: side(3) }], "it continues no line");
+    assert_eq!(added([80.0, 30.0], [80.0, 50.0], true), vec![C::Vertical { a: side(4) }], "straight on");
+    assert_eq!(added([100.0, 10.0], [130.0, 40.0], true), vec![], "a slanted line alone");
+    assert_eq!(added([130.0, 40.0], [120.0, 50.0], true), vec![C::Perpendicular { a: side(5), b: side(6) }], "square to it");
+    assert_eq!(added([10.0, 90.0], [50.0, 90.0], false), vec![], "scripts draw as before");
+}
+
+#[test]
+fn a_box_drawn_line_by_line_takes_its_sizes() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    for (a, b) in [([10, 10], [50, 10]), ([50, 10], [50, 30]), ([50, 30], [10, 30]), ([10, 30], [10, 10])] {
+        s.execute("line", &json!({"a": a, "b": b, "hold": true})).unwrap();
+    }
+    for (entity, value) in [(0, 60), (1, 25)] {
+        s.execute("constrain", &json!({"kind": "distance", "value": value, "entities": [entity]})).unwrap();
+    }
+    for (k, want) in [60.0, 25.0, 60.0, 25.0].into_iter().enumerate() {
+        let (a, b) = line_at(&s, k);
+        assert!((a.distance(b) - want).abs() < 1e-5, "side {k}: {a} {b}");
+        assert!(b.distance(line_at(&s, (k + 1) % 4).0) < 1e-5, "corner {k} opened");
+    }
+}

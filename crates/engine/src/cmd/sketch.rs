@@ -75,7 +75,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch)} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch, and a line level, upright or square to the one it continues)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -84,7 +84,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     return Err(EngineError::BadParams("line has zero length".into()));
                 }
                 let out = add_entity(s, p, SketchEntity::Line { a, b })?;
-                if p.bool_or("hold", false) { hold_ends(s, out) } else { Ok(out) }
+                if p.bool_or("hold", false) { hold_ends(s, out).and_then(|out| hold_direction(s, out)) } else { Ok(out) }
             },
         },
         CommandSpec {
@@ -1119,6 +1119,31 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
             sketch.constraints.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
         }
     }
+    Ok(out)
+}
+
+/// Keeps the line just drawn square to the one it continues, else level or upright, when it was drawn exactly so.
+fn hold_direction(s: &mut Session, out: Value) -> Result<Value> {
+    use shapecraft_doc::Element as El;
+    const EXACT: f64 = 1e-9;
+    let (Some(id), Some(entity)) = (out["sketch"].as_u64(), out["entity"].as_u64().and_then(|n| u32::try_from(n).ok())) else {
+        return Ok(out);
+    };
+    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    let Some((SketchEntity::Line { a, b }, before)) = sketch.entities.split_last() else { return Ok(out) };
+    let Some(dir) = (b - a).try_normalize() else { return Ok(out) };
+    let continued = (0..entity).zip(before).rev().find_map(|(k, e)| match e {
+        SketchEntity::Line { a: p, b: q } if p.distance(*a) < 1e-6 || q.distance(*a) < 1e-6 => Some((k, (q - p).try_normalize()?)),
+        _ => None,
+    });
+    let side = |entity| El::Segment { entity, index: 0 };
+    let held = match continued {
+        Some((earlier, d)) if d.dot(dir).abs() < EXACT => Constraint::Perpendicular { a: side(earlier), b: side(entity) },
+        _ if dir.y.abs() < EXACT => Constraint::Horizontal { a: side(entity) },
+        _ if dir.x.abs() < EXACT => Constraint::Vertical { a: side(entity) },
+        _ => return Ok(out),
+    };
+    sketch.constraints.push(held);
     Ok(out)
 }
 

@@ -899,10 +899,20 @@ mod typed_length_tests {
         let mut ws = Workspace::new(s, crate::settings::Settings::default());
         let on_disc = |y: f64| DVec2::new((61f64 * 61.0 - y * y).sqrt(), y);
         let (p, q) = (DVec2::new(95.0, 15.0), DVec2::new(95.0, -9.0));
-        assert!(ws.add_line(on_disc(15.0), p) && ws.add_line(p, q) && ws.add_line(q, on_disc(-9.0)));
-        for e in [2, 4] {
-            ws.session.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [e]})).unwrap();
-        }
+        // The last line lands slightly off level, as a click on the circle does.
+        assert!(ws.add_line(on_disc(15.0), p) && ws.add_line(p, q) && ws.add_line(q, on_disc(-9.4)));
+        let side = |entity| Element::Segment { entity, index: 0 };
+        let directions: Vec<Constraint> = ws
+            .session
+            .active_sketch()
+            .unwrap()
+            .constraints
+            .iter()
+            .filter(|c| c.entities().iter().any(|e| *e >= 2) && !matches!(c, Constraint::Coincident { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(directions, vec![Constraint::Horizontal { a: side(2) }, Constraint::Perpendicular { a: side(2), b: side(3) }]);
+        ws.session.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [4]})).unwrap();
         ws.session.execute("constrain", &json!({"kind": "symmetry", "entities": [2, 4, 1]})).unwrap();
         ws.apply_dim(length(sketch, 3), 32.0);
         let (center, radius) = shapecraft_doc::constraints::curve(&ws.session.active_sketch().unwrap().entities[0]).unwrap();
