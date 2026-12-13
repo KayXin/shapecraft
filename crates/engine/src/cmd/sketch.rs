@@ -228,11 +228,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             run: |s, p| {
                 let id = target_sketch(s, p)?;
                 let index = p.f64("index")?;
+                let at = crate::links::to_delete(s, p, id, index)?;
                 let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
-                    return Err(EngineError::BadParams(format!("no constraint {index}")));
+                if let Some(at) = at {
+                    sketch.constraints.remove(at);
                 }
-                sketch.constraints.remove(index as usize);
                 Ok(json!({ "constraints": sketch.constraints.len() }))
             },
         },
@@ -443,76 +443,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Replace a sketch element, e.g. after editing one of its dimensions (several at once with \"entities\")",
-            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}"#,
+            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}; "hold": [n, 0|1]? (a line's or arc's end, dropped there: it links to the body edge or corner it's on)"#,
             modifies: true,
             enabled: |_| true,
-            run: |s, p| {
-                let id = p.id("sketch")?;
-                let edits: Vec<(f64, SketchEntity)> =
-                    if p.has("entities") { p.parse("entities")? } else { vec![(p.f64("entity")?, p.parse("value")?)] };
-                if edits.is_empty() || edits.len() > 10_000 {
-                    return Err(EngineError::BadParams("give 1–10000 elements".into()));
-                }
-                for (_, value) in &edits {
-                    let ok = match value {
-                        SketchEntity::Line { a, b } => a.distance(*b) > 1e-9,
-                        SketchEntity::Rectangle { min, max } => max.x - min.x > 1e-9 && max.y - min.y > 1e-9,
-                        SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => *radius > 1e-9,
-                        SketchEntity::Ellipse { rx, ry, .. } => *rx > 1e-9 && *ry > 1e-9,
-                        SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
-                        SketchEntity::Spline { points } | SketchEntity::ControlSpline { poles: points } => {
-                            (2..=1000).contains(&points.len())
-                        }
-                        SketchEntity::Text { text, size, .. } => {
-                            !text.is_empty() && text.chars().count() <= shapecraft_doc::text::MAX_CHARS && *size > 1e-6
-                        }
-                    };
-                    if !ok {
-                        return Err(EngineError::BadParams("that size isn't possible".into()));
-                    }
-                }
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                for (index, value) in &edits {
-                    if !index.is_finite() || *index < 0.0 {
-                        return Err(EngineError::BadParams("bad element index".into()));
-                    }
-                    let slot =
-                        sketch.entities.get_mut(*index as usize).ok_or_else(|| EngineError::BadParams(format!("no element {index}")))?;
-                    *slot = value.clone();
-                }
-                // An element edited outright keeps its driving dimension in step (its new length or radius).
-                let entities = sketch.entities.clone();
-                for c in &mut sketch.constraints {
-                    match c {
-                        Constraint::Distance { a, value, along } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
-                            if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
-                                *value = along.measure(*p, *q);
-                            }
-                        }
-                        Constraint::Radius { a, value } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
-                            match entities.get(a.entity() as usize) {
-                                Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
-                                Some(SketchEntity::Arc { a: p, mid, b: q }) => {
-                                    if let Some((_, r)) = shapecraft_doc::circle_through(*p, *mid, *q) {
-                                        *value = r;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Constraint::Angle { a, b, value } if edits.iter().any(|(i, _)| [a.entity(), b.entity()].contains(&(*i as u32))) => {
-                            if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
-                                (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
-                            {
-                                let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
-                                *value = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(json!({ "sketch": id.0, "entity": edits[0].0 as u64 }))
-            },
+            run: set_entity,
         },
         CommandSpec {
             id: "circle",
@@ -533,6 +467,76 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             },
         },
     ]
+}
+
+fn set_entity(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = p.id("sketch")?;
+    let edits: Vec<(f64, SketchEntity)> =
+        if p.has("entities") { p.parse("entities")? } else { vec![(p.f64("entity")?, p.parse("value")?)] };
+    if edits.is_empty() || edits.len() > 10_000 {
+        return Err(EngineError::BadParams("give 1–10000 elements".into()));
+    }
+    for (_, value) in &edits {
+        let ok = match value {
+            SketchEntity::Line { a, b } => a.distance(*b) > 1e-9,
+            SketchEntity::Rectangle { min, max } => max.x - min.x > 1e-9 && max.y - min.y > 1e-9,
+            SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => *radius > 1e-9,
+            SketchEntity::Ellipse { rx, ry, .. } => *rx > 1e-9 && *ry > 1e-9,
+            SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
+            SketchEntity::Spline { points } | SketchEntity::ControlSpline { poles: points } => (2..=1000).contains(&points.len()),
+            SketchEntity::Text { text, size, .. } => {
+                !text.is_empty() && text.chars().count() <= shapecraft_doc::text::MAX_CHARS && *size > 1e-6
+            }
+        };
+        if !ok {
+            return Err(EngineError::BadParams("that size isn't possible".into()));
+        }
+    }
+    let sketch = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let mut numbered = Vec::with_capacity(edits.len());
+    for (index, value) in edits {
+        if !index.is_finite() || index < 0.0 {
+            return Err(EngineError::BadParams("bad element index".into()));
+        }
+        if index as usize >= sketch.entities.len() {
+            return Err(EngineError::BadParams(format!("no element {index}")));
+        }
+        numbered.push((index as u32, value));
+    }
+    crate::links::edit(s, p, id, &numbered)?;
+    Ok(json!({ "sketch": id.0, "entity": numbered[0].0 }))
+}
+
+/// An element edited outright keeps its driving dimension in step (its new length or radius in `entities`).
+pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntity], edits: &[(u32, SketchEntity)]) {
+    let edited = |entity: u32| edits.iter().any(|(i, _)| *i == entity);
+    for c in constraints {
+        match c {
+            Constraint::Distance { a, value, along } if edited(a.entity()) => {
+                if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
+                    *value = along.measure(*p, *q);
+                }
+            }
+            Constraint::Radius { a, value } if edited(a.entity()) => match entities.get(a.entity() as usize) {
+                Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
+                Some(SketchEntity::Arc { a: p, mid, b: q }) => {
+                    if let Some((_, r)) = shapecraft_doc::circle_through(*p, *mid, *q) {
+                        *value = r;
+                    }
+                }
+                _ => {}
+            },
+            Constraint::Angle { a, b, value } if edited(a.entity()) || edited(b.entity()) => {
+                if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
+                    (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
+                {
+                    let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+                    *value = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A whole sketch copied in place (#37): its curves, constraints, construction marks and patterns, on its plane,
