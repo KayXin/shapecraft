@@ -11,7 +11,7 @@ use super::handles::SECTION_FLIP;
 use super::snap::{ellipse_minor, slot_end, slot_radius};
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, Tool};
+use crate::workspace::tools::{AXES, OffsetPlaneTool, Tool};
 
 impl Workspace {
     pub(super) fn handle_clicks(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -80,6 +80,10 @@ impl Workspace {
             // it rather than reaching the drawing under it (#84).
             if self.by_hand() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
                 self.numpad_at = Some(at);
+                return;
+            }
+            // Offset Plane's field lies over its origin squares: a click in it doesn't pick the one underneath.
+            if self.offset_plane_squares().is_some() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
                 return;
             }
         }
@@ -559,6 +563,21 @@ impl Workspace {
         }
     }
 
+    /// Offset Plane from an origin square: at distance 0, the new plane a little bigger than the square. The one it
+    /// already runs from stays as it is.
+    fn start_offset_from_square(&mut self, square: usize) {
+        if matches!(&self.tool, Tool::OffsetPlane(t) if t.square() == Some(square)) {
+            return;
+        }
+        let size = (self.origin_tile_side() * 1.3).clamp(1.0, 1e6);
+        if let Some(t) = OffsetPlaneTool::from_square(square, size) {
+            self.session.selection.clear();
+            self.numeric = None;
+            self.remember("offset_plane");
+            self.tool = Tool::OffsetPlane(t);
+        }
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
         self.items_focus = false;
         // A fillet's Edge ▸ Edit...: a click on an edge of its body picks it or lets it go; nothing else is picked.
@@ -705,6 +724,13 @@ impl Workspace {
                     self.apply_extrude(&t);
                 }
             }
+            return;
+        }
+        // Offset Plane's origin squares take the click before anything behind them.
+        if self.offset_plane_squares().is_some()
+            && let Some(square) = self.tile_under(c)
+        {
+            self.start_offset_from_square(square);
             return;
         }
         match self.tool.clone() {
@@ -1707,4 +1733,215 @@ fn round_face_at(s: &shapecraft_engine::Session, body: shapecraft_doc::ItemId, a
         }
     }
     best.map(|(f, _)| f)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod offset_plane_square_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn workspace() -> Workspace {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Squares");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws
+    }
+
+    /// The middle of a square on screen (0 XY, 1 XZ, 2 YZ).
+    fn at(ws: &Workspace, i: usize) -> Pos2 {
+        let m = ws.origin_tile_side();
+        ws.to_screen([DVec3::new(m, -m, 0.0), DVec3::new(m, 0.0, m), DVec3::new(0.0, -m, m)][i]).unwrap()
+    }
+
+    /// Points inside a square, its middle and toward each corner.
+    fn spots(ws: &Workspace, i: usize) -> Vec<Pos2> {
+        let m = at(ws, i);
+        let corners = ws.plane_tiles()[i].1.corners;
+        corners.iter().map(|c| m + (ws.to_screen(*c).unwrap() - m) * 0.8).chain([m]).collect()
+    }
+
+    fn tool(ws: &mut Workspace) -> &mut OffsetPlaneTool {
+        match &mut ws.tool {
+            Tool::OffsetPlane(t) => t,
+            t => panic!("not Offset Plane: {t:?}"),
+        }
+    }
+
+    fn pick(ws: &mut Workspace, i: usize) {
+        ws.start_tool(ToolKind::OffsetPlane);
+        ws.click_at(at(ws, i), false);
+    }
+
+    fn picked(ws: &Workspace) -> Vec<bool> {
+        ws.plane_tiles().iter().map(|(_, t)| t.picked.is_some()).collect()
+    }
+
+    #[test]
+    fn offset_plane_starts_from_each_origin_square() {
+        let mut ws = workspace();
+        for (i, name, n) in [(0, "xy", DVec3::Z), (1, "xz", DVec3::NEG_Y), (2, "yz", DVec3::X)] {
+            ws.start_tool(ToolKind::OffsetPlane);
+            assert_eq!(picked(&ws), [false; 3], "three squares, none picked yet");
+            ws.click_at(at(&ws, i), false);
+            let side = ws.origin_tile_side();
+            let t = tool(&mut ws);
+            assert_eq!((t.from.clone(), t.anchor, t.dir, t.distance), (json!(name), DVec3::ZERO, n, 0.0));
+            assert_eq!(t.square(), Some(i));
+            assert!((t.size.unwrap() - side * 1.3).abs() < 1e-9);
+            assert_eq!(picked(&ws), [i == 0, i == 1, i == 2]);
+            ws.tool = Tool::Idle;
+            assert!(ws.plane_tiles().is_empty());
+        }
+    }
+
+    #[test]
+    fn another_square_switches_the_offset_plane() {
+        let mut ws = workspace();
+        pick(&mut ws, 2);
+        tool(&mut ws).distance = -6.0;
+        ws.click_at(at(&ws, 2), false);
+        assert_eq!((tool(&mut ws).square(), tool(&mut ws).distance), (Some(2), -6.0), "the picked one again changes nothing");
+        ws.numeric = Some("4".into());
+        ws.click_at(at(&ws, 0), false);
+        assert_eq!((tool(&mut ws).square(), tool(&mut ws).distance), (Some(0), 0.0));
+        assert!(ws.numeric.is_none());
+    }
+
+    #[test]
+    fn offset_plane_from_a_square_is_made_and_the_squares_go() {
+        let mut ws = workspace();
+        pick(&mut ws, 2);
+        tool(&mut ws).distance = -6.0;
+        let size = tool(&mut ws).size.unwrap();
+        ws.commit_tool();
+        assert!(matches!(ws.tool, Tool::Idle) && ws.plane_tiles().is_empty());
+        let plane = &ws.session.doc.planes[0];
+        assert!((plane.plane.origin.x + 6.0).abs() < 1e-9 && (plane.size - size).abs() < 1e-9);
+        ws.session.selection.clear();
+        pick(&mut ws, 0);
+        ws.escape();
+        assert!(ws.plane_tiles().is_empty());
+        assert_eq!(ws.session.doc.planes.len(), 1, "cancelled: nothing made");
+    }
+
+    /// Green until it's made, then a plain plane: nothing stays picked (as observed).
+    #[test]
+    fn the_offset_plane_is_green_until_made_and_not_left_selected() {
+        let mut ws = workspace();
+        pick(&mut ws, 2);
+        tool(&mut ws).distance = -6.0;
+        ws.update_preview();
+        let pending = ws.shown_doc().planes.last().map(|p| p.id).unwrap();
+        assert!(ws.split_tints().iter().any(|(id, c)| *id == pending && c.1 > c.0 && c.1 > c.2));
+        ws.commit_tool();
+        assert!(ws.session.selection.is_empty());
+        assert!(ws.split_tints().iter().all(|(id, _)| *id != ws.session.doc.planes[0].id));
+    }
+
+    #[test]
+    fn a_square_wins_over_a_face_behind_it() {
+        let mut ws = workspace();
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.session.execute("rectangle", &json!({"center": [0, 0], "size": [400, 400]})).unwrap();
+        let sketch = ws.session.active_sketch.unwrap().0;
+        ws.session.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": -50})).unwrap();
+        ws.session.active_sketch = None;
+        ws.session.selection.clear();
+        ws.start_tool(ToolKind::OffsetPlane);
+        let c = at(&ws, 0);
+        assert!(matches!(ws.pick_at(c), Some((Pick::Face { .. }, _))), "a face is behind the square");
+        ws.cursor = Some(c);
+        ws.update_hover();
+        assert!(ws.hover.is_none() && ws.plane_tiles()[0].1.hovered);
+        ws.click_at(c, false);
+        assert_eq!(tool(&mut ws).square(), Some(0));
+        // Off the squares the face still starts it, without squares.
+        ws.tool = Tool::Idle;
+        ws.start_tool(ToolKind::OffsetPlane);
+        ws.click_at(ws.to_screen(DVec3::new(0.0, 0.0, 0.0)).unwrap(), false);
+        assert!(tool(&mut ws).square().is_none() && tool(&mut ws).size.is_none());
+        assert!(ws.plane_tiles().is_empty());
+    }
+
+    #[test]
+    fn offset_plane_from_a_square_zoomed_far_in() {
+        let mut ws = workspace();
+        ws.camera.distance = 0.01;
+        pick(&mut ws, 0);
+        tool(&mut ws).distance = 1.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.planes[0].size, 1.0);
+    }
+
+    #[test]
+    fn no_offset_plane_squares_in_an_open_sketch() {
+        let mut ws = workspace();
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.start_tool(ToolKind::OffsetPlane);
+        assert!(ws.plane_tiles().is_empty());
+    }
+
+    #[test]
+    fn the_picked_square_is_gray_while_the_offset_plane_is_dragged() {
+        let mut ws = workspace();
+        pick(&mut ws, 2);
+        tool(&mut ws).dragging = Some((Pos2::ZERO, 0.0));
+        assert_eq!(picked(&ws), [false; 3]);
+        tool(&mut ws).dragging = None;
+        assert_eq!(picked(&ws), [false, false, true]);
+    }
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    /// The app running Offset Plane from the YZ square, its plane `distance` mm out.
+    fn running(distance: f64) -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = (workspace(), egui::Context::default());
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        pick(&mut ws, 2);
+        tool(&mut ws).distance = distance;
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    /// A click in the open value field is the field's, also when the pointer came to it across another square.
+    #[test]
+    fn a_click_in_the_value_field_does_not_switch_the_offset_plane() {
+        let (mut ws, ctx) = running(8.0);
+        ws.numeric = Some("7".into());
+        frame(&ctx, &mut ws, Vec::new());
+        let field = crate::workspace::viewport::paint::field_rect(&ctx).unwrap();
+        let square = spots(&ws, 0).into_iter().find(|p| !field.contains(*p)).unwrap();
+        for p in [egui::pos2(900.0, 800.0), square, field.center()] {
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(p)]);
+        }
+        assert_eq!(ws.cursor.and_then(|c| ws.tile_under(c)), Some(0), "the aim is held on the other square");
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            let button = egui::PointerButton::Primary;
+            frame(&ctx, &mut ws, vec![egui::Event::PointerButton { pos: field.center(), button, pressed, modifiers }]);
+        }
+        assert_eq!((tool(&mut ws).square(), ws.numeric.as_deref()), (Some(2), Some("7")));
+    }
+
+    /// The value sits in the middle of the lead when there's room, else past the arrow: never over the arrow.
+    #[test]
+    fn the_offset_plane_value_leaves_its_arrow_free() {
+        for (distance, middle) in [(1.0, false), (3.0, false), (40.0, true), (-40.0, true)] {
+            let (ws, ctx) = running(distance);
+            let (base, dir, ..) = ws.arrow_handle().unwrap();
+            let (arrow, ..) = ws.handle_frame(base, dir).unwrap();
+            let start = ws.to_screen(DVec3::ZERO).unwrap();
+            let (pill, text) = crate::workspace::viewport::paint::value_pills(&ctx).into_iter().next().unwrap();
+            let away = pill.center().distance(arrow);
+            assert!(away > crate::workspace::viewport::paint::pill_half(&text) + 10.0, "{distance} mm: {away} px from the arrow");
+            assert_eq!(pill.center().distance(start + (arrow - start) * 0.5) < 2.0, middle, "{distance} mm");
+        }
+    }
 }

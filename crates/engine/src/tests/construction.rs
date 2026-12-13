@@ -251,3 +251,21 @@ fn measure_central_and_parallel_distances() {
     assert!((out["parallel_distance"]["mm"].as_f64().unwrap() - 20.0).abs() < 1e-6, "{out}");
     assert!(out.get("central_distance").is_none(), "two flat faces have no center: {out}");
 }
+
+/// Offset Plane from an origin square makes a plane about the square's size, which editing the step keeps.
+#[test]
+fn offset_plane_takes_a_size() {
+    let mut s = session();
+    s.execute("offset_plane", &json!({"from": "yz", "distance": -6, "size": 5})).unwrap();
+    assert_eq!(s.doc.planes[0].size, 5.0);
+    assert!((s.doc.planes[0].plane.origin.x + 6.0).abs() < 1e-12);
+    s.execute("edit_step", &json!({"step": 0, "params": {"distance": 9}})).unwrap();
+    assert_eq!(s.doc.planes[0].size, 5.0);
+    assert!((s.doc.planes[0].plane.origin.x - 9.0).abs() < 1e-12);
+    for bad in [json!(0), json!(-5), json!(2e6), json!("x")] {
+        assert!(s.execute("offset_plane", &json!({"from": "xy", "distance": 1, "size": bad})).is_err());
+    }
+    assert_eq!(s.doc.planes.len(), 1);
+    s.execute("offset_plane", &json!({"from": "xy", "distance": 1})).unwrap();
+    assert!(s.doc.planes[1].size >= 40.0, "no size given: sized to the scene");
+}

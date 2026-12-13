@@ -13,7 +13,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Construct/Plane/Offset Plane",
             shortcut: None,
             help: "A construction plane parallel to a face, plane or sketch, at a distance",
-            params: r#"{"from": "xy"|"xz"|"yz" | {"body": id, "face": n} | {"plane": id} | {"sketch": id}, "distance": mm}  (default: the selected face, plane or region)"#,
+            params: r#"{"from": "xy"|"xz"|"yz" | {"body": id, "face": n} | {"plane": id} | {"sketch": id}, "distance": mm, "size"?: mm}  (default: the selected face, plane or region; size: how big it's drawn)"#,
             modifies: true,
             enabled: always,
             run: offset_plane,
@@ -143,10 +143,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             modifies: true,
             enabled: |s| !s.doc.planes.is_empty(),
             run: |s, p| {
-                let size = p.f64("size")?;
-                if !(size.is_finite() && (1.0..=1e6).contains(&size)) {
-                    return Err(EngineError::BadParams("size must be 1 mm to 1 km".into()));
-                }
+                let size = plane_size(p)?;
                 let ids: Vec<ItemId> = if p.has("plane") {
                     vec![p.id("plane")?]
                 } else {
@@ -400,6 +397,12 @@ fn selected_sources(s: &Session) -> Vec<Value> {
         .collect()
 }
 
+/// How big a plane is drawn, as given in "size".
+fn plane_size(p: &Params) -> Result<f64> {
+    let size = p.f64("size")?;
+    if (1.0..=1e6).contains(&size) { Ok(size) } else { Err(EngineError::BadParams("size must be 1 mm to 1 km".into())) }
+}
+
 pub(super) fn add_plane(s: &mut Session, plane: SketchPlane, size: f64) -> Result<ItemId> {
     if s.doc.planes.len() >= 10_000 {
         return Err(EngineError::BadParams("too many planes".into()));
@@ -427,7 +430,10 @@ fn offset_plane(s: &mut Session, p: &Params) -> Result<Value> {
     if !distance.is_finite() || distance.abs() > 1e6 {
         return Err(EngineError::BadParams("distance must be a finite number".into()));
     }
-    let (mut plane, size) = source_plane(s, &from)?;
+    let (mut plane, mut size) = source_plane(s, &from)?;
+    if p.has("size") {
+        size = plane_size(p)?;
+    }
     plane.origin += plane.normal() * distance;
     let id = add_plane(s, plane, size)?;
     Ok(json!({ "plane": id.0 }))

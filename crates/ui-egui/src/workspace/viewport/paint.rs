@@ -602,6 +602,14 @@ pub(super) fn lead_drop(painter: &egui::Painter, tip: Pos2, dir: egui::Vec2, ink
     painter.add(egui::Shape::convex_polygon(vec![tip, c + perp * 3.4 - dir * 0.6, c - perp * 3.4 - dir * 0.6], ink, Stroke::NONE));
 }
 
+/// The white cone where Offset Plane's dashed lead ends, 16 px long with a rounded base (measured in the reference).
+pub(super) fn lead_cone(painter: &egui::Painter, tip: Pos2, dir: egui::Vec2) {
+    let perp = vec2(-dir.y, dir.x);
+    let side = |along: f32, out: f32| tip - dir * along + perp * out;
+    let outline = vec![tip, side(13.0, 4.3), side(14.8, 3.4), side(16.0, 0.0), side(14.8, -3.4), side(13.0, -4.3)];
+    painter.add(egui::Shape::convex_polygon(outline, Color32::WHITE, Stroke::NONE));
+}
+
 /// The ink on the white pills and badges over the view. They're white in both themes (s25 light, s11-075 dark), so
 /// their ink isn't themed either.
 pub(in crate::workspace) const PILL_INK: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
