@@ -236,6 +236,7 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
             p.line_segment([pos2(l, cy - 2.5), pos2(rt, cy - 2.5)], s);
             p.line_segment([pos2(l, cy + 2.5), pos2(rt, cy + 2.5)], s);
         }
+        Constraint::Offset { .. } => crate::icons::paint(p, r.expand(2.0), crate::icons::Icon::OffsetEdge, Color32::WHITE),
         Constraint::Coincident { .. } => {
             p.circle_filled(r.center(), 3.0, Color32::WHITE);
         }

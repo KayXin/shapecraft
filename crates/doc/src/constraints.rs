@@ -8,6 +8,7 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use crate::sketch::{SketchEntity, circle_through};
+use crate::sketch_ops::{arc_frame, arc_param};
 
 /// A part of a sketch element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -105,6 +106,26 @@ impl Along {
     }
 }
 
+/// A curve and its copy in a [`Constraint::Offset`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OffsetPair {
+    /// A line, one side of a polygon copied as a line, or a whole circle, arc or polygon.
+    pub source: Element,
+    pub copy: Element,
+    /// 1: to the left of a line's start → end, or away from a center. -1: the other way.
+    pub side: i8,
+}
+
+/// Where an offset's dimension sits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OffsetSpot {
+    /// The pair it is drawn between.
+    pub pair: u32,
+    /// Where on that pair's source (see [`offset_spot`]); `None` is its middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Constraint {
@@ -194,6 +215,12 @@ pub enum Constraint {
         b: Element,
         value: f64,
     },
+    /// A driving dimension: curves and their copies, all the same distance apart.
+    Offset {
+        pairs: Vec<OffsetPair>,
+        value: f64,
+        at: OffsetSpot,
+    },
 }
 
 impl Constraint {
@@ -214,6 +241,7 @@ impl Constraint {
             Constraint::Symmetric { a, b, axis } => vec![a, b, axis],
             Constraint::Lock { entity } => vec![Element::Curve { entity }],
             Constraint::Distance { a, .. } | Constraint::Radius { a, .. } => vec![a],
+            Constraint::Offset { ref pairs, .. } => pairs.iter().flat_map(|p| [p.source, p.copy]).collect(),
         }
     }
 
@@ -242,10 +270,15 @@ impl Constraint {
             Constraint::Radius { value, .. } => Constraint::Radius { a: el(0)?, value },
             Constraint::Angle { value, .. } => Constraint::Angle { a: el(0)?, b: el(1)?, value },
             Constraint::PointDistance { value, .. } => Constraint::PointDistance { a: el(0)?, b: el(1)?, value },
+            Constraint::Offset { ref pairs, value, at } => {
+                let moved = |(i, p): (usize, &OffsetPair)| Some(OffsetPair { source: el(2 * i)?, copy: el(2 * i + 1)?, ..*p });
+                Constraint::Offset { pairs: pairs.iter().enumerate().map(moved).collect::<Option<_>>()?, value, at }
+            }
         })
     }
 
-    /// The same constraint on renumbered elements, or `None` when one of them is gone.
+    /// The same constraint on renumbered elements, or `None` when one of them is gone (an offset keeps the pairs that
+    /// are left).
     pub fn remapped(&self, map: &dyn Fn(u32) -> Option<u32>) -> Option<Constraint> {
         let m = |e: Element| e.remapped(map);
         Some(match *self {
@@ -266,6 +299,21 @@ impl Constraint {
             Constraint::Radius { a, value } => Constraint::Radius { a: m(a)?, value },
             Constraint::Angle { a, b, value } => Constraint::Angle { a: m(a)?, b: m(b)?, value },
             Constraint::PointDistance { a, b, value } => Constraint::PointDistance { a: m(a)?, b: m(b)?, value },
+            Constraint::Offset { ref pairs, value, at } => {
+                let mut left = Vec::new();
+                let mut spot = OffsetSpot::default();
+                for (i, p) in (0..).zip(pairs) {
+                    let (Some(source), Some(copy)) = (m(p.source), m(p.copy)) else { continue };
+                    if i == at.pair {
+                        spot = OffsetSpot { pair: left.len() as u32, t: at.t };
+                    }
+                    left.push(OffsetPair { source, copy, side: p.side });
+                }
+                if left.is_empty() {
+                    return None;
+                }
+                Constraint::Offset { pairs: left, value, at: spot }
+            }
         })
     }
 
@@ -287,7 +335,140 @@ impl Constraint {
             Constraint::Radius { .. } => "Radius",
             Constraint::Angle { .. } => "Angle",
             Constraint::PointDistance { .. } => "Distance",
+            Constraint::Offset { .. } => "Offset",
         }
+    }
+
+    /// An offset as ordinary constraints: each line parallel to its source at the distance, each circle or arc sharing
+    /// its center (nothing says the same of a whole polygon). Any other constraint is itself.
+    pub fn spelled_out(&self) -> Vec<Constraint> {
+        let Constraint::Offset { pairs, value, .. } = self else { return vec![self.clone()] };
+        pairs
+            .iter()
+            .flat_map(|p| match (p.source, p.copy) {
+                (a @ Element::Segment { .. }, b @ Element::Segment { entity, .. }) => vec![
+                    Constraint::Parallel { a, b },
+                    Constraint::PointDistance { a: Element::Point { entity, index: 0 }, b: a, value: *value },
+                ],
+                (a, b) => vec![Constraint::Concentric { a, b }],
+            })
+            .collect()
+    }
+}
+
+/// The pair linking curve `source` to `copy`, `value` away from it, or `None` when they aren't an offset of each other.
+pub fn offset_pair(es: &[SketchEntity], source: u32, copy: u32, value: f64, tol: f64) -> Option<OffsetPair> {
+    let (from, to) = (es.get(source as usize)?, es.get(copy as usize)?);
+    if let SketchEntity::Line { a, b } = *to {
+        // The side it runs along, the nearest one when several lie on the same line.
+        let middle = |s: (DVec2, DVec2)| (s.0 + s.1) / 2.0;
+        return (0..)
+            .zip(segments(from))
+            .filter_map(|(index, s)| {
+                let (da, db) = (line_distance(a, s), line_distance(b, s));
+                let fits = (da.abs() - value).abs() < tol && (da - db).abs() < tol;
+                fits.then_some((middle(s).distance(middle((a, b))), index, da))
+            })
+            .min_by(|p, q| p.0.total_cmp(&q.0))
+            .map(|(_, index, d)| OffsetPair {
+                source: Element::Segment { entity: source, index },
+                copy: Element::Segment { entity: copy, index: 0 },
+                side: if d < 0.0 { -1 } else { 1 },
+            });
+    }
+    let round = |e: &SketchEntity| matches!(e, SketchEntity::Circle { .. } | SketchEntity::Arc { .. });
+    if !(round(from) && round(to) || matches!((from, to), (SketchEntity::Polygon { .. }, SketchEntity::Polygon { .. }))) {
+        return None;
+    }
+    let pair = |side| OffsetPair { source: Element::Curve { entity: source }, copy: Element::Curve { entity: copy }, side };
+    [pair(1), pair(-1)].into_iter().find(|p| pair_residuals(es, p, value).is_some_and(|r| r.iter().all(|v| v.abs() < tol)))
+}
+
+/// How far a pair is from lying `value` apart.
+fn pair_residuals(es: &[SketchEntity], pair: &OffsetPair, value: f64) -> Option<Vec<f64>> {
+    let v = f64::from(pair.side) * value;
+    if let Some(s) = segment_of(es, pair.source) {
+        let (a, b) = segment_of(es, pair.copy)?;
+        return Some(vec![line_distance(a, s) - v, line_distance(b, s) - v]);
+    }
+    let ((c0, r0), (c1, r1)) = (curve_of(es, pair.source)?, curve_of(es, pair.copy)?);
+    let d = c1 - c0;
+    match (es.get(pair.source.entity() as usize)?, es.get(pair.copy.entity() as usize)?) {
+        (SketchEntity::Polygon { sides, angle: a0, .. }, SketchEntity::Polygon { sides: n, angle: a1, .. }) => {
+            // The sides move by the offset, the corners by more.
+            (sides == n).then(|| vec![d.x, d.y, (a1 - a0) * r0, (r1 - r0) * half_corner(*sides).cos() - v])
+        }
+        (SketchEntity::Polygon { .. }, _) | (_, SketchEntity::Polygon { .. }) => None,
+        _ => Some(vec![d.x, d.y, (r1 - r0) - v]),
+    }
+}
+
+/// Half the angle a polygon's side spans at its center.
+fn half_corner(sides: u32) -> f64 {
+    std::f64::consts::PI / f64::from(sides.max(3))
+}
+
+/// The place on `source` nearest `p`, as [`OffsetSpot::t`] keeps it: 0 to 1 along a line or an arc, a circle's angle in
+/// radians, and on a whole polygon the side's number plus 0 to 1 along it.
+pub fn offset_spot(es: &[SketchEntity], source: Element, p: DVec2) -> Option<f64> {
+    let along = |(a, b): (DVec2, DVec2)| ((p - a).dot(b - a) / (b - a).length_squared().max(1e-24)).clamp(0.0, 1.0);
+    if let Some(s) = segment_of(es, source) {
+        return Some(along(s));
+    }
+    match es.get(source.entity() as usize)? {
+        SketchEntity::Circle { center, .. } => Some((p - *center).to_angle()),
+        SketchEntity::Arc { a, mid, b } => {
+            let (c, _, start, sweep) = arc_frame(*a, *mid, *b)?;
+            let end = if p.distance(*a) <= p.distance(*b) { 0.0 } else { 1.0 };
+            Some(arc_param(c, start, sweep, p).unwrap_or(end))
+        }
+        e @ SketchEntity::Polygon { .. } => segments(e)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s.0.lerp(s.1, along(s)).distance(p), i as f64 + along(s).min(1.0 - 1e-9)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, t)| t),
+        _ => None,
+    }
+}
+
+/// The two ends of an offset's dimension: on the source at its spot, and square to it on the copy.
+pub fn offset_ends(es: &[SketchEntity], c: &Constraint) -> Option<(DVec2, DVec2)> {
+    let Constraint::Offset { pairs, value, at } = c else { return None };
+    let pair = pairs.get(at.pair as usize)?;
+    let v = f64::from(pair.side) * value;
+    let t = at.t.filter(|t| t.is_finite());
+    // Straight: moved along the side to where the copy is, so it doesn't end beside a shorter one.
+    let straight = |s: (DVec2, DVec2), copy: (DVec2, DVec2), t: f64, v: f64| {
+        let d = s.1 - s.0;
+        let place = |p: DVec2| (p - s.0).dot(d) / d.length_squared().max(1e-24);
+        let (c0, c1) = (place(copy.0), place(copy.1));
+        let (low, high) = (c0.min(c1).max(0.0), c0.max(c1).min(1.0));
+        let t = t.clamp(0.0, 1.0);
+        let p = s.0 + d * if low <= high { t.clamp(low, high) } else { t };
+        (p, p + d.normalize_or_zero().perp() * v)
+    };
+    if let Some(s) = segment_of(es, pair.source) {
+        return Some(straight(s, segment_of(es, pair.copy)?, t.unwrap_or(0.5), v));
+    }
+    let copy = es.get(pair.copy.entity() as usize)?;
+    match es.get(pair.source.entity() as usize)? {
+        SketchEntity::Circle { center, radius } => {
+            let n = DVec2::from_angle(t.unwrap_or(0.0));
+            Some((*center + n * *radius, *center + n * (radius + v)))
+        }
+        SketchEntity::Arc { a, mid, b } => {
+            let (c, r, start, sweep) = arc_frame(*a, *mid, *b)?;
+            let n = DVec2::from_angle(start + sweep * t.unwrap_or(0.5).clamp(0.0, 1.0));
+            Some((c + n * r, c + n * (r + v)))
+        }
+        e @ SketchEntity::Polygon { sides, .. } => {
+            let t = t.unwrap_or(0.5).clamp(0.0, f64::from(*sides) - 1e-9);
+            let k = t.floor() as usize;
+            // Its corners run counter-clockwise: the outside is to the right.
+            Some(straight(*segments(e).get(k)?, *segments(copy).get(k)?, t.fract(), -v))
+        }
+        _ => None,
     }
 }
 
@@ -581,6 +762,13 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
                 _ => vec![p.distance(point_of(es, b)?) - value],
             }
         }
+        Constraint::Offset { ref pairs, value, .. } => {
+            let mut out = Vec::with_capacity(pairs.len() * 4);
+            for p in pairs {
+                out.extend(pair_residuals(es, p, value)?);
+            }
+            out
+        }
         Constraint::Angle { a, b, value } => {
             let (s, t) = (segment_of(es, a)?, segment_of(es, b)?);
             let (_, d1, d2) = corner_rays(s, t);
@@ -782,9 +970,15 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
     let misfit = |cur: &[SketchEntity]| cs.iter().filter_map(|(c, _)| residuals(cur, c)).flatten().map(|v| v * v).sum::<f64>().sqrt();
     // Lines of no length satisfy constraints that contradict each other: that's no solution.
     let shortest = size * 1e-7;
+    // Nor is an offset turned inside out: each side still lies at the distance, but runs the other way.
+    let way = |es: &[SketchEntity], p: &OffsetPair| {
+        let (s, c) = (segment_of(es, p.source)?, segment_of(es, p.copy)?);
+        Some((s.1 - s.0).dot(c.1 - c.0) > 0.0)
+    };
     let collapsed = |cur: &[SketchEntity]| {
         let short = |e: &SketchEntity| matches!(e, SketchEntity::Line { a, b } if a.distance(*b) < shortest);
         movable.iter().any(|&e| short(&cur[e as usize]) && !short(&es[e as usize]))
+            || joined.iter().any(|c| matches!(c, Constraint::Offset { pairs, .. } if pairs.iter().any(|p| way(cur, p) != way(es, p))))
     };
     let h = size * 1e-7;
     let mut mu = 1e-3;
@@ -853,9 +1047,18 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
 /// The constraints plus the joins the sketch holds without saying so: ends drawn onto each other share a spot (a
 /// line chain drawn by clicks, a line snapped to an arc's end), and moving one must bring the other along, as a drag
 /// does. Only joins reachable from a constrained element are added; sketches with very many points get none.
+/// An offset comes back as one constraint per pair, so that each depends only on its own two curves.
 fn with_joins(es: &[SketchEntity], cs: &[Constraint], size: f64) -> Vec<Constraint> {
     const MAX_POINTS: usize = 4000;
-    let mut out = cs.to_vec();
+    let mut out = Vec::with_capacity(cs.len());
+    for c in cs {
+        match c {
+            Constraint::Offset { pairs, value, .. } => {
+                out.extend(pairs.iter().map(|p| Constraint::Offset { pairs: vec![*p], value: *value, at: OffsetSpot::default() }));
+            }
+            _ => out.push(c.clone()),
+        }
+    }
     let pts: Vec<(u32, u32, DVec2)> = es
         .iter()
         .enumerate()
@@ -1294,5 +1497,196 @@ mod definition_tests {
         assert_eq!(fully_defined(&es, &cs), vec![true, true, false, false, false], "the upright line can still slide out");
         cs.push(Constraint::Distance { a: seg(2), value: 95.0 - x, along: Along::Absolute });
         assert_eq!(fully_defined(&es, &cs), vec![true; 5]);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod offset_tests {
+    use super::*;
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> SketchEntity {
+        SketchEntity::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1) }
+    }
+
+    fn circle(x: f64, y: f64, radius: f64) -> SketchEntity {
+        SketchEntity::Circle { center: DVec2::new(x, y), radius }
+    }
+
+    fn offset(es: &[SketchEntity], pairs: &[(u32, u32)], value: f64, at: OffsetSpot) -> Constraint {
+        let pairs = pairs.iter().map(|&(s, c)| offset_pair(es, s, c, value, 1e-6).unwrap()).collect();
+        Constraint::Offset { pairs, value, at }
+    }
+
+    /// A circle of radius 15 and its copy 5 outside.
+    fn ring() -> (Vec<SketchEntity>, Constraint) {
+        let es = vec![circle(0.0, 0.0, 15.0), circle(0.0, 0.0, 20.0)];
+        let c = offset(&es, &[(0, 1)], 5.0, OffsetSpot::default());
+        (es, c)
+    }
+
+    /// The sides of a rectangle from (x0, y0) to (x1, y1): bottom, right, top, left.
+    fn sides(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<SketchEntity> {
+        vec![line((x0, y0), (x1, y0)), line((x1, y0), (x1, y1)), line((x1, y1), (x0, y1)), line((x0, y1), (x0, y0))]
+    }
+
+    /// A 40 × 20 outline (curves 0..4) and its copy `d` outside, or inside when negative (4..8).
+    pub(crate) fn frame(d: f64, at: OffsetSpot) -> (Vec<SketchEntity>, Constraint) {
+        let mut es = sides(0.0, 0.0, 40.0, 20.0);
+        es.extend(sides(-d, -d, 40.0 + d, 20.0 + d));
+        let c = offset(&es, &[(0, 4), (1, 5), (2, 6), (3, 7)], d.abs(), at);
+        (es, c)
+    }
+
+    fn near(p: DVec2, q: (f64, f64)) -> bool {
+        p.distance(DVec2::new(q.0, q.1)) < 1e-6
+    }
+
+    fn with_value(c: &Constraint, v: f64) -> Constraint {
+        let Constraint::Offset { pairs, at, .. } = c else { panic!("{c:?}") };
+        Constraint::Offset { pairs: pairs.clone(), value: v, at: *at }
+    }
+
+    #[test]
+    fn an_offset_holds_at_its_distance() {
+        let arc = |r: f64| SketchEntity::Arc { a: DVec2::new(r, 0.0), mid: DVec2::from_angle(0.7) * r, b: DVec2::new(0.0, r) };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::new(3.0, 1.0), radius, sides: 6, angle: 0.2 };
+        let arcs = vec![arc(10.0), arc(8.0)];
+        let hexagons = vec![hexagon(10.0), hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos())];
+        let cases = [
+            ring(),
+            frame(3.5, OffsetSpot::default()),
+            frame(-3.5, OffsetSpot::default()),
+            (arcs.clone(), offset(&arcs, &[(0, 1)], 2.0, OffsetSpot::default())),
+            (hexagons.clone(), offset(&hexagons, &[(0, 1)], 2.0, OffsetSpot::default())),
+        ];
+        for (es, c) in &cases {
+            assert!(error(es, std::slice::from_ref(c)) < 1e-9, "{es:?}");
+        }
+        let (mut es, c) = ring();
+        es[1] = circle(0.0, 0.0, 21.0);
+        assert!((error(&es, &[c]) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_polygons_side_pairs_with_a_line() {
+        let hexagon = SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides: 6, angle: 0.0 };
+        let (a, b) = segments(&hexagon)[2];
+        let n = (b - a).normalize().perp() * -2.0;
+        let es = vec![hexagon, SketchEntity::Line { a: b + n, b: a + n }];
+        let pair = offset_pair(&es, 0, 1, 2.0, 1e-6).unwrap();
+        assert_eq!((pair.source, pair.copy), (Element::Segment { entity: 0, index: 2 }, Element::Segment { entity: 1, index: 0 }));
+        assert!(offset_pair(&es, 0, 1, 2.5, 1e-6).is_none(), "not that far apart");
+    }
+
+    #[test]
+    fn moving_the_source_moves_the_copy() {
+        let (mut es, c) = ring();
+        es[0] = circle(3.0, 4.0, 10.0);
+        let out = solve(&es, &[c], &BTreeSet::from([0])).unwrap();
+        let (center, radius) = curve(&out[1]).unwrap();
+        assert!(near(center, (3.0, 4.0)) && (radius - 15.0).abs() < 1e-6, "{center} {radius}");
+
+        let (mut es, c) = frame(3.5, OffsetSpot::default());
+        es.splice(0..4, sides(0.0, 0.0, 50.0, 20.0));
+        let out = solve(&es, &[c], &(0..4).collect()).unwrap();
+        let (a, b) = segments(&out[5])[0];
+        assert!(near(a, (53.5, -3.5)) && near(b, (53.5, 23.5)), "{a} {b}");
+    }
+
+    #[test]
+    fn a_fixed_source_defines_its_offset() {
+        let (es, c) = ring();
+        let center = Element::Point { entity: 0, index: 0 };
+        let cs = [
+            c,
+            Constraint::Coincident { a: center, b: Element::Origin { u: 0, v: 0 } },
+            Constraint::Radius { a: Element::Curve { entity: 0 }, value: 15.0 },
+        ];
+        assert_eq!(fully_defined(&es, &cs[..2]), vec![false, false]);
+        assert_eq!(fully_defined(&es, &cs), vec![true, true]);
+    }
+
+    #[test]
+    fn a_copy_never_turns_around() {
+        let (es, c) = frame(-3.0, OffsetSpot::default());
+        let sources = (0..4).collect();
+        assert!(solve(&es, &[with_value(&c, 9.0)], &sources).is_some(), "9 from each side still leaves room");
+        assert!(solve(&es, &[with_value(&c, 12.0)], &sources).is_none());
+        let mut low = es.clone();
+        low.splice(0..4, sides(0.0, 0.0, 40.0, 5.0));
+        assert!(solve(&low, &[c], &sources).is_none(), "5 high has no room 3 inside");
+    }
+
+    #[test]
+    fn losing_a_side_keeps_the_rest() {
+        let (_, c) = frame(3.5, OffsetSpot { pair: 2, t: Some(0.25) });
+        let without = |gone: &'static [u32]| c.remapped(&move |e| (!gone.contains(&e)).then_some(e));
+        let parts = |c: Option<Constraint>| match c {
+            Some(Constraint::Offset { pairs, at, .. }) => Some((pairs.len(), at)),
+            _ => None,
+        };
+        assert_eq!(parts(without(&[2])), Some((3, OffsetSpot::default())), "the dimension's own side went");
+        assert_eq!(parts(without(&[4])), Some((3, OffsetSpot { pair: 1, t: Some(0.25) })));
+        assert_eq!(parts(without(&[0, 1, 2, 3])), None);
+    }
+
+    #[test]
+    fn the_dimension_sits_at_its_spot() {
+        let (es, c) = ring();
+        let Constraint::Offset { pairs, value, .. } = c else { panic!() };
+        let t = offset_spot(&es, pairs[0].source, DVec2::new(12.0, -9.0));
+        let (p, q) = offset_ends(&es, &Constraint::Offset { pairs, value, at: OffsetSpot { pair: 0, t } }).unwrap();
+        assert!(near(p, (12.0, -9.0)) && near(q, (16.0, -12.0)), "{p} {q}");
+
+        let side = Element::Segment { entity: 3, index: 0 };
+        let (es, _) = frame(3.5, OffsetSpot::default());
+        let t = offset_spot(&es, side, DVec2::new(0.0, 8.0));
+        let (p, q) = offset_ends(&es, &frame(3.5, OffsetSpot { pair: 3, t }).1).unwrap();
+        assert!(near(p, (0.0, 8.0)) && near(q, (-3.5, 8.0)), "{p} {q}");
+
+        // Beside the inner copy's end: moved along to where the copy is.
+        let t = offset_spot(&es, side, DVec2::new(0.0, 1.0));
+        let (es, c) = frame(-3.5, OffsetSpot { pair: 3, t });
+        let (p, q) = offset_ends(&es, &c).unwrap();
+        assert!(near(p, (0.0, 3.5)) && near(q, (3.5, 3.5)), "{p} {q}");
+
+        let (es, c) = frame(3.5, OffsetSpot::default());
+        let (p, q) = offset_ends(&es, &c).unwrap();
+        assert!(near(p, (20.0, 0.0)) && near(q, (20.0, -3.5)), "the middle: {p} {q}");
+    }
+
+    #[test]
+    fn a_spot_on_an_arc_or_a_polygon_comes_back() {
+        let arc = SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::from_angle(-0.7) * 10.0, b: DVec2::new(0.0, -10.0) };
+        let out = SketchEntity::Arc { a: DVec2::new(12.0, 0.0), mid: DVec2::from_angle(-0.7) * 12.0, b: DVec2::new(0.0, -12.0) };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides: 6, angle: 0.0 };
+        let grown = hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos());
+        let corners = segments(&hexagon(10.0))[4];
+        for (es, p) in [(vec![arc, out], DVec2::from_angle(-0.3) * 10.0), (vec![hexagon(10.0), grown], corners.0.lerp(corners.1, 0.3))] {
+            let t = offset_spot(&es, Element::Curve { entity: 0 }, p);
+            let (from, to) = offset_ends(&es, &offset(&es, &[(0, 1)], 2.0, OffsetSpot { pair: 0, t })).unwrap();
+            assert!(from.distance(p) < 1e-9, "{from} {p}");
+            assert!((from.distance(to) - 2.0).abs() < 1e-9 && to.length() > from.length(), "{from} {to}");
+        }
+    }
+
+    #[test]
+    fn an_offset_saves_and_loads() {
+        let (_, c) = frame(3.5, OffsetSpot { pair: 1, t: Some(0.4) });
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["kind"], "offset");
+        assert_eq!(serde_json::from_value::<Constraint>(json).unwrap(), c);
+    }
+
+    #[test]
+    fn an_offset_spelled_out() {
+        let count = |c: &Constraint, label: &str| c.spelled_out().iter().filter(|c| c.label() == label).count();
+        let (es, c) = frame(3.5, OffsetSpot::default());
+        assert_eq!((count(&c, "Parallel"), count(&c, "Distance"), c.spelled_out().len()), (4, 4, 8));
+        assert!(error(&es, &c.spelled_out()) < 1e-9);
+        let (_, c) = ring();
+        assert_eq!((count(&c, "Concentric"), c.spelled_out().len()), (1, 1));
+        let lock = Constraint::Lock { entity: 0 };
+        assert_eq!(lock.spelled_out(), vec![lock.clone()]);
     }
 }

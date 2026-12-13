@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use glam::{DAffine2, DVec2};
 
-use crate::constraints::{self, Constraint, Element};
+use crate::constraints::{self, Constraint, Element, OffsetPair, OffsetSpot};
 use crate::sketch::{SketchEntity, circle_through};
 use crate::sketch_curve::Curve;
 
@@ -21,7 +21,7 @@ enum Prim {
 }
 
 /// Center, radius, start angle and signed sweep of the arc a → mid → b.
-fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
+pub(crate) fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
     let (c, r) = circle_through(a, mid, b)?;
     let ang = |p: DVec2| (p - c).to_angle();
     let (t0, tm, t1) = (ang(a), ang(mid), ang(b));
@@ -49,7 +49,7 @@ fn prims(e: &SketchEntity) -> Vec<Prim> {
 }
 
 /// Where along the arc `p` (on its circle) lies, from 0 at the start to 1 at the end; `None` if off the arc.
-fn arc_param(c: DVec2, start: f64, sweep: f64, p: DVec2) -> Option<f64> {
+pub(crate) fn arc_param(c: DVec2, start: f64, sweep: f64, p: DVec2) -> Option<f64> {
     let a = (p - c).to_angle();
     let mut d = if sweep >= 0.0 { (a - start).rem_euclid(TAU) } else { (start - a).rem_euclid(TAU) };
     if d > TAU - 1e-9 {
@@ -361,12 +361,41 @@ impl Trimmed {
             .collect()
     }
 
+    /// An offset on the new curves: every piece of a copy that is left stays with its source, or with a piece of it. The
+    /// dimension stays where it was while its pair is there.
+    fn offset(&self, old: &[SketchEntity], c: &Constraint) -> Option<Constraint> {
+        let Constraint::Offset { pairs, value, at } = c else { return None };
+        let now = |el: Element| self.element_in_whole(el, old).map(|el| self.elements_now(el)).unwrap_or_default();
+        let holds = |p: &OffsetPair| {
+            let one = Constraint::Offset { pairs: vec![*p], value: *value, at: OffsetSpot::default() };
+            constraints::residuals(&self.entities, &one).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-5))
+        };
+        let (mut left, mut spot) = (Vec::new(), None);
+        for (i, p) in (0..).zip(pairs) {
+            let sources = now(p.source);
+            for copy in now(p.copy) {
+                let Some(pair) = sources.iter().map(|&source| OffsetPair { source, copy, side: p.side }).find(&holds) else { continue };
+                if i == at.pair && spot.is_none() {
+                    let was = at.t.and_then(|_| constraints::offset_ends(old, c));
+                    let t = was.and_then(|(p, _)| constraints::offset_spot(&self.entities, pair.source, p));
+                    spot = Some(OffsetSpot { pair: left.len() as u32, t });
+                }
+                left.push(pair);
+            }
+        }
+        (!left.is_empty()).then(|| Constraint::Offset { pairs: left, value: *value, at: spot.unwrap_or_default() })
+    }
+
     /// The constraints on the old curves, carried over to the new ones: every one that still holds on what is left.
     /// The ends that were cut away and the sizes the cut changed go; without this the solver would pull the
     /// neighbours after a cut end (#90).
     pub fn constraints(&self, old: &[SketchEntity], list: &[Constraint]) -> Vec<Constraint> {
         let mut out: Vec<Constraint> = Vec::new();
         for c in list {
+            if matches!(c, Constraint::Offset { .. }) {
+                out.extend(self.offset(old, c));
+                continue;
+            }
             let options: Option<Vec<Vec<Element>>> =
                 c.elements().into_iter().map(|el| Some(self.elements_now(self.element_in_whole(el, old)?))).collect();
             let Some(options) = options else { continue };
@@ -840,6 +869,28 @@ mod tests {
         // An end piece goes, and an uncrossed line goes entirely.
         assert_eq!(trim(&es, 0, v(1.0, 0.0)).unwrap().entities[0], SketchEntity::Line { a: v(3.0, 0.0), b: v(10.0, 0.0) });
         assert_eq!(trim(&es[..1], 0, v(1.0, 0.0)).unwrap().entities.len(), 0);
+    }
+
+    #[test]
+    fn trimming_a_side_keeps_the_others_offset() {
+        use crate::constraints::{error, offset_tests::frame};
+        let pairs = |cs: &[Constraint]| match cs {
+            [Constraint::Offset { pairs, .. }] => pairs.iter().map(|p| (p.source.entity(), p.copy.entity())).collect::<Vec<_>>(),
+            _ => panic!("{cs:?}"),
+        };
+        // One side of the copy goes whole.
+        let (es, c) = frame(3.5, OffsetSpot::default());
+        let out = trim(&es, 4, v(20.0, -3.5)).unwrap();
+        let left = out.constraints(&es, std::slice::from_ref(&c));
+        assert_eq!(pairs(&left), [(1, 4), (2, 5), (3, 6)]);
+        assert!(error(&out.entities, &left) < 1e-9);
+        // Its middle goes: both pieces left are still the same side's.
+        let mut es = es;
+        es.extend([10.0, 30.0].map(|x| SketchEntity::Line { a: v(x, -6.0), b: v(x, -2.0) }));
+        let out = trim(&es, 4, v(20.0, -3.5)).unwrap();
+        let left = out.constraints(&es, &[c]);
+        assert_eq!(pairs(&left), [(0, 4), (0, 5), (1, 6), (2, 7), (3, 8)]);
+        assert!(error(&out.entities, &left) < 1e-9);
     }
 
     #[test]
