@@ -677,3 +677,50 @@ fn a_record_for_another_number_is_not_used() {
     assert_end(&s, 2, 0, -100.0, 0.0);
     assert_end(&s, 2, 1, -100.0, 60.0);
 }
+
+/// A box out of the way (step 0), a half disc 20 wide and 20 high (steps 1 and 2) whose move by 19 (step 3) is
+/// suppressed, and a sketch at its top on a plane of its own with a line from the disc's corner at (10, 0).
+fn from_half_disc() -> (Session, ItemId) {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 200, 0], "length": 50, "width": 50, "height": 5})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [10, 0]})).unwrap();
+    s.execute("arc", &json!({"a": [10, 0], "mid": [0, 10], "b": [-10, 0]})).unwrap();
+    let profile = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("extrude", &json!({"sketch": profile.0, "region": 0, "distance": 20})).unwrap();
+    let disc = s.doc.bodies[1].id;
+    s.execute("translate", &json!({"items": [disc.0], "by": [19, 0, 0]})).unwrap();
+    s.execute("suppress_step", &json!({"step": 3, "suppressed": true})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    draw(&mut s, [10.0, 0.0], [40.0, 30.0]);
+    let cs = &s.doc.sketch(id).unwrap().constraints;
+    assert!(matches!(cs[..], [Constraint::Coincident { b: Element::BodyCorner { .. }, .. }]), "{cs:?}");
+    s.execute("exit_sketching", &json!({})).unwrap();
+    (s, id)
+}
+
+/// The line and the arc meet at both corners, so nothing tells which one the end was on once the disc has moved: its
+/// other corner, now at (9, 0), is the nearer one.
+#[test]
+fn a_corner_that_could_be_either_lets_go() {
+    let (mut s, id) = from_half_disc();
+    s.execute("suppress_step", &json!({"step": 3, "suppressed": false})).unwrap();
+    no_errors(&s);
+    let sk = s.doc.sketch(id).unwrap();
+    assert!(sk.constraints.is_empty(), "{:?} {:?}", sk.constraints, sk.entities);
+    let at = points(&sk.entities[0]);
+    assert!(at[0].distance(DVec2::new(10.0, 0.0)) < 1e-4 && at[1].distance(DVec2::new(40.0, 30.0)) < 1e-4, "{at:?}");
+}
+
+#[test]
+fn a_corner_that_could_be_either_stays_linked_where_it_is() {
+    let (mut s, id) = from_half_disc();
+    s.execute("edit_step", &json!({"step": 0, "params": {"length": 60}})).unwrap();
+    no_errors(&s);
+    let sk = s.doc.sketch(id).unwrap();
+    assert!(matches!(sk.constraints[..], [Constraint::Coincident { b: Element::BodyCorner { .. }, .. }]), "{:?}", sk.constraints);
+    let at = points(&sk.entities[0]);
+    assert!(at[0].distance(DVec2::new(10.0, 0.0)) < 1e-4 && at[1].distance(DVec2::new(40.0, 30.0)) < 1e-4, "{at:?}");
+}

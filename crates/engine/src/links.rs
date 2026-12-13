@@ -232,11 +232,13 @@ pub(crate) fn now(s: &Session, sketch: ItemId, el: Element) -> Option<Element> {
         Element::BodyEdge { body, edge, .. } => Some(Element::BodyEdge { body, edge, shape: shape(body, edge)? }),
         Element::BodyCorner { body, edges, u, v } => {
             let (first, second) = (ends(&shape(body, edges[0])?), ends(&shape(body, edges[1])?));
-            let was = spot(u, v);
-            let corner = first
-                .into_iter()
-                .filter(|p| second.iter().any(|q| q.distance(*p) <= reach(plane.to_world(*p))))
-                .min_by(|p, q| p.distance(was).total_cmp(&q.distance(was)))?;
+            let shared = |p: &DVec2| second.iter().any(|q| q.distance(*p) <= reach(plane.to_world(*p)));
+            let corners: Vec<DVec2> = first.into_iter().filter(shared).collect();
+            let corner = match corners[..] {
+                [corner] => corner,
+                // Edges that meet at both ends (a half disc's): nothing tells which one it was, so only one still in place will do.
+                _ => corners.into_iter().find(|p| p.distance(spot(u, v)) < 1e-5)?,
+            };
             let Some(Element::Origin { u, v }) = Element::origin_at(corner) else { return None };
             Some(Element::BodyCorner { body, edges, u, v })
         }
