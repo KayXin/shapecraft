@@ -75,7 +75,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch, and a line level, upright or square to the one it continues)} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -176,7 +176,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Arc",
             shortcut: Some("A"),
             help: "Click the start, the end, then a point the arc passes through",
-            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch)}  (start, a point on the arc, end)"#,
+            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch)}  (start, a point on the arc, end)"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -1171,26 +1171,43 @@ fn mark_start(s: &mut Session, p: &Params, out: Value, corner: Option<glam::DVec
     Ok(out)
 }
 
-/// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does. An end drawn onto
-/// another curve's point is joined there already.
+/// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does, else on the body
+/// edge or corner there (the end then moves to the exact place). An end drawn onto another curve's point is joined
+/// there already.
 fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
     use shapecraft_doc::{Element as El, constraints::points, sketch_ops::lies_on};
     let (Some(id), Some(entity)) = (out["sketch"].as_u64(), out["entity"].as_u64().and_then(|n| u32::try_from(n).ok())) else {
         return Ok(out);
     };
-    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    let Some(sketch) = s.doc.sketch(ItemId(id)) else { return Ok(out) };
     let Some((drawn, before)) = sketch.entities.split_last() else { return Ok(out) };
+    let (mut held_on_curves, mut linked) = (Vec::new(), Vec::new());
     for (end, index) in points(drawn).into_iter().zip(0..2) {
         let a = El::Point { entity, index };
-        if sketch.constraints.iter().any(|c| matches!(c, Constraint::Coincident { a: held, .. } if *held == a)) {
-            continue;
-        }
+        let held = sketch.constraints.iter().any(|c| matches!(c, Constraint::Coincident { a: held, .. } if *held == a));
         let touched: Vec<El> =
             (0..).zip(before).filter_map(|(k, e)| lies_on(std::slice::from_ref(e), usize::MAX, end).map(|on| on.with_entity(k))).collect();
-        if !touched.iter().any(|on| matches!(on, El::Point { .. })) {
+        if touched.is_empty() {
+            if !s.replaying
+                && let Some((link, to)) = crate::links::link_at(s, ItemId(id), a, end)
+            {
+                linked.push((index, link, to));
+            }
+        } else if !held && !touched.iter().any(|on| matches!(on, El::Point { .. })) {
             // Where curves cross, two of them fix the end.
-            sketch.constraints.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
+            held_on_curves.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
         }
+    }
+    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    sketch.constraints.extend(held_on_curves);
+    for (index, link, to) in linked {
+        let a = El::Point { entity, index };
+        // A point drawn onto the origin was held there; the body's corner there holds it instead.
+        sketch.constraints.retain(|c| !matches!(c, Constraint::Coincident { a: held, b: El::Origin { .. } } if *held == a));
+        if let Some(moved) = sketch.entities.last().and_then(|e| shapecraft_doc::constraints::with_point(e, index as usize, to)) {
+            sketch.entities[entity as usize] = moved;
+        }
+        sketch.constraints.push(link);
     }
     Ok(out)
 }
@@ -1830,7 +1847,7 @@ fn offset_body_edge(s: &mut Session, p: &Params) -> Result<Value> {
 }
 
 /// An edge flattened onto a sketch plane: exact when it lies in the plane, else a line or spline.
-pub(super) fn edge_entity(plane: &SketchPlane, curve: EdgeCurve) -> Option<SketchEntity> {
+pub(crate) fn edge_entity(plane: &SketchPlane, curve: EdgeCurve) -> Option<SketchEntity> {
     let n = plane.normal();
     let flat = |v: DVec3| v.cross(n).length() < 1e-6 * v.length().max(1e-12);
     let local = |q: DVec3| plane.to_local(q);
@@ -1869,21 +1886,24 @@ pub fn face_offset(s: &Session, body: ItemId, face: u32, distance: f64) -> Resul
     Ok((plane, on_body, out))
 }
 
+/// Whether an edge's polyline lies on the plane, to the tolerance single-precision meshes allow.
+pub(crate) fn edge_on_plane(plane: &SketchPlane, line: &[[f32; 3]]) -> bool {
+    let n = plane.normal();
+    line.iter().all(|p| {
+        let q = glam::DVec3::new(p[0].into(), p[1].into(), p[2].into());
+        (q - plane.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
+    })
+}
+
 /// Body edges lying on a sketch's plane, as curves of it (in its coordinates). An edge off the plane is refused.
 pub fn body_edge_entities(s: &Session, sketch: ItemId, edges: &[(ItemId, u32)]) -> Result<Vec<SketchEntity>> {
     let sk = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
-    let n = sk.plane.normal();
     edges
         .iter()
         .map(|&(body, edge)| {
             let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
             let k = b.mesh.edge_ids.iter().position(|e| *e == edge).ok_or_else(|| EngineError::BadParams(format!("no edge {edge}")))?;
-            let on = b.mesh.edges.get(k).is_some_and(|line| {
-                line.iter().all(|p| {
-                    let q = glam::DVec3::new(p[0].into(), p[1].into(), p[2].into());
-                    (q - sk.plane.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
-                })
-            });
+            let on = b.mesh.edges.get(k).is_some_and(|line| edge_on_plane(&sk.plane, line));
             if !on {
                 return Err(EngineError::NotAvailable("pick edges that lie on the sketch's plane".into()));
             }

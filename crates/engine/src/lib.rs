@@ -18,6 +18,7 @@ pub mod drawing;
 pub mod formats;
 pub mod history;
 mod keep;
+pub mod links;
 pub mod meshops;
 mod params;
 pub mod print;
