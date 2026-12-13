@@ -248,7 +248,7 @@ impl Workspace {
             Tool::Mirror(t) => t.across_request(),
             Tool::Revolve(t) => {
                 let a = t.angle;
-                t.params(a).map(|p| ("revolve", p))
+                t.params(a).filter(|_| a.abs() > 1e-9).map(|p| ("revolve", p))
             }
             Tool::CircularPattern(t) => {
                 let a = t.angle;

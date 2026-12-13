@@ -1156,8 +1156,8 @@ pub struct RevolveTool {
     pub angle: f64,
     /// The Result badge's choice: "auto", "new", "union", "subtract" or "intersect".
     pub result: &'static str,
-    /// Dragging the ↕ handle on the profile: where it started and the angle then.
-    pub dragging: Option<(egui::Pos2, f64)>,
+    /// Dragging the handle around the axis: the pointer's angle and how far it has been pulled, in degrees.
+    pub dragging: Option<(f64, f64)>,
     /// How far it rises along the axis while it turns (mm): non-zero makes a helix (coil, spring, thread).
     pub height: f64,
     /// Dragging the height arrow on the axis: where it started and the height then.

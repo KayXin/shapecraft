@@ -358,7 +358,8 @@ impl Workspace {
             Tool::BodyEdgeOffset(t) => t.distance.abs() > 1e-9,
             Tool::OffsetFace(t) => t.whole,
             // Ready to make: without Done only Return would (no way on for a mouse or a finger).
-            Tool::Revolve(t) => t.params(t.angle).is_some(),
+            // Pulled back to 0° there's nothing to make, unless an angle is being typed.
+            Tool::Revolve(t) => t.params(t.angle).is_some() && (t.angle.abs() > 1e-9 || self.numeric.is_some()),
             // Not while the picks make nothing (only Cancel then, as observed).
             Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),
