@@ -144,7 +144,7 @@ impl Default for SnapOptions {
 /// How long a picked Grid Position shows the grid and the axes when they're off (measured: 0.45 s, no fade).
 const GRID_FLASH_S: f64 = 0.45;
 
-/// Viewport display options that start over with each project (the reference's defaults: edges on). The grid, the
+/// Viewport display options that start over with each project (edges on by default). The grid, the
 /// axes and the pinned measurements are in [`crate::settings::Settings`], kept for every project.
 #[derive(Clone, Copy, Debug)]
 pub struct ViewOptions {
@@ -359,7 +359,7 @@ pub struct Workspace {
     pub wants_image: bool,
     /// Offset Face shows the part's whole thickness ("Total", the reference's default) rather than the offset.
     pub(crate) offset_total: bool,
-    /// A round face's Distance Type (Offset / Radius / Diameter); Diameter until another is picked (26.202, s37).
+    /// A round face's Distance Type (Offset / Radius / Diameter); Diameter until another is picked.
     pub(crate) offset_round: tools::OffsetKind,
     /// Linear Pattern's Distance Type: Total (true) or Spacing; kept between uses.
     pub(crate) pattern_total: bool,

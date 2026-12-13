@@ -47,7 +47,7 @@ impl Workspace {
     }
 
     /// Split Body with new splitting tools: tried live (on the model as it was); a refusal takes the banner's place
-    /// and the tools stay picked (s12-004).
+    /// and the tools stay picked.
     pub(in crate::workspace) fn apply_split(&mut self, mut t: MirrorTool) {
         if self.is_live() {
             self.session.drop_last_step();
@@ -72,7 +72,7 @@ impl Workspace {
                     self.notice = Some((text, self.now + 3.0));
                 }
             }
-            // Once a splitting tool is in, the idle set shows with Split Body below it (s12-004).
+            // Once a splitting tool is in, the idle set shows with Split Body below it.
             self.session.selection.clear();
         }
         self.tool = Tool::Mirror(t);
@@ -846,7 +846,7 @@ impl Workspace {
     /// upright one.
     pub(in crate::workspace) fn drive_rect(&mut self, width: Option<f64>, height: Option<f64>) {
         let along = |e: &SketchEntity, x: bool| match *e {
-            // Ties go to the top side for the width and the right side for the height, as shown (s11-056).
+            // Ties go to the top side for the width and the right side for the height, as shown.
             SketchEntity::Line { a, b } => {
                 let d = (b - a).normalize_or_zero();
                 let m = (a + b) / 2.0;

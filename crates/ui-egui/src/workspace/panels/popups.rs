@@ -127,7 +127,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         (None, None) => String::new(),
     };
     if let Some(text) = &notice {
-        // A refusal takes the banner's place (s12-004): a dark chip, the message centred on up to two lines.
+        // A refusal takes the banner's place: a dark chip, the message centred on up to two lines.
         let mut job = egui::text::LayoutJob::simple(crate::i18n::tr_s(text), theme::body(13.0), Tokens::text_strong(), 280.0);
         job.halign = egui::Align::Center;
         let g = p.layout_job(job);

@@ -160,7 +160,7 @@ impl Workspace {
     }
 
     /// A sketch tool's key: starts the tool as its last picked type; pressed again while it's armed, goes on to the next
-    /// type and around (as the reference does).
+    /// type and around.
     fn start_or_cycle(&mut self, kind: ToolKind) {
         use tools::PointShape::{Circle2, Circle3};
         let (label, armed) = match kind {
@@ -662,7 +662,7 @@ mod tests {
         assert!((plane.origin.z - 10.0).abs() < 1e-9 && plane.normal().z > 0.99, "{plane:?}");
     }
 
-    /// #118: Backspace with a History step opened suppresses that step (as the reference does); again does nothing.
+    /// #118: Backspace with a History step opened suppresses that step; again does nothing.
     #[test]
     fn backspace_suppresses_the_opened_step() {
         let mut ws = workspace();
@@ -1208,7 +1208,7 @@ mod undo_in_visualization {
         }
     }
 
-    /// R, C, G and I on the tool they armed go on to its next type and around, as the reference does.
+    /// R, C, G and I on the tool they armed go on to its next type and around.
     #[test]
     fn a_sketch_tools_key_cycles_its_types() {
         use egui::Key;

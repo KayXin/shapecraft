@@ -15,7 +15,7 @@ use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{Handle, Tool};
 
-/// A lit line end, as measured in the reference: a see-through orange disc, a dark gap and a ring.
+/// A lit line end: a see-through orange disc, a dark gap and a ring.
 fn paint_line_end(painter: &egui::Painter, at: Pos2, ring: Color32) {
     painter.circle_filled(at, 10.0, Color32::from_rgba_unmultiplied(0xfa, 0xa8, 0x4b, 84));
     painter.circle_filled(at, 5.0, theme::c(0x1a1a1a));
@@ -1059,7 +1059,7 @@ impl Workspace {
                 && let Some(b0) = self.to_screen(anchor)
             {
                 painter.add(egui::Shape::dashed_line(&[b0, s0], Stroke::new(1.3, Color32::from_white_alpha(210)), 5.0, 4.0));
-                // Offset Face's lead starts in a drop where the face was (26.202, s37), Offset Plane's in a cone.
+                // Offset Face's lead starts in a drop where the face was, Offset Plane's in a cone.
                 let lead = (b0 - s0).length();
                 if matches!(self.tool, Tool::OffsetFace(_)) && lead > 14.0 {
                     lead_drop(&painter, b0, (b0 - s0).normalized(), Color32::from_white_alpha(235));
@@ -1107,7 +1107,7 @@ impl Workspace {
                 label_at = s0 + sdir * 86.0;
                 let ink = Color32::from_white_alpha(235);
                 // Radius: a dashed lead from the handle in to the axis. Diameter: on through it to the far wall
-                // (26.202, s37). The pills stay outside the part.
+                //. The pills stay outside the part.
                 let far = match (mode, t.radius) {
                     (K::Radius, Some((_, foot))) => Some(foot),
                     (K::Diameter, Some((_, foot))) => Some(foot * 2.0 - t.anchor),
@@ -1169,7 +1169,7 @@ impl Workspace {
                     });
                     format!("R{}", format_length(d.unwrap_or(t.shown(k)), units))
                 }
-                // A round face reads "R7.5 mm" or "⌀10 mm" (26.202, s37).
+                // A round face reads "R7.5 mm" or "⌀10 mm".
                 Tool::OffsetFace(t) => {
                     let k = self.offset_kind(t);
                     let prefix = match k {
@@ -1196,7 +1196,7 @@ impl Workspace {
             {
                 label_at = s0 + (b0 - s0) * 0.5;
             }
-            // Offset, Radius and Diameter (26.202, s37): the value comes first along the line, the type pill after
+            // Offset, Radius and Diameter: the value comes first along the line, the type pill after
             // it. Total keeps the type first.
             // Typing opens the value field where the value pill was (26.202, s39-of-type15, s39-cut-typed), so the
             // pills keep their places while it's open. Fillet too (26.202, s40-009: the field over its "0 mm").

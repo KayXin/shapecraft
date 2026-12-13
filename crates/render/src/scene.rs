@@ -587,7 +587,7 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
                     out.dots.push((plane.to_world(p), point_color, 5.0));
                 }
             }
-            // A rectangle picked whole shows one orange point at its middle, with a soft ring (s11-056), else a plain
+            // A rectangle picked whole shows one orange point at its middle, with a soft ring, else a plain
             // one, which snaps (#86, as observed); other picked curves their own center point.
             if let Some(lp) = shapecraft_doc::rectangle_loop(&sketch.entities, i as u32) {
                 if lp.iter().min() == Some(&(i as u32))

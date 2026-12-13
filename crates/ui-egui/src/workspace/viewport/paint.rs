@@ -567,7 +567,7 @@ pub(super) fn double_arrow(painter: &egui::Painter, c: Pos2, dir: egui::Vec2, ha
     painter.add(egui::Shape::convex_polygon(vec![pts[5], pts[6], pts[4]], fill, Stroke::NONE));
 }
 
-/// Offset Face's handle (26.202, s37): a short, stubby double arrow with swept-back barbs, light blue with a grey
+/// Offset Face's handle: a short, stubby double arrow with swept-back barbs, light blue with a grey
 /// rim (deeper blue while it's pulled).
 pub(super) fn face_arrow(painter: &egui::Painter, c: Pos2, dir: egui::Vec2, hot: bool) {
     let perp = vec2(-dir.y, dir.x);
@@ -594,7 +594,7 @@ pub(super) fn face_arrow(painter: &egui::Painter, c: Pos2, dir: egui::Vec2, hot:
     }
 }
 
-/// The rounded drop at the far end of a dashed lead (26.202, s37): its point runs on along the line.
+/// The rounded drop at the far end of a dashed lead: its point runs on along the line.
 pub(super) fn lead_drop(painter: &egui::Painter, tip: Pos2, dir: egui::Vec2, ink: Color32) {
     let perp = vec2(-dir.y, dir.x);
     let c = tip - dir * 6.0;
@@ -602,7 +602,7 @@ pub(super) fn lead_drop(painter: &egui::Painter, tip: Pos2, dir: egui::Vec2, ink
     painter.add(egui::Shape::convex_polygon(vec![tip, c + perp * 3.4 - dir * 0.6, c - perp * 3.4 - dir * 0.6], ink, Stroke::NONE));
 }
 
-/// The white cone where Offset Plane's dashed lead ends, 16 px long with a rounded base (measured in the reference).
+/// The white cone where Offset Plane's dashed lead ends, 16 px long with a rounded base.
 pub(super) fn lead_cone(painter: &egui::Painter, tip: Pos2, dir: egui::Vec2) {
     let perp = vec2(-dir.y, dir.x);
     let side = |along: f32, out: f32| tip - dir * along + perp * out;

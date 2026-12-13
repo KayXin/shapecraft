@@ -36,7 +36,7 @@ pub enum AppAction {
     GoHome,
     /// Help ▸ Check for Updates…
     CheckUpdates,
-    /// Help ▸ Get Started / Tutorials: closes the project and opens that page of the home screen, as the reference does.
+    /// Help ▸ Get Started / Tutorials: closes the project and opens that page of the home screen.
     GetStarted,
     Tutorials,
     /// Help: opens a web page in the browser.

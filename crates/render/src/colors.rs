@@ -79,7 +79,7 @@ impl Default for SceneColors {
             axis_x: Rgba::hex(0xa8312c),
             axis_y: Rgba::hex(0x3c8a35),
             axis_z: Rgba::hex(0x2a5bb5),
-            // An origin square: #292929 on the background, #3d3d3d under the pointer (measured in the reference).
+            // An origin square: #292929 on the background, #3d3d3d under the pointer.
             plane_tile: Rgba::hex(0x5a5a5a).with_alpha(33),
             plane_tile_hover: Rgba::hex(0x8a8a8a).with_alpha(110),
             origin_square_hover: Rgba::hex(0x8a8a8a).with_alpha(38),

@@ -876,7 +876,7 @@ pub struct MirrorTool {
     pub pieces: Vec<ItemId>,
 }
 
-/// Offset Face's Distance Type (26.202, s37): a flat face offers Offset / Total, a round one Offset / Radius /
+/// Offset Face's Distance Type: a flat face offers Offset / Total, a round one Offset / Radius /
 /// Diameter (Diameter first picked).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffsetKind {
@@ -1815,7 +1815,7 @@ impl Tool {
             ),
             Tool::Extrude(t) if t.picking == Some("to") => ("Extrude - To Object", "Select the face, plane or body to extrude to"),
             Tool::Extrude(t) if t.picking.is_some() => ("Extrude - From Plane", "Select the face or plane the extrusion starts from"),
-            // These say what to pick, as the reference does at that moment (26.202, s37), not how to drag.
+            // These say what to pick at that moment, not how to drag.
             Tool::Extrude(_) => {
                 ("Extrude - One-Sided (E)", "Pick a sketch profile or a flat face, then pull it out to the depth you want.")
             }

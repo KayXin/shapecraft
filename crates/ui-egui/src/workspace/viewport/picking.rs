@@ -10,9 +10,9 @@ use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
 use crate::workspace::tools::{AXES, Tool};
 
-/// A square picked as a splitting tool (s12-004).
+/// A square picked as a splitting tool.
 const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
-/// The square Offset Plane starts from, and the same under the pointer (measured in the reference).
+/// The square Offset Plane starts from, and the same under the pointer.
 const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
 const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
 
@@ -150,7 +150,7 @@ impl Workspace {
             return Vec::new();
         }
         let [xy, xz, yz] = self.origin_tiles();
-        // Split Body: a tile picked as a splitting tool turns purple (s12-004).
+        // Split Body: a tile picked as a splitting tool turns purple.
         let picked = |i: usize| t.with.iter().any(|(w, _)| w["normal"] == json!(AXES[i].to_array()) && w.get("body").is_none());
         [yz, xz, xy]
             .into_iter()
@@ -161,12 +161,12 @@ impl Workspace {
             .collect()
     }
 
-    /// A square's side in mm: 74 px on screen at the origin (measured in the reference).
+    /// A square's side in mm: 74 px on screen at the origin.
     pub(super) fn origin_tile_side(&self) -> f64 {
         self.camera.world_per_pixel(self.size().y) * 74.0
     }
 
-    /// The origin planes' tiles, as measured in the reference: XY floor in front, XZ to the right, YZ to the left,
+    /// The origin planes' tiles: XY floor in front, XZ to the right, YZ to the left,
     /// half a side away from the axes.
     fn origin_tiles(&self) -> [(SketchPlane, [DVec3; 4]); 3] {
         let s = self.origin_tile_side();
@@ -399,7 +399,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// The squares' places, as measured in the reference: YZ left of the origin, XZ right, XY on the floor in front.
+    /// The squares' places: YZ left of the origin, XZ right, XY on the floor in front.
     #[test]
     fn origin_squares_sit_as_in_the_reference() {
         let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Squares");

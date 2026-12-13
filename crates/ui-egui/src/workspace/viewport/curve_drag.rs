@@ -1119,7 +1119,7 @@ mod tests {
             assert!(!matches!(middle, Some(Pick::SketchPoint { .. })), "a circle's middle: {middle:?}");
         }
 
-        /// The corner's orange disc, as in the reference: hovered, dragged and once let go, and drawn once.
+        /// The corner's orange disc: hovered, dragged and once let go, and drawn once.
         #[test]
         fn a_corner_shows_the_orange_disc() {
             let (mut ws, ctx, _) = rect_and_right_side();

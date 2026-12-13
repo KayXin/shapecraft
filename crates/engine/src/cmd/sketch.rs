@@ -1058,7 +1058,7 @@ fn add_entity(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
     if sketch.entities.len() >= 100_000 {
         return Err(EngineError::BadParams("sketch is full".into()));
     }
-    // A point drawn onto the origin (where its snap puts it) stays there, as in the reference: a shape drawn from
+    // A point drawn onto the origin (where its snap puts it) stays there: a shape drawn from
     // the origin with its sizes typed is fully defined.
     let origin = sketch.plane.to_local(glam::DVec3::ZERO);
     let index = sketch.entities.len();
