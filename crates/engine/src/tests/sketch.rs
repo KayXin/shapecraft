@@ -1254,3 +1254,55 @@ fn a_picked_circle_still_moves_to_the_first_one() {
     assert!(center(2).distance(glam::DVec2::new(40.0, 25.0)) < 1e-9, "the first one picked holds still");
     assert!(center(0).distance(center(2)) < 1e-5, "the held circle comes to it");
 }
+
+/// What the point `index` of `entity` is held on.
+fn held_on(s: &Session, entity: u32, index: u32) -> Vec<shapecraft_doc::Element> {
+    let end = shapecraft_doc::Element::Point { entity, index };
+    let on = |c: &shapecraft_doc::Constraint| match *c {
+        shapecraft_doc::Constraint::Coincident { a, b } if a == end => Some(b),
+        _ => None,
+    };
+    s.active_sketch().unwrap().constraints.iter().filter_map(on).collect()
+}
+
+#[test]
+fn drawn_ends_are_held_on_the_curve_they_touch() {
+    use shapecraft_doc::Element as El;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [50, 0], "radius": 10})).unwrap();
+    s.execute("line", &json!({"a": [60, 0], "b": [90, 5], "hold": true})).unwrap();
+    assert_eq!(held_on(&s, 1, 0), vec![El::Curve { entity: 0 }]);
+    assert_eq!(held_on(&s, 1, 1), vec![], "its other end touches nothing");
+    // From that line's end (a join, not a hold) onto the circle.
+    s.execute("arc", &json!({"a": [90, 5], "mid": [70, 25], "b": [50, 10], "hold": true})).unwrap();
+    assert_eq!(held_on(&s, 2, 0), vec![]);
+    assert_eq!(held_on(&s, 2, 1), vec![El::Curve { entity: 0 }]);
+    // Onto the middle of a line.
+    s.execute("line", &json!({"a": [75, 2.5], "b": [75, -20], "hold": true})).unwrap();
+    assert_eq!(held_on(&s, 3, 0), vec![El::Segment { entity: 1, index: 0 }]);
+    // Without "hold", as scripts draw it: nothing.
+    s.execute("line", &json!({"a": [40, 0], "b": [20, 5]})).unwrap();
+    assert_eq!(held_on(&s, 4, 0), vec![]);
+}
+
+#[test]
+fn an_end_drawn_on_a_crossing_is_held_on_both_curves() {
+    use shapecraft_doc::Element as El;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [50, 0], "radius": 10})).unwrap();
+    s.execute("line", &json!({"a": [30, 0], "b": [90, 0]})).unwrap();
+    s.execute("line", &json!({"a": [60, 0], "b": [70, 30], "hold": true})).unwrap();
+    assert_eq!(held_on(&s, 2, 0), vec![El::Curve { entity: 0 }, El::Segment { entity: 1, index: 0 }]);
+}
+
+#[test]
+fn an_end_held_on_the_origin_is_held_once() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [10, 0]})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 20], "hold": true})).unwrap();
+    let on = held_on(&s, 1, 0);
+    assert!(matches!(on[..], [shapecraft_doc::Element::Origin { .. }]), "{on:?}");
+}

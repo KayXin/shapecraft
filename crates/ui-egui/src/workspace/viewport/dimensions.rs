@@ -870,4 +870,53 @@ mod typed_length_tests {
         assert_eq!(line(&ws, 0), before);
         assert!(ws.toasts.iter().any(|t| t.failure.is_some()), "it says why");
     }
+
+    #[test]
+    fn auto_constraining_holds_a_drawn_end_and_one_undo_takes_both() {
+        for on in [true, false] {
+            let (mut ws, _) = corner();
+            ws.settings.auto_constrain = on;
+            ws.session.execute("circle", &json!({"center": [50, 0], "radius": 10})).unwrap();
+            let before = ws.session.active_sketch().unwrap().clone();
+            assert!(ws.add_line(DVec2::new(60.0, 0.0), DVec2::new(90.0, 5.0)));
+            let added = ws.session.active_sketch().unwrap().constraints.len() - before.constraints.len();
+            assert_eq!(added, usize::from(on), "Auto-constraining {on}");
+            ws.session.execute("undo", &json!({})).unwrap();
+            let after = ws.session.active_sketch().unwrap();
+            assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints));
+        }
+    }
+
+    /// The contributor's recording (2026-12-12), drawn with the tools and typed into.
+    #[test]
+    fn a_tab_drawn_on_a_disc_takes_its_width() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Tab");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [0, 0], "radius": 61})).unwrap();
+        s.execute("line", &json!({"a": [0, 0], "b": [125, 0]})).unwrap();
+        s.execute("constrain", &json!({"kind": "lock", "entities": [1]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let on_disc = |y: f64| DVec2::new((61f64 * 61.0 - y * y).sqrt(), y);
+        let (p, q) = (DVec2::new(95.0, 15.0), DVec2::new(95.0, -9.0));
+        assert!(ws.add_line(on_disc(15.0), p) && ws.add_line(p, q) && ws.add_line(q, on_disc(-9.0)));
+        for e in [2, 4] {
+            ws.session.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [e]})).unwrap();
+        }
+        ws.session.execute("constrain", &json!({"kind": "symmetry", "entities": [2, 4, 1]})).unwrap();
+        ws.apply_dim(length(sketch, 3), 32.0);
+        let (center, radius) = shapecraft_doc::constraints::curve(&ws.session.active_sketch().unwrap().entities[0]).unwrap();
+        assert!(center.length() < 1e-6 && (radius - 61.0).abs() < 1e-6, "the circle moved: {center} {radius}");
+        let (top, edge, bottom) = (line(&ws, 2), line(&ws, 3), line(&ws, 4));
+        for (is, want) in [
+            (top.0, on_disc(16.0)),
+            (top.1, DVec2::new(95.0, 16.0)),
+            (edge.0, DVec2::new(95.0, 16.0)),
+            (edge.1, DVec2::new(95.0, -16.0)),
+            (bottom.0, DVec2::new(95.0, -16.0)),
+            (bottom.1, on_disc(-16.0)),
+        ] {
+            assert!(is.distance(want) < 1e-5, "{is} isn't {want}");
+        }
+    }
 }

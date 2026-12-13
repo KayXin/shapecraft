@@ -768,7 +768,9 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn add_arc(&mut self, a: DVec2, mid: DVec2, b: DVec2) {
-        if let Some(v) = self.run("arc", json!({ "a": [a.x, a.y], "mid": [mid.x, mid.y], "b": [b.x, b.y] })) {
+        if let Some(v) =
+            self.run("arc", json!({ "a": [a.x, a.y], "mid": [mid.x, mid.y], "b": [b.x, b.y], "hold": self.settings.auto_constrain }))
+        {
             self.select_new_entity(&v);
             self.tool = Tool::Arc { a: None, b: None };
         }
@@ -848,7 +850,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn add_line(&mut self, a: DVec2, b: DVec2) -> bool {
-        match self.run("line", json!({ "a": [a.x, a.y], "b": [b.x, b.y] })) {
+        match self.run("line", json!({ "a": [a.x, a.y], "b": [b.x, b.y], "hold": self.settings.auto_constrain })) {
             Some(v) => {
                 self.select_new_entity(&v);
                 true

@@ -41,7 +41,9 @@ impl Element {
         Some(Element::Origin { u: nm(p.x)?, v: nm(p.y)? })
     }
 
-    fn with_entity(self, e: u32) -> Self {
+    /// The same point, side or curve of element `e`. The origin belongs to no element and stays as it is.
+    #[must_use]
+    pub fn with_entity(self, e: u32) -> Self {
         match self {
             Element::Point { index, .. } => Element::Point { entity: e, index },
             Element::Segment { index, .. } => Element::Segment { entity: e, index },

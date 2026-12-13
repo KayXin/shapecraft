@@ -75,7 +75,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v]} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -83,7 +83,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("line has zero length".into()));
                 }
-                add_entity(s, p, SketchEntity::Line { a, b })
+                let out = add_entity(s, p, SketchEntity::Line { a, b })?;
+                if p.bool_or("hold", false) { hold_ends(s, out) } else { Ok(out) }
             },
         },
         CommandSpec {
@@ -172,7 +173,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Arc",
             shortcut: Some("A"),
             help: "Click the start, the end, then a point the arc passes through",
-            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v]}  (start, a point on the arc, end)"#,
+            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch)}  (start, a point on the arc, end)"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -180,7 +181,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if shapecraft_doc::circle_through(a, mid, b).is_none() || a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("the three points of an arc can't be in a line".into()));
                 }
-                add_entity(s, p, SketchEntity::Arc { a, mid, b })
+                let out = add_entity(s, p, SketchEntity::Arc { a, mid, b })?;
+                if p.bool_or("hold", false) { hold_ends(s, out) } else { Ok(out) }
             },
         },
         CommandSpec {
@@ -1094,6 +1096,30 @@ fn add_entity(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
     sketch.entities.push(e);
     sketch.visible = true;
     Ok(json!({ "sketch": id.0, "entity": index }))
+}
+
+/// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does. An end drawn onto
+/// another curve's point is joined there already.
+fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
+    use shapecraft_doc::{Element as El, constraints::points, sketch_ops::lies_on};
+    let (Some(id), Some(entity)) = (out["sketch"].as_u64(), out["entity"].as_u64().and_then(|n| u32::try_from(n).ok())) else {
+        return Ok(out);
+    };
+    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    let Some((drawn, before)) = sketch.entities.split_last() else { return Ok(out) };
+    for (end, index) in points(drawn).into_iter().zip(0..2) {
+        let a = El::Point { entity, index };
+        if sketch.constraints.iter().any(|c| matches!(c, Constraint::Coincident { a: held, .. } if *held == a)) {
+            continue;
+        }
+        let touched: Vec<El> =
+            (0..).zip(before).filter_map(|(k, e)| lies_on(std::slice::from_ref(e), usize::MAX, end).map(|on| on.with_entity(k))).collect();
+        if !touched.iter().any(|on| matches!(on, El::Point { .. })) {
+            // Where curves cross, two of them fix the end.
+            sketch.constraints.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
+        }
+    }
+    Ok(out)
 }
 
 /// Keeps four new lines a rectangle when one of them is dimensioned or dragged: corners joined, sides level and
