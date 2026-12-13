@@ -337,6 +337,22 @@ fn text_makes_regions() {
 }
 
 #[test]
+fn offset_chain_keeps_picks_whose_place_matches_a_construction_curve() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [-10, 1]})).unwrap();
+    s.execute("make_construction", &json!({"entities": [0]})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+    s.execute("line", &json!({"a": [10, 0], "b": [10, 10]})).unwrap();
+    s.execute("line", &json!({"a": [10, 10], "b": [0, 10]})).unwrap();
+    s.execute("offset_edge", &json!({"entities": [1, 2, 3], "distance": 1})).unwrap();
+    let entities = &s.active_sketch().unwrap().entities;
+    assert_eq!(entities.len(), 7);
+    assert!(entities[4..].iter().all(|e| matches!(e, SketchEntity::Line { .. })));
+}
+
+#[test]
 fn chain_and_region_offsets() {
     use shapecraft_doc::SketchEntity;
     let mut s = session();
