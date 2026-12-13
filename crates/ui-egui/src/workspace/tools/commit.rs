@@ -100,8 +100,8 @@ impl Workspace {
         match self.tool.clone() {
             Tool::Extrude(mut t) => {
                 match typed {
-                    Some(v) if t.draft_active => t.draft = v.clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0,
-                    Some(v) => t.distance = v,
+                    Some(v) if kind == VarKind::Angle => t.draft = v.clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0,
+                    Some(v) => (t.distance, t.draft_active) = (v, false),
                     None => {}
                 }
                 self.apply_extrude(&t);
@@ -621,17 +621,15 @@ impl Workspace {
         self.commit_tool();
     }
 
-    /// Applies the pull. False when there was nothing to apply, or it failed (the part stays as it was).
+    /// Applies the pull. False when there was nothing to apply, or it failed (the part stays as it was); true also
+    /// while a long History goes on rebuilding in the background.
     pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) -> bool {
         // A History step opened on the canvas: the handle worked on changes that step's distance or its draft.
         if let Some((i, _)) = t.step {
             let params = if t.draft_active { json!({ "draft": t.draft }) } else { json!({ "distance": t.distance }) };
             let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": params })).is_some();
-            // (An angle that didn't work leaves the handle where it was.)
-            if ok || !t.draft_active {
-                self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
-            }
-            return ok;
+            self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
+            return ok || self.working.is_some();
         }
         if t.distance.abs() < 1e-9 && !self.is_live() {
             return false;

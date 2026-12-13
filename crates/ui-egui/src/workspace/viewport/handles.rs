@@ -20,7 +20,7 @@ const DRAFT_RING: f64 = 170.0;
 
 /// Extrude's draft ring: the handle swings around the end of the extrude, in a plane facing the viewer.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct DraftRing {
+pub(in crate::workspace) struct DraftRing {
     pub center: DVec3,
     /// The way the extrude points: the handle's spot at 0°.
     pub axis: DVec3,
@@ -629,20 +629,29 @@ impl Workspace {
     }
 
     /// Where Extrude's draft handle swings, or None when there isn't one: on a profile from the first pull, on a body's
-    /// face only with a draft from the card (both as observed), and never looking straight down the extrude.
-    pub(super) fn draft_ring(&self) -> Option<DraftRing> {
+    /// face only with a draft from the card (both as observed). Never looking straight down the extrude, nor while a
+    /// click picks To Object's or From Plane's face.
+    pub(in crate::workspace) fn draft_ring(&self) -> Option<DraftRing> {
         let Tool::Extrude(t) = &self.tool else { return None };
         let has_draft = t.draft != 0.0 || t.draft_active;
-        if t.distance.abs() < 1e-9 || !(has_draft || matches!(t.target, Target::Region { .. })) {
+        if t.picking.is_some() || t.distance.abs() < 1e-9 || !(has_draft || matches!(t.target, Target::Region { .. })) {
             return None;
         }
+        let center = t.origin + t.normal * t.distance;
         let axis = t.normal * t.distance.signum();
-        let across = axis.cross(self.camera.back());
-        (across.length() > 0.05).then(|| DraftRing {
-            center: t.origin + t.normal * t.distance,
+        let back = self.camera.back();
+        let across = axis.cross(back);
+        // `world_per_pixel` is for the view's target: in perspective, what's nearer looks bigger.
+        let nearness = if self.camera.is_ortho() {
+            1.0
+        } else {
+            (self.camera.eye() - center).dot(back) / (self.camera.eye() - self.camera.target).dot(back)
+        };
+        (across.length() > 0.05 && nearness > 0.0).then(|| DraftRing {
+            center,
             axis,
             across: across.normalize(),
-            radius: self.camera.world_per_pixel(self.size().y) * DRAFT_RING,
+            radius: self.camera.world_per_pixel(self.size().y) * nearness * DRAFT_RING,
         })
     }
 
@@ -663,7 +672,7 @@ impl Workspace {
     }
 
     /// Typed numbers go to Extrude's draft angle (or back to its distance). What was typed for the other one is dropped.
-    pub(super) fn set_draft_active(&mut self, on: bool) {
+    pub(in crate::workspace) fn set_draft_active(&mut self, on: bool) {
         if let Tool::Extrude(t) = &mut self.tool
             && t.draft_active != on
         {
@@ -1103,5 +1112,46 @@ mod draft_tests {
         ws.numeric = Some("3".into());
         ws.take_extrude_handle(arrow);
         assert_eq!(ws.numeric.as_deref(), Some("3"), "the same handle again keeps what's typed");
+    }
+
+    #[test]
+    fn the_ring_keeps_its_size_at_any_zoom() {
+        let mut ws = pulled(occt(), 32.0);
+        for ortho in [false, true] {
+            ws.camera.always_ortho = ortho;
+            for distance in [80.0, 150.0, 400.0] {
+                ws.camera.distance = distance;
+                let ring = ws.draft_ring().unwrap();
+                let out = at(&ws, 90.0) - ws.to_screen(ring.center).unwrap();
+                assert!((f64::from(out.length()) - DRAFT_RING).abs() < 1.0, "{} points from {distance} mm away", out.length());
+            }
+        }
+    }
+
+    #[test]
+    fn no_draft_handle_while_to_object_waits_for_its_face() {
+        let mut ws = pulled(occt(), 12.0);
+        let handle = at(&ws, 0.0);
+        assert!(ws.draft_hit(handle));
+        tool(&mut ws).picking = Some("to");
+        assert!(!ws.draft_hit(handle), "the click is the pick's");
+    }
+
+    #[test]
+    fn typed_numbers_are_the_distance_while_the_draft_handle_is_out_of_sight() {
+        let mut ws = pulled(occt(), 12.0);
+        swing(&mut ws, 0.0, -10.0);
+        ws.camera.pitch = FRAC_PI_2;
+        assert!(ws.draft_ring().is_none());
+        type_in(&mut ws, "20");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (20.0, -10.0));
+    }
+
+    #[test]
+    fn a_lessons_height_button_sets_the_height_after_a_swing() {
+        let mut ws = pulled(occt(), 12.0);
+        swing(&mut ws, 0.0, -10.0);
+        ws.tutorial_value("30");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (30.0, -10.0));
     }
 }

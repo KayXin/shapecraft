@@ -907,6 +907,7 @@ impl Workspace {
             // handle is the one in use.
             let blue = Tokens::accent();
             let ring = self.draft_ring();
+            let on_draft = t.draft_active && ring.is_some();
             if let Some(ring) = &ring {
                 self.draw_draft_ring(&painter, ring, t.draft);
             }
@@ -926,11 +927,11 @@ impl Workspace {
             // points, or where the value pill was on the dashed line. A typed angle opens it past the draft handle
             // (unless there's none to see, looking straight down the extrude).
             let field_reach = 30.0 + sdir.x.abs() * 107.0 + sdir.y.abs() * 20.0;
-            let (angle_typed, length_typed) = if t.draft_active && ring.is_some() { (typed, None) } else { (None, typed) };
+            let (angle_typed, length_typed) = if on_draft { (typed, None) } else { (None, typed) };
             let mut field_at = s0 + row * field_reach;
             // The one not in use is white in both themes, so its dark rim isn't themed: it would be lost on Light's view.
             let look = |on: bool| if on { (blue, theme::c(0x5a5d66)) } else { (Color32::WHITE, theme::fixed(0x5a5d66)) };
-            let (fill, rim) = look(!t.draft_active);
+            let (fill, rim) = look(!on_draft);
             double_arrow(&painter, s0, sdir, 14.0, fill, rim);
             // Two-Sided: the other side's arrow, with its length past it.
             if let (Some((s2, dir2, _)), Some(d2)) = (self.two_side_handle(), t.two) {
@@ -955,7 +956,7 @@ impl Workspace {
                 let reach = crate::workspace::badges::paint_row_back(self, ui, &painter, s0 + row * 30.0, row);
                 let pill_at = s0 + row * (30.0 + reach + if reach > 0.0 { 2.0 } else { -9.0 } + half);
                 if length_typed.is_none() {
-                    axis_pill_ex(&painter, pill_at, sdir, &text, !t.draft_active, true);
+                    axis_pill_ex(&painter, pill_at, sdir, &text, !on_draft, true);
                 } else {
                     field_at = pill_at + row * 40.0;
                 }

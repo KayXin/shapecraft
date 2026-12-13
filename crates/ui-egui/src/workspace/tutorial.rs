@@ -354,7 +354,9 @@ impl Workspace {
     }
 
     /// The instruction's own button: sets its value in the running tool, as typing it and Return would.
-    fn tutorial_value(&mut self, value: &str) {
+    pub(super) fn tutorial_value(&mut self, value: &str) {
+        // (Extrude's is its height, whichever handle was used last.)
+        self.set_draft_active(false);
         self.numeric = Some(value.to_string());
         self.numeric_fresh = false;
         self.key(egui::Key::Enter, egui::Modifiers::NONE);

@@ -321,7 +321,7 @@ impl Workspace {
 
     /// What's being typed, as a length: None while it's Extrude's draft angle.
     pub(in crate::workspace) fn numeric_len(&self) -> Option<f64> {
-        if matches!(&self.tool, Tool::Extrude(t) if t.draft_active) {
+        if self.typed_kind() == shapecraft_doc::expr::VarKind::Angle {
             return None;
         }
         self.numeric.as_deref().and_then(|t| self.eval_typed(t))
