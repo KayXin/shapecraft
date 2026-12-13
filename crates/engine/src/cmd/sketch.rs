@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
 use shapecraft_doc::{Constraint, ItemId, Pick, Sketch, SketchEntity, SketchPlane};
@@ -851,21 +853,68 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
     let mut all = sketch.constraints.clone();
     all.push(c.clone());
     // The first element picked holds still and the others move to meet it, as in the reference app.
-    let mut pinned: std::collections::BTreeSet<u32> = ents.first().copied().into_iter().filter(|_| ents.len() > 1).collect();
+    let mut pinned: BTreeSet<u32> = ents.first().copied().into_iter().filter(|_| ents.len() > 1).collect();
     // Symmetry mirrors the second element across the line: the line holds still too.
     if let Constraint::Symmetric { b, axis, .. } = c
         && axis.entity() != b.entity()
     {
         pinned.insert(axis.entity());
     }
-    let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
-        .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
-        .ok_or_else(|| {
-            EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
-        })?;
+    let solved = match c {
+        Constraint::Distance { a, .. } => solve_length(&sketch.entities, &all, a),
+        _ => solve_added(&sketch.entities, &all, &pinned),
+    }
+    .ok_or_else(|| EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label())))?;
     sketch.entities = solved;
     sketch.constraints = all;
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
+}
+
+/// The circles and arcs that points are held on: they stay as they are for as long as there's a solution that way.
+fn hosts(all: &[Constraint]) -> BTreeSet<u32> {
+    use shapecraft_doc::Element as El;
+    let host = |c: &Constraint| match c {
+        Constraint::Coincident { a: El::Point { .. }, b: El::Curve { entity } } => Some(*entity),
+        _ => None,
+    };
+    all.iter().filter_map(host).collect()
+}
+
+/// Solves a sketch for the constraint just added (the last one), with `pinned` holding still. Curves that points are
+/// held on hold still too, unless they were picked for it; each gives way when there's no solution otherwise.
+fn solve_added(entities: &[SketchEntity], all: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
+    use shapecraft_doc::constraints::solve;
+    let mut hosts = hosts(all);
+    if let Some(added) = all.last() {
+        hosts.retain(|e| !added.entities().contains(e));
+    }
+    let with_hosts =
+        || if hosts.is_empty() { None } else { solve(entities, all, &(pinned | &hosts)).or_else(|| solve(entities, all, &hosts)) };
+    with_hosts().or_else(|| solve(entities, all, pinned)).or_else(|| solve(entities, all, &BTreeSet::new()))
+}
+
+/// Solves a sketch for a new length on `edge`, holding still what matters for as long as there's a solution.
+fn solve_length(entities: &[SketchEntity], all: &[Constraint], edge: shapecraft_doc::Element) -> Option<Vec<SketchEntity>> {
+    use shapecraft_doc::Element as El;
+    use shapecraft_doc::constraints::{points, solve};
+    let hosts = hosts(all);
+    // A length typed while drawing fits already: nothing moves.
+    let as_drawn = || solve(entities, all, &(0..entities.len() as u32).collect());
+    // The edge's start stays where it is, as if it were held there.
+    let from_start = || {
+        let El::Segment { entity, index } = edge else { return None };
+        let e = entities.get(entity as usize).filter(|e| matches!(e, SketchEntity::Line { .. } | SketchEntity::Rectangle { .. }))?;
+        let b = El::origin_at(*points(e).get(index as usize)?)?;
+        let mut held = all.to_vec();
+        held.push(Constraint::Coincident { a: El::Point { entity, index }, b });
+        solve(entities, &held, &hosts)
+    };
+    // A circle with no size of its own gives way only when nothing else fits.
+    let sized = || {
+        let has_size = |e: &u32| all.iter().any(|c| matches!(c, Constraint::Radius { a, .. } if a.entity() == *e));
+        solve(entities, all, &hosts.iter().copied().filter(has_size).collect())
+    };
+    as_drawn().or_else(from_start).or_else(|| solve(entities, all, &hosts)).or_else(sized)
 }
 
 /// The picked points of the target sketch, in selection order.
@@ -906,12 +955,10 @@ fn level_points(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let mut all = sketch.constraints.clone();
     all.push(c.clone());
-    let pinned: std::collections::BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
-    let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
-        .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
-        .ok_or_else(|| {
-            EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
-        })?;
+    let pinned: BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
+    let solved = solve_added(&sketch.entities, &all, &pinned).ok_or_else(|| {
+        EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
+    })?;
     sketch.entities = solved;
     sketch.constraints = all;
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
@@ -972,12 +1019,10 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
     // The line or curve (or the first point) holds; the picked point moves onto it.
     let hold = if is_point(&b) { a.entity() } else { b.entity() };
     let moving = if is_point(&b) { b.entity() } else { a.entity() };
-    let pinned: std::collections::BTreeSet<u32> = [hold].into_iter().filter(|e| *e != moving).collect();
-    let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
-        .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
-        .ok_or_else(|| {
-            EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
-        })?;
+    let pinned: BTreeSet<u32> = [hold].into_iter().filter(|e| *e != moving).collect();
+    let solved = solve_added(&sketch.entities, &all, &pinned).ok_or_else(|| {
+        EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
+    })?;
     sketch.entities = solved;
     sketch.constraints = all;
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
@@ -1019,9 +1064,8 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         .retain(|o| !matches!(o, Constraint::PointDistance { a: x, b: y, .. } if (*x == a && *y == b) || (*x == b && *y == a)));
     let mut all = sketch.constraints.clone();
     all.push(c);
-    let pinned: std::collections::BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
-    let solved = shapecraft_doc::constraints::solve(&sketch.entities, &all, &pinned)
-        .or_else(|| shapecraft_doc::constraints::solve(&sketch.entities, &all, &Default::default()))
+    let pinned: BTreeSet<u32> = [a.entity()].into_iter().filter(|e| *e != b.entity()).collect();
+    let solved = solve_added(&sketch.entities, &all, &pinned)
         .ok_or_else(|| EngineError::NotAvailable("Distance can't be added: it conflicts with the sketch's other constraints".into()))?;
     sketch.entities = solved;
     sketch.constraints = all;

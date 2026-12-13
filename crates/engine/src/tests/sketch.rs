@@ -1094,3 +1094,163 @@ fn a_rectangles_corners_chamfer_straight() {
     let area: f64 = s.doc.sketches[0].regions().iter().map(|r| r.area).sum();
     assert!((area - (1200.0 - 4.0 * 7.5)).abs() < 1e-6, "{area}");
 }
+
+/// The contributor's tab on a disc (2026-12-12): 0 the circle, 1 a locked center line, 2 the top line from the circle,
+/// 3 the upright edge, 4 the bottom line back to the circle, symmetric to 2. Corners are only drawn together.
+fn tab_on_a_disc(sized: bool) -> Session {
+    let mut s = session();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+    run("sketch", json!({"plane": "xy"}));
+    run("circle", json!({"center": [0, 0], "radius": 61}));
+    run("line", json!({"a": [0, 0], "b": [125, 0]}));
+    run("line", json!({"a": [(61f64 * 61.0 - 225.0).sqrt(), 15], "b": [95, 15]}));
+    run("line", json!({"a": [95, 15], "b": [95, -9]}));
+    run("line", json!({"a": [95, -9], "b": [(61f64 * 61.0 - 81.0).sqrt(), -9]}));
+    if sized {
+        run("constrain", json!({"kind": "radius", "value": 61, "entities": [0]}));
+    }
+    for e in [1, 2, 4] {
+        run("constrain", json!({"kind": "horizontal_vertical", "entities": [e]}));
+    }
+    run("constrain", json!({"kind": "lock", "entities": [1]}));
+    for (entity, index) in [(2, 0), (4, 1)] {
+        let end = json!({"kind": "point", "entity": entity, "index": index});
+        run("constrain", json!({"kind": "coincident", "elements": [end, {"kind": "curve", "entity": 0}]}));
+    }
+    run("constrain", json!({"kind": "symmetry", "entities": [2, 4, 1]}));
+    s
+}
+
+/// A line of the active sketch.
+fn line_at(s: &Session, k: usize) -> (glam::DVec2, glam::DVec2) {
+    let shapecraft_doc::SketchEntity::Line { a, b } = s.active_sketch().unwrap().entities[k] else { panic!("{k} isn't a line") };
+    (a, b)
+}
+
+#[test]
+fn a_typed_length_leaves_the_circle_and_its_neighbours_follow() {
+    use glam::DVec2;
+    for sized in [false, true] {
+        let mut s = tab_on_a_disc(sized);
+        let disc = s.active_sketch().unwrap().entities[0].clone();
+        s.execute("constrain", &json!({"kind": "distance", "value": 32, "entities": [3]})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().entities[0], disc, "the circle doesn't move (sized: {sized})");
+        let x = (61f64 * 61.0 - 256.0).sqrt();
+        let near = |p: DVec2, q: DVec2| assert!(p.distance(q) < 1e-5, "{p} isn't {q} (sized: {sized})");
+        let (top, edge, bottom) = (line_at(&s, 2), line_at(&s, 3), line_at(&s, 4));
+        near(top.0, DVec2::new(x, 16.0));
+        near(top.1, DVec2::new(95.0, 16.0));
+        near(edge.0, top.1);
+        near(edge.1, DVec2::new(95.0, -16.0));
+        near(bottom.0, edge.1);
+        near(bottom.1, DVec2::new(x, -16.0));
+    }
+}
+
+#[test]
+fn a_lines_start_stays_when_its_length_is_typed() {
+    use glam::DVec2;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [10, 10], "b": [20, 10]})).unwrap();
+    for value in [30.0, 12.0] {
+        s.execute("constrain", &json!({"kind": "distance", "value": value, "entities": [0]})).unwrap();
+        let (a, b) = line_at(&s, 0);
+        assert!(a.distance(DVec2::new(10.0, 10.0)) < 1e-5 && b.distance(DVec2::new(10.0 + value, 10.0)) < 1e-5, "{a} {b}");
+    }
+}
+
+/// A level line across a circle of radius 10, both ends held on it.
+fn chord(sized: bool) -> Session {
+    let mut s = session();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+    run("sketch", json!({"plane": "xy"}));
+    run("circle", json!({"center": [0, 0], "radius": 10}));
+    run("line", json!({"a": [-6, 8], "b": [6, 8]}));
+    run("constrain", json!({"kind": "horizontal_vertical", "entities": [1]}));
+    for index in [0, 1] {
+        let end = json!({"kind": "point", "entity": 1, "index": index});
+        run("constrain", json!({"kind": "coincident", "elements": [end, {"kind": "curve", "entity": 0}]}));
+    }
+    if sized {
+        run("constrain", json!({"kind": "radius", "value": 10, "entities": [0]}));
+    }
+    s
+}
+
+#[test]
+fn a_circle_without_a_size_grows_only_when_nothing_else_fits() {
+    let mut s = chord(false);
+    let disc = s.active_sketch().unwrap().entities[0].clone();
+    s.execute("constrain", &json!({"kind": "distance", "value": 16, "entities": [1]})).unwrap();
+    assert_eq!(s.active_sketch().unwrap().entities[0], disc, "16 fits across it");
+    // 30 is wider than the circle: only a bigger circle can take it.
+    s.execute("constrain", &json!({"kind": "distance", "value": 30, "entities": [1]})).unwrap();
+    let (a, b) = line_at(&s, 1);
+    assert!((a.distance(b) - 30.0).abs() < 1e-5);
+    assert!(shapecraft_doc::constraints::curve(&s.active_sketch().unwrap().entities[0]).unwrap().1 > 15.0 - 1e-5);
+}
+
+#[test]
+fn a_length_that_cant_be_met_changes_nothing() {
+    let mut s = chord(true);
+    let before = s.active_sketch().unwrap().clone();
+    let e = s.execute("constrain", &json!({"kind": "distance", "value": 30, "entities": [1]})).unwrap_err();
+    assert!(e.to_string().contains("conflicts with the sketch's other constraints"), "{e}");
+    let after = s.active_sketch().unwrap();
+    assert_eq!(after.entities, before.entities);
+    assert_eq!(after.constraints, before.constraints);
+}
+
+#[test]
+fn levelling_a_held_line_leaves_the_circle() {
+    let mut s = session();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+    run("sketch", json!({"plane": "xy"}));
+    run("circle", json!({"center": [0, 0], "radius": 61}));
+    run("line", json!({"a": [95, -9], "b": [(61f64 * 61.0 - 9.4 * 9.4).sqrt(), -9.4]}));
+    let end = json!({"kind": "point", "entity": 1, "index": 1});
+    run("constrain", json!({"kind": "coincident", "elements": [end, {"kind": "curve", "entity": 0}]}));
+    let disc = s.active_sketch().unwrap().entities[0].clone();
+    s.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [1]})).unwrap();
+    assert_eq!(s.active_sketch().unwrap().entities[0], disc);
+    let (a, b) = line_at(&s, 1);
+    assert!((a.y - b.y).abs() < 1e-5 && (b.length() - 61.0).abs() < 1e-5, "{a} {b}");
+}
+
+#[test]
+fn constraining_a_held_end_leaves_its_circle() {
+    let end = |entity, index| json!({"kind": "point", "entity": entity, "index": index});
+    let on_disc = (61f64 * 61.0 - 9.4 * 9.4).sqrt();
+    for more in [json!({"kind": "horizontal_vertical"}), json!({"kind": "coincident"}), json!({"kind": "point_distance", "value": 62})] {
+        let mut s = session();
+        let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+        run("sketch", json!({"plane": "xy"}));
+        run("circle", json!({"center": [0, 0], "radius": 61}));
+        run("line", json!({"a": [95, -9], "b": [on_disc, -9.4]}));
+        run("line", json!({"a": [120, 20], "b": [140, 30]}));
+        run("constrain", json!({"kind": "coincident", "elements": [end(1, 1), {"kind": "curve", "entity": 0}]}));
+        let disc = s.active_sketch().unwrap().entities[0].clone();
+        let mut p = more.clone();
+        p["elements"] = json!([end(2, 0), end(1, 1)]);
+        s.execute("constrain", &p).unwrap();
+        assert_eq!(s.active_sketch().unwrap().entities[0], disc, "{more}");
+        assert!((line_at(&s, 1).1.length() - 61.0).abs() < 1e-5, "{more}");
+    }
+}
+
+#[test]
+fn a_picked_circle_still_moves_to_the_first_one() {
+    let mut s = session();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).map(|_| ()).unwrap();
+    run("sketch", json!({"plane": "xy"}));
+    run("circle", json!({"center": [50, 0], "radius": 10}));
+    run("line", json!({"a": [60, 0], "b": [90, 5]}));
+    run("circle", json!({"center": [40, 25], "radius": 3}));
+    let end = json!({"kind": "point", "entity": 1, "index": 0});
+    run("constrain", json!({"kind": "coincident", "elements": [end, {"kind": "curve", "entity": 0}]}));
+    run("constrain", json!({"kind": "concentric", "entities": [2, 0]}));
+    let center = |k: usize| shapecraft_doc::constraints::curve(&s.active_sketch().unwrap().entities[k]).unwrap().0;
+    assert!(center(2).distance(glam::DVec2::new(40.0, 25.0)) < 1e-9, "the first one picked holds still");
+    assert!(center(0).distance(center(2)) < 1e-5, "the held circle comes to it");
+}
