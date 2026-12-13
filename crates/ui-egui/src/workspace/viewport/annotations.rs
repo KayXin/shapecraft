@@ -923,8 +923,10 @@ impl Workspace {
                 None => sdir,
             };
             // The value field (26.202, s39-cut-typed) opens just past the handle, clear of it whichever way the arrow
-            // points, or where the value pill was on the dashed line.
+            // points, or where the value pill was on the dashed line. A typed angle opens it past the draft handle
+            // (unless there's none to see, looking straight down the extrude).
             let field_reach = 30.0 + sdir.x.abs() * 107.0 + sdir.y.abs() * 20.0;
+            let (angle_typed, length_typed) = if t.draft_active && ring.is_some() { (typed, None) } else { (None, typed) };
             let mut field_at = s0 + row * field_reach;
             // The one not in use is white in both themes, so its dark rim isn't themed: it would be lost on Light's view.
             let look = |on: bool| if on { (blue, theme::c(0x5a5d66)) } else { (Color32::WHITE, theme::fixed(0x5a5d66)) };
@@ -952,13 +954,13 @@ impl Workspace {
                 // before any pull), as observed (at rest and pulled alike).
                 let reach = crate::workspace::badges::paint_row_back(self, ui, &painter, s0 + row * 30.0, row);
                 let pill_at = s0 + row * (30.0 + reach + if reach > 0.0 { 2.0 } else { -9.0 } + half);
-                if typed.is_none() {
+                if length_typed.is_none() {
                     axis_pill_ex(&painter, pill_at, sdir, &text, !t.draft_active, true);
                 } else {
                     field_at = pill_at + row * 40.0;
                 }
             }
-            if let Some(t) = typed {
+            if let Some(t) = length_typed {
                 value_field(&painter, field_at - vec2(13.0, 0.0), t);
             }
             if let (Some(ring), Some((at, along))) = (&ring, self.draft_handle()) {
@@ -968,7 +970,14 @@ impl Workspace {
                     // Past the handle, the ring's way out. (A typed angle can have any number of decimals.)
                     let beyond = ring.center + (ring.at(t.draft) - ring.center) * 1.1;
                     let out = self.to_screen(beyond).map_or(along.rot90(), |q| (q - at).normalized());
-                    axis_pill_ex(&painter, at + out * 36.0, out, &format!("{}°", (t.draft * 100.0).round() / 100.0), t.draft_active, true);
+                    if let Some(a) = angle_typed {
+                        // Just clear of the handle: beside it or above it, whichever is nearer along the way out.
+                        let reach = (131.0 / out.x.abs().max(1e-3)).min(41.0 / out.y.abs().max(1e-3));
+                        value_field(&painter, at + out * reach - vec2(13.0, 0.0), a);
+                    } else {
+                        let text = format!("{}°", (t.draft * 100.0).round() / 100.0);
+                        axis_pill_ex(&painter, at + out * 36.0, out, &text, t.draft_active, true);
+                    }
                 }
             }
         } else if let Tool::Revolve(t) = &self.tool

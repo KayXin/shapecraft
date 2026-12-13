@@ -3,7 +3,9 @@
 
 use egui::{Pos2, Ui, vec2};
 use glam::DVec3;
+use shapecraft_doc::format_length;
 
+use super::paint::pill_number;
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{DRAFT_MAX, Handle, Target, Tool};
@@ -660,6 +662,28 @@ impl Workspace {
         d < 16.0 && self.to_screen(ring.center).is_none_or(|arrow| d < (p - arrow).length())
     }
 
+    /// Typed numbers go to Extrude's draft angle (or back to its distance). What was typed for the other one is dropped.
+    pub(super) fn set_draft_active(&mut self, on: bool) {
+        if let Tool::Extrude(t) = &mut self.tool
+            && t.draft_active != on
+        {
+            t.draft_active = on;
+            self.numeric = None;
+        }
+    }
+
+    /// Makes Extrude's handle at `c` the one typed numbers go to, and returns the number its value box opens with. None
+    /// when `c` is on neither the draft handle nor the arrow.
+    pub(super) fn take_extrude_handle(&mut self, c: Pos2) -> Option<String> {
+        let draft = self.draft_hit(c);
+        if !draft && !self.single_arrow_hit(c) {
+            return None;
+        }
+        self.set_draft_active(draft);
+        let Tool::Extrude(t) = &self.tool else { return None };
+        if draft { Some(t.draft.to_string()) } else { pill_number(&format_length(t.distance, self.session.doc.units)) }
+    }
+
     /// Dragging the draft handle leans Extrude's walls by as much as it turns around the ring, in whole degrees; let
     /// go, the angle is applied.
     fn draft_drags(&mut self, pressed: bool, released: bool, pointer: Option<Pos2>) -> bool {
@@ -1022,5 +1046,62 @@ mod draft_tests {
         let a_hair_past = at(&ws, -0.3);
         ws.draft_drags(false, false, Some(a_hair_past));
         assert_eq!(tool(&mut ws).draft.to_string(), "0", "not -0°");
+    }
+
+    fn type_in(ws: &mut Workspace, text: &str) {
+        ws.numeric = Some(text.into());
+        ws.commit_tool();
+    }
+
+    #[test]
+    fn a_typed_number_goes_to_the_working_handle() {
+        let mut ws = pulled(occt(), 12.0);
+        ws.session.doc.units = shapecraft_doc::Units::Inch;
+        tool(&mut ws).draft_active = true;
+        assert_eq!(ws.typed_kind(), shapecraft_doc::expr::VarKind::Angle);
+        // (The last one closes the part to a ridge; degrees stay degrees in an inch project.)
+        for (text, draft) in [("10", 10.0), ("-90", -DRAFT_MAX), ("0", 0.0), ("-0", 0.0), ("15", 15.0)] {
+            type_in(&mut ws, text);
+            let t = tool(&mut ws);
+            assert_eq!((t.draft, t.distance, t.draft_active), (draft, 12.0, true), "typed {text}");
+        }
+        ws.session.doc.units = shapecraft_doc::Units::Millimeter;
+        tool(&mut ws).draft_active = false;
+        assert_eq!(ws.typed_kind(), shapecraft_doc::expr::VarKind::Length);
+        type_in(&mut ws, "20");
+        assert_eq!((tool(&mut ws).distance, tool(&mut ws).draft), (20.0, 15.0));
+    }
+
+    #[test]
+    fn a_typed_angle_isnt_a_depth() {
+        use crate::workspace::badges::Badge;
+        let mut ws = on_a_face();
+        tool(&mut ws).draft = 5.0;
+        pull(&mut ws, 5.0);
+        tool(&mut ws).draft_active = true;
+        ws.numeric = Some("-5".into());
+        assert_eq!(ws.badge_current(Badge::Result), Some(1), "still joins: -5 is the angle");
+        assert_eq!(ws.numeric_len(), None);
+        tool(&mut ws).draft_active = false;
+        assert_eq!(ws.badge_current(Badge::Result), Some(3), "a typed depth of -5 cuts");
+    }
+
+    #[test]
+    fn a_click_on_a_handle_makes_it_the_working_one() {
+        let mut ws = pulled(occt(), 12.0);
+        tool(&mut ws).draft = -8.0;
+        let handle = at(&ws, -8.0);
+        let arrow = ws.to_screen(ws.draft_ring().unwrap().center).unwrap();
+        ws.numeric = Some("3".into());
+        assert_eq!(ws.take_extrude_handle(handle).as_deref(), Some("-8"));
+        assert!(tool(&mut ws).draft_active);
+        assert_eq!(ws.numeric, None, "what was typed for the distance doesn't become the angle");
+        assert_eq!(ws.take_extrude_handle(Pos2::new(2.0, 2.0)), None);
+        assert!(tool(&mut ws).draft_active, "a click on neither changes nothing");
+        assert_eq!(ws.take_extrude_handle(arrow).as_deref(), Some("12"));
+        assert!(!tool(&mut ws).draft_active);
+        ws.numeric = Some("3".into());
+        ws.take_extrude_handle(arrow);
+        assert_eq!(ws.numeric.as_deref(), Some("3"), "the same handle again keeps what's typed");
     }
 }

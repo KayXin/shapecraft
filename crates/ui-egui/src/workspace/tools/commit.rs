@@ -99,8 +99,10 @@ impl Workspace {
         let typed = self.numeric.take().and_then(|t| self.eval_field(&t, kind).ok());
         match self.tool.clone() {
             Tool::Extrude(mut t) => {
-                if let Some(v) = typed {
-                    t.distance = v;
+                match typed {
+                    Some(v) if t.draft_active => t.draft = v.clamp(-DRAFT_MAX, DRAFT_MAX) + 0.0,
+                    Some(v) => t.distance = v,
+                    None => {}
                 }
                 self.apply_extrude(&t);
             }

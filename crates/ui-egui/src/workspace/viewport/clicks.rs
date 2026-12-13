@@ -118,6 +118,8 @@ impl Workspace {
         if self.tool.takes_numbers()
             && let Some((_, text)) = super::paint::value_pills(ui.ctx()).into_iter().find(|(r, _)| r.expand(3.0).contains(c))
         {
+            // Extrude has two: the distance and the draft angle.
+            self.set_draft_active(text.ends_with('°'));
             if self.numeric.is_none()
                 && let Some(n) = super::paint::pill_number(&text)
             {

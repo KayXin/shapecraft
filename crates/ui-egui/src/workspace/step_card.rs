@@ -591,7 +591,7 @@ fn tool_extrude(ws: &Workspace, t: &ExtrudeTool) -> Extrude {
         draft: t.draft,
         result: t.result.to_string(),
         side,
-        typed: ws.numeric.as_deref().and_then(|t| ws.eval_typed(t)),
+        typed: ws.numeric_len(),
         exprs: [None, None],
         // To Object names what it reaches, and Edit... picks another (#115).
         to_picks: (t.to.is_some() || t.picking == Some("to")).then_some(usize::from(t.to.is_some())),

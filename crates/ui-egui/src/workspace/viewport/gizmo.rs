@@ -246,6 +246,11 @@ impl Workspace {
                 self.numeric = None;
                 shown
             }
+            // The draft handle's box opens with the angle, the arrow's with the distance.
+            Tool::Extrude(_) => {
+                let Some(shown) = self.take_extrude_handle(c) else { return false };
+                self.numeric.is_none().then_some(shown)
+            }
             _ => {
                 if !self.single_arrow_hit(c) {
                     return false;

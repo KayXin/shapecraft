@@ -1905,6 +1905,7 @@ impl Workspace {
             }
             Tool::Arc { .. } | Tool::CircularPattern(_) | Tool::RotateAxis(_) => VarKind::Angle,
             Tool::Revolve(t) if !t.height_typed => VarKind::Angle,
+            Tool::Extrude(t) if t.draft_active => VarKind::Angle,
             Tool::EdgePlane(t) if t.through => VarKind::Angle,
             Tool::Move(t) if matches!(t.handle, Handle::Ring(_)) => VarKind::Angle,
             _ => VarKind::Length,
