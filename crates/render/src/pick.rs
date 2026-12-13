@@ -421,7 +421,7 @@ mod tests {
         };
         let (lo, hi) = (ring(0.0), ring(10.0));
         let mut m = shapecraft_kernel::Mesh::default();
-        let mut tri = |m: &mut shapecraft_kernel::Mesh, a: [f32; 3], b: [f32; 3], c: [f32; 3], face: u32| {
+        let tri = |m: &mut shapecraft_kernel::Mesh, a: [f32; 3], b: [f32; 3], c: [f32; 3], face: u32| {
             let i = m.positions.len() as u32;
             m.positions.extend([a, b, c]);
             m.normals.extend([[0.0, 0.0, 1.0]; 3]);

@@ -9307,3 +9307,7 @@ msgstr "✓ Дата изменения"
 #: crates/ui-egui/src/landing.rs
 msgid "✓ Name"
 msgstr "✓ Имя"
+
+#: crates/ui-egui/src/workspace/print.rs
+msgid "Default ({})"
+msgstr "По умолчанию ({})"

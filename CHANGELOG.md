@@ -2,6 +2,41 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.6-alpha
+**Bambu Studio projects that open and slice, quick Offset Face beside threads, and sketching and modeling fixes.**
+### New
+- **Bodies print in their own material:** the Print panel's Material row picks one per body (PLA, PETG, ABS, TPU…),
+  and a Bambu Studio project gives each material that printer's filament preset.
+- **Include Tangent Edges** (Fillet and Chamfer) can be turned off: only the picked edges are rounded, and the round
+  ends square where the next edge curves away. Thanks [@jon-daemon](https://github.com/jon-daemon) (#116).
+- **Extrude has a draft angle handle** from the first pull: it swings on a ring, typed numbers set the angle while it's
+  the working handle, and an opened Extrude step shows it too. Thanks [@jmtscaff](https://github.com/jmtscaff) (#143).
+- **Sketch:** the origin and a rectangle's center can be picked, constrained and dragged. Thanks [@jmtscaff](https://github.com/jmtscaff) (#135).
+- **Plane - Offset** starts from an origin plane's square, in every tool that shows them. Thanks [@jmtscaff](https://github.com/jmtscaff) (#137).
+- **Sketch:** R, C, G and I pressed again on the tool they armed go on to its next type. Thanks [@jmtscaff](https://github.com/jmtscaff) (#142).
+- **Revolve and Rotate Around Axis take a world axis:** pick the X, Y or Z axis line in the view. Revolve also gets a
+  height arrow on the axis that makes the turn rise as it goes (a helix), and it counts past half a turn. Thanks [@jmtscaff](https://github.com/jmtscaff) (#140).
+### Changed
+- **Show Grid, World Axes and Pinned Measurements** are remembered between projects. Thanks [@jmtscaff](https://github.com/jmtscaff) (#139).
+- **Sketch:** only the side or corner being dragged lights up, and a rectangle's dragged corner shows its orange disc.
+  Thanks [@jmtscaff](https://github.com/jmtscaff) (#136).
+### Fixed
+- **Bambu Studio crashed loading a ShapeCraft project.** Projects now carry full printer, process and filament presets
+  (taken from Bambu Studio when it's installed), the printable area and height, and each nozzle's reach on two-nozzle
+  printers (#131, #145).
+- **Every body went to Bambu Studio as PLA Basic** (#132): see Material above.
+- **Offset Face beside a thread** took about 24 s and then often failed. A flat face whose neighbours are flat moves in
+  about half a second now, and the volume is exact. Thanks [@DavidBHV63](https://github.com/DavidBHV63) (#141).
+- **Enter after typing a distance** didn't always apply the step when a button or switch had the keyboard focus; a
+  running tool now takes Enter itself. ⌘A, ⌘Z and ⇧⌘Z in a value field edit the field instead of the project, and
+  ⌘⌫ and ⌫ delete or suppress an opened step. Thanks [@jon-daemon](https://github.com/jon-daemon) (#138).
+- **Sketch: lines drawn out from a circle fell apart** when a length was typed. Their ends now stay on the circle, a
+  typed length is kept, the circle keeps its place and size, and a line drawn level, upright or square to the one
+  before stays so (with Auto-constraining on). Dragging a corner in a long outline no longer pauses, and outlines
+  drawn end to end turn green when finished. Thanks [@jmtscaff](https://github.com/jmtscaff) (#144).
+- **Some graphics drivers lit only the first picked face** of several. The pick check no longer indexes its list by a
+  variable. Thanks [@micide0606](https://github.com/micide0606) (#126).
+
 ## 0.14.5-alpha
 **Smaller releases: one download per platform kind.**
 ### Changed

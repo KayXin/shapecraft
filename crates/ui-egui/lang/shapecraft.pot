@@ -9306,3 +9306,7 @@ msgstr ""
 #: crates/ui-egui/src/landing.rs
 msgid "✓ Name"
 msgstr ""
+
+#: crates/ui-egui/src/workspace/print.rs
+msgid "Default ({})"
+msgstr ""
