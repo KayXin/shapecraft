@@ -815,11 +815,12 @@ impl Workspace {
     pub(super) fn turning_arrow(&self, at: DVec3, along: DVec3, axis: DVec3) -> Option<[Pos2; 10]> {
         let s0 = self.to_screen(at)?;
         let outline = arrow_outline(14.0);
+        // A handle on the axis itself has no way round.
+        let along = if along.length() > 1e-9 { along.normalize() } else { DVec3::ZERO };
         let flat = || {
-            let along = along.try_normalize()?;
             let out = axis.cross(along);
             let (_, sight) = self.camera.ray(self.local(s0), self.size());
-            if axis.dot(sight).abs() <= EDGE_ON {
+            if along == DVec3::ZERO || axis.dot(sight).abs() <= EDGE_ON {
                 return None;
             }
             // Measured across the view, so the size doesn't depend on which way the arrow points.
@@ -1355,5 +1356,29 @@ mod drag_tests {
         drag(&ctx, &mut ws, &[c + vec2(8.0, 0.0), c + vec2(80.0, 0.0), c - vec2(0.0, 80.0)]);
         let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert!(t.angle > 45.0 && t.angle < 135.0, "{}", t.angle);
+    }
+
+    /// Edge-on in perspective, far from the axis too, the drawn arrow follows the path all the way round.
+    #[test]
+    fn a_far_turning_arrow_follows_the_path_edge_on() {
+        for angle in [-120.0, -60.0, 30.0, 150.0] {
+            let (mut ws, ctx) = rotating(angle);
+            let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            t.center = DVec3::new(60.0, 0.0, 5.0);
+            (ws.camera.yaw, ws.camera.pitch, ws.camera.distance) = (0.0, 0.0, 290.0);
+            let arrows: Vec<egui::Vec2> = shapes(&ctx, &mut ws)
+                .iter()
+                .filter_map(|s| if let egui::Shape::Path(p) = s { (p.points.len() == 10).then(|| p.points[0] - p.points[5]) } else { None })
+                .collect();
+            assert!(arrows.iter().any(|a| (a.x.abs() - 28.0).abs() < 0.5 && a.y.abs() < 0.5), "turned {angle}: {arrows:?}");
+        }
+    }
+
+    /// A radius that is only rounding noise is none: the arrow stands up, it doesn't point just anywhere.
+    #[test]
+    fn the_turning_arrow_ignores_a_radius_of_rounding_noise() {
+        let (ws, _) = rotating(0.0);
+        let pts = ws.turning_arrow(DVec3::Z * 5.0, DVec3::new(3e-17, 2e-17, 0.0), DVec3::Z).unwrap();
+        assert!((pts[0] - pts[5] - vec2(0.0, -28.0)).length() < 0.1, "{pts:?}");
     }
 }
