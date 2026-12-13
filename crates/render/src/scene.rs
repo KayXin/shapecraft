@@ -209,6 +209,20 @@ pub(crate) struct Built {
 /// default.
 static LINE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
+thread_local! {
+    /// How much bigger points are drawn on this thread's view: more on a touch screen, where a 5 px dot is a speck
+    /// under a finger or a pen (each tablet copy draws on a thread of its own, beside the desktop's).
+    static DOT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+pub fn set_dot_scale(scale: f32) {
+    DOT_SCALE.with(|d| d.set(if scale.is_finite() { scale.clamp(0.5, 4.0) } else { 1.0 }));
+}
+
+pub fn dot_scale() -> f32 {
+    DOT_SCALE.with(std::cell::Cell::get)
+}
+
 pub fn set_line_scale(scale: f32) {
     let s = if scale.is_finite() { scale.clamp(0.5, 4.0) } else { 1.0 };
     LINE_SCALE.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);

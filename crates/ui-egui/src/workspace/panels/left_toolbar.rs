@@ -902,10 +902,14 @@ impl Workspace {
                 [pos2(x + 11.0, top - 10.0), pos2(x + Tokens::tool_button() - 11.0, top - 10.0)],
                 Stroke::new(2.0, Tokens::tool_separator()),
             );
-            if toolbar::group(ui, pos2(x, top), &[toolbar::UNDO], &[false], false, "undo").is_some() {
+            // Ghosted while there's nothing to take back or bring back.
+            let (undo_off, redo_off) = self.undo_redo_off();
+            let at = pos2(x, top);
+            if toolbar::group_full(ui, at, &[toolbar::UNDO], &[], &[false], &[undo_off], false, "undo", None).is_some() && !undo_off {
                 clicked = Some(toolbar::UNDO);
             }
-            if toolbar::group(ui, pos2(x + Tokens::tool_button() + 4.0, top), &[toolbar::REDO], &[false], false, "redo").is_some() {
+            let at = pos2(x + Tokens::tool_button() + 4.0, top);
+            if toolbar::group_full(ui, at, &[toolbar::REDO], &[], &[false], &[redo_off], false, "redo", None).is_some() && !redo_off {
                 clicked = Some(toolbar::REDO);
             }
         }
@@ -951,6 +955,16 @@ impl Workspace {
         if let Some(def) = clicked {
             self.act(def.action, def.label);
         }
+    }
+}
+
+impl crate::workspace::Workspace {
+    /// Whether the on-screen Undo and Redo have nothing to do: no step to take back or bring back, and (Undo) no
+    /// placed spline point to take back. A half-drawn shape other than a line keeps Undo off until it's finished.
+    pub(in crate::workspace) fn undo_redo_off(&self) -> (bool, bool) {
+        let points = matches!(&self.tool, Tool::Spline { points, .. } | Tool::ByPoints { pts: points, .. } if !points.is_empty());
+        let drawing = self.tool.is_sketch_tool() && !matches!(self.tool, Tool::Line { .. }) && self.tool.without_pending().is_some();
+        (!points && (drawing || !self.session.can_undo()), !self.session.can_redo())
     }
 }
 

@@ -1493,8 +1493,9 @@ impl Workspace {
                 match hit_pick {
                     Some(p) => {
                         // With "Require holding shift" off in Preferences, every click adds to the selection; a waiting
-                        // tool gathers what's clicked.
-                        let extend = shift || !self.settings.extend_needs_shift;
+                        // tool gathers what's clicked. A pen on a touch screen picks one by one (no Shift there), as
+                        // observed: each tap adds, a tap on something picked takes it out, a tap on nothing clears.
+                        let extend = shift || !self.settings.extend_needs_shift || self.pen_input;
                         let add = extend || awaiting.is_some();
                         // Extending onto something already picked takes it back out.
                         let _ = self.run("select", json!({ "picks": [p], "add": add, "toggle": extend }));
@@ -2494,5 +2495,71 @@ mod offset_edge_tests {
         let (from, _) = offset_ends(&sk.entities, offset).unwrap();
         assert!(from.distance(glam::DVec2::new(12.0, -9.0)) < 0.05, "{from}");
         assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod touch_pick_tests {
+    use super::*;
+    use crate::workspace::toolbar::Action;
+    use std::sync::Arc;
+
+    fn workspace() -> Workspace {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Touch");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws
+    }
+
+    /// Two boxes side by side; where each one's top is on screen.
+    fn two_boxes(ws: &mut Workspace) -> [Pos2; 2] {
+        for x in [-30.0, 30.0] {
+            let box_at = json!({"kind": "box", "at": [x, 0, 0], "length": 20, "width": 20, "height": 10});
+            ws.session.execute("primitive", &box_at).unwrap();
+        }
+        ws.session.selection.clear();
+        [-30.0, 30.0].map(|x| ws.to_screen(DVec3::new(x, 0.0, 10.0)).unwrap())
+    }
+
+    /// With a pen on a touch screen each tap adds what it hits, a second tap takes it back out and a tap on nothing
+    /// clears, as observed on the tablet (there's no Shift to hold there). A mouse still replaces the pick.
+    #[test]
+    fn pen_taps_pick_one_by_one() {
+        let mut ws = workspace();
+        let [a, b] = two_boxes(&mut ws);
+        ws.pen_input = true;
+        ws.click_at(a, false);
+        ws.click_at(b, false);
+        assert_eq!(ws.session.selection.len(), 2, "{:?}", ws.session.selection);
+        ws.click_at(b, false);
+        assert_eq!(ws.session.selection.len(), 1, "a picked face tapped again comes out");
+        ws.click_at(ws.view_rect.left_top() + egui::vec2(5.0, 5.0), false);
+        assert!(ws.session.selection.is_empty(), "a tap on nothing clears");
+        ws.pen_input = false;
+        ws.click_at(a, false);
+        ws.click_at(b, false);
+        assert_eq!(ws.session.selection.len(), 1, "a mouse click replaces the pick");
+    }
+
+    /// The on-screen Undo takes back a spline's last placed point, one at a time, and is ghosted when there's
+    /// nothing to undo; Redo is ghosted until something was undone.
+    #[test]
+    fn undo_takes_back_spline_points_and_greys_out_when_idle() {
+        let mut ws = workspace();
+        assert_eq!(ws.undo_redo_off(), (true, true), "a new project has nothing to undo or redo");
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        assert_eq!(ws.undo_redo_off(), (false, true));
+        ws.act(Action::Command("undo"), "Undo");
+        assert_eq!(ws.undo_redo_off(), (true, false), "undone: only Redo has work");
+        ws.tool = Tool::Spline { points: vec![DVec2::ZERO, DVec2::X, DVec2::Y], control: false };
+        assert!(!ws.undo_redo_off().0, "placed points can be taken back");
+        ws.act(Action::Command("undo"), "Undo");
+        ws.act(Action::Command("undo"), "Undo");
+        assert!(matches!(&ws.tool, Tool::Spline { points, .. } if points.as_slice() == [DVec2::ZERO]), "{:?}", ws.tool);
+        ws.act(Action::Command("undo"), "Undo");
+        assert!(matches!(&ws.tool, Tool::Spline { points, .. } if points.is_empty()), "the tool stays armed");
+        assert!(ws.undo_redo_off().0);
+        assert_eq!(ws.session.doc.bodies.len(), 0, "the points went, not a step");
     }
 }

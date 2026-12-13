@@ -1775,7 +1775,7 @@ impl Renderer {
         self.under.upload(&self.device, &self.queue, &under);
         self.under_overlays.upload(&self.device, &self.queue, &under_overlays);
         let mut dots = Vec::new();
-        let scale = crate::scene::line_scale();
+        let scale = crate::scene::line_scale() * crate::scene::dot_scale();
         for (p, col, size) in &built.dots {
             let center = p.as_vec3().to_array();
             let color = col.linear();

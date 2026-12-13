@@ -280,6 +280,14 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
         ];
     } else {
         rows.extend([("Show/Hide", false), ("Isolate", false)]);
+        // Over a reference picture: how see-through it is, in steps, as in its Items row (for tracing over it).
+        if let Some(Pick::Image { image }) = under {
+            let now = ws.session.doc.images.iter().find(|i| i.id == image).map_or(1.0, |i| i.opacity);
+            rows.push(("", false));
+            for (label, o) in [("Opacity 100%", 1.0), ("Opacity 75%", 0.75), ("Opacity 50%", 0.5), ("Opacity 25%", 0.25)] {
+                rows.push((label, (now - o).abs() < 0.01));
+            }
+        }
         // Over a body: write just the selection (the body under the pointer when it isn't in it), no hiding the rest.
         if body.is_some() && ws.session.active_sketch.is_none() {
             rows.extend([
@@ -460,6 +468,12 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
         }
         "Search Commands" => ws.ui_action(UiAction::Search),
         "Find Open Ends" => ws.find_open_ends(),
+        label if label.starts_with("Opacity ") => {
+            if let Some(Pick::Image { image }) = under {
+                let pct: f64 = label.trim_start_matches("Opacity ").trim_end_matches('%').parse().unwrap_or(100.0);
+                let _ = ws.run("image_settings", json!({ "image": image.0, "opacity": pct / 100.0 }));
+            }
+        }
         _ => {}
     }
 }

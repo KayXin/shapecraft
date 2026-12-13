@@ -37,6 +37,13 @@ impl Workspace {
                 // result mustn't stay drawn over the step taken back.
                 // A drawing tool stays armed, and a half-drawn shape has nothing to take back yet.
                 if matches!(id, "undo" | "redo") {
+                    // Undo while placing a spline's points takes back the last one placed (Backspace finishes it).
+                    if id == "undo"
+                        && let Tool::Spline { points: pts, .. } | Tool::ByPoints { pts, .. } = &mut self.tool
+                        && pts.pop().is_some()
+                    {
+                        return;
+                    }
                     let drawing = self.tool.is_sketch_tool();
                     if drawing && !matches!(self.tool, Tool::Line { .. }) && self.tool.without_pending().is_some() {
                         return;
