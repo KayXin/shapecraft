@@ -1047,14 +1047,30 @@ impl PointMove {
         // The point stays where it's put and the constraints bring the rest along (a rectangle's far corner follows
         // its side).
         if !self.constraints.is_empty() {
-            use shapecraft_doc::constraints::{Constraint, Element};
-            let mut cs = self.constraints.clone();
+            use shapecraft_doc::constraints::{Constraint, Element, hosts, solve};
             let (entity, index) = self.picked;
-            cs.push(Constraint::Coincident {
+            let pin = Constraint::Coincident {
                 a: Element::Point { entity, index },
                 b: Element::Origin { u: (to.x * 1e6).round() as i64, v: (to.y * 1e6).round() as i64 },
-            });
-            if let Some(solved) = shapecraft_doc::constraints::solve(&moved, &cs, &Default::default()) {
+            };
+            // Circles that ends are held on stay as they are, one dragged by its center keeps its size, and a point
+            // that can't reach the pointer goes as near as they let it.
+            let mut hosts = hosts(&self.constraints);
+            let mut around_hosts = || {
+                if hosts.is_empty() {
+                    return None;
+                }
+                let mut cs = self.constraints.clone();
+                if hosts.remove(&entity)
+                    && let Some(shapecraft_doc::SketchEntity::Circle { radius, .. }) = self.base.get(entity as usize)
+                {
+                    cs.push(Constraint::Radius { a: Element::Curve { entity }, value: *radius });
+                }
+                cs.push(pin.clone());
+                solve(&moved, &cs, &hosts).or_else(|| solve(&moved, &cs[..cs.len() - 1], &hosts))
+            };
+            let freely = || solve(&moved, &[&self.constraints[..], std::slice::from_ref(&pin)].concat(), &Default::default());
+            if let Some(solved) = around_hosts().or_else(freely) {
                 moved = solved;
             }
         }

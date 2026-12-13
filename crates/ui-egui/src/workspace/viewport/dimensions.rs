@@ -929,4 +929,69 @@ mod typed_length_tests {
             assert!(is.distance(want) < 1e-5, "{is} isn't {want}");
         }
     }
+
+    /// What dragging a sketch's point by `by` leaves, as the pointer moves it.
+    fn dragged(ws: &Workspace, sketch: ItemId, picked: (u32, u32), by: DVec2) -> Vec<SketchEntity> {
+        let sk = ws.session.active_sketch().unwrap();
+        let at = shapecraft_doc::constraints::points(&sk.entities[picked.0 as usize])[picked.1 as usize];
+        let (base, constraints) = (sk.entities.clone(), sk.constraints.clone());
+        let drag = crate::workspace::tools::PointMove { sketch, at, plane: sk.plane, base, constraints, picked };
+        let mut out = sk.entities.clone();
+        for edit in drag.edits(sk.plane.x * by.x + sk.plane.y * by.y) {
+            out[edit[0].as_u64().unwrap() as usize] = serde_json::from_value(edit[1].clone()).unwrap();
+        }
+        out
+    }
+
+    /// An unsized circle at (50, 20) and a line drawn from it to `to`.
+    fn disc_with_a_line(to: DVec2) -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Drag");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [50, 20], "radius": 10})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert!(ws.add_line(DVec2::new(60.0, 20.0), to));
+        (ws, sketch)
+    }
+
+    #[test]
+    fn dragging_a_line_leaves_the_circle_it_ends_on() {
+        let disc = SketchEntity::Circle { center: DVec2::new(50.0, 20.0), radius: 10.0 };
+        let on_disc = |p: DVec2| (p.distance(DVec2::new(50.0, 20.0)) - 10.0).abs() < 1e-5;
+        // The free end of a level line, up 6 mm: the other end slides to the same height.
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        let out = dragged(&ws, sketch, (1, 1), DVec2::new(5.0, 6.0));
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert_eq!(out[0], disc);
+        assert!(b.distance(DVec2::new(95.0, 26.0)) < 1e-5 && (a.y - 26.0).abs() < 1e-5 && on_disc(a), "{a} {b}");
+        // The held end of a slanted line, pulled off the circle: it goes as near as the circle lets it.
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 30.0));
+        let out = dragged(&ws, sketch, (1, 0), DVec2::new(0.0, 5.0));
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert_eq!(out[0], disc);
+        assert!(on_disc(a) && a.distance(DVec2::new(58.94427, 24.47214)) < 0.1, "{a}");
+        assert!(b.distance(DVec2::new(90.0, 30.0)) < 1e-5, "{b}");
+    }
+
+    #[test]
+    fn dragging_a_circles_center_keeps_its_size() {
+        let (ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        let out = dragged(&ws, sketch, (0, 0), DVec2::new(-10.0, 15.0));
+        let (center, radius) = shapecraft_doc::constraints::curve(&out[0]).unwrap();
+        assert!(center.distance(DVec2::new(40.0, 35.0)) < 1e-5 && (radius - 10.0).abs() < 1e-5, "{center} {radius}");
+        let SketchEntity::Line { a, b } = out[1] else { panic!() };
+        assert!((a.distance(center) - 10.0).abs() < 1e-5 && (a.y - b.y).abs() < 1e-5, "{a} {b}");
+    }
+
+    /// The reference shows the Coincident badge at the end that's held, not at the circle's top.
+    #[test]
+    fn a_held_ends_badge_sits_at_the_end() {
+        let (mut ws, sketch) = disc_with_a_line(DVec2::new(90.0, 20.0));
+        ws.view_rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 1 }];
+        let badges = ws.constraint_badges();
+        let (rect, ..) = badges.iter().find(|b| matches!(b.3, Constraint::Coincident { .. })).expect("a Coincident badge");
+        let end = ws.to_screen(ws.session.active_sketch().unwrap().plane.to_world(DVec2::new(60.0, 20.0))).unwrap();
+        assert!(rect.center().distance(end) < 25.0, "{rect:?} {end:?}");
+    }
 }

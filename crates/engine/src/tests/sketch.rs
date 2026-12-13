@@ -1344,3 +1344,48 @@ fn a_box_drawn_line_by_line_takes_its_sizes() {
         assert!(b.distance(line_at(&s, (k + 1) % 4).0) < 1e-5, "corner {k} opened");
     }
 }
+
+#[test]
+fn a_typed_angle_opens_a_drawn_square_corner() {
+    use glam::DVec2;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [10, 10], "b": [50, 10], "hold": true})).unwrap();
+    s.execute("line", &json!({"a": [50, 10], "b": [50, 40], "hold": true})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 60, "entities": [0, 1]})).unwrap();
+    let ((a, b), (c, d)) = (line_at(&s, 0), line_at(&s, 1));
+    assert!(a.distance(DVec2::new(10.0, 10.0)) < 1e-5 && b.distance(DVec2::new(50.0, 10.0)) < 1e-5, "{a} {b}");
+    let degrees = shapecraft_doc::constraints::ray_angle(a - b, d - c).to_degrees();
+    assert!((degrees - 60.0).abs() < 1e-5 && (c.distance(d) - 30.0).abs() < 1e-5, "{degrees} {c} {d}");
+}
+
+/// An unsized circle at (50, 20) with a level line drawn from it to (90, 20).
+fn disc_with_a_line() -> Session {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [50, 20], "radius": 10})).unwrap();
+    s.execute("line", &json!({"a": [60, 20], "b": [90, 20], "hold": true})).unwrap();
+    s
+}
+
+#[test]
+fn a_typed_size_keeps_the_circles_center() {
+    use glam::DVec2;
+    let mut s = disc_with_a_line();
+    s.execute("constrain", &json!({"kind": "radius", "value": 15, "entities": [0]})).unwrap();
+    let (center, radius) = shapecraft_doc::constraints::curve(&s.active_sketch().unwrap().entities[0]).unwrap();
+    assert!(center.distance(DVec2::new(50.0, 20.0)) < 1e-5 && (radius - 15.0).abs() < 1e-5, "{center} {radius}");
+    let (a, b) = line_at(&s, 1);
+    assert!(a.distance(DVec2::new(65.0, 20.0)) < 1e-4 && (b.y - 20.0).abs() < 1e-4, "{a} {b}");
+}
+
+#[test]
+fn a_moved_line_slides_along_the_circle_it_ends_on() {
+    use glam::DVec2;
+    let mut s = disc_with_a_line();
+    let disc = s.active_sketch().unwrap().entities[0].clone();
+    s.execute("set_entity", &json!({"sketch": 1, "entity": 1, "value": {"type": "line", "a": [60, 24], "b": [90, 24]}})).unwrap();
+    assert_eq!(s.active_sketch().unwrap().entities[0], disc);
+    let (a, b) = line_at(&s, 1);
+    assert!(a.distance(DVec2::new(50.0 + 84f64.sqrt(), 24.0)) < 1e-5 && b.distance(DVec2::new(90.0, 24.0)) < 1e-5, "{a} {b}");
+}

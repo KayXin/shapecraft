@@ -841,9 +841,9 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
         }
         _ => shapecraft_doc::constraints::constraint_for(kind, &sketch.entities, &ents).map_err(|m| EngineError::NotAvailable(m.into()))?,
     };
-    // A new angle between the same two lines replaces the old one.
+    // A new angle between the same two lines replaces the old one, a right angle too.
     if let Constraint::Angle { a, b, .. } = c {
-        sketch.constraints.retain(|o| !matches!(o, Constraint::Angle { a: x, b: y, .. } if (*x == a && *y == b) || (*x == b && *y == a)));
+        sketch.constraints.retain(|o| !matches!(o, Constraint::Angle { a: x, b: y, .. } | Constraint::Perpendicular { a: x, b: y } if (*x == a && *y == b) || (*x == b && *y == a)));
     }
     // A new value for a dimension that's already there replaces it.
     if let Constraint::Distance { a, .. } | Constraint::Radius { a, .. } = c {
@@ -864,6 +864,9 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let solved = match c {
         Constraint::Distance { a, .. } => solve_length(&sketch.entities, &all, a),
+        Constraint::Radius { a, .. } => {
+            solve_size(&sketch.entities, &all, a.entity()).or_else(|| solve_added(&sketch.entities, &all, &pinned))
+        }
         _ => solve_added(&sketch.entities, &all, &pinned),
     }
     .ok_or_else(|| EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label())))?;
@@ -872,20 +875,10 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
 }
 
-/// The circles and arcs that points are held on: they stay as they are for as long as there's a solution that way.
-fn hosts(all: &[Constraint]) -> BTreeSet<u32> {
-    use shapecraft_doc::Element as El;
-    let host = |c: &Constraint| match c {
-        Constraint::Coincident { a: El::Point { .. }, b: El::Curve { entity } } => Some(*entity),
-        _ => None,
-    };
-    all.iter().filter_map(host).collect()
-}
-
 /// Solves a sketch for the constraint just added (the last one), with `pinned` holding still. Curves that points are
 /// held on hold still too, unless they were picked for it; each gives way when there's no solution otherwise.
 fn solve_added(entities: &[SketchEntity], all: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
-    use shapecraft_doc::constraints::solve;
+    use shapecraft_doc::constraints::{hosts, solve};
     let mut hosts = hosts(all);
     if let Some(added) = all.last() {
         hosts.retain(|e| !added.entities().contains(e));
@@ -895,10 +888,24 @@ fn solve_added(entities: &[SketchEntity], all: &[Constraint], pinned: &BTreeSet<
     with_hosts().or_else(|| solve(entities, all, pinned)).or_else(|| solve(entities, all, &BTreeSet::new()))
 }
 
+/// Solves a sketch for a new size on a circle that points are held on: its center stays and they follow.
+fn solve_size(entities: &[SketchEntity], all: &[Constraint], circle: u32) -> Option<Vec<SketchEntity>> {
+    use shapecraft_doc::Element as El;
+    use shapecraft_doc::constraints::{hosts, solve};
+    let mut hosts = hosts(all);
+    let SketchEntity::Circle { center, .. } = entities.get(circle as usize)? else { return None };
+    if !hosts.remove(&circle) {
+        return None;
+    }
+    let mut held = all.to_vec();
+    held.push(Constraint::Coincident { a: El::Point { entity: circle, index: 0 }, b: El::origin_at(*center)? });
+    solve(entities, &held, &hosts)
+}
+
 /// Solves a sketch for a new length on `edge`, holding still what matters for as long as there's a solution.
 fn solve_length(entities: &[SketchEntity], all: &[Constraint], edge: shapecraft_doc::Element) -> Option<Vec<SketchEntity>> {
     use shapecraft_doc::Element as El;
-    use shapecraft_doc::constraints::{points, solve};
+    use shapecraft_doc::constraints::{hosts, points, solve};
     let hosts = hosts(all);
     // A length typed while drawing fits already: nothing moves.
     let as_drawn = || solve(entities, all, &(0..entities.len() as u32).collect());
