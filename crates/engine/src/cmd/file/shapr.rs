@@ -1235,9 +1235,9 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
             out.extend([K::Horizontal(w.first), K::Vertical(w.first + 1), K::Horizontal(w.first + 2), K::Vertical(w.first + 3)]);
         }
     }
-    for c in &sk.constraints {
+    for c in sk.constraints.iter().flat_map(C::spelled_out) {
         let made = (|| -> Option<K> {
-            Some(match *c {
+            Some(match c {
                 C::Horizontal { a } => K::Horizontal(curve(a)?),
                 C::Vertical { a } => K::Vertical(curve(a)?),
                 C::Parallel { a, b } => K::Parallel(curve(a)?, curve(b)?),

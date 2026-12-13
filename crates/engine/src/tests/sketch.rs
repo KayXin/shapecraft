@@ -1881,6 +1881,18 @@ mod offset_dimension {
     }
 
     #[test]
+    fn an_offset_dimension_is_saved_with_its_spot() {
+        let mut s = outline(3.5);
+        let dir = std::env::temp_dir().join(format!("shapecraft-offset-{}", std::process::id()));
+        run(&mut s, "save", json!({"path": dir.to_string_lossy()}));
+        let doc = shapecraft_doc::project::load(s.kernel.as_ref(), &dir).unwrap();
+        let was = s.active_sketch().unwrap();
+        assert_eq!(doc.sketch(was.id).unwrap().constraints, was.constraints);
+        assert!(labels(&s).contains(&"Offset"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_offset_of_an_offset_keeps_its_own_value() {
         let mut s = ring(5.0);
         run(&mut s, "offset_edge", json!({"entities": [1], "distance": 4, "dimension": true}));

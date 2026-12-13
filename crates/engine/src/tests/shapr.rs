@@ -799,6 +799,44 @@ fn shapr_sketch_constraints_go_out_and_come_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An offset's one dimension goes out as each side's own distance, and a circle's copy keeps its center.
+#[test]
+fn shapr_offset_dimensions_go_out_side_by_side() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-offsets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    for (a, b) in [([0, 0], [40, 0]), ([40, 0], [40, 20]), ([40, 20], [0, 20]), ([0, 20], [0, 0])] {
+        s.execute("line", &json!({"a": a, "b": b})).unwrap();
+    }
+    s.execute("offset_edge", &json!({"entities": [0, 1, 2, 3], "distance": 3.5, "dimension": true})).unwrap();
+    s.execute("circle", &json!({"center": [100, 10], "radius": 15})).unwrap();
+    s.execute("offset_edge", &json!({"entities": [8], "distance": 5, "dimension": true})).unwrap();
+    let was = s.active_sketch().unwrap().entities.clone();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.doc.history.clear();
+    s.execute("export_shapr", &json!({"path": dir.join("a.shapr")})).unwrap();
+    let mut t = session();
+    t.execute("import_file", &json!({"path": dir.join("a.shapr")})).unwrap();
+    let got = &t.doc.sketches[0];
+    assert_eq!(got.entities.len(), was.len());
+    for (a, b) in was.iter().zip(&got.entities) {
+        let (a, b) = (a.outline(), b.outline());
+        assert!(a.iter().zip(&b).all(|(p, q)| p.distance(*q) < 1e-6), "{a:?} {b:?}");
+    }
+    let distances = got.constraints.iter().filter(|c| matches!(c, C::PointDistance { value, .. } if (value - 3.5).abs() < 1e-9)).count();
+    assert_eq!(distances, 4, "{:?}", got.constraints);
+    let center = |entity| E::Point { entity, index: 0 };
+    let shared = |c: &C| match *c {
+        C::Concentric { a, b } => [a.entity(), b.entity()] == [8, 9],
+        C::Coincident { a, b } => [a, b] == [center(8), center(9)],
+        _ => false,
+    };
+    assert!(got.constraints.iter().any(shared), "{:?}", got.constraints);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A body made by one Extrude of a plain profile goes out as the format's own Extrude (its loop of whole curves,
 /// counter-clockwise), so it stays editable there; the file alone (without our own history) rebuilds it here too.
 /// A body changed after its extrude goes as the body itself.
