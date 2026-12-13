@@ -1083,20 +1083,21 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     let ok_point = |e: &Element| is_point_of(&sketch.entities, e);
     let ok_line = |e: &Element| matches!(*e, Element::Segment { entity, index } if index == 0 && matches!(sketch.entities.get(entity as usize), Some(SketchEntity::Line { .. })));
+    let same = |o: &Constraint, a, b| matches!(*o, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b) || (x, y) == (b, a));
+    let is_kept = |a, b| sketch.constraints.iter().any(|o| same(o, a, b));
     let (a, b) = match els[..] {
         [a, b] if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
-        [a, b] if ok_line(&a) && ok_line(&b) && a != b && line_gap(&sketch.entities, a, b).is_some() => (a, b),
+        // A distance kept between two lines can be typed again even if they have turned: it makes them parallel.
+        [a, b] if ok_line(&a) && ok_line(&b) && a != b && (line_gap(&sketch.entities, a, b).is_some() || is_kept(a, b)) => (a, b),
         _ => return Err(EngineError::NotAvailable("pick two points, a point and a line, or two parallel lines".into())),
     };
     let between_lines = ok_line(&a);
     let c = Constraint::PointDistance { a, b, value };
-    sketch
-        .constraints
-        .retain(|o| !matches!(o, Constraint::PointDistance { a: x, b: y, .. } if (*x == a && *y == b) || (*x == b && *y == a)));
+    sketch.constraints.retain(|o| !same(o, a, b));
     let mut all = sketch.constraints.clone();
     if between_lines {
         // One from an end of either line says the same.
-        all.retain(|o| !keeps_gap(o, a, b));
+        all.retain(|o| !keeps_gap(&sketch.entities, o, a, b));
         if !all.iter().any(|o| matches!(*o, Constraint::Parallel { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a))) {
             all.push(Constraint::Parallel { a, b });
         }

@@ -1293,16 +1293,57 @@ mod tests {
             }
         }
 
-        /// Edges a distance from one's end already holds apart show that one alone.
+        /// Edges a distance from one's end already holds apart show that one alone, also when the end is a corner that
+        /// belongs to the side next to it.
         #[test]
         fn edges_already_held_apart_show_one_gap() {
-            let (mut ws, _) = rectangle_and_line();
-            ws.session.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
-            let from_end = json!([{"kind": "point", "entity": 4, "index": 0}, {"kind": "segment", "entity": 3, "index": 0}]);
-            ws.session.execute("constrain", &json!({"kind": "point_distance", "value": 8, "elements": from_end})).unwrap();
-            pick_lines(&mut ws, [4, 3]);
-            assert_eq!(ws.point_dims().iter().map(|d| d.live).collect::<Vec<_>>(), [false]);
-            assert!(ws.entity_dims().is_empty());
+            for ((entity, index), to) in [((4, 0), 3), ((2, 1), 4)] {
+                let (mut ws, _) = rectangle_and_line();
+                ws.session.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
+                let from_end = json!([{"kind": "point", "entity": entity, "index": index}, {"kind": "segment", "entity": to, "index": 0}]);
+                ws.session.execute("constrain", &json!({"kind": "point_distance", "value": 8, "elements": from_end})).unwrap();
+                pick_lines(&mut ws, [4, 3]);
+                assert_eq!(ws.point_dims().iter().map(|d| d.live).collect::<Vec<_>>(), [false], "from {entity}");
+                assert!(ws.entity_dims().is_empty());
+            }
+        }
+
+        /// A kept gap stays on screen, with the distance it drives, when its lines stop being parallel.
+        #[test]
+        fn a_kept_gap_shows_after_its_lines_turn() {
+            use shapecraft_doc::Constraint;
+            let (mut ws, _) = sketch_with(&[json!(["line", {"a": [0, 0], "b": [0, 8]}]), json!(["line", {"a": [9, 0], "b": [9, 12]}])]);
+            pick_lines(&mut ws, [0, 1]);
+            ws.run("constrain", json!({"kind": "point_distance", "value": 9})).unwrap();
+            let cs = &ws.session.active_sketch().unwrap().constraints;
+            let parallel = cs.iter().position(|c| matches!(c, Constraint::Parallel { .. })).unwrap();
+            ws.run("delete_constraint", json!({"index": parallel})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap().0;
+            ws.run("set_entity", json!({"sketch": sketch, "entity": 1, "value": {"type": "line", "a": [8, 0], "b": [12, 12]}})).unwrap();
+            let [a, b] = ends(&ws, 1);
+            assert!((a.x - b.x).abs() > 1.0, "turned: {a} {b}");
+            ws.session.selection.clear();
+            assert_eq!(ws.point_dims().iter().map(|d| (d.live, (d.value * 1e4).round() / 1e4)).collect::<Vec<_>>(), [(false, 9.0)]);
+        }
+
+        /// A rectangle whose opposite sides are kept apart takes a typed width or height as that distance.
+        #[test]
+        fn a_typed_size_changes_the_gap_kept_between_the_sides() {
+            use crate::workspace::viewport::dimensions::{DimEdit, DimKind};
+            for (kind, sides) in [(DimKind::Width, [3, 1]), (DimKind::Height, [0, 2])] {
+                let (mut ws, _) = rectangle_and_line();
+                pick_lines(&mut ws, sides);
+                ws.run("constrain", json!({"kind": "point_distance", "value": 15})).unwrap();
+                let still = ends(&ws, sides[0] as usize)[0];
+                let sketch = ws.session.active_sketch.unwrap();
+                ws.apply_dim(DimEdit { sketch, entity: 0, kind, other: None, pair: None }, 30.0);
+                let (w, h, _) = rect_of(&ws);
+                let (typed, start) =
+                    if kind == DimKind::Width { (w, ends(&ws, 3)[0].x - still.x) } else { (h, ends(&ws, 0)[0].y - still.y) };
+                assert!((typed - 30.0).abs() < 1e-5, "{kind:?}: {w} × {h}");
+                assert!(start.abs() < 1e-5, "{kind:?}: the first side moved by {start}");
+                assert_eq!(ws.point_dims().iter().map(|d| d.value.round()).collect::<Vec<_>>(), [30.0]);
+            }
         }
 
         /// Edges meeting at a corner, or lying on one line, have no gap: their own sizes show.

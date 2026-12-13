@@ -654,6 +654,43 @@ fn an_edge_distance_replaces_one_from_an_end() {
     assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
 }
 
+/// The corner may be the end of the side that meets the edge there.
+#[test]
+fn an_edge_distance_replaces_one_from_a_shared_corner() {
+    use shapecraft_doc::{Constraint as C, Element as E};
+    let (mut s, _) = rectangle_and_line();
+    s.execute("constrain", &json!({"kind": "parallel", "entities": [4, 3]})).unwrap();
+    // The top's end is the near side's upper corner.
+    let from_corner = json!([{"kind": "point", "entity": 2, "index": 1}, {"kind": "segment", "entity": 4, "index": 0}]);
+    s.execute("constrain", &json!({"kind": "point_distance", "value": 90, "elements": from_corner})).unwrap();
+    gap(&mut s, 4, 3, 70.0).unwrap();
+    assert!((upright(&s, 4) + 130.0).abs() < 1e-5 && (upright(&s, 3) + 60.0).abs() < 1e-5, "{} {}", upright(&s, 4), upright(&s, 3));
+    let side = |entity| E::Segment { entity, index: 0 };
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+}
+
+/// Without its Parallel constraint a kept distance lets the lines turn; typing it again straightens them.
+#[test]
+fn a_kept_edge_distance_is_retyped_after_its_lines_turn() {
+    use shapecraft_doc::{Constraint as C, Element as E, constraints::line_gap};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [0, 20]})).unwrap();
+    s.execute("line", &json!({"a": [15, 0], "b": [15, 30]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    gap(&mut s, 0, 1, 15.0).unwrap();
+    let parallel = s.active_sketch().unwrap().constraints.iter().position(|c| matches!(c, C::Parallel { .. })).unwrap();
+    s.execute("delete_constraint", &json!({"index": parallel})).unwrap();
+    s.execute("set_entity", &json!({"sketch": id.0, "entity": 1, "value": {"type": "line", "a": [12, 0], "b": [22, 30]}})).unwrap();
+    let between = |s: &Session| {
+        let side = |entity| E::Segment { entity, index: 0 };
+        line_gap(&s.active_sketch().unwrap().entities, side(0), side(1))
+    };
+    assert_eq!(between(&s), None, "turned");
+    gap(&mut s, 0, 1, 12.0).unwrap();
+    assert!(between(&s).is_some_and(|d| (d - 12.0).abs() < 1e-5), "{:?}", between(&s));
+}
+
 #[test]
 fn opposite_sides_of_a_rectangle_take_a_distance() {
     let (mut s, _) = rectangle_and_line();

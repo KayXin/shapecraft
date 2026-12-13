@@ -4,8 +4,8 @@
 use egui::{Color32, Pos2, Stroke, vec2};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::constraints::{Element, keeps_gap, line_gap};
-use shapecraft_doc::{ItemId, Pick, Sketch, SketchEntity, SketchPlane, format_length};
+use shapecraft_doc::constraints::{Element, keeps_gap, residuals};
+use shapecraft_doc::{Constraint, ItemId, Pick, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::paint::{
     ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, diameter_dim, dim_label_pos, leader_dim, sketch_dimension,
@@ -430,7 +430,7 @@ impl Workspace {
             if let Some((s, a, b)) = live
                 && s == sk.id
                 && !pairs.iter().any(|&(x, y, _)| (x, y) == (a, b) || (x, y) == (b, a))
-                && !sk.constraints.iter().any(|c| keeps_gap(c, a, b))
+                && !sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
             {
                 pairs.push((a, b, true));
             }
@@ -488,9 +488,11 @@ impl Workspace {
     }
 
     /// The distance between two parallel lines as drawn: square to them, 45 px past the farthest end of either. Below
-    /// them on screen while picked (`live`) and above once kept; for level lines, left and right.
+    /// them on screen while picked (`live`) and above once kept; for level lines, left and right. A kept one still shows,
+    /// square to the first line, if they have turned.
     fn gap_dim(&self, sk: &Sketch, a: Element, b: Element, live: bool) -> Option<PointDim> {
-        let value = line_gap(&sk.entities, a, b)?;
+        // How far the lines are from a distance of 0: what the solver measures.
+        let value = residuals(&sk.entities, &Constraint::PointDistance { a, b, value: 0.0 })?.first().copied()?;
         let line = |el: Element| match sk.entities.get(el.entity() as usize) {
             Some(SketchEntity::Line { a, b }) => Some([*a, *b]),
             _ => None,
@@ -826,6 +828,18 @@ impl Workspace {
                     _ => None,
                 })
                 .collect();
+            // Kept apart already by a distance between the side that stays and the one that moves: that takes the value.
+            let stays = |p: &DVec2| moved(*p).distance(*p) < 1e-6 * (1.0 + p.length());
+            let side = |still: bool| {
+                let whole = |k: &&u32| matches!(sk.entities.get(**k as usize), Some(SketchEntity::Line { a, b }) if [a, b].iter().all(|p| stays(p) == still));
+                lp.iter().find(whole).map(|&entity| Element::Segment { entity, index: 0 })
+            };
+            if let (Some(a), Some(b)) = (side(true), side(false))
+                && sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
+            {
+                let _ = self.run("constrain", json!({ "kind": "point_distance", "value": v, "elements": [a, b], "sketch": edit.sketch.0 }));
+                return;
+            }
             let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits }));
             return;
         }

@@ -494,10 +494,13 @@ pub fn line_gap(es: &[SketchEntity], a: Element, b: Element) -> Option<f64> {
 
 /// Whether `c` is a distance between the lines `a` and `b`, either way round.
 ///
-/// It may run from one line to the other, or from an end of one to the other.
-pub fn keeps_gap(c: &Constraint, a: Element, b: Element) -> bool {
+/// It may run from one line to the other, or from an end of one to the other. At a corner, that end may belong to
+/// another line.
+pub fn keeps_gap(es: &[SketchEntity], c: &Constraint, a: Element, b: Element) -> bool {
     let Constraint::PointDistance { a: from, b: to, .. } = *c else { return false };
-    let on = |line: Element| from == line || matches!(from, Element::Point { entity, .. } if entity == line.entity());
+    let end = if matches!(from, Element::Point { .. }) { point_of(es, from) } else { None };
+    let at = |p: DVec2, q: DVec2| p.distance(q) < 1e-6 * (1.0 + q.length());
+    let on = |line: Element| from == line || end.zip(segment_of(es, line)).is_some_and(|(p, s)| at(p, s.0) || at(p, s.1));
     let lines = matches!((a, b), (Element::Segment { .. }, Element::Segment { .. }));
     lines && ((on(a) && to == b) || (on(b) && to == a))
 }
@@ -1113,6 +1116,7 @@ mod tests {
             line((0.0, 20.0), (0.0, 30.0)), // on the same line
             line((3.0, 0.0), (4.0, 10.0)),
             SketchEntity::Circle { center: DVec2::ZERO, radius: 1.0 },
+            line((0.0, 10.0), (5.0, 10.0)), // from the end of the first
         ];
         let side = |entity| Element::Segment { entity, index: 0 };
         assert!((line_gap(&es, side(0), side(1)).unwrap() - 7.0).abs() < 1e-9);
@@ -1122,11 +1126,15 @@ mod tests {
         let end = Element::Point { entity: 1, index: 0 };
         let kept = |a, b| Constraint::PointDistance { a, b, value: 7.0 };
         for c in [kept(side(0), side(1)), kept(side(1), side(0)), kept(end, side(0))] {
-            assert!(keeps_gap(&c, side(0), side(1)) && keeps_gap(&c, side(1), side(0)), "{c:?}");
-            assert!(!keeps_gap(&c, side(0), side(2)));
+            assert!(keeps_gap(&es, &c, side(0), side(1)) && keeps_gap(&es, &c, side(1), side(0)), "{c:?}");
+            assert!(!keeps_gap(&es, &c, side(0), side(2)));
         }
-        assert!(!keeps_gap(&kept(end, Element::Point { entity: 0, index: 0 }), side(0), side(1)), "two points");
-        assert!(!keeps_gap(&kept(end, side(0)), Element::Point { entity: 1, index: 1 }, side(0)), "the other end alone");
+        assert!(!keeps_gap(&es, &kept(end, Element::Point { entity: 0, index: 0 }), side(0), side(1)), "two points");
+        assert!(!keeps_gap(&es, &kept(end, side(0)), Element::Point { entity: 1, index: 1 }, side(0)), "the other end alone");
+        // A corner is an end of both lines meeting there.
+        let corner = |index| kept(Element::Point { entity: 5, index }, side(1));
+        assert!(keeps_gap(&es, &corner(0), side(0), side(1)) && keeps_gap(&es, &corner(0), side(1), side(0)));
+        assert!(!keeps_gap(&es, &corner(1), side(0), side(1)), "off the line");
     }
 
     #[test]
