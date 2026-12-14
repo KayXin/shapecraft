@@ -861,8 +861,13 @@ impl Workspace {
         }
     }
 
-    /// Applies a typed dimension to its sketch element.
-    pub(in crate::workspace) fn apply_dim(&mut self, mut edit: DimEdit, value: f64) {
+    /// Applies a typed dimension to its sketch element. Kept from now on, it stays where its value was moved.
+    pub(in crate::workspace) fn apply_dim(&mut self, edit: DimEdit, value: f64) {
+        self.set_dim(edit, value);
+        self.keep_moved(edit.sketch);
+    }
+
+    fn set_dim(&mut self, mut edit: DimEdit, value: f64) {
         // A point distance: the second element moves to meet it, and it's kept.
         if edit.kind == DimKind::PointDistance {
             if let Some((a, b)) = edit.pair

@@ -1402,6 +1402,7 @@ impl Workspace {
         {
             self.just_drawn.clear();
         }
+        self.forget_label_spots();
         self.update_preview();
         if self.printing {
             let _ = self.print_scene();

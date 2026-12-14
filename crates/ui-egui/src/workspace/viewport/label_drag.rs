@@ -147,8 +147,31 @@ impl Workspace {
         Some(drag)
     }
 
+    /// Forgets where values were moved once they don't show any more (or show along another side).
+    pub(in crate::workspace) fn forget_label_spots(&mut self) {
+        if self.label_spots.is_empty() {
+            return;
+        }
+        let shown = self.movable_labels();
+        self.label_spots.retain(|(id, c)| shown.iter().any(|l| !l.kept && l.sketch == *id && l.dimension.same_dimension(c)));
+    }
+
+    /// A moved value whose dimension was just kept: its place is kept with it, in the same undo step.
+    pub(super) fn keep_moved(&mut self, sketch: ItemId) {
+        let Some(sk) = self.session.doc.sketch(sketch) else { return };
+        let now_kept = |(id, spot): &&(ItemId, Constraint)| {
+            *id == sketch && sk.constraints.iter().any(|c| c.same_dimension(spot) && c.placed(&sk.entities).is_none())
+        };
+        let Some((_, spot)) = self.label_spots.iter().find(now_kept).cloned() else { return };
+        let depth = self.session.undo_depth();
+        self.place_kept(sketch, &spot);
+        if self.session.undo_depth() > depth {
+            self.session.join_last_step();
+        }
+    }
+
     /// Puts a kept dimension's value where `dimension` has it.
-    pub(super) fn place_kept(&mut self, sketch: ItemId, dimension: &Constraint) {
+    fn place_kept(&mut self, sketch: ItemId, dimension: &Constraint) {
         let params = match *dimension {
             Constraint::Distance { a, along, spot: Some(s), .. } => {
                 let kind = match along {
@@ -497,5 +520,123 @@ mod tests {
             watch(&ctx, &mut ws, from, from + PULL, |ws, when| assert!(ws.label_drag.is_none(), "{when}"));
             assert_eq!(ws.session.doc.sketches[0].constraints, was, "finger {finger}");
         }
+    }
+
+    /// Types `text` into the value shown at `k` and applies it with a click on nothing.
+    fn type_value(ctx: &Context, ws: &mut Workspace, k: usize, text: &str) {
+        let at = label(ws, k).center;
+        tap(ctx, ws, at);
+        assert!(ws.dim_edit.is_some(), "the value opens");
+        frame(ctx, ws, vec![Event::Text(text.into())]);
+        let away = screen(ws, DVec2::new(-18.0, 14.0));
+        tap(ctx, ws, away);
+        assert_eq!(ws.dim_edit, None);
+    }
+
+    #[test]
+    fn a_picked_lines_value_goes_back_after_deselecting() {
+        let (mut ws, ctx) = sketch(&[line([-10.0, 0.0], [10.0, 0.0])]);
+        ws.session.selection = vec![curve(&ws, 0)];
+        let auto = label(&ws, 0);
+        drag(&ctx, &mut ws, auto.center, auto.center + PULL);
+        assert!(label(&ws, 0).at.distance(auto.at) > 5.0);
+        ws.session.selection.clear();
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(ws.label_spots.is_empty());
+        ws.session.selection = vec![curve(&ws, 0)];
+        frame(&ctx, &mut ws, Vec::new());
+        near(label(&ws, 0).at, auto.at, "automatic again");
+    }
+
+    #[test]
+    fn a_moved_value_stays_while_its_shape_is_dragged() {
+        let (mut ws, ctx) = sketch(&[json!(["circle", {"center": [0, 0], "radius": 10}])]);
+        ws.just_drawn = vec![curve(&ws, 0)];
+        frame(&ctx, &mut ws, Vec::new());
+        let from = label(&ws, 0).center;
+        drag(&ctx, &mut ws, from, from + PULL);
+        let was = ws.label_spots.clone();
+        assert_eq!(was.len(), 1);
+        let rim = screen(&ws, DVec2::new(-10.0, 0.0));
+        let out = screen(&ws, DVec2::new(-13.0, 0.0));
+        drag(&ctx, &mut ws, rim, out);
+        let shapecraft_doc::SketchEntity::Circle { radius, .. } = entities(&ws)[0] else { panic!("no circle") };
+        assert!(radius > 11.0, "{radius}");
+        assert_eq!(ws.label_spots, was);
+    }
+
+    #[test]
+    fn a_rectangles_value_goes_back_when_drawn_along_another_side() {
+        let (mut ws, ctx) = sketch(&[json!(["rectangle", {"corner": [-12, -8], "opposite": [12, 8]}])]);
+        let width = |ws: &Workspace| ws.movable_labels().into_iter().find(|l| l.opens.kind == DimKind::Width).unwrap();
+        let pick = |ws: &mut Workspace, y: f64| {
+            let level = |e: &shapecraft_doc::SketchEntity| matches!(e, shapecraft_doc::SketchEntity::Line { a, b } if a.y == y && b.y == y);
+            let k = entities(ws).iter().position(level).unwrap();
+            ws.session.selection = vec![curve(ws, k as u32)];
+            frame(&ctx, ws, Vec::new());
+        };
+        pick(&mut ws, 8.0);
+        let auto = width(&ws).at;
+        pick(&mut ws, -8.0);
+        let from = width(&ws).center;
+        drag(&ctx, &mut ws, from, from + PULL);
+        assert_eq!(ws.label_spots.len(), 1);
+        pick(&mut ws, 8.0);
+        near(width(&ws).at, auto, "along the top");
+        assert!(ws.label_spots.is_empty());
+    }
+
+    #[test]
+    fn a_typed_value_stays_where_it_was_moved() {
+        let uprights = [line([-8.0, -6.0], [-8.0, 6.0]), line([8.0, -6.0], [8.0, 9.0])];
+        for (steps, picks, text) in [
+            (vec![line([-10.0, 0.0], [10.0, 0.0])], vec![0], "24"),
+            (uprights.to_vec(), vec![0, 1], "12"),
+            (uprights.to_vec(), vec![1, 0], "12"),
+        ] {
+            let (mut ws, ctx) = sketch(&steps);
+            ws.session.selection = picks.iter().map(|&e| curve(&ws, e)).collect();
+            frame(&ctx, &mut ws, Vec::new());
+            let (was, kept) = (entities(&ws), unplaced(&ws));
+            let from = label(&ws, 0).center;
+            drag(&ctx, &mut ws, from, from + PULL);
+            let [(_, moved)] = &ws.label_spots[..] else { panic!("{:?}", ws.label_spots) };
+            let moved = moved.placed(&was).unwrap();
+            let depth = ws.session.undo_depth();
+            type_value(&ctx, &mut ws, 0, text);
+            assert_ne!(entities(&ws), was, "{picks:?}");
+            let sk = ws.session.active_sketch().unwrap();
+            let placed: Vec<_> = sk.constraints.iter().filter_map(|c| c.placed(&sk.entities)).collect();
+            let [placed] = &placed[..] else { panic!("{picks:?}: {:?}", sk.constraints) };
+            // As far from what it measures as before.
+            assert!((placed.label.y - moved.label.y).abs() < 1e-6, "{picks:?}: {placed:?} {moved:?}");
+            // The size and its place are one step; clearing the selection is the other.
+            while ws.session.undo_depth() > depth {
+                ws.run("undo", json!({})).unwrap();
+                if unplaced(&ws) == kept {
+                    break;
+                }
+                let sk = ws.session.active_sketch().unwrap();
+                assert!(sk.constraints.iter().any(|c| c.placed(&sk.entities).is_some()), "{picks:?}: never kept without its place");
+            }
+            assert_eq!((entities(&ws), unplaced(&ws)), (was, kept), "{picks:?}");
+        }
+    }
+
+    #[test]
+    fn a_free_circles_typed_size_keeps_the_label_for_now() {
+        let (mut ws, ctx) = sketch(&[json!(["circle", {"center": [3, 2], "radius": 10}])]);
+        ws.session.selection = vec![curve(&ws, 0)];
+        frame(&ctx, &mut ws, Vec::new());
+        let from = label(&ws, 0).center;
+        drag(&ctx, &mut ws, from, from + PULL);
+        let (was, kept) = (ws.label_spots.clone(), unplaced(&ws));
+        tap(&ctx, &mut ws, from + PULL);
+        frame(&ctx, &mut ws, vec![Event::Text("24".into())]);
+        ws.commit_dim_edit();
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(matches!(entities(&ws)[0], shapecraft_doc::SketchEntity::Circle { radius, .. } if (radius - 12.0).abs() < 1e-9));
+        assert_eq!((unplaced(&ws), &ws.label_spots), (kept, &was));
+        assert!(label(&ws, 0).at.distance(from) > 5.0);
     }
 }
