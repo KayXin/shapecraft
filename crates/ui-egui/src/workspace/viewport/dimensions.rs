@@ -657,10 +657,12 @@ impl Workspace {
                 }
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
                     if let (Some(a), Some(b)) = (a, b) {
-                        // The side it's shown beside: the one with the nearest middle.
+                        // The side it's shown beside: the one whose ends' middle on screen is nearest.
                         let middle = a + (b - a) * 0.5;
                         let away = |k: &u32| match sk.entities.get(*k as usize) {
-                            Some(SketchEntity::Line { a, b }) => world((*a + *b) / 2.0).map_or(f32::INFINITY, |m| m.distance(middle)),
+                            Some(SketchEntity::Line { a, b }) => {
+                                world(*a).zip(world(*b)).map_or(f32::INFINITY, |(a, b)| (a + (b - a) * 0.5).distance(middle))
+                            }
                             _ => f32::INFINITY,
                         };
                         out.push(Dim {

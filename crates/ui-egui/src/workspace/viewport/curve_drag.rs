@@ -1242,6 +1242,20 @@ mod tests {
             }
         }
 
+        /// Seen at a slant, where the near half of a side looks longer than the far half.
+        #[test]
+        fn a_thin_rectangles_sizes_know_the_side_they_are_on_from_every_direction() {
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [100, 4]}])]);
+            (ws.camera.target, ws.camera.distance, ws.camera.ortho) = (glam::DVec3::new(50.0, 2.0, 0.0), 200.0, 0.0);
+            for (pitch, turn) in [0.3, 0.52].into_iter().flat_map(|pitch| (0..36).map(move |k| (pitch, k * 10))) {
+                (ws.camera.pitch, ws.camera.yaw) = (pitch, f64::from(turn).to_radians());
+                for side in [0, 2] {
+                    pick_side(&mut ws, side);
+                    assert_eq!(sizes_on(&ws).0, side, "the width, {turn}° around at {pitch}");
+                }
+            }
+        }
+
         #[test]
         fn a_picked_corners_sizes_know_the_side_they_are_on() {
             let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
