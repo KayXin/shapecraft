@@ -399,13 +399,13 @@ impl Constraint {
             .collect()
     }
 
-    /// Whether both are the same kind of dimension on the same elements in the same order, whatever their values.
+    /// Whether both are the same dimension: its kind, Distance Type, and elements in the same order, whatever the value.
     ///
     /// Only for the dimensions whose value can be moved: lengths, radii and distances.
     pub fn same_dimension(&self, o: &Constraint) -> bool {
         match (self, o) {
-            (Constraint::Distance { a, .. }, Constraint::Distance { a: b, .. })
-            | (Constraint::Radius { a, .. }, Constraint::Radius { a: b, .. }) => a == b,
+            (Constraint::Distance { a, along, .. }, Constraint::Distance { a: b, along: other, .. }) => (a, along) == (b, other),
+            (Constraint::Radius { a, .. }, Constraint::Radius { a: b, .. }) => a == b,
             (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) => (a, b) == (x, y),
             _ => false,
         }
@@ -2219,6 +2219,7 @@ mod placing_tests {
         assert!(c.same_dimension(&c.placed_at(&es, DVec2::new(1.0, 20.0)).unwrap()));
         assert!(!c.same_dimension(&gap(side(1), side(0))), "the other way round");
         assert!(!length(Along::Absolute).same_dimension(&gap(side(0), side(1))));
+        assert!(!length(Along::Absolute).same_dimension(&length(Along::Vertical)), "another Distance Type");
         let lock = Constraint::Lock { entity: 0 };
         assert!(!lock.same_dimension(&lock), "not a dimension");
     }

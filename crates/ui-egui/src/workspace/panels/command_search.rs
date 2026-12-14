@@ -43,6 +43,7 @@ fn searchable(id: &str) -> bool {
         "image_settings",
         "set_face_color",
         "delete_constraint",
+        "place_dimension",
         "offset_body_edge",
         "constrain",
         "restore_merged",
