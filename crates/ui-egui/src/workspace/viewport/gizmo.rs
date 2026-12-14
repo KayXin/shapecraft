@@ -113,6 +113,38 @@ impl Workspace {
         best.map(|(_, h)| h)
     }
 
+    /// The Move gizmo's hover preview, as observed: at rest, an arrow or turning arrow under the pointer shows its
+    /// value and Copy out along it, and keeps them about a second after the pointer leaves (deep blue meanwhile; for
+    /// as long as the pointer is on those pills), so Copy can be reached. A plane tab only lights up. Returns the
+    /// handle and whether it's under the pointer.
+    pub(super) fn move_hover_preview(&self, ui: &Ui, hover: Option<Handle>, active: bool) -> Option<(Handle, bool)> {
+        const LINGER_S: f64 = 0.9;
+        let key = ui.scope_id().with("move-hover-preview");
+        let now = ui.input(|i| i.time);
+        if active {
+            ui.ctx().data_mut(|d| d.remove::<(Handle, f64)>(key));
+            return None;
+        }
+        if let Some(h @ (Handle::Arrow(_) | Handle::Ring(_))) = hover {
+            ui.ctx().data_mut(|d| d.insert_temp(key, (h, now)));
+            return Some((h, true));
+        }
+        let (h, left) = ui.ctx().data(|d| d.get_temp::<(Handle, f64)>(key))?;
+        let on_pills = self.cursor.is_some_and(|c| {
+            ["move-copy-pill", "move-link-pill"]
+                .iter()
+                .any(|k| ui.ctx().data(|d| d.get_temp::<egui::Rect>(ui.scope_id().with(*k))).is_some_and(|r| r.expand(4.0).contains(c)))
+        });
+        if on_pills {
+            ui.ctx().data_mut(|d| d.insert_temp(key, (h, now)));
+        } else if now - left > LINGER_S {
+            ui.ctx().data_mut(|d| d.remove::<(Handle, f64)>(key));
+            return None;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((LINGER_S - (now - left)).max(0.02)));
+        Some((h, false))
+    }
+
     /// Makes `h` the Move gizmo's working handle. The same handle carries on with the live step (true); another
     /// one settles it and starts a new step from here.
     fn take_move_handle(&mut self, h: Handle) -> bool {

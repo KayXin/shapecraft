@@ -198,8 +198,10 @@ impl Workspace {
             let hover = self.cursor.and_then(|c| self.gizmo_hit(pivot, frame, c));
             // The handle that moved the items stays blue while its step is live, as observed.
             let moved = t.dragging.is_some() || t.value.abs() > 1e-9 || t.planar.length() > 1e-9;
+            let active = t.value.abs() > 1e-9 || t.dragging.is_some() || typed.is_some() || t.kept;
+            let preview = self.move_hover_preview(ui, hover, active);
             for (h, pts) in self.gizmo_shapes(pivot, frame) {
-                let fill = handle_look::tone(hover == Some(h), t.handle == h && moved);
+                let fill = handle_look::tone(hover == Some(h), t.handle == h && moved || preview == Some((h, false)));
                 match (h, pts.as_slice()) {
                     (Handle::Arrow(_), [a, b]) => handle_look::arrow(&painter, *a, *b, fill),
                     (Handle::Ring(_), _) => handle_look::turning_arrow(&painter, &pts, fill),
@@ -222,10 +224,15 @@ impl Workspace {
                     }
                 }
             }
-            let active = t.value.abs() > 1e-9 || t.dragging.is_some() || typed.is_some() || t.kept;
             let center = self.to_screen(pivot);
-            let arrow_tip = match t.handle {
-                Handle::Arrow(a) if active => {
+            // At rest, an arrow or turning arrow under the pointer (or just left) shows its value and Copy instead.
+            let shown = match preview {
+                Some((h, _)) if !active => h,
+                _ => t.handle,
+            };
+            let pills = active || preview.is_some();
+            let arrow_tip = match shown {
+                Handle::Arrow(a) if pills => {
                     self.gizmo_shapes(pivot, frame).into_iter().find_map(|(h, pts)| (h == Handle::Arrow(a)).then_some(pts)).and_then(
                         |pts| match pts.as_slice() {
                             [a, b] => Some((*b, (*b - *a).normalized())),
@@ -234,7 +241,7 @@ impl Workspace {
                     )
                 }
                 // Turning, as observed (302): the pills run outward from the center through the dragged handle.
-                Handle::Ring(a) if active => self
+                Handle::Ring(a) if pills => self
                     .gizmo_shapes(pivot, frame)
                     .into_iter()
                     .find_map(|(h, pts)| (h == Handle::Ring(a)).then_some(pts))
@@ -288,7 +295,7 @@ impl Workspace {
                 if let Some((tip, dir)) = arrow_tip {
                     // Moving along an arrow: the value capsule past its tip, then Copy, both along the axis.
                     // Along the arrow as drawn: pulling an arrow out reads positive whichever way the axis runs.
-                    let text = typed.map(str::to_string).unwrap_or_else(|| match t.handle {
+                    let text = typed.map(str::to_string).unwrap_or_else(|| match shown {
                         Handle::Ring(_) => format!("{}°", t.value),
                         Handle::Arrow(a) => format_length(t.value * self.arrow_sign(&t.frame, a), units),
                         _ => format_length(t.value, units),
