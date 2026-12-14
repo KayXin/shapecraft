@@ -1274,6 +1274,26 @@ mod tests {
             assert!(ws.dim_edit.is_some_and(|e| e.kind == DimKind::Height && e.entity == 3), "{:?}", ws.dim_edit);
         }
 
+        #[test]
+        fn a_rectangles_width_and_height_typed_one_after_the_other_both_stay() {
+            use crate::workspace::viewport::dimensions::DimKind;
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            for (kind, typed) in [(DimKind::Width, "14"), (DimKind::Height, "6")] {
+                pick_side(&mut ws, 2);
+                frame(&ctx, &mut ws, Vec::new());
+                let label = ws.entity_dims().iter().find(|d| d.kind == kind).unwrap().label;
+                tap(&ctx, &mut ws, label);
+                frame(&ctx, &mut ws, vec![Event::Text(typed.into())]);
+                ws.commit_dim_edit();
+            }
+            let (width, height, _) = rect_of(&ws);
+            assert!((width - 14.0).abs() < 1e-5 && (height - 6.0).abs() < 1e-5, "{width} by {height}");
+            assert_eq!(ws.driving_dims().0.len(), 2, "both stay drawn");
+        }
+
         /// Two corners picked: their distance shows, not the rectangle's sizes too.
         #[test]
         fn two_picked_points_show_no_rectangle_sizes() {
