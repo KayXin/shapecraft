@@ -96,10 +96,21 @@ enum Draw {
     AndroidBack,
     /// The white shape alone, inside Android's safe zone (a 66 dp circle of the 108 dp layer).
     AndroidFront,
+    /// iOS 18's dark home screen: the shape in the tile's blue on a transparent ground (the system adds the dark
+    /// backdrop).
+    IosDark,
+    /// iOS 18's tinted home screen: the shape in greys on a transparent ground; the system tints it by lightness.
+    IosTinted,
 }
 
 fn svg(v: &Variant, mac: bool) -> String {
     svg_drawing(v, Draw::Icon { mac })
+}
+
+/// iOS 18's dark and tinted icons (1024 px, transparent ground), from the same drawing as the icon.
+pub fn ios_appearances() -> (String, String) {
+    let v = variant_for(1024);
+    (svg_drawing(v, Draw::IosDark), svg_drawing(v, Draw::IosTinted))
 }
 
 /// Android's adaptive icon layers (background, foreground) as SVG, from the same drawing as the icon.
@@ -112,7 +123,7 @@ fn svg_drawing(v: &Variant, draw: Draw) -> String {
     let mac = draw == Draw::Icon { mac: true };
     let (t, k) = match draw {
         Draw::Icon { mac: true } => (9.8, 80.4 / 96.0),
-        Draw::Icon { mac: false } => (2.0, 1.0),
+        Draw::Icon { mac: false } | Draw::IosDark | Draw::IosTinted => (2.0, 1.0),
         // The shape fills about 2/3 of the tile; on the 108 dp layer it should fill about 45% (inside the safe circle).
         Draw::AndroidBack | Draw::AndroidFront => (0.0, 0.68),
     };
@@ -167,7 +178,7 @@ fn svg_drawing(v: &Variant, draw: Draw) -> String {
         );
     }
     let mut body = match draw {
-        Draw::AndroidFront => Vec::new(),
+        Draw::AndroidFront | Draw::IosDark | Draw::IosTinted => Vec::new(),
         Draw::AndroidBack => vec![r#"<rect x="0" y="0" width="100" height="100" fill="url(#tile)"/>"#.to_string()],
         Draw::Icon { .. } => vec![
             format!(r#"<path d="{tile_d}" fill="url(#tile)"{}/>"#, if mac { r#" filter="url(#shadow)""# } else { "" }),
@@ -181,17 +192,30 @@ fn svg_drawing(v: &Variant, draw: Draw) -> String {
         ],
     };
     let stroke = py(v.stroke);
-    let mut g: Vec<String> =
-        FACES.iter().filter(|f| f.1).map(|(kind, _, p)| format!(r#"<polygon points="{p}" fill="url(#p{kind})"/>"#)).collect();
+    // The dark and tinted icons swap the white for the tile's blue (dark) or keep it in greys (tinted), with the
+    // solid faces a deeper shade, as Apple's guidance asks: one colourful glyph, no tile.
+    let (line, panel) = match draw {
+        Draw::IosDark => ("url(#tile)", Some("#123a99")),
+        Draw::IosTinted => ("#ffffff", Some("#8e8e93")),
+        _ => ("#ffffff", None),
+    };
+    let mut g: Vec<String> = FACES
+        .iter()
+        .filter(|f| f.1)
+        .map(|(kind, _, p)| match panel {
+            Some(c) => format!(r#"<polygon points="{p}" fill="{c}"/>"#),
+            None => format!(r#"<polygon points="{p}" fill="url(#p{kind})"/>"#),
+        })
+        .collect();
     g.extend(FACES.iter().map(|(_, _, p)| {
-        format!(r##"<polygon points="{p}" fill="none" stroke="#ffffff" stroke-width="{stroke}" stroke-linejoin="round"/>"##)
+        format!(r#"<polygon points="{p}" fill="none" stroke="{line}" stroke-width="{stroke}" stroke-linejoin="round"/>"#)
     }));
-    if v.tint {
+    if v.tint && panel.is_none() {
         g.extend(FACES.iter().enumerate().map(|(i, (kind, _, p))| {
             format!(r#"<polygon points="{p}" fill="none" stroke="url(#i{kind})" stroke-width="{stroke}" stroke-linejoin="round" clip-path="url(#c{i})"/>"#)
         }));
     }
-    if v.hi != 0.0 {
+    if v.hi != 0.0 && panel.is_none() {
         let hi = py(v.hi);
         g.extend(FACES.iter().map(|(_, _, p)| {
             format!(r##"<polygon points="{p}" fill="none" stroke="#ffffff" stroke-width="{hi}" stroke-linejoin="round"/>"##)
@@ -309,6 +333,11 @@ pub fn write(args: &[String]) -> Result<()> {
         let _ = write!(log, "{size} ");
     }
     std::fs::write(out.join("shapecraft.ico"), ico(&for_ico))?;
+    let (dark, tinted) = ios_appearances();
+    std::fs::write(out.join("svg/shapecraft-ios-dark.svg"), &dark)?;
+    std::fs::write(out.join("svg/shapecraft-ios-tinted.svg"), &tinted)?;
+    std::fs::write(out.join("png/shapecraft-ios-dark-1024.png"), png(&dark, 1024)?)?;
+    std::fs::write(out.join("png/shapecraft-ios-tinted-1024.png"), png(&tinted, 1024)?)?;
     if cfg!(target_os = "macos") {
         // iconutil wants icon_NxN[@2x].png in a .iconset folder.
         let set = out.join("ShapeCraft.iconset");

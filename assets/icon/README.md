@@ -12,3 +12,7 @@ cargo xtask icons /tmp/icon      # svg/ variants, png/ renders (shapecraft-N.png
 ```
 
 The SVG is the one source: the PNGs are rendered from it with resvg. Check the renders, then copy what changed here.
+
+`shapecraft-ios-dark.svg` and `shapecraft-ios-tinted.svg` (and their 1024 px PNGs) are iOS 18's dark and tinted
+home-screen icons: the shape alone on a transparent ground, in the tile's blue or in greys. `cargo xtask ios`
+compiles them with the light icon into an asset catalog (Assets.car) with actool.

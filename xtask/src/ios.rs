@@ -17,6 +17,13 @@ use crate::util::{clear, copy, run, s, target};
 /// Anything newer (the Duo's reserved regions, iOS 27.1) is checked for at run time.
 pub const MIN_IOS: &str = "15.0";
 
+/// The app icon set: one 1024 px image per appearance (light, dark, tinted); actool makes every size from them.
+const APP_ICON_SET: &str = r#"{"images":[
+{"filename":"light.png","idiom":"universal","platform":"ios","size":"1024x1024"},
+{"appearances":[{"appearance":"luminosity","value":"dark"}],"filename":"dark.png","idiom":"universal","platform":"ios","size":"1024x1024"},
+{"appearances":[{"appearance":"luminosity","value":"tinted"}],"filename":"tinted.png","idiom":"universal","platform":"ios","size":"1024x1024"}
+],"info":{"author":"xcode","version":1}}"#;
+
 pub struct Kind {
     pub name: &'static str,
     /// Xcode's SDK name.
@@ -265,6 +272,45 @@ fn build_app(k: &Kind, bundle: &str, team: Option<&str>) -> Result<PathBuf> {
         let px = px.to_string();
         run("sips", &["-z", &px, &px, s(&icon), "--out", s(&app.join(name))])?;
     }
+    // iOS 18's dark and tinted home screens read an asset catalog: the light icon plus the two appearances, compiled
+    // into Assets.car by actool (it also writes the flat sizes above for older iOS).
+    let png_dir = crate::util::root().join("assets/icon/png");
+    let set = target().join("ios").join(k.name).join("Assets.xcassets/AppIcon.appiconset");
+    clear(&set)?;
+    for (from, to) in [
+        ("shapecraft-1024.png", "light.png"),
+        ("shapecraft-ios-dark-1024.png", "dark.png"),
+        ("shapecraft-ios-tinted-1024.png", "tinted.png"),
+    ] {
+        copy(&png_dir.join(from), &set.join(to))?;
+    }
+    std::fs::write(set.join("Contents.json"), APP_ICON_SET)?;
+    let catalog = set.parent().context("asset catalog")?;
+    std::fs::write(catalog.join("Contents.json"), r#"{"info":{"author":"xcode","version":1}}"#)?;
+    let partial = target().join("ios").join(k.name).join("icon-partial.plist");
+    run(
+        "xcrun",
+        &[
+            "actool",
+            "--compile",
+            s(&app),
+            "--platform",
+            k.sdk,
+            "--minimum-deployment-target",
+            MIN_IOS,
+            "--app-icon",
+            "AppIcon",
+            "--target-device",
+            "iphone",
+            "--target-device",
+            "ipad",
+            "--output-partial-info-plist",
+            s(&partial),
+            "--output-format",
+            "human-readable-text",
+            s(catalog),
+        ],
+    )?;
     let sdk_version = crate::util::output("xcrun", &["--sdk", k.sdk, "--show-sdk-version"])?.trim().to_string();
     let platform = if k.name == "sim" { "iPhoneSimulator" } else { "iPhoneOS" };
     let plist = INFO_PLIST
@@ -358,7 +404,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict>
   <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
 <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict>
-  <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array></dict></dict>
+  <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
 <key>MinimumOSVersion</key><string>@MIN@</string>
 <key>DTPlatformName</key><string>@SDK@</string>
 <key>DTSDKName</key><string>@SDK@</string>
