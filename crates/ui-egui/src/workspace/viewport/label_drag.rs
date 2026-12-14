@@ -51,8 +51,12 @@ pub(crate) struct LabelDrag {
     /// The dimension with its value where the drag has it.
     pub(super) dimension: Constraint,
     kept: bool,
+    /// Where the press was.
+    origin: Pos2,
     /// From the pointer to the value's place, so the value doesn't jump to the pointer.
     hold: Vec2,
+    /// The pointer went farther than a click's does: a press that is only held long moves nothing.
+    moved: bool,
     /// Moves nothing until it is let go: its value is being typed, or its dimension went away.
     pub(super) idle: bool,
 }
@@ -107,8 +111,12 @@ impl Workspace {
         }
         let Some(mut drag) = self.label_drag.take() else { return false };
         drag.idle |= !self.movable_labels().iter().any(|l| l.is(&drag));
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let click = ui.ctx().options(|o| o.input_options.max_click_dist);
+        drag.moved |= pointer.is_some_and(|p| p.distance(drag.origin) > click);
         if !drag.idle
-            && let Some(to) = ui.input(|i| i.pointer.interact_pos()).and_then(|p| self.on_sketch(p + drag.hold))
+            && drag.moved
+            && let Some(to) = pointer.and_then(|p| self.on_sketch(p + drag.hold))
             && let Some(sk) = self.session.active_sketch()
             && let Some(moved) = drag.dimension.placed_at(&sk.entities, to)
         {
@@ -116,7 +124,7 @@ impl Workspace {
         }
         if !resp.drag_stopped() {
             self.label_drag = Some(drag);
-        } else if !drag.idle {
+        } else if !drag.idle && drag.moved {
             if drag.kept {
                 self.place_kept(drag.sketch, &drag.dimension);
             } else {
@@ -129,11 +137,23 @@ impl Workspace {
 
     /// What a press at `p` would drag: the value there, unless the ↕ arrow or a point lies over it.
     fn grab_label(&mut self, p: Pos2) -> Option<LabelDrag> {
-        let label = self.movable_labels().into_iter().find(|l| l.holds(p))?;
+        let mut held: Vec<_> = self.movable_labels().into_iter().filter(|l| l.holds(p)).collect();
+        // Of values drawn over each other, the one a click opens.
+        let opens = self.value_at(p);
+        let k = held.iter().position(|l| Some(l.opens) == opens).unwrap_or(0);
+        let label = (k < held.len()).then(|| held.swap_remove(k))?;
         if self.side_handle().is_some_and(|h| p.distance(h.2) < 14.0) || self.grabs_point(p) {
             return None;
         }
-        let mut drag = LabelDrag { sketch: label.sketch, dimension: label.dimension, kept: label.kept, hold: label.at - p, idle: false };
+        let mut drag = LabelDrag {
+            sketch: label.sketch,
+            dimension: label.dimension,
+            kept: label.kept,
+            origin: p,
+            hold: label.at - p,
+            moved: false,
+            idle: false,
+        };
         if self.dim_edit == Some(label.opens) {
             drag.idle = true;
         } else if self.dim_edit.is_some() {
@@ -152,8 +172,18 @@ impl Workspace {
         if self.label_spots.is_empty() {
             return;
         }
-        let shown = self.movable_labels();
-        self.label_spots.retain(|(id, c)| shown.iter().any(|l| !l.kept && l.sketch == *id && l.dimension.same_dimension(c)));
+        let mut spots = std::mem::take(&mut self.label_spots);
+        if let Some(sk) = self.session.active_sketch() {
+            // Not `movable_labels`: zoomed out or seen end-on, a value is too small to draw but still there.
+            let mut shown: Vec<Constraint> = self.shown_entity_dims().into_iter().filter_map(|d| d.dimension).collect();
+            shown.extend(self.picked_distance().map(|(_, a, b)| Constraint::PointDistance { a, b, value: 0.0, spot: None }));
+            // Behind the eye nothing can be told, so it waits.
+            let unseen = |c: &Constraint| self.moved_on_screen(sk, c).is_none();
+            spots.retain(|(id, c)| *id == sk.id && (shown.iter().any(|s| s.same_dimension(c)) || unseen(c)));
+        } else {
+            spots.clear();
+        }
+        self.label_spots = spots;
     }
 
     /// A moved value whose dimension was just kept: its place is kept with it, in the same undo step.
@@ -202,7 +232,7 @@ mod tests {
     use shapecraft_doc::Pick;
     use shapecraft_render::StandardView;
 
-    use super::super::in_app::{button, drag, frame, look_from, painted, screen, sketch_with, tap, watch};
+    use super::super::in_app::{button, drag, frame, frame_after, look_from, painted, screen, sketch_with, tap, watch};
     use super::*;
 
     const PULL: Vec2 = vec2(12.0, -25.0);
@@ -666,5 +696,98 @@ mod tests {
         assert!(matches!(entities(&ws)[0], shapecraft_doc::SketchEntity::Circle { radius, .. } if (radius - 12.0).abs() < 1e-9));
         assert_eq!((unplaced(&ws), &ws.label_spots), (kept, &was));
         assert!(label(&ws, 0).at.distance(from) > 5.0);
+    }
+
+    #[test]
+    fn of_two_half_covered_values_the_one_a_click_opens_moves() {
+        let place = |entity: u32, along: f64, out: f64| json!(["place_dimension", {"kind": "distance", "elements": [side(entity)], "along": along, "out": out}]);
+        for alongs in [[0.45, 0.5], [0.5, 0.45]] {
+            let (mut ws, ctx) = sketch(&[
+                line([-20.0, 0.0], [20.0, 0.0]),
+                line([-20.0, 10.0], [20.0, 10.0]),
+                keep_length(0, 40.0),
+                keep_length(1, 40.0),
+                place(0, alongs[0], 5.0),
+                place(1, alongs[1], -5.0),
+            ]);
+            let was = ws.movable_labels();
+            // On both texts, but within a click's reach of the second value only.
+            let c = was[0].center;
+            let on_both = (-400..=400).map(|k| c + vec2(k as f32 / 8.0, -11.9)).filter(|p| was.iter().all(|l| l.holds(*p)));
+            let p = on_both.into_iter().find(|p| was[0].at.distance(*p) > 30.1 && was[1].at.distance(*p) < 29.9);
+            let Some(p) = p else { panic!("{:?} {:?}", was[0].at, was[1].at) };
+            tap(&ctx, &mut ws, p);
+            let opened = ws.dim_edit.unwrap();
+            (ws.dim_edit, ws.numeric) = (None, None);
+            drag(&ctx, &mut ws, p, p + PULL);
+            for (old, new) in was.iter().zip(ws.movable_labels()) {
+                assert_eq!(new.at.distance(old.at) > 5.0, old.opens == opened, "{alongs:?} {:?}", old.opens);
+            }
+        }
+    }
+
+    /// Held long enough to count as a drag, a press that stays where it is moves nothing.
+    #[test]
+    fn a_value_held_still_is_not_moved() {
+        for (kept, slip) in [(true, 0.0), (true, 3.0), (false, 0.0), (false, 3.0)] {
+            let steps = [line([-10.0, 0.0], [10.0, 0.0]), keep_length(0, 20.0)];
+            let (mut ws, ctx) = sketch(if kept { &steps } else { &steps[..1] });
+            if !kept {
+                ws.session.selection = vec![curve(&ws, 0)];
+            }
+            frame(&ctx, &mut ws, Vec::new());
+            let (before, depth) = (label(&ws, 0), ws.session.undo_depth());
+            let constraints = ws.session.active_sketch().unwrap().constraints.clone();
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(before.center)]);
+            frame(&ctx, &mut ws, vec![button(before.center, true)]);
+            let at = before.center + vec2(0.0, slip);
+            frame_after(&ctx, &mut ws, vec![Event::PointerMoved(at)], 1.0);
+            frame_after(&ctx, &mut ws, Vec::new(), 1.0);
+            assert!(ws.label_drag.is_some(), "held long enough to be a drag");
+            near(label(&ws, 0).at, before.at, "while held");
+            frame(&ctx, &mut ws, vec![button(at, false)]);
+            assert_eq!(ws.session.active_sketch().unwrap().constraints, constraints, "{kept} {slip}");
+            assert_eq!((ws.session.undo_depth(), ws.label_spots.len()), (depth, 0), "{kept} {slip}");
+        }
+    }
+
+    /// Too small to be drawn, or seen end-on, a value still shows for what is picked: its place waits.
+    #[test]
+    fn a_picked_shapes_value_keeps_its_place_however_the_view_turns() {
+        let point = |ws: &Workspace, entity, index| Pick::SketchPoint { sketch: ws.session.active_sketch.unwrap(), entity, index };
+        let uprights = [line([-8.0, -6.0], [-8.0, 6.0]), line([8.0, -6.0], [8.0, 9.0])];
+        type Picks = Box<dyn Fn(&Workspace) -> Vec<Pick>>;
+        let cases: Vec<(&str, Vec<Value>, Picks)> = vec![
+            ("length", vec![line([-10.0, 0.0], [10.0, 0.0])], Box::new(|ws| vec![curve(ws, 0)])),
+            ("diameter", vec![json!(["circle", {"center": [0, 0], "radius": 9}])], Box::new(|ws| vec![curve(ws, 0)])),
+            ("sides", vec![json!(["rectangle", {"corner": [-12, -8], "opposite": [12, 8]}])], Box::new(|ws| vec![curve(ws, 0)])),
+            ("points", uprights.to_vec(), Box::new(move |ws| vec![point(ws, 0, 0), point(ws, 1, 0)])),
+            ("lines", uprights.to_vec(), Box::new(|ws| vec![curve(ws, 0), curve(ws, 1)])),
+        ];
+        for (name, steps, picks) in &cases {
+            let (mut ws, ctx) = sketch(steps);
+            ws.session.selection = picks(&ws);
+            frame(&ctx, &mut ws, Vec::new());
+            for k in 0..ws.movable_labels().len() {
+                let from = label(&ws, k).center;
+                drag(&ctx, &mut ws, from, from + PULL);
+            }
+            let (was, at, size) = (ws.label_spots.clone(), label(&ws, 0).at, ws.size());
+            assert!(!was.is_empty(), "{name}");
+            let near_by = ws.camera.clone();
+            for _ in 0..6 {
+                ws.camera.zoom_at(5.0, size / 2.0, size);
+            }
+            assert!(ws.movable_labels().is_empty(), "{name}: too small to draw");
+            frame(&ctx, &mut ws, Vec::new());
+            ws.camera = near_by;
+            assert_eq!(ws.label_spots, was, "{name}: zoomed out");
+            for view in [StandardView::Front, StandardView::Right] {
+                look_from(&ctx, &mut ws, view);
+                look_from(&ctx, &mut ws, StandardView::Top);
+                assert_eq!(ws.label_spots, was, "{name}: {view:?}");
+            }
+            near(label(&ws, 0).at, at, name);
+        }
     }
 }

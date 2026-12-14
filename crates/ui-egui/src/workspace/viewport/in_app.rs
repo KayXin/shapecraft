@@ -10,8 +10,14 @@ use crate::workspace::Workspace;
 
 /// Runs one frame with these events.
 pub(super) fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
-    let input =
-        egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), events, ..Default::default() };
+    frame_after(ctx, ws, events, 0.0);
+}
+
+/// Runs one frame with these events, `wait` seconds after the last one (or a 60th, for none).
+pub(super) fn frame_after(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>, wait: f64) {
+    let time = (wait > 0.0).then(|| ctx.input(|i| i.time) + wait);
+    let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0)));
+    let input = egui::RawInput { screen_rect, time, events, ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
     out.textures_delta.clear();
 }

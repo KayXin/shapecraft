@@ -264,7 +264,7 @@ impl Workspace {
     }
 
     /// A moved dimension on screen: where its extension lines start, its dimension line, and its value.
-    fn moved_on_screen(&self, sk: &Sketch, dimension: &Constraint) -> Option<([Pos2; 2], [Pos2; 2], Pos2)> {
+    pub(super) fn moved_on_screen(&self, sk: &Sketch, dimension: &Constraint) -> Option<([Pos2; 2], [Pos2; 2], Pos2)> {
         let at = self.moved(sk, dimension)?;
         let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
         let both = |[p, q]: [DVec2; 2]| Some([s(p)?, s(q)?]);
@@ -472,32 +472,39 @@ impl Workspace {
         out
     }
 
+    /// The distance shown for what is picked in the open sketch: two points, a point and a line, or two parallel lines, if
+    /// it isn't kept already.
+    pub(super) fn picked_distance(&self) -> Option<(ItemId, Element, Element)> {
+        let sk = self.session.active_sketch()?;
+        let pts: Vec<Element> = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
+        let lines: Vec<Element> = self
+            .session
+            .selection
+            .iter()
+            .filter_map(|p| match *p {
+                Pick::SketchEntity { sketch, entity }
+                    if sketch == sk.id && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })) =>
+                {
+                    Some(Element::Segment { entity, index: 0 })
+                }
+                _ => None,
+            })
+            .collect();
+        let (sketch, p, q) = match (&pts[..], &lines[..], self.session.selection.len()) {
+            ([a, b], [], 2) => (sk.id, *a, *b),
+            ([a], [b], 2) => (sk.id, *a, *b),
+            _ => self.picked_gap()?,
+        };
+        let same = |c: &Constraint| matches!(*c, Constraint::PointDistance { a, b, .. } if (a, b) == (p, q) || (b, a) == (p, q));
+        (!sk.constraints.iter().any(|c| same(c) || keeps_gap(&sk.entities, c, p, q))).then_some((sketch, p, q))
+    }
+
     /// Distances from points as drawn: the sketches' driving ones, and the live one for two picked points or a picked
     /// point and line, or two picked parallel lines. Aligned between points, ~45 px to one side; square
     /// to a line, beside them; between lines, clear of both ([`Self::gap_dim`]).
     pub(super) fn point_dims(&self) -> Vec<PointDim> {
         let mut out = Vec::new();
-        let live = self.session.active_sketch().and_then(|sk| {
-            let pts: Vec<Element> = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
-            let lines: Vec<Element> = self
-                .session
-                .selection
-                .iter()
-                .filter_map(|p| match *p {
-                    Pick::SketchEntity { sketch, entity }
-                        if sketch == sk.id && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })) =>
-                    {
-                        Some(Element::Segment { entity, index: 0 })
-                    }
-                    _ => None,
-                })
-                .collect();
-            match (&pts[..], &lines[..], self.session.selection.len()) {
-                ([a, b], [], 2) => Some((sk.id, *a, *b)),
-                ([a], [b], 2) => Some((sk.id, *a, *b)),
-                _ => self.picked_gap(),
-            }
-        });
+        let live = self.picked_distance();
         for sk in self.session.doc.sketches.iter().filter(|s| {
             s.visible
                 && self.session.doc.item_shown(s.id)
@@ -505,11 +512,8 @@ impl Workspace {
         }) {
             let mut pairs: Vec<(Constraint, bool)> =
                 sk.constraints.iter().filter(|c| matches!(c, Constraint::PointDistance { .. })).map(|c| (c.clone(), false)).collect();
-            let is = |c: &Constraint, p, q| matches!(*c, Constraint::PointDistance { a, b, .. } if (a, b) == (p, q) || (b, a) == (p, q));
             if let Some((s, a, b)) = live
                 && s == sk.id
-                && !pairs.iter().any(|(c, _)| is(c, a, b))
-                && !sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
             {
                 pairs.push((Constraint::PointDistance { a, b, value: 0.0, spot: None }, true));
             }
@@ -689,7 +693,8 @@ impl Workspace {
                     continue;
                 }
                 rects_done.push(key);
-                let [bl, br, tr, tl] = f.corners().map(world);
+                let corners = f.corners();
+                let [bl, br, tr, tl] = [0, 1, 2, 3];
                 // Whole: width over the top, height down the right. One side picked: its own dimension beside it,
                 // the other on the far left or top, as observed (426).
                 // (ends, offset): a positive offset puts it up or right on screen, a negative one down or left.
@@ -714,8 +719,8 @@ impl Workspace {
                 // A corner: along the two sides meeting there, off the rectangle whichever way the sketch is turned.
                 if let Some(q) = corner {
                     let middle = world((f.corners()[0] + f.corners()[2]) / 2.0);
-                    let side = |a: Option<Pos2>, b: Option<Pos2>| {
-                        let out = a.zip(b).zip(middle).is_none_or(|((a, b), m)| {
+                    let side = |a: usize, b: usize| {
+                        let out = world(corners[a]).zip(world(corners[b])).zip(middle).is_none_or(|((a, b), m)| {
                             let at = a + (b - a) * 0.5;
                             (dim_label_pos(a, b, 1.0) - at).dot(at - m) >= 0.0
                         });
@@ -726,17 +731,16 @@ impl Workspace {
                     height = if along_u < f.width / 2.0 { side(tl, bl) } else { side(tr, br) };
                 }
                 // The side a value is drawn along is the one it measures.
-                let side_at = |a: Pos2, b: Pos2| {
+                let side_at = |p: DVec2, q: DVec2| {
                     let off = |k: u32| match sk.entities.get(k as usize) {
-                        Some(SketchEntity::Line { a: p, b: q }) => world(*p)
-                            .zip(world(*q))
-                            .map_or(f32::INFINITY, |(p, q)| (p.distance(a) + q.distance(b)).min(p.distance(b) + q.distance(a))),
-                        _ => f32::INFINITY,
+                        Some(SketchEntity::Line { a, b }) => (a.distance(p) + b.distance(q)).min(a.distance(q) + b.distance(p)),
+                        _ => f64::INFINITY,
                     };
                     lp.into_iter().min_by(|j, k| off(*j).total_cmp(&off(*k))).map(length_of)
                 };
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
-                    if let (Some(a), Some(b)) = (a, b) {
+                    let (p, q) = (corners[a], corners[b]);
+                    if let (Some(a), Some(b)) = (world(p), world(q)) {
                         out.push(Dim {
                             sketch,
                             entity: key,
@@ -745,7 +749,7 @@ impl Workspace {
                             label: dim_label_pos(a, b, off),
                             line: Some((a, b, off)),
                             prefix: "",
-                            dimension: side_at(a, b),
+                            dimension: side_at(p, q),
                             moved: None,
                         });
                     }

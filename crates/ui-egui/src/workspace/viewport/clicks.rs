@@ -318,38 +318,10 @@ impl Workspace {
         self.selected_constraint = None;
         // A value typed into a dimension and not yet applied: a click anywhere else applies it first (#88).
         self.commit_dim_edit();
-        // A driving dimension's value: type a new one. On a touch screen the numpad opens beside it, as a
-        // tool's value pill does (#84).
-        if let Some(d) = self.driving_dims().0.into_iter().find(|d| (d.label - c).length() < 30.0) {
-            self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
-            self.numeric = Some(String::new());
-            self.numpad_at = Some(c);
-            return;
-        }
-        // A distance from a point, kept or shown for what's picked.
-        if let Some(d) = self.point_dims().into_iter().find(|d| (d.label - c).length() < 34.0 && (d.label.y - c.y).abs() < 14.0) {
-            self.dim_edit =
-                Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((d.a, d.b)) });
-            self.numeric = Some(String::new());
-            self.numpad_at = Some(c);
-            return;
-        }
-        // An offset's one dimension.
-        if let Some(d) = self.offset_dims().into_iter().find(|d| d.on_label(c)) {
-            self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::Offset, other: None, pair: Some(d.pair) });
-            self.numeric = Some(String::new());
-            self.numpad_at = Some(c);
-            return;
-        }
-        // An angle between two lines, kept or shown for the two picked ones (s15-007).
-        if let Some(a) = self.angle_dims().into_iter().find(|a| (a.label - c).length() < 30.0) {
-            self.dim_edit = Some(DimEdit { sketch: a.sketch, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None });
-            self.numeric = Some(String::new());
-            self.numpad_at = Some(c);
-            return;
-        }
-        if let Some(d) = self.shown_entity_dims().into_iter().find(|d| (d.label - c).length() < 40.0 && (d.label.y - c.y).abs() < 12.0) {
-            self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
+        // A dimension's value: type a new one. On a touch screen the numpad opens beside it, as a tool's value pill
+        // does (#84).
+        if let Some(edit) = self.value_at(c) {
+            self.dim_edit = Some(edit);
             self.numeric = Some(String::new());
             self.numpad_at = Some(c);
             return;
@@ -358,6 +330,29 @@ impl Workspace {
         // slipped a little before the button went up.
         let held = self.press_at.filter(|_| self.session.active_sketch.is_some() && matches!(self.tool, Tool::Idle));
         self.click_at(held.unwrap_or(c), shift);
+    }
+
+    /// The dimension whose value a click at `c` opens.
+    pub(super) fn value_at(&self, c: Pos2) -> Option<DimEdit> {
+        // A driving dimension's.
+        if let Some(d) = self.driving_dims().0.into_iter().find(|d| (d.label - c).length() < 30.0) {
+            return Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
+        }
+        // A distance from a point, kept or shown for what's picked.
+        if let Some(d) = self.point_dims().into_iter().find(|d| (d.label - c).length() < 34.0 && (d.label.y - c.y).abs() < 14.0) {
+            return Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((d.a, d.b)) });
+        }
+        // An offset's one dimension.
+        if let Some(d) = self.offset_dims().into_iter().find(|d| d.on_label(c)) {
+            return Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::Offset, other: None, pair: Some(d.pair) });
+        }
+        // An angle between two lines, kept or shown for the two picked ones (s15-007).
+        if let Some(a) = self.angle_dims().into_iter().find(|a| (a.label - c).length() < 30.0) {
+            return Some(DimEdit { sketch: a.sketch, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None });
+        }
+        let on = |d: &super::dimensions::Dim| (d.label - c).length() < 40.0 && (d.label.y - c.y).abs() < 12.0;
+        let d = self.shown_entity_dims().into_iter().find(on)?;
+        Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None })
     }
 
     /// The ↕ on a selected sketch line, as observed (430–432): at the line's middle, pointing out of its rectangle.
