@@ -400,6 +400,8 @@ pub struct Workspace {
     pub(crate) side_drag: Option<(ItemId, u32, Vec<shapecraft_doc::SketchEntity>, Pos2)>,
     /// A sketch curve being dragged straight in the view (a side, a rectangle's corner, a circle's rim…): #87.
     pub(crate) curve_drag: Option<viewport::CurveDrag>,
+    /// A dimension's value being dragged out of the way.
+    pub(crate) label_drag: Option<viewport::LabelDrag>,
     /// Trim by dragging: where the pointer was last frame, and how many pieces this drag has cut.
     pub(crate) trim_drag: Option<(Pos2, usize)>,
     /// The revision a pulled tool's step left (Extrude, Offset Face, Shell, Chamfer/Fillet): pulling again amends
@@ -927,6 +929,7 @@ impl Workspace {
             pen_stroke: viewport::PenStroke::default(),
             side_drag: None,
             curve_drag: None,
+            label_drag: None,
             trim_drag: None,
             just_drawn: Vec::new(),
             label_spots: Vec::new(),

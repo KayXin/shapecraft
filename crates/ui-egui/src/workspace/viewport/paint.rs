@@ -176,14 +176,7 @@ pub(super) fn sketch_dimension(
         value_field(painter, mid, t);
         return;
     }
-    let mut angle = u.y.atan2(u.x);
-    let q = std::f32::consts::FRAC_PI_2;
-    if angle > q {
-        angle -= std::f32::consts::PI;
-    } else if angle < -q + 0.01 {
-        // Vertical values read top to bottom (s11-053).
-        angle += std::f32::consts::PI;
-    }
+    let angle = upright(u);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
     let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
     let size = galley.size();
@@ -240,8 +233,8 @@ pub(super) fn screen_dim(painter: &egui::Painter, a: Pos2, b: Pos2, offset: f32,
     sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], a.lerp(b, 0.5) + n * offset, text, typed, live);
 }
 
-/// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
-pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui::Vec2, text: &str, live: bool) {
+/// The angle a value running along `u` is drawn at, so it never stands on its head.
+pub(super) fn upright(u: egui::Vec2) -> f32 {
     let mut angle = u.y.atan2(u.x);
     let q = std::f32::consts::FRAC_PI_2;
     if angle > q {
@@ -250,6 +243,15 @@ pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui
         // Vertical values read top to bottom (s11-053).
         angle += std::f32::consts::PI;
     }
+    angle
+}
+
+/// How far above its dimension line the middle of a value sits (mono 12 px is 16 px high, with 2 px of room).
+pub(super) const LABEL_LIFT: f32 = 10.0;
+
+/// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
+pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui::Vec2, text: &str, live: bool) {
+    let angle = upright(u);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
     // The number, then its unit smaller and close after it ("6.3246 mm").
     let galley = match text.rsplit_once(' ') {

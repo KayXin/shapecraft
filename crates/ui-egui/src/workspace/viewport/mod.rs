@@ -10,6 +10,7 @@
 //! - `handles`: the other tools' drag handles (arrows, draft, section, pattern, edge plane).
 //! - `in_place`: Text and Sketch Fillet, which work in the view, and the bottom Cancel / Done buttons.
 //! - `annotations`: labels, handles and value boxes drawn in screen space over the view.
+//! - `label_drag`: dragging a dimension's value out of the way.
 //! - `dimensions`: sketch dimensions: which there are, where they sit, and applying typed ones.
 //! - `paint`: small painter helpers (dimension lines, pills, value boxes, arrows).
 //! - `snap`: where the pointer lands on a sketch plane or the model, with snapping.
@@ -27,6 +28,7 @@ mod handles;
 #[cfg(test)]
 mod in_app;
 mod in_place;
+mod label_drag;
 mod navigate;
 pub(in crate::workspace) mod paint;
 mod picking;
@@ -49,6 +51,7 @@ pub(in crate::workspace) use clicks::PenStroke;
 pub(in crate::workspace) use curve_drag::CurveDrag;
 pub(in crate::workspace) use dimensions::{DimEdit, DimKind, format_degrees};
 pub use gpu::ViewportGpu;
+pub(in crate::workspace) use label_drag::LabelDrag;
 /// A key point of what lies on a sketch plane: where (in the plane), its snap name, and whether it's a corner.
 pub(crate) type PlanePoint = (glam::DVec2, &'static str, bool);
 pub(crate) use gpu::unmix;

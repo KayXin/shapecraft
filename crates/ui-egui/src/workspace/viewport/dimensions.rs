@@ -93,6 +93,7 @@ pub(super) struct DrivingDim {
     pub sketch: ItemId,
     pub entity: u32,
     pub kind: DimKind,
+    pub dimension: Constraint,
     pub value: f64,
     /// Where the extension lines start (a circle's rim points).
     pub ends: [Pos2; 2],
@@ -249,8 +250,13 @@ impl Workspace {
         Some((tip, out, label))
     }
 
-    /// Where `dimension` is drawn if its value was moved: kept with it, or only while it shows.
+    /// Where `dimension` is drawn if its value was moved: by the drag under way, kept with it, or only while it shows.
     pub(super) fn moved(&self, sk: &Sketch, dimension: &Constraint) -> Option<PlacedDimension> {
+        if let Some(drag) = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.dimension.same_dimension(dimension))
+            && let Some(at) = drag.dimension.placed(&sk.entities)
+        {
+            return Some(at);
+        }
         dimension.placed(&sk.entities).or_else(|| {
             let spot = self.label_spots.iter().find(|(id, c)| *id == sk.id && c.same_dimension(dimension))?;
             spot.1.placed(&sk.entities)
@@ -291,7 +297,7 @@ impl Workspace {
             for c in &sk.constraints {
                 let mut put = |entity, kind, value, ends: [Pos2; 2], dim: [Pos2; 2], label: Pos2| {
                     let (ends, dim, label) = self.moved_on_screen(sk, c).unwrap_or((ends, dim, label));
-                    dims.push(DrivingDim { sketch: sk.id, entity, kind, value, ends, dim, label });
+                    dims.push(DrivingDim { sketch: sk.id, entity, kind, dimension: c.clone(), value, ends, dim, label });
                 };
                 match *c {
                     shapecraft_doc::Constraint::Distance { a, value, along, .. } => {
@@ -379,7 +385,7 @@ impl Workspace {
             return has;
         }
         let units = self.session.doc.units;
-        for DrivingDim { sketch, entity, kind, value, ends, dim, label } in dims {
+        for DrivingDim { sketch, entity, kind, value, ends, dim, label, .. } in dims {
             let typed = self.dim_edit.filter(|e| e.sketch == sketch && e.entity == entity).map(|_| self.numeric.as_deref().unwrap_or(""));
             if kind == DimKind::Diameter {
                 diameter_dim(painter, ends[0], ends[1], label, &self.diameter_text(value / 2.0), typed, false);

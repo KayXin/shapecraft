@@ -227,9 +227,14 @@ impl Workspace {
     }
 
     /// Where a screen point lands on the sketch being edited.
-    fn on_sketch(&self, p: Pos2) -> Option<DVec2> {
+    pub(super) fn on_sketch(&self, p: Pos2) -> Option<DVec2> {
         let plane = self.sketch_plane()?;
         Some(plane.to_local(self.sketch_cursor_raw(p)?))
+    }
+
+    /// Whether a press at `p` would drag a point or a rectangle's corner.
+    pub(super) fn grabs_point(&self, p: Pos2) -> bool {
+        self.grab_curve(p).is_some_and(|d| matches!(d.grab, Grab::Point | Grab::Corner(..)))
     }
 
     /// What a press at `p` would drag: a rectangle's corner, else the curve under it.
