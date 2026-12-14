@@ -2300,7 +2300,7 @@ fn moving_a_dimension_refuses_bad_input() {
         assert_eq!(s.active_sketch().unwrap().constraints, before.constraints, "{p}");
     }
     s.execute("place_dimension", &with(length, "along", json!(1.7))).unwrap();
-    assert_eq!(spots(&s)[0].1, [1.0, -6.0]);
+    assert_eq!(spots(&s)[0].1, [1.7, -6.0]);
 }
 
 #[test]

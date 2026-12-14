@@ -144,6 +144,19 @@ pub(super) fn radius_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, 
     sketch_dimension_label(painter, if live { mid } else { mid + side * 9.0 }, u, text, live);
 }
 
+/// The dimension line `dim` with its value at `mid`, `half` the value's length: it runs on under a value past its end.
+pub(super) fn line_under(dim: [Pos2; 2], mid: Pos2, half: f32) -> [Pos2; 2] {
+    let u = (dim[1] - dim[0]).normalized();
+    let at = (mid - dim[0]).dot(u);
+    if at < 0.0 {
+        [mid - u * half, dim[1]]
+    } else if at > dim[0].distance(dim[1]) {
+        [dim[0], mid + u * half]
+    } else {
+        dim
+    }
+}
+
 /// A sketch dimension as 26.200 draws it: extension lines from the ends `ends` out to `dim`, the dimension line
 /// with arrowheads, and the value at `mid` along it, upright. `live` puts the value in a black box with a blue rim;
 /// typing shows the value field instead.
@@ -167,7 +180,9 @@ pub(super) fn sketch_dimension(
         let out = (dim[i] - ends[i]).normalized();
         painter.line_segment([ends[i] + out * 3.0, dim[i] + out * 5.0], Stroke::new(1.0, col));
     }
-    painter.line_segment([dim[0], dim[1]], Stroke::new(1.0, col));
+    let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
+    let size = galley.size();
+    painter.line_segment(line_under(dim, mid, size.x / 2.0 + 4.0), Stroke::new(1.0, col));
     let perp = vec2(-u.y, u.x);
     for (p, s) in [(dim[0], 1.0f32), (dim[1], -1.0)] {
         painter.add(egui::Shape::convex_polygon(vec![p, p + u * 9.0 * s + perp * 3.5, p + u * 9.0 * s - perp * 3.5], col, Stroke::NONE));
@@ -178,8 +193,6 @@ pub(super) fn sketch_dimension(
     }
     let angle = upright(u);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
-    let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
-    let size = galley.size();
     if live {
         let (hw, hh) = (size.x / 2.0 + 5.0, size.y / 2.0 + 2.0);
         let corners = vec![mid - ax * hw - ay * hh, mid + ax * hw - ay * hh, mid + ax * hw + ay * hh, mid - ax * hw + ay * hh];

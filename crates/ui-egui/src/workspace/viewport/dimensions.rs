@@ -272,12 +272,19 @@ impl Workspace {
         // Mono 12 px: about 7.2 px a character. With a little room beside it.
         let half = |text: &str| text.chars().count() as f32 * 3.6 + 5.0;
         let Constraint::Radius { a, .. } = dimension else {
-            // The whole text stays between the extension lines, or in the middle where it doesn't fit.
-            let text = format_length(at.line[0].distance(at.line[1]), self.session.doc.units);
-            let length = line[0].distance(line[1]).max(1e-3);
-            let end = (half(&text) / length).min(0.5);
-            let t = (label.distance(line[0]) / length).clamp(end, 1.0 - end);
-            return Some((ends, line, line[0].lerp(line[1], t)));
+            // The text keeps off the extension lines: wholly past one, or between them (in the middle where it doesn't fit).
+            let half = half(&format_length(at.line[0].distance(at.line[1]), self.session.doc.units));
+            let (length, u) = (line[0].distance(line[1]), (line[1] - line[0]).normalized());
+            let along = (label - line[0]).dot(u);
+            let clear = if along < 0.0 {
+                along.min(-half)
+            } else if along > length {
+                along.max(length + half)
+            } else {
+                let end = half.min(length / 2.0);
+                along.max(end).min(length - end)
+            };
+            return Some((ends, line, line[0] + u * clear));
         };
         // A diameter's keeps off the arrowheads, however far the view is zoomed.
         let (_, radius) = shapecraft_doc::constraints::curve(sk.entities.get(a.entity() as usize)?)?;
@@ -1269,7 +1276,7 @@ mod moved_tests {
     use shapecraft_render::StandardView;
 
     use super::super::in_app::{look_from, screen, sketch_with, tap};
-    use super::super::paint::clear_of_rim;
+    use super::super::paint::{clear_of_rim, line_under};
     use super::*;
 
     fn side(entity: u32) -> Value {
@@ -1384,24 +1391,41 @@ mod moved_tests {
         near_both(ws.point_dims()[0].ends, [screen(&ws, DVec2::new(0.0, 20.0)), screen(&ws, DVec2::new(15.0, 30.0))]);
     }
 
-    /// Slid as far as it goes, the whole text is still between the extension lines; longer than them, it is in the middle.
+    /// A slid value never covers an extension line: it is wholly between them, or wholly past one.
     #[test]
-    fn a_slid_value_stays_between_the_extension_lines() {
-        for (length, along) in [(20.0, 0.0), (20.0, 1.0), (1.0, 1.0)] {
+    fn a_slid_value_stays_off_the_extension_lines() {
+        // How far past the second extension line the value's middle is (negative: before it), in px.
+        let slid = |length: f64, along: f64| {
             let (ws, _) = sketch(&[
                 line([0.0, 0.0], [length, 0.0]),
                 keep(json!({"kind": "distance", "entities": [0], "value": length})),
                 place(json!({"kind": "distance", "elements": [side(0)], "along": along, "out": 6})),
             ]);
             let ([a, b], label) = driving(&ws);
-            // "20 mm" is about 36 px wide, "1 mm" 29.
-            let room = (label.x - a.x).min(b.x - label.x);
-            if length > 1.0 {
-                assert!((18.0..24.0).contains(&room), "{along}: {room}");
-            } else {
-                assert!(b.x - a.x < 29.0, "{a:?} {b:?}");
-                near(label, a.lerp(b, 0.5));
-            }
+            assert!((label.y - a.y).abs() < 0.5);
+            (label.x - b.x, b.x - a.x)
+        };
+        // "20 mm" is about 36 px wide, "1 mm" 29.
+        let clear = 18.0..24.0;
+        assert!(clear.contains(&-slid(20.0, 1.0).0), "before the line");
+        assert!(clear.contains(&slid(20.0, 1.001).0), "just past it");
+        let (at, width) = slid(20.0, -0.001);
+        assert!(clear.contains(&-(at + width)), "just past the first");
+        let (at, width) = slid(20.0, 1.5);
+        assert!((at - width / 2.0).abs() < 0.5, "farther out it is where it was put: {at} {width}");
+        // Too short for its text: in the middle, or past an end.
+        let (at, width) = slid(1.0, 1.0);
+        assert!(width < 29.0 && (at + width / 2.0).abs() < 0.5, "{at} {width}");
+        assert!((14.5..21.0).contains(&slid(1.0, 1.2).0));
+    }
+
+    /// The dimension line runs on under a value past its end, and only there.
+    #[test]
+    fn the_line_reaches_a_value_past_its_end() {
+        let pos2 = egui::pos2;
+        let dim = [pos2(100.0, 50.0), pos2(200.0, 50.0)];
+        for (x, want) in [(150.0, [100.0, 200.0]), (180.0, [100.0, 200.0]), (260.0, [100.0, 280.0]), (40.0, [20.0, 200.0])] {
+            assert_eq!(line_under(dim, pos2(x, 50.0), 20.0), want.map(|x| pos2(x, 50.0)), "{x}");
         }
     }
 

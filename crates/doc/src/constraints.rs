@@ -129,7 +129,7 @@ pub struct OffsetSpot {
 /// Where a length's or a distance's value was put, relative to what it measures.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LineSpot {
-    /// 0 at the first measured end, 1 at the second.
+    /// 0 at the first measured end, 1 at the second, less or more past them.
     pub along: f64,
     /// How far the dimension line is from what it measures, in mm: positive is to the left of first end → second,
     /// up for a horizontal length, right for a vertical one, and along the first line for a gap between two.
@@ -426,7 +426,7 @@ impl Constraint {
                 let rail = self.rail(es)?;
                 let out = usable(spot.out)?;
                 let line = [rail.from + rail.n * out, rail.to + rail.n * out];
-                let label = line[0].lerp(line[1], usable(spot.along)?.clamp(0.0, 1.0));
+                let label = line[0].lerp(line[1], usable(spot.along)?);
                 let ends = match rail.measured {
                     Measured::Points(ends) => ends,
                     // A line's nearest end when the dimension line is past it, else no extension line.
@@ -464,7 +464,7 @@ impl Constraint {
             Constraint::Distance { spot, .. } | Constraint::PointDistance { spot, .. } => {
                 let rail = self.rail(es)?;
                 let (d, across) = (p - rail.from, rail.to - rail.from);
-                *spot = Some(LineSpot { along: (d.dot(across) / across.length_squared()).clamp(0.0, 1.0), out: d.dot(rail.n) });
+                *spot = Some(LineSpot { along: usable(d.dot(across) / across.length_squared())?, out: d.dot(rail.n) });
             }
             _ => return None,
         }
@@ -2126,7 +2126,9 @@ mod placing_tests {
         near(at.label, (2.5, 4.0));
         near_both(at.line, [(0.0, 4.0), (10.0, 4.0)]);
         near_both(at.ends, [(0.0, 0.0), (10.0, 0.0)]);
-        near(moved(&length(Along::Absolute), &es, (14.0, -3.0)).1.label, (10.0, -3.0));
+        near(moved(&length(Along::Absolute), &es, (14.0, -3.0)).1.label, (14.0, -3.0));
+        near(moved(&length(Along::Absolute), &es, (-6.0, 2.0)).1.label, (-6.0, 2.0));
+        near_both(moved(&length(Along::Absolute), &es, (14.0, -3.0)).1.line, [(0.0, -3.0), (10.0, -3.0)]);
         near(c.placed(&[line((0.0, 0.0), (20.0, 0.0))]).unwrap().label, (5.0, 4.0));
 
         let es = [line((0.0, 0.0), (6.0, 8.0))];

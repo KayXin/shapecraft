@@ -244,7 +244,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Move a kept dimension's value out of the way; nothing it measures changes",
-            params: r#"{"kind": "distance"|"point_distance"|"radius", "sketch": id?, "elements": [{"kind": "segment"|"point"|"curve", "entity", "index"}, …] (as the dimension has them), "along": n (a length or distance: 0 at its first end, 1 at its second; a circle: 0 at the center, 1 at the rim, more outside), "out": mm (a length or distance: how far from what it measures, negative on the other side), "angle": degrees (a circle), "type": "absolute"|"horizontal"|"vertical"? (distance: its Distance Type)}"#,
+            params: r#"{"kind": "distance"|"point_distance"|"radius", "sketch": id?, "elements": [{"kind": "segment"|"point"|"curve", "entity", "index"}, …] (as the dimension has them), "along": n (a length or distance: 0 at its first end, 1 at its second, less or more past them; a circle: 0 at the center, 1 at the rim, more outside), "out": mm (a length or distance: how far from what it measures, negative on the other side), "angle": degrees (a circle), "type": "absolute"|"horizontal"|"vertical"? (distance: its Distance Type)}"#,
             modifies: true,
             enabled: in_sketch,
             run: place_dimension,
@@ -1160,7 +1160,7 @@ fn place_dimension(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let els: Vec<Element> = p.parse("elements")?;
     let along = number("along")?;
-    let on_line = || Ok::<_, EngineError>(Some(LineSpot { along: along.clamp(0.0, 1.0), out: number("out")? }));
+    let on_line = || Ok::<_, EngineError>(Some(LineSpot { along, out: number("out")? }));
     let moved = match (p.str("kind")?, &els[..]) {
         ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: on_line()? },
         ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: on_line()? },
