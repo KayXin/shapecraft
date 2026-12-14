@@ -1787,3 +1787,207 @@ fn a_linked_end_dropped_on_another_goes_where_that_one_goes() {
     assert_joined(&s, [1, 1], [0, 1]);
     assert_eq!((links_of(&s, 0, 1).len(), links_of(&s, 1, 1).len()), (1, 1));
 }
+
+/// The edge's fillet moves the face's middle, and with it the origin, away from the corner that was rounded there. With
+/// the links followed no corner is left at that place: the sketch is made as it was drawn, without any.
+#[test]
+fn a_corner_rounded_on_the_origin_never_takes_the_sketch_away() {
+    let mut s = suppressed(round_right_edge);
+    draw(&mut s, [200.0, -78.0], [0.0, 0.0]);
+    draw(&mut s, [0.0, 0.0], [200.0, 60.0]);
+    s.execute("sketch_fillet", &json!({"corners": [[0, 0]], "radius": 5})).unwrap();
+    let was = s.active_sketch().unwrap().clone();
+    assert_eq!((was.entities.len(), links(&s)), (3, 2));
+
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("suppress_step", &json!({"step": 1, "suppressed": false})).unwrap();
+    no_errors(&s);
+    reopen(&mut s);
+    assert_eq!(links(&s), 0);
+    assert_same_curves(&s, &was);
+    turn_step_1(&mut s, false);
+    no_errors(&s);
+    assert_same(&s, &was);
+}
+
+/// With another corner rounded at a place the board leaves, growing it draws the sketch without links: a typed length
+/// keeps what it made, also when a corner was rounded there.
+#[test]
+fn a_typed_length_keeps_its_place_when_all_links_go() {
+    for round_slid_end in [false, true] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, 10.0], [100.0, 40.0]);
+        draw(&mut s, [200.0, 10.0], [100.0, -50.0]);
+        draw(&mut s, [-33.0, 21.0], [200.0, -78.0]);
+        draw(&mut s, [200.0, -78.0], [120.0, -90.0]);
+        s.execute("constrain", &json!({"kind": "distance", "entities": [2], "value": 320})).unwrap();
+        let mut corners = vec![uv(&s, 200.0, 10.0)];
+        if round_slid_end {
+            corners.insert(0, end_uv(&s, 2, 1));
+        }
+        for at in corners {
+            s.execute("sketch_fillet", &json!({"corners": [at.to_array()], "radius": 2})).unwrap();
+        }
+        let was = s.active_sketch().unwrap().clone();
+        grow(&mut s);
+        assert_same_curves(&s, &was);
+        assert_eq!(links(&s), 0);
+    }
+}
+
+/// Rounds (or cuts) the corner of the open sketch at world `at`.
+fn cut_corner(s: &mut Session, command: &str, at: [f64; 2]) {
+    let at = uv(s, at[0], at[1]).to_array();
+    s.execute(command, &json!({"corners": [at], "radius": 5, "distance": 5})).unwrap();
+}
+
+/// Drags the last of the lines drawn before a corner was cut, which touches nothing: the others stay as they were.
+fn drag_another(s: &mut Session, k: usize) {
+    let was = s.active_sketch().unwrap().clone();
+    drag(s, k, 1, [-30.0, 50.0]);
+    let mut now = s.active_sketch().unwrap().clone();
+    assert_ne!(now.entities[k], was.entities[k]);
+    now.entities[k] = was.entities[k].clone();
+    for (e, w) in now.entities.iter().zip(&was.entities) {
+        assert!(points(e).iter().zip(points(w)).all(|(p, q)| p.distance(q) < 1e-5), "{e:?}, not {w:?}");
+    }
+}
+
+#[test]
+fn a_cut_off_corner_lets_go_of_the_edge() {
+    for command in ["sketch_fillet", "sketch_chamfer"] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, 10.0], [100.0, 100.0]);
+        draw(&mut s, [200.0, 10.0], [100.0, -50.0]);
+        draw(&mut s, [-50.0, 0.0], [-20.0, 30.0]);
+        assert_eq!(links(&s), 2);
+        cut_corner(&mut s, command, [200.0, 10.0]);
+        assert!(links_of(&s, 0, 0).is_empty() && links_of(&s, 1, 0).is_empty(), "{command}");
+        assert_eq!(links_of(&s, 0, 1).len(), 1, "{command}");
+        drag_another(&mut s, 2);
+        let was = s.active_sketch().unwrap().clone();
+        rebuild_unchanged(&mut s);
+        assert_same(&s, &was);
+    }
+}
+
+#[test]
+fn a_cut_free_corner_keeps_the_links_of_its_lines() {
+    for command in ["sketch_fillet", "sketch_chamfer"] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, 10.0], [100.0, 40.0]);
+        draw(&mut s, [100.0, 40.0], [100.0, -50.0]);
+        draw(&mut s, [-50.0, 0.0], [-20.0, 30.0]);
+        cut_corner(&mut s, command, [100.0, 40.0]);
+        assert_eq!((links(&s), links_of(&s, 0, 0).len()), (1, 1), "{command}");
+        drag_another(&mut s, 2);
+        let was = s.active_sketch().unwrap().clone();
+        rebuild_unchanged(&mut s);
+        assert_same(&s, &was);
+        grow(&mut s);
+        assert_end(&s, 0, 0, 250.0, 10.0);
+    }
+}
+
+/// The line lies on the edge, and what's left of it still does.
+#[test]
+fn a_cut_end_that_stays_on_its_edge_keeps_its_link() {
+    for command in ["sketch_fillet", "sketch_chamfer"] {
+        let mut s = session();
+        board(&mut s);
+        draw(&mut s, [200.0, -50.0], [200.0, 40.0]);
+        draw(&mut s, [200.0, 40.0], [100.0, 60.0]);
+        cut_corner(&mut s, command, [200.0, 40.0]);
+        assert_eq!((links_of(&s, 0, 0).len(), links_of(&s, 0, 1).len(), links(&s)), (1, 1, 2), "{command}");
+        let was = s.active_sketch().unwrap().clone();
+        rebuild_unchanged(&mut s);
+        assert_same(&s, &was);
+    }
+}
+
+#[test]
+fn disconnect_frees_one_end() {
+    for explicit in [false, true] {
+        let mut s = session();
+        let id = board(&mut s);
+        draw(&mut s, [0.0, 100.0], [-200.0, -100.0]);
+        s.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch: id, entity: 0, index: 1 }];
+        let params = if explicit { json!({"points": [[0, 1]]}) } else { json!({}) };
+        assert_eq!(s.execute("disconnect", &params).unwrap().value["removed"], 1);
+        assert!(matches!(s.active_sketch().unwrap().constraints.as_slice(), [Constraint::Midpoint { .. }]));
+        drag(&mut s, 0, 1, [-150.0, -70.0]);
+        assert_end(&s, 0, 1, -150.0, -70.0);
+        assert!(s.execute("disconnect", &params).is_err());
+    }
+}
+
+#[test]
+fn disconnect_frees_the_joint_and_keeps_it_joined() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [0.0, 30.0], [-200.0, -100.0]);
+    draw(&mut s, [-200.0, -100.0], [50.0, 40.0]);
+    s.execute("disconnect", &json!({"points": [[1, 0]]})).unwrap();
+    assert_eq!(links(&s), 0);
+    assert_joined(&s, [0, 1], [1, 0]);
+}
+
+#[test]
+fn disconnect_frees_an_end_on_a_sketch_curve() {
+    let mut s = session();
+    board(&mut s);
+    s.execute("circle", &json!({"center": [0, 0], "radius": 20})).unwrap();
+    let plane = s.active_sketch().unwrap().plane;
+    let a = plane.to_world(DVec2::new(20.0, 0.0));
+    let b = plane.to_world(DVec2::new(35.0, 25.0));
+    draw(&mut s, [a.x, a.y], [b.x, b.y]);
+    let sk = s.active_sketch().unwrap();
+    assert_eq!(shapecraft_doc::constraints::holds_at(&sk.entities, &sk.constraints, 1, 0).len(), 1);
+    assert_eq!(s.execute("disconnect", &json!({"points": [[1, 0]]})).unwrap().value["removed"], 1);
+    let sk = s.active_sketch().unwrap();
+    assert!(shapecraft_doc::constraints::holds_at(&sk.entities, &sk.constraints, 1, 0).is_empty());
+}
+
+#[test]
+fn disconnect_frees_an_end_on_a_rectangles_middle() {
+    for reverse in [false, true] {
+        let mut s = session();
+        board(&mut s);
+        s.execute("rectangle", &json!({"corner": [-10, -10], "opposite": [10, 10]})).unwrap();
+        s.execute("line", &json!({"a": [4, 3], "b": [30, 40], "anchor": false})).unwrap();
+        let mut elements = [json!({"kind": "center", "lines": [0, 1, 2, 3]}), json!({"kind": "point", "entity": 4, "index": 0})];
+        if reverse {
+            elements.reverse();
+        }
+        let before = s.active_sketch().unwrap().constraints.len();
+        s.execute("constrain", &json!({"kind": "coincident", "elements": elements})).unwrap();
+        assert_eq!(s.execute("disconnect", &json!({"points": [[4, 0]]})).unwrap().value["removed"], 1);
+        assert_eq!(s.active_sketch().unwrap().constraints.len(), before);
+    }
+}
+
+#[test]
+fn moving_a_curve_drops_its_links() {
+    for (command, params) in [
+        ("translate", json!({"by": [10, 0, 0]})),
+        ("translate", json!({"by": [0, 0, 10]})),
+        ("change_sketch_plane", json!({"plane": "xy"})),
+        ("duplicate_sketch", json!({})),
+    ] {
+        let mut s = session();
+        let id = board(&mut s);
+        draw(&mut s, [0.0, 100.0], [-200.0, -100.0]);
+        s.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch: id, entity: 0 }];
+        let mut params = params;
+        params["sketch"] = json!(id.0);
+        let result = s.execute(command, &params).unwrap().value;
+        let moved = ItemId(result["sketch"].as_u64().unwrap());
+        assert!(s.doc.sketch(moved).unwrap().constraints.iter().all(|c| !c.on_body()), "{command}");
+        if moved != id {
+            assert_eq!(links(&s), 2);
+        }
+    }
+}

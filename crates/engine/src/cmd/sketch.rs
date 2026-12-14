@@ -242,16 +242,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Free the selected elements from their constraints",
-            params: r#"{"sketch": id?, "entities": [n]? (default: the selected elements)}"#,
+            params: r#"{"sketch": id?, "entities": [n]? | "points": [[entity, index], …]? (default: the selected elements or points)}"#,
             modifies: true,
             enabled: in_sketch,
-            run: |s, p| {
-                let (id, ents) = picked_entities(s, p)?;
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                let before = sketch.constraints.len();
-                sketch.constraints.retain(|c| c.entities().iter().all(|e| !ents.contains(e)));
-                Ok(json!({ "removed": before - sketch.constraints.len() }))
-            },
+            run: disconnect,
         },
         CommandSpec {
             id: "make_construction",
@@ -545,6 +539,7 @@ fn duplicate_sketch(s: &mut Session, p: &Params) -> Result<Value> {
     let from = p.id("sketch")?;
     let mut copy = s.doc.sketch(from).cloned().ok_or_else(|| EngineError::BadParams(format!("no sketch {}", from.0)))?;
     let id = s.doc.alloc_id();
+    copy.constraints.retain(|c| !c.on_body());
     copy.id = id;
     copy.name = s.doc.copy_name(&copy.name);
     copy.visible = true;
@@ -650,6 +645,7 @@ fn change_sketch_plane(s: &mut Session, p: &Params) -> Result<Value> {
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     sketch.plane = plane;
     sketch.on_body = on_body;
+    sketch.constraints.retain(|c| !c.on_body());
     Ok(json!({ "sketch": id.0 }))
 }
 
@@ -755,6 +751,49 @@ fn picked_entities(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>)> {
         return Err(EngineError::NotAvailable("select sketch elements first".into()));
     }
     Ok((id, ents))
+}
+
+fn disconnect(s: &mut Session, p: &Params) -> Result<Value> {
+    use shapecraft_doc::constraints::{Element, holds_at, point_of};
+
+    let id = target_sketch(s, p)?;
+    let picked: Vec<[u32; 2]> = s
+        .selection
+        .iter()
+        .filter_map(|pick| match *pick {
+            Pick::SketchPoint { sketch, entity, index } if sketch == id => Some([entity, index]),
+            _ => None,
+        })
+        .collect();
+    let curves_picked = s.selection.iter().any(|pick| matches!(pick, Pick::SketchEntity { sketch, .. } if *sketch == id));
+    let (curves, points) = if p.has("points") {
+        (Vec::new(), p.parse("points")?)
+    } else if !p.has("entities") && !curves_picked && !picked.is_empty() {
+        (Vec::new(), picked)
+    } else {
+        (picked_entities(s, p)?.1, Vec::new())
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let mut held = BTreeSet::new();
+    if curves.is_empty() {
+        for [entity, index] in points {
+            if point_of(&sketch.entities, Element::Point { entity, index }).is_none() {
+                return Err(EngineError::BadParams("no such sketch point".into()));
+            }
+            held.extend(holds_at(&sketch.entities, &sketch.constraints, entity, index));
+        }
+        if held.is_empty() && !s.replaying {
+            return Err(EngineError::NotAvailable("that end isn't held on anything".into()));
+        }
+    }
+    let before = sketch.constraints.len();
+    let mut i = 0;
+    sketch.constraints.retain(|c| {
+        let keep = !held.contains(&i) && c.entities().iter().all(|e| !curves.contains(e));
+        i += 1;
+        keep
+    });
+    Ok(json!({ "removed": before - sketch.constraints.len() }))
 }
 
 fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
@@ -1426,6 +1465,13 @@ fn trim(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "sketch": id.0, "entities": count }))
 }
 
+/// Whether a corner cut off took the end that `c` links to a body off its edge.
+fn cut_off_body(c: &Constraint, before: &[SketchEntity], after: &[SketchEntity]) -> bool {
+    let off = |es: &[SketchEntity]| shapecraft_doc::constraints::error(es, std::slice::from_ref(c));
+    // (The solver leaves a link that holds off by a little.)
+    c.on_body() && off(after) > off(before) + 1e-6
+}
+
 fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let r = p.f64("radius")?;
@@ -1466,7 +1512,7 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
-    sketch.constraints.retain(|c| !broke(c));
+    sketch.constraints.retain(|c| !broke(c) && !cut_off_body(c, &sketch.entities, &list));
     sketch.entities = list;
     // As observed (#125): each arc's ends stay on its lines' ends and it's held tangent to both, and the arcs of one
     // Fillet are held equal, so one radius changes them all.
@@ -1536,7 +1582,7 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
-    sketch.constraints.retain(|c| !broke(c));
+    sketch.constraints.retain(|c| !broke(c) && !cut_off_body(c, &sketch.entities, &list));
     sketch.entities = list;
     let mut held = Vec::new();
     for cut in first..sketch.entities.len() {

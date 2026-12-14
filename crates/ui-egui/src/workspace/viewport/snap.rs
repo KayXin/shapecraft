@@ -1,6 +1,8 @@
 //! Where the pointer lands: on the active sketch plane (snapped to key points, lined up with them, or to the
 //! grid) or on the model, plus the arc preview and the small geometry helpers snapping needs.
 
+use std::sync::Arc;
+
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use glam::{DVec2, DVec3};
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane};
@@ -23,6 +25,7 @@ pub(super) struct Snap {
     pub(super) name: Option<&'static str>,
     /// Snapped onto this curve of the sketch somewhere along it (not at one of its key points): it shows orange (#102).
     pub(super) curve: Option<u32>,
+    pub(super) body_edge: Option<SketchEntity>,
 }
 
 impl Workspace {
@@ -41,24 +44,46 @@ impl Workspace {
     /// Asked every frame while sketching, so the answer is kept for as long as the plane and the visible bodies'
     /// meshes stay the same: on a board with hundreds of parts sitting on it, working it out takes far longer than a
     /// frame.
-    pub(in crate::workspace) fn body_points_on(&self, plane: &SketchPlane) -> std::sync::Arc<Vec<PlanePoint>> {
+    pub(in crate::workspace) fn body_points_on(&self, plane: &SketchPlane) -> Arc<Vec<PlanePoint>> {
+        let key = self.plane_snap_key(plane);
+        if let Some((was, points)) = self.plane_points.borrow().as_ref()
+            && *was == key
+        {
+            return points.clone();
+        }
+        let points = Arc::new(self.find_body_points_on(plane));
+        *self.plane_points.borrow_mut() = Some((key, points.clone()));
+        points
+    }
+
+    fn plane_snap_key(&self, plane: &SketchPlane) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for v in [plane.origin, plane.x, plane.y] {
             v.to_array().map(f64::to_bits).hash(&mut h);
         }
         for body in self.session.doc.bodies.iter().filter(|b| self.session.doc.item_shown(b.id)) {
-            (body.id.0, std::sync::Arc::as_ptr(&body.mesh) as usize).hash(&mut h);
+            (body.id, Arc::as_ptr(&body.mesh) as usize).hash(&mut h);
         }
-        let key = h.finish();
-        if let Some((was, points)) = self.plane_points.borrow().as_ref()
+        h.finish()
+    }
+
+    /// The visible bodies' edges on the sketch plane, kept while the geometry is unchanged.
+    fn body_edges_on(&self, plane: &SketchPlane) -> Arc<Vec<SketchEntity>> {
+        let key = self.plane_snap_key(plane);
+        if let Some((was, edges)) = self.plane_edges.borrow().as_ref()
             && *was == key
         {
-            return points.clone();
+            return edges.clone();
         }
-        let points = std::sync::Arc::new(self.find_body_points_on(plane));
-        *self.plane_points.borrow_mut() = Some((key, points.clone()));
-        points
+        let edges = Arc::new(
+            shapecraft_engine::links::body_edges_on(&self.session, &self.session.doc.bodies, plane)
+                .into_iter()
+                .map(|e| e.curve)
+                .collect::<Vec<_>>(),
+        );
+        *self.plane_edges.borrow_mut() = Some((key, edges.clone()));
+        edges
     }
 
     fn find_body_points_on(&self, plane: &SketchPlane) -> Vec<PlanePoint> {
@@ -213,7 +238,7 @@ impl Workspace {
             && self.snap_opts.guide_points
         {
             let name = names.get(i).copied().filter(|_| i < named).or(Some("Point"));
-            return Some(Snap { p, point: true, guides: Vec::new(), name, curve: None });
+            return Some(Snap { p, point: true, guides: Vec::new(), name, curve: None, body_edge: None });
         }
         // Anywhere along a curve of the sketch: the nearest point on it (#102). Key points above win; a curve being
         // dragged would only catch itself (a dragged point snaps to the curves that stay).
@@ -234,11 +259,25 @@ impl Workspace {
             }
             if let Some((_, p, i)) = on {
                 let i = orig.get(i as usize).map_or(i, |&k| k as u32);
-                return Some(Snap { p, point: true, guides: Vec::new(), name: Some("Edge"), curve: Some(i) });
+                return Some(Snap { p, point: true, guides: Vec::new(), name: Some("Edge"), curve: Some(i), body_edge: None });
+            }
+        }
+        if self.snap_opts.guide_points && (self.curve_drag.is_none() || dragged.is_some()) {
+            let edges = self.body_edges_on(&plane);
+            let on = edges
+                .iter()
+                .filter_map(|edge| {
+                    let p = nearest_on(edge, local)?;
+                    let d = screen_dist(p)?;
+                    (d < snap_px * 0.8).then_some((d, p, edge))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, p, edge)) = on {
+                return Some(Snap { p, point: true, guides: Vec::new(), name: None, curve: None, body_edge: Some(edge.clone()) });
             }
         }
         if !self.snap_opts.guide_lines {
-            return Some(Snap { p: self.grid_snapped(local), point: false, guides: Vec::new(), name: None, curve: None });
+            return Some(Snap { p: self.grid_snapped(local), point: false, guides: Vec::new(), name: None, curve: None, body_edge: None });
         }
         // Line up with a key point: same u (vertical guide) and/or same v (horizontal guide).
         let mut vertical: Option<(f64, DVec2)> = None;
@@ -265,7 +304,7 @@ impl Workspace {
             p.y = k.y;
         }
         let guides = vertical.into_iter().chain(horizontal).map(|(_, k)| (k, p)).collect();
-        Some(Snap { p, point: false, guides, name: None, curve: None })
+        Some(Snap { p, point: false, guides, name: None, curve: None, body_edge: None })
     }
 
     /// The arc being drawn as (start, a point on it, end). With only the start placed, it runs to the pointer with

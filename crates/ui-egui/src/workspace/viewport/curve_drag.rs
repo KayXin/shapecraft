@@ -86,9 +86,16 @@ impl CurveDrag {
         }
     }
 
+    pub(super) fn snaps_as_point(&self) -> bool {
+        matches!(self.grab, Grab::Point | Grab::Corner(..))
+    }
+
     /// While a point is dragged: the sketch as it was, and which of its elements move with the point (they mustn't
     /// be snapped to).
     pub(super) fn point_snap_base(&self) -> Option<(&[SketchEntity], Vec<usize>)> {
+        if let Grab::Corner(lines, _) = self.grab {
+            return Some((&self.base, lines.into_iter().map(|k| k as usize).collect()));
+        }
         let pm = self.point.as_ref().filter(|_| self.grab == Grab::Point)?;
         let size = pm.base.iter().flat_map(shapecraft_doc::constraints::points).fold(1.0f64, |m, q| m.max(q.length()));
         let moving = match pm.picked {
@@ -319,14 +326,25 @@ impl Workspace {
         let Some(drag) = self.curve_drag.clone() else { return false };
         if let Some(at) = ui.input(|i| i.pointer.interact_pos()).and_then(|p| self.on_sketch(p)) {
             // A point goes where the sketch's snaps put it (key points, curves, guide lines, the grid).
-            let at = if drag.grab == Grab::Point { self.sketch_cursor().unwrap_or(at) } else { self.grid_snapped(at) };
+            let at = if drag.snaps_as_point() { self.sketch_cursor().unwrap_or(at) } else { self.grid_snapped(at) };
             let mut edits = drag.edits(at);
             if matches!(drag.grab, Grab::Side | Grab::Corner(..)) {
                 edits = self.about_held_center(&drag.base, drag.entity, edits);
             }
             let nothing = edits.is_empty();
-            self.run_live("set_entity", json!({ "sketch": drag.sketch.0, "entities": edits }), nothing);
-            self.session.selection = vec![drag.pick()];
+            let mut params = json!({ "sketch": drag.sketch.0, "entities": edits });
+            let picked = drag.pick();
+            if resp.drag_stopped()
+                && self.settings.auto_constrain
+                && !nothing
+                && drag.grab == Grab::Point
+                && let Pick::SketchPoint { entity, index: index @ (0 | 1), .. } = picked
+                && matches!(drag.base.get(entity as usize), Some(SketchEntity::Line { .. } | SketchEntity::Arc { .. }))
+            {
+                params["hold"] = json!([entity, index]);
+            }
+            self.run_live("set_entity", params, nothing);
+            self.session.selection = vec![picked];
         }
         if resp.drag_stopped() {
             self.curve_drag = None;
@@ -520,6 +538,202 @@ mod tests {
                 frame(&ctx, &mut ws, Vec::new());
             }
             (ws, ctx)
+        }
+
+        fn on_body(primitive: serde_json::Value, distance: f64) -> (Workspace, egui::Context) {
+            use glam::DVec3;
+            use shapecraft_render::{Camera, StandardView};
+
+            let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Body edge snaps");
+            s.execute("primitive", &primitive).unwrap();
+            let body = s.doc.bodies[0].id;
+            let inspected = s.execute("inspect", &json!({})).unwrap().value;
+            let face = inspected["bodies"][0]["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["normal"][2].as_f64().is_some_and(|z| z > 0.999))
+                .unwrap()["face"]
+                .clone();
+            s.execute("sketch", &json!({"body": body.0, "face": face})).unwrap();
+            let origin = s.active_sketch().unwrap().plane.origin;
+            s.selection.clear();
+            let mut ws = Workspace::new(s, crate::settings::Settings::default());
+            ws.camera = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, origin.z), distance);
+            let ctx = egui::Context::default();
+            frame(&ctx, &mut ws, Vec::new());
+            (ws, ctx)
+        }
+
+        fn on_board() -> (Workspace, egui::Context) {
+            on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 850.0)
+        }
+
+        fn uv(ws: &Workspace, x: f64, y: f64) -> DVec2 {
+            let plane = ws.sketch_plane().unwrap();
+            plane.to_local(glam::DVec3::new(x, y, plane.origin.z))
+        }
+
+        #[test]
+        fn the_pointer_snaps_along_a_body_edge() {
+            let (mut ws, ctx) = on_board();
+            let edge = uv(&ws, -200.0, 60.0);
+            let near = screen(&ws, edge) + vec2(5.0, 0.0);
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
+            let snap = ws.sketch_snap().unwrap();
+            assert!(snap.point && snap.body_edge.is_some() && snap.curve.is_none() && snap.p.distance(edge) < 1e-3, "{:?}", snap.p);
+
+            ws.snap_opts.guide_points = false;
+            assert!(ws.sketch_snap().unwrap().body_edge.is_none());
+            ws.snap_opts.guide_points = true;
+
+            let corner = uv(&ws, -200.0, 100.0);
+            let near = screen(&ws, corner) + vec2(0.0, 5.0);
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
+            let snap = ws.sketch_snap().unwrap();
+            assert_eq!(snap.p, corner);
+            assert!(snap.body_edge.is_none());
+
+            let a = uv(&ws, -200.0, 30.0);
+            let b = uv(&ws, -200.0, 90.0);
+            ws.session.execute("line", &json!({"a": a.to_array(), "b": b.to_array()})).unwrap();
+            let near = screen(&ws, uv(&ws, -200.0, 45.0)) + vec2(4.0, 0.0);
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
+            let snap = ws.sketch_snap().unwrap();
+            assert_eq!(snap.curve, Some(0));
+            assert!(snap.body_edge.is_none());
+        }
+
+        #[test]
+        fn a_rim_snaps_to_the_true_circle() {
+            let (mut ws, ctx) = on_body(json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 10}), 75.0);
+            let near = screen(&ws, uv(&ws, 12.12, 16.16));
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
+            let snap = ws.sketch_snap().unwrap();
+            assert!(snap.body_edge.is_some() && (snap.p.distance(uv(&ws, 0.0, 0.0)) - 20.0).abs() < 1e-6, "{:?}", snap.p);
+        }
+
+        fn link_count(ws: &Workspace) -> usize {
+            ws.session.active_sketch().unwrap().constraints.iter().filter(|c| c.on_body()).count()
+        }
+
+        #[test]
+        fn drawing_and_dropping_link_only_with_auto_constraining() {
+            for enabled in [false, true] {
+                let (mut ws, ctx) = on_board();
+                ws.settings.auto_constrain = enabled;
+                let edge = uv(&ws, -200.0, 60.0);
+                let a = uv(&ws, -125.0, 55.0);
+                let b = uv(&ws, -50.0, 30.0);
+                assert!(ws.add_line(edge, b));
+                assert_eq!(link_count(&ws), usize::from(enabled));
+                ws.session.execute("undo", &json!({})).unwrap();
+                assert!(ws.session.active_sketch().unwrap().entities.is_empty());
+
+                assert!(ws.add_line(a, b));
+                ws.session.selection.clear();
+                let from = screen(&ws, a);
+                let to = screen(&ws, edge) + vec2(5.0, 0.0);
+                drag(&ctx, &mut ws, from, to);
+                assert_eq!(link_count(&ws), usize::from(enabled));
+                ws.session.execute("undo", &json!({})).unwrap();
+                let sk = ws.session.active_sketch().unwrap();
+                assert_eq!(sk.entities, [SketchEntity::Line { a, b }]);
+                assert_eq!(link_count(&ws), 0);
+            }
+        }
+
+        #[test]
+        fn dragging_a_rectangle_links_nothing() {
+            for center in [false, true] {
+                let (mut ws, ctx) = on_board();
+                let a = uv(&ws, -150.0, 20.0);
+                let b = uv(&ws, -110.0, 60.0);
+                ws.session.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+                ws.session.selection.clear();
+                let (x, y) = if center { (-130.0, 40.0) } else { (-150.0, 20.0) };
+                let from = screen(&ws, uv(&ws, x, y));
+                let to = screen(&ws, uv(&ws, x - 50.0, y));
+                drag(&ctx, &mut ws, from, to);
+                assert_eq!(link_count(&ws), 0);
+                let sk = ws.session.active_sketch().unwrap();
+                assert!(shapecraft_doc::rectangle_loop(&sk.entities, 0).is_some());
+                assert!(
+                    sk.entities
+                        .iter()
+                        .flat_map(shapecraft_doc::constraints::points)
+                        .any(|p| { (sk.plane.to_world(p).x + 200.0).abs() < 1e-3 })
+                );
+            }
+        }
+
+        #[test]
+        fn the_link_button_frees_only_that_end() {
+            let (mut ws, ctx) = on_board();
+            let a = uv(&ws, 0.0, 100.0);
+            let b = uv(&ws, -200.0, -100.0);
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
+            assert_eq!(ws.constraint_badges().len(), 1);
+            ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            assert!(ws.constraint_applies("disconnect"));
+            let button_at = screen(&ws, b) + vec2(0.0, 34.0);
+            assert_eq!(ws.link_button().unwrap().0.center(), button_at);
+            tap(&ctx, &mut ws, button_at);
+            assert_eq!(link_count(&ws), 1);
+            assert!(!ws.constraint_applies("disconnect"));
+        }
+
+        #[test]
+        fn body_link_marks_show_after_drawing_and_dropping() {
+            let (mut ws, ctx) = on_board();
+            let a = uv(&ws, 0.0, 100.0);
+            let b = uv(&ws, -125.0, 30.0);
+            assert!(ws.add_line(a, b));
+            ws.session.selection.clear();
+            assert!(matches!(ws.constraint_badges().as_slice(), [(_, _, _, shapecraft_doc::Constraint::Midpoint { .. })]));
+            let from = screen(&ws, b);
+            let to = screen(&ws, uv(&ws, -200.0, 60.0));
+            drag(&ctx, &mut ws, from, to);
+            assert!(
+                ws.constraint_badges().into_iter().any(|(_, _, _, c)| {
+                    matches!(c, shapecraft_doc::Constraint::Coincident { b: shapecraft_doc::Element::BodyEdge { .. }, .. })
+                }),
+                "the dropped link has a badge"
+            );
+        }
+
+        #[test]
+        fn the_link_button_waits_for_the_drag() {
+            let (mut ws, ctx) = on_board();
+            let a = uv(&ws, -200.0, 60.0);
+            let b = uv(&ws, -125.0, 35.0);
+            assert!(ws.add_line(a, b));
+            let from = screen(&ws, a);
+            let to = screen(&ws, uv(&ws, -200.0, 35.0));
+            watch(&ctx, &mut ws, from, to, |ws, phase| {
+                assert_eq!(ws.link_button().is_some(), phase == "release", "{phase}");
+            });
+            assert_eq!(link_count(&ws), 1);
+        }
+
+        #[test]
+        fn the_link_button_hides_during_area_selection() {
+            let (mut ws, ctx) = on_board();
+            let a = uv(&ws, -200.0, 60.0);
+            let b = uv(&ws, -125.0, 35.0);
+            assert!(ws.add_line(a, b));
+            ws.session.selection =
+                vec![shapecraft_doc::Pick::SketchPoint { sketch: ws.session.active_sketch.unwrap(), entity: 0, index: 0 }];
+            assert!(ws.link_button().is_some());
+            let from = screen(&ws, uv(&ws, 50.0, -20.0));
+            let to = screen(&ws, uv(&ws, 110.0, -60.0));
+            watch(&ctx, &mut ws, from, to, |ws, phase| {
+                if ws.area.is_some() {
+                    assert!(ws.link_button().is_none(), "{phase}");
+                }
+            });
         }
 
         fn screen(ws: &Workspace, p: DVec2) -> Pos2 {

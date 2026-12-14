@@ -212,6 +212,9 @@ pub(crate) fn recorded(s: &mut Session, p: &Params, sketch: ItemId, drawn: &Sket
         log(s, p, &KEYS, Map::new());
         return None;
     }
+    if s.links_off {
+        return None;
+    }
     let holds: Vec<Constraint> = serde_json::from_value(holds?.clone()).ok()?;
     let joins: Vec<[u32; 3]> = serde_json::from_value(joins?.clone()).ok()?;
     let mut entities = s.doc.sketch(sketch)?.entities.clone();
@@ -231,7 +234,7 @@ pub(crate) fn recorded(s: &mut Session, p: &Params, sketch: ItemId, drawn: &Sket
 pub(crate) fn now(s: &Session, sketch: ItemId, el: Element) -> Option<Element> {
     let plane = s.doc.sketch(sketch)?.plane;
     let shape = |body, edge| {
-        if s.links_off || s.lost_links.contains(&(body, edge)) {
+        if s.lost_links.contains(&(body, edge)) {
             return None;
         }
         EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)
@@ -327,7 +330,7 @@ fn place(s: &Session, sketch: ItemId, entity: u32, drawn: SketchEntity, holds: &
             *to = points(e).get(index as usize).copied().unwrap_or(*to);
         }
     }
-    let moved = with_ends(&was, if s.links_off { from } else { to });
+    let moved = with_ends(&was, to);
     Some(Placed { was, moved, holds: kept })
 }
 
@@ -554,7 +557,9 @@ pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, S
     let end: Option<[u32; 2]> = parsed(hold);
     let sk = s.doc.sketch(sketch).ok_or_else(no_sketch)?;
     let given = with_curves(&sk.entities, edits);
-    let edited = if s.replaying {
+    let edited = if s.links_off {
+        None
+    } else if s.replaying {
         let joins = parsed(joins).unwrap_or_default();
         carried_on(&sk.entities, was, edits)
             .map(|carried| edited_again(s, sk, edits, carried, joins, parsed(sizes), end.zip(parsed(holds))))
@@ -621,8 +626,11 @@ pub(crate) fn start_where_left(s: &mut Session, p: &Params, sketch: ItemId) -> O
         return None;
     }
     let to: Vec<(u32, SketchEntity)> = parsed(to)?;
+    let links_off = s.links_off;
     let sk = s.doc.sketch_mut(sketch)?;
-    let carried = carried_on(&sk.entities, was, &to).filter(|es| whole(es, &to))?;
+    // (Without any links the curves are where they were drawn, so these are too.)
+    let carried = if links_off { Some(with_curves(&sk.entities, &to)) } else { carried_on(&sk.entities, was, &to) };
+    let carried = carried.filter(|es| whole(es, &to))?;
     Some(std::mem::replace(&mut sk.entities, carried))
 }
 

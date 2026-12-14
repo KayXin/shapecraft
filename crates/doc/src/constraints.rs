@@ -1100,16 +1100,13 @@ fn on_arc(c: DVec2, a: DVec2, mid: DVec2, b: DVec2, q: DVec2) -> bool {
 pub fn holds_at(es: &[SketchEntity], cs: &[Constraint], entity: u32, index: u32) -> Vec<usize> {
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
     let Some(at) = point_of(es, Element::Point { entity, index }) else { return Vec::new() };
+    let at_joint = |end| matches!(end, Element::Point { .. }) && point_of(es, end).is_some_and(|p| p.distance(at) <= size * 1e-7);
     cs.iter()
         .enumerate()
         .filter(|(_, c)| match c {
-            Constraint::Coincident { a, b } => {
-                !matches!(b, Element::Point { .. } | Element::Origin { .. })
-                    && point_of(es, *a).is_some_and(|p| matches!(a, Element::Point { .. }) && p.distance(at) <= size * 1e-7)
-            }
-            Constraint::Midpoint { a, .. } => {
-                point_of(es, *a).is_some_and(|p| matches!(a, Element::Point { .. }) && p.distance(at) <= size * 1e-7)
-            }
+            Constraint::Coincident { a: Element::Center { .. }, b } => at_joint(*b),
+            Constraint::Coincident { a, b } => !matches!(b, Element::Point { .. } | Element::Origin { .. }) && at_joint(*a),
+            Constraint::Midpoint { a, .. } => at_joint(*a),
             _ => false,
         })
         .map(|(i, _)| i)

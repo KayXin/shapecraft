@@ -151,10 +151,13 @@ fn sketch_xform(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), maps: &[DAf
         }
         picked.extend(ents.iter().copied());
     } else {
-        // Curves moved on purpose let go of the origin they were drawn from.
-        sk.constraints.retain(
-            |c| !matches!(c, Constraint::Coincident { a, b: shapecraft_doc::Element::Origin { .. } } if a.curves().iter().any(|e| ents.contains(e))),
-        );
+        sk.constraints.retain(|c| {
+            let moved = |e| ents.contains(e);
+            match c {
+                Constraint::Coincident { a, b: shapecraft_doc::Element::Origin { .. } } => !a.curves().iter().any(moved),
+                _ => !c.on_body() || !c.entities().iter().any(moved),
+            }
+        });
         let m = maps.first().copied().unwrap_or(DAffine2::IDENTITY);
         let mut list = Vec::with_capacity(sk.entities.len());
         for (i, e) in sk.entities.iter().enumerate() {
@@ -190,6 +193,7 @@ fn lift_curves(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), copy: bool, 
         if let Some(sk) = s.doc.sketch_mut(sketch) {
             sk.plane = moved;
             sk.on_body = None;
+            sk.constraints.retain(|c| !c.on_body());
         }
         s.selection = ents.iter().map(|&entity| Pick::SketchEntity { sketch, entity }).collect();
         return Ok(json!({ "sketch": sketch.0, "entities": ents }));
@@ -221,8 +225,10 @@ fn lift_curves(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), copy: bool, 
     new.entities = entities;
     new.starts = starts;
     // The origin stays behind on the old plane.
-    new.constraints =
-        constraints.into_iter().filter(|c| !c.elements().iter().any(|e| matches!(e, shapecraft_doc::Element::Origin { .. }))).collect();
+    new.constraints = constraints
+        .into_iter()
+        .filter(|c| !c.on_body() && !c.elements().iter().any(|e| matches!(e, shapecraft_doc::Element::Origin { .. })))
+        .collect();
     new.construction = construction;
     new.drop_broken();
     // Copy: the curves stay where they were too; only the new sketch is added.

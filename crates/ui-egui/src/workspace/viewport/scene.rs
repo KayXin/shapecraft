@@ -458,7 +458,18 @@ impl Workspace {
                 }
             }
         }
-        if let (Some(pl), Some((c, on_point)), true) = (plane, snapped, self.tool.is_sketch_tool()) {
+        let body_edge = snap
+            .as_ref()
+            .and_then(|s| s.body_edge.as_ref())
+            .filter(|_| self.tool.is_sketch_tool() || self.curve_drag.as_ref().is_some_and(|d| d.snaps_as_point()));
+        if let (Some(pl), Some(edge)) = (plane, body_edge) {
+            for outline in edge.outlines() {
+                for w in outline.windows(2) {
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: Rgba::hex(0x2e68ff), width: 2.5 });
+                }
+            }
+        }
+        if let (Some(pl), Some((c, on_point)), true) = (plane, snapped, self.tool.is_sketch_tool() || body_edge.is_some()) {
             if on_point {
                 // A purple disc with a dark gap round a bright purple center (s11-030).
                 out.push(Overlay::Dot { p: pl.to_world(c), color: Rgba::hex(0x7d4caf), size: 18.0 });
