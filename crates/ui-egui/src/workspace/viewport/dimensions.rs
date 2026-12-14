@@ -5,11 +5,11 @@ use egui::{Color32, Pos2, Stroke, vec2};
 use glam::DVec2;
 use serde_json::json;
 use shapecraft_doc::constraints::{Element, keeps_gap, residuals};
-use shapecraft_doc::{Constraint, ItemId, Pick, Sketch, SketchEntity, SketchPlane, format_length};
+use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::paint::{
-    ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, diameter_dim, dim_label_pos, leader_dim, offset_dimension, sketch_dimension,
-    sketch_dimension_label, value_field,
+    ARC_LEADER, DASHED_RADIUS, DIAMETER, RADIAL, angle_dim, clear_of_rim, diameter_dim, dim_label_pos, leader_dim, offset_dimension,
+    sketch_dimension, sketch_dimension_label, value_field,
 };
 use crate::theme;
 use crate::workspace::Workspace;
@@ -50,6 +50,10 @@ pub struct Dim {
     /// Drawn as a dimension line between two screen points with an offset, else as a floating label.
     pub line: Option<(Pos2, Pos2, f32)>,
     pub prefix: &'static str,
+    /// The dimension it would be if it were kept (its value not filled in), where its value can be moved.
+    pub dimension: Option<Constraint>,
+    /// Its dimension line where its value was moved; `line` then has where the extension lines start.
+    pub moved: Option<[Pos2; 2]>,
 }
 
 /// A distance from a point, or between two parallel lines, on screen: its two ends, where the dimension line runs, and
@@ -84,11 +88,21 @@ impl OffsetDim {
     }
 }
 
-/// The dimension arc's radius around the corner, as measured (s15-006: about 50 px).
-/// A driving dimension on screen: the entity, which of its values, the kind, the value, the dimension line and
-/// the extension lines' far ends.
-pub(super) type DrivingDim = (ItemId, u32, DimKind, f64, [Pos2; 2], [Pos2; 2]);
+/// A kept length, diameter or radius on screen.
+pub(super) struct DrivingDim {
+    pub sketch: ItemId,
+    pub entity: u32,
+    pub kind: DimKind,
+    pub value: f64,
+    /// Where the extension lines start (a circle's rim points).
+    pub ends: [Pos2; 2],
+    /// The dimension line.
+    pub dim: [Pos2; 2],
+    /// Where its value sits (what a click on it edits).
+    pub label: Pos2,
+}
 
+/// The dimension arc's radius around the corner, as measured (s15-006: about 50 px).
 pub(super) const ANGLE_RADIUS: f32 = 50.0;
 
 /// An angle dimension between two lines on screen: the corner, the unit directions of the two lines from it, and
@@ -235,9 +249,37 @@ impl Workspace {
         Some((tip, out, label))
     }
 
-    /// The sketches' driving dimensions as drawn: (sketch, element, kind, value, ends, dimension-line ends) — a
+    /// Where `dimension` is drawn if its value was moved: kept with it, or only while it shows.
+    pub(super) fn moved(&self, sk: &Sketch, dimension: &Constraint) -> Option<PlacedDimension> {
+        dimension.placed(&sk.entities).or_else(|| {
+            let spot = self.label_spots.iter().find(|(id, c)| *id == sk.id && c.same_dimension(dimension))?;
+            spot.1.placed(&sk.entities)
+        })
+    }
+
+    /// A moved dimension on screen: where its extension lines start, its dimension line, and its value.
+    fn moved_on_screen(&self, sk: &Sketch, dimension: &Constraint) -> Option<([Pos2; 2], [Pos2; 2], Pos2)> {
+        let at = self.moved(sk, dimension)?;
+        let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
+        let both = |[p, q]: [DVec2; 2]| Some([s(p)?, s(q)?]);
+        let (ends, line, label) = (both(at.ends)?, both(at.line)?, s(at.label)?);
+        let Constraint::Radius { a, .. } = dimension else { return Some((ends, line, label)) };
+        // A diameter's keeps off the arrowheads, however far the view is zoomed.
+        let (_, radius) = shapecraft_doc::constraints::curve(sk.entities.get(a.entity() as usize)?)?;
+        let center = line[0].lerp(line[1], 0.5);
+        let (r, u) = (line[0].distance(line[1]) / 2.0, (line[1] - line[0]).normalized());
+        // Mono 12 px: about 7.2 px a character.
+        let half = self.diameter_text(radius).chars().count() as f32 * 3.6 + 5.0;
+        Some((ends, line, center + u * clear_of_rim(r, (label - center).dot(u), half)))
+    }
+
+    fn diameter_text(&self, radius: f64) -> String {
+        format!("Ø {}", format_length(radius * 2.0, self.session.doc.units))
+    }
+
+    /// The sketches' driving dimensions as drawn, where they were moved or else in their automatic places: a
     /// line's on its left of start→end 45 px out, a rectangle side's 70 px outside it, a circle's as a diameter
-    /// across (ends = the rim points). Also every element that has one (a rectangle counts all four sides).
+    /// across. Also every element that has one (a rectangle counts all four sides).
     pub(super) fn driving_dims(&self) -> (Vec<DrivingDim>, Vec<(ItemId, u32)>) {
         let (mut dims, mut has) = (Vec::new(), Vec::new());
         for sk in self.session.doc.sketches.iter().filter(|s| {
@@ -247,6 +289,10 @@ impl Workspace {
         }) {
             let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
             for c in &sk.constraints {
+                let mut put = |entity, kind, value, ends: [Pos2; 2], dim: [Pos2; 2], label: Pos2| {
+                    let (ends, dim, label) = self.moved_on_screen(sk, c).unwrap_or((ends, dim, label));
+                    dims.push(DrivingDim { sketch: sk.id, entity, kind, value, ends, dim, label });
+                };
                 match *c {
                     shapecraft_doc::Constraint::Distance { a, value, along, .. } => {
                         let entity = a.entity();
@@ -287,10 +333,10 @@ impl Workspace {
                             if let Some((da, db)) = level
                                 && let (Some(da), Some(db)) = (s(da), s(db))
                             {
-                                dims.push((sk.id, entity, DimKind::Length, value, [sa, sb], [da, db]));
+                                put(entity, DimKind::Length, value, [sa, sb], [da, db], da.lerp(db, 0.5));
                                 continue;
                             }
-                            dims.push((sk.id, entity, DimKind::Length, value, [sa, sb], [sa + n, sb + n]));
+                            put(entity, DimKind::Length, value, [sa, sb], [sa + n, sb + n], sa.lerp(sb, 0.5) + n);
                         }
                     }
                     shapecraft_doc::Constraint::Radius { a, value, .. } => {
@@ -305,7 +351,7 @@ impl Workspace {
                                     && (tip - sc).length() > 2.0
                                 {
                                     let u = (tip - sc).normalized();
-                                    dims.push((sk.id, entity, DimKind::Radius, value, [sc, tip], [tip, tip + u * 140.0]));
+                                    put(entity, DimKind::Radius, value, [sc, tip], [tip, tip + u * 140.0], tip + u * 70.0);
                                 }
                                 continue;
                             }
@@ -315,7 +361,7 @@ impl Workspace {
                             let r = (rim - sc).length();
                             let dir = vec2(0.82, 0.57);
                             let ends = [sc - dir * r, sc + dir * r];
-                            dims.push((sk.id, entity, DimKind::Diameter, value * 2.0, ends, ends));
+                            put(entity, DimKind::Diameter, value * 2.0, ends, ends, ends[0].lerp(ends[1], 0.775));
                         }
                     }
                     _ => {}
@@ -323,11 +369,6 @@ impl Workspace {
             }
         }
         (dims, has)
-    }
-
-    /// Where a driving dimension's value sits (what a click on it edits).
-    pub(super) fn driving_label(kind: DimKind, dim: [Pos2; 2]) -> Pos2 {
-        if kind == DimKind::Diameter { dim[0] + (dim[1] - dim[0]) * 0.775 } else { dim[0] + (dim[1] - dim[0]) * 0.5 }
     }
 
     /// Paints the driving dimensions (unless `hidden`; the one being edited shows the value field) and returns the
@@ -338,14 +379,14 @@ impl Workspace {
             return has;
         }
         let units = self.session.doc.units;
-        for (sketch, entity, kind, value, ends, dim) in dims {
+        for DrivingDim { sketch, entity, kind, value, ends, dim, label } in dims {
             let typed = self.dim_edit.filter(|e| e.sketch == sketch && e.entity == entity).map(|_| self.numeric.as_deref().unwrap_or(""));
             if kind == DimKind::Diameter {
-                diameter_dim(painter, ends[0], ends[1], &format!("Ø {}", format_length(value, units)), typed, false);
+                diameter_dim(painter, ends[0], ends[1], label, &self.diameter_text(value / 2.0), typed, false);
             } else if kind == DimKind::Radius {
                 leader_dim(painter, ends[0], ends[1], &format!("R {}", format_length(value, units)), typed, false);
             } else {
-                sketch_dimension(painter, ends, dim, &format_length(value, units), typed, false);
+                sketch_dimension(painter, ends, dim, label, &format_length(value, units), typed, false);
             }
         }
         for d in self.point_dims() {
@@ -357,7 +398,7 @@ impl Workspace {
                 // A faint purple line joins the two picked points.
                 painter.line_segment([d.ends[0], d.ends[1]], Stroke::new(1.0, Color32::from_rgba_unmultiplied(161, 98, 248, 150)));
             }
-            sketch_dimension(painter, d.ends, d.dim, &format_length(d.value, units), typed, false);
+            sketch_dimension(painter, d.ends, d.dim, d.label, &format_length(d.value, units), typed, false);
         }
         for d in self.offset_dims() {
             let typed = self
@@ -449,17 +490,15 @@ impl Workspace {
                 && self.session.doc.item_shown(s.id)
                 && (self.session.active_sketch.is_none() || self.session.active_sketch == Some(s.id))
         }) {
-            let mut pairs: Vec<(Element, Element, bool)> = sk
-                .constraints
-                .iter()
-                .filter_map(|c| if let shapecraft_doc::Constraint::PointDistance { a, b, .. } = c { Some((*a, *b, false)) } else { None })
-                .collect();
+            let mut pairs: Vec<(Constraint, bool)> =
+                sk.constraints.iter().filter(|c| matches!(c, Constraint::PointDistance { .. })).map(|c| (c.clone(), false)).collect();
+            let is = |c: &Constraint, p, q| matches!(*c, Constraint::PointDistance { a, b, .. } if (a, b) == (p, q) || (b, a) == (p, q));
             if let Some((s, a, b)) = live
                 && s == sk.id
-                && !pairs.iter().any(|&(x, y, _)| (x, y) == (a, b) || (x, y) == (b, a))
+                && !pairs.iter().any(|(c, _)| is(c, a, b))
                 && !sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
             {
-                pairs.push((a, b, true));
+                pairs.push((Constraint::PointDistance { a, b, value: 0.0, spot: None }, true));
             }
             let point = |el: Element| match el {
                 Element::Point { .. } | Element::Origin { .. } | Element::Center { .. } => {
@@ -467,9 +506,15 @@ impl Workspace {
                 }
                 _ => None,
             };
-            for (a, b, is_live) in pairs {
+            for (c, is_live) in pairs {
+                let Constraint::PointDistance { a, b, .. } = c else { continue };
+                // Where its value was moved, else as laid out here.
+                let put = |auto: PointDim| match self.moved_on_screen(sk, &c) {
+                    Some((ends, dim, label)) => PointDim { ends, dim, label, ..auto },
+                    None => auto,
+                };
                 if let (Element::Segment { .. }, Element::Segment { .. }) = (a, b) {
-                    out.extend(self.gap_dim(sk, a, b, is_live));
+                    out.extend(self.gap_dim(sk, a, b, is_live).map(put));
                     continue;
                 }
                 let Some(p) = point(a) else { continue };
@@ -499,7 +544,7 @@ impl Workspace {
                     n = -n;
                 }
                 let dim = [sp + n * 45.0, sq + n * 45.0];
-                out.push(PointDim {
+                out.push(put(PointDim {
                     sketch: sk.id,
                     a,
                     b,
@@ -508,7 +553,7 @@ impl Workspace {
                     dim,
                     label: dim[0] + (dim[1] - dim[0]) * 0.5,
                     live: is_live,
-                });
+                }));
             }
         }
         out
@@ -587,6 +632,16 @@ impl Workspace {
         })
     }
 
+    /// The [`Self::entity_dims`] that are drawn: an element with a kept dimension shows that one instead, and two lines
+    /// picked at a corner only their angle (s15-006).
+    pub(in crate::workspace) fn shown_entity_dims(&self) -> Vec<Dim> {
+        if self.picked_corner().is_some() {
+            return Vec::new();
+        }
+        let kept = self.driving_dims().1;
+        self.entity_dims().into_iter().filter(|d| !kept.contains(&(d.sketch, d.entity))).collect()
+    }
+
     /// The dimension labels of the selected sketch elements, with where they sit on screen.
     pub(in crate::workspace) fn entity_dims(&self) -> Vec<Dim> {
         let mut out = Vec::new();
@@ -595,6 +650,8 @@ impl Workspace {
         if self.picked_gap().is_some() {
             return out;
         }
+        let length_of =
+            |entity| Constraint::Distance { a: Element::Segment { entity, index: 0 }, value: 0.0, along: Along::Absolute, spot: None };
         // A side of a rectangle shows the rectangle's width and height (once per rectangle), as observed (426).
         let mut rects_done: Vec<u32> = Vec::new();
         // Nothing picked: what was just drawn shows its sizes.
@@ -655,6 +712,16 @@ impl Workspace {
                     width = if along_v < f.height / 2.0 { side(bl, br) } else { side(tl, tr) };
                     height = if along_u < f.width / 2.0 { side(tl, bl) } else { side(tr, br) };
                 }
+                // The side a value is drawn along is the one it measures.
+                let side_at = |a: Pos2, b: Pos2| {
+                    let off = |k: u32| match sk.entities.get(k as usize) {
+                        Some(SketchEntity::Line { a: p, b: q }) => world(*p)
+                            .zip(world(*q))
+                            .map_or(f32::INFINITY, |(p, q)| (p.distance(a) + q.distance(b)).min(p.distance(b) + q.distance(a))),
+                        _ => f32::INFINITY,
+                    };
+                    lp.into_iter().min_by(|j, k| off(*j).total_cmp(&off(*k))).map(length_of)
+                };
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
                     if let (Some(a), Some(b)) = (a, b) {
                         out.push(Dim {
@@ -665,6 +732,8 @@ impl Workspace {
                             label: dim_label_pos(a, b, off),
                             line: Some((a, b, off)),
                             prefix: "",
+                            dimension: side_at(a, b),
+                            moved: None,
                         });
                     }
                 }
@@ -675,7 +744,9 @@ impl Workspace {
             }
             let mut line_dim = |kind, value, a: Option<Pos2>, b: Option<Pos2>, off: f32| {
                 if let (Some(a), Some(b)) = (a, b) {
-                    out.push(Dim { sketch, entity, kind, value, label: dim_label_pos(a, b, off), line: Some((a, b, off)), prefix: "" });
+                    let dimension = (kind == DimKind::Length).then(|| length_of(entity));
+                    let label = dim_label_pos(a, b, off);
+                    out.push(Dim { sketch, entity, kind, value, label, line: Some((a, b, off)), prefix: "", dimension, moved: None });
                 }
             };
             match sk.entities.get(entity as usize) {
@@ -717,7 +788,9 @@ impl Workspace {
                             }
                             _ => None,
                         };
-                        out.push(Dim { sketch, entity, kind, value, label: c + (b - c) * 0.55, line, prefix });
+                        let across = Constraint::Radius { a: Element::Curve { entity }, value: 0.0, spot: None };
+                        let dimension = diameter.then_some(across);
+                        out.push(Dim { sketch, entity, kind, value, label: c + (b - c) * 0.55, line, prefix, dimension, moved: None });
                     }
                 }
                 Some(SketchEntity::Ellipse { center, rx, ry, angle }) => {
@@ -733,6 +806,8 @@ impl Workspace {
                                 label: a + (b - a) * 0.5,
                                 line: Some((a, b, RADIAL)),
                                 prefix: "R ",
+                                dimension: None,
+                                moved: None,
                             });
                         }
                     }
@@ -751,11 +826,20 @@ impl Workspace {
                                 label,
                                 line: Some((label, label, ARC_LEADER)),
                                 prefix: "R ",
+                                dimension: None,
+                                moved: None,
                             });
                         }
                     }
                 }
                 Some(SketchEntity::Spline { .. } | SketchEntity::ControlSpline { .. } | SketchEntity::Text { .. }) | None => {}
+            }
+        }
+        for d in &mut out {
+            if let (Some((_, _, off)), Some(c)) = (d.line, &d.dimension)
+                && let Some((ends, dim, label)) = self.moved_on_screen(sk, c)
+            {
+                (d.line, d.moved, d.label) = (Some((ends[0], ends[1], off)), Some(dim), label);
             }
         }
         out
@@ -1152,5 +1236,211 @@ mod typed_length_tests {
         let (rect, ..) = badges.iter().find(|b| matches!(b.3, Constraint::Coincident { .. })).expect("a Coincident badge");
         let end = ws.to_screen(ws.session.active_sketch().unwrap().plane.to_world(DVec2::new(60.0, 20.0))).unwrap();
         assert!(rect.center().distance(end) < 25.0, "{rect:?} {end:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod moved_tests {
+    use egui::Context;
+    use serde_json::Value;
+    use shapecraft_render::StandardView;
+
+    use super::super::in_app::{look_from, screen, sketch_with, tap};
+    use super::super::paint::clear_of_rim;
+    use super::*;
+
+    fn side(entity: u32) -> Value {
+        json!({"kind": "segment", "entity": entity, "index": 0})
+    }
+
+    /// An open sketch made with these commands, seen straight from above.
+    fn sketch(steps: &[Value]) -> (Workspace, Context) {
+        let (mut ws, ctx) = sketch_with(steps);
+        look_from(&ctx, &mut ws, StandardView::Top);
+        (ws, ctx)
+    }
+
+    fn line(a: [f64; 2], b: [f64; 2]) -> Value {
+        json!(["line", {"a": a, "b": b}])
+    }
+
+    fn keep(p: Value) -> Value {
+        json!(["constrain", p])
+    }
+
+    fn place(p: Value) -> Value {
+        json!(["place_dimension", p])
+    }
+
+    #[track_caller]
+    fn near(got: Pos2, want: Pos2) {
+        assert!(got.distance(want) < 0.5, "{got:?} is not {want:?}");
+    }
+
+    #[track_caller]
+    fn near_both(got: [Pos2; 2], want: [Pos2; 2]) {
+        near(got[0], want[0]);
+        near(got[1], want[1]);
+    }
+
+    /// The one kept length or diameter's dimension line and value.
+    fn driving(ws: &Workspace) -> ([Pos2; 2], Pos2) {
+        let dims = ws.driving_dims().0;
+        let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
+        (d.dim, d.label)
+    }
+
+    /// The one distance's dimension line and value.
+    fn distance(ws: &Workspace) -> ([Pos2; 2], Pos2) {
+        let dims = ws.point_dims();
+        let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
+        (d.dim, d.label)
+    }
+
+    #[test]
+    fn a_moved_length_is_drawn_where_it_was_put() {
+        let (mut ws, ctx) = sketch(&[
+            line([0.0, 0.0], [20.0, 0.0]),
+            keep(json!({"kind": "distance", "entities": [0], "value": 20})),
+            place(json!({"kind": "distance", "elements": [side(0)], "along": 0.25, "out": 6})),
+        ]);
+        let check = |ws: &Workspace| {
+            let (dim, label) = driving(ws);
+            near_both(dim, [(0.0, 6.0), (20.0, 6.0)].map(|(x, y)| screen(ws, DVec2::new(x, y))));
+            near(label, screen(ws, DVec2::new(5.0, 6.0)));
+        };
+        check(&ws);
+        let (width, size) = (|ws: &Workspace| driving(ws).0[0].distance(driving(ws).0[1]), ws.size());
+        let before = width(&ws);
+        ws.camera.zoom_at(2.0, size / 2.0, size);
+        assert!((width(&ws) / before - 0.5).abs() < 0.05, "zoomed out: {} {before}", width(&ws));
+        check(&ws);
+        look_from(&ctx, &mut ws, StandardView::Bottom);
+        check(&ws);
+    }
+
+    #[test]
+    fn a_moved_diameter_is_drawn_where_it_was_put() {
+        let (ws, _) = sketch(&[
+            json!(["circle", {"center": [0, 0], "radius": 10}]),
+            keep(json!({"kind": "radius", "entities": [0], "value": 10})),
+            place(json!({"kind": "radius", "elements": [{"kind": "curve", "entity": 0}], "along": 1.8, "angle": 90})),
+        ]);
+        let (dim, label) = driving(&ws);
+        near_both(dim, [screen(&ws, DVec2::new(0.0, -10.0)), screen(&ws, DVec2::new(0.0, 10.0))]);
+        near(label, screen(&ws, DVec2::new(0.0, 18.0)));
+    }
+
+    /// Too small on screen for its value: the value waits outside, where both arrowheads stay clear of it.
+    #[test]
+    fn a_small_circles_moved_value_waits_outside() {
+        let (ws, _) = sketch(&[
+            json!(["circle", {"center": [0, 0], "radius": 0.5}]),
+            keep(json!({"kind": "radius", "entities": [0], "value": 0.5})),
+            place(json!({"kind": "radius", "elements": [{"kind": "curve", "entity": 0}], "along": 0.4, "angle": 0})),
+        ]);
+        let (dim, label) = driving(&ws);
+        let radius = dim[0].distance(dim[1]) / 2.0;
+        assert!(radius < 30.0, "{radius}");
+        // "Ø 1 mm" is about 43 px wide; 5 px beside it and 9 px of arrowhead.
+        let want = dim[1] + vec2(9.0 + 5.0 + 21.6, 0.0);
+        near(label, want);
+    }
+
+    #[test]
+    fn a_moved_gap_is_drawn_where_it_was_put() {
+        let (ws, _) = sketch(&[
+            line([0.0, 0.0], [0.0, 20.0]),
+            line([15.0, 0.0], [15.0, 30.0]),
+            keep(json!({"kind": "point_distance", "value": 15, "elements": [side(0), side(1)]})),
+            place(json!({"kind": "point_distance", "elements": [side(0), side(1)], "along": 0.5, "out": 30})),
+        ]);
+        let (dim, label) = distance(&ws);
+        near_both(dim, [screen(&ws, DVec2::new(0.0, 40.0)), screen(&ws, DVec2::new(15.0, 40.0))]);
+        near(label, screen(&ws, DVec2::new(7.5, 40.0)));
+        near_both(ws.point_dims()[0].ends, [screen(&ws, DVec2::new(0.0, 20.0)), screen(&ws, DVec2::new(15.0, 30.0))]);
+    }
+
+    #[test]
+    fn the_value_clears_the_arrowheads() {
+        for (radius, at, want) in
+            [(100.0, 50.0, 50.0), (100.0, 80.0, 61.0), (100.0, 115.0, 139.0), (100.0, 160.0, 160.0), (20.0, 5.0, 59.0)]
+        {
+            assert!((clear_of_rim(radius, at, 30.0) - want).abs() < 1e-3, "{radius} {at}: {}", clear_of_rim(radius, at, 30.0));
+        }
+    }
+
+    #[test]
+    fn unmoved_dimensions_stay_where_they_were() {
+        let up = |p: Pos2| p + vec2(0.0, -45.0);
+        let level = line([0.0, 0.0], [20.0, 0.0]);
+        let (ws, _) = sketch(&[level.clone(), keep(json!({"kind": "distance", "entities": [0], "value": 20}))]);
+        let at = |ws: &Workspace, x, y| screen(ws, DVec2::new(x, y));
+        near_both(driving(&ws).0, [up(at(&ws, 0.0, 0.0)), up(at(&ws, 20.0, 0.0))]);
+        near(driving(&ws).1, up(at(&ws, 10.0, 0.0)));
+
+        // A rectangle's bottom side: 70 px below it.
+        let rectangle = json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}]);
+        let (ws, _) = sketch(&[rectangle, keep(json!({"kind": "distance", "entities": [0], "value": 12}))]);
+        near(driving(&ws).1, at(&ws, 10.0, 4.0) + vec2(0.0, 70.0));
+
+        let slanted = line([0.0, 0.0], [10.0, 8.0]);
+        let (ws, _) = sketch(&[slanted, keep(json!({"kind": "distance", "entities": [0], "value": 10, "along": "horizontal"}))]);
+        near_both(driving(&ws).0, [up(at(&ws, 0.0, 8.0)), up(at(&ws, 10.0, 8.0))]);
+        near(driving(&ws).1, up(at(&ws, 5.0, 8.0)));
+
+        let circle = json!(["circle", {"center": [0, 0], "radius": 10}]);
+        let (ws, _) = sketch(&[circle, keep(json!({"kind": "radius", "entities": [0], "value": 10}))]);
+        let (c, r) = (at(&ws, 0.0, 0.0), at(&ws, 10.0, 0.0).x - at(&ws, 0.0, 0.0).x);
+        near_both(driving(&ws).0, [c - vec2(0.82, 0.57) * r, c + vec2(0.82, 0.57) * r]);
+        near(driving(&ws).1, c + vec2(0.82, 0.57) * r * 0.55);
+
+        let ends = json!([{"kind": "point", "entity": 0, "index": 0}, {"kind": "point", "entity": 0, "index": 1}]);
+        let (ws, _) = sketch(&[level, keep(json!({"kind": "point_distance", "value": 20, "elements": ends}))]);
+        near_both(distance(&ws).0, [up(at(&ws, 0.0, 0.0)), up(at(&ws, 20.0, 0.0))]);
+        near(distance(&ws).1, up(at(&ws, 10.0, 0.0)));
+
+        let (ws, _) = sketch(&[
+            line([0.0, 0.0], [0.0, 20.0]),
+            line([15.0, 0.0], [15.0, 30.0]),
+            keep(json!({"kind": "point_distance", "value": 15, "elements": [side(0), side(1)]})),
+        ]);
+        near_both(distance(&ws).0, [up(at(&ws, 0.0, 30.0)), up(at(&ws, 15.0, 30.0))]);
+        near(distance(&ws).1, up(at(&ws, 7.5, 30.0)));
+    }
+
+    #[test]
+    fn a_click_opens_a_moved_value_and_nothing_at_its_old_place() {
+        let (mut ws, ctx) = sketch(&[line([0.0, 0.0], [20.0, 0.0]), keep(json!({"kind": "distance", "entities": [0], "value": 20}))]);
+        let sketch = ws.session.active_sketch.unwrap();
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        let old = driving(&ws).1;
+        ws.run("place_dimension", json!({"kind": "distance", "elements": [side(0)], "along": 0.5, "out": -15})).unwrap();
+        let new = driving(&ws).1;
+        assert!(new.distance(old) > 100.0, "{old:?} {new:?}");
+        tap(&ctx, &mut ws, new);
+        assert!(matches!(ws.dim_edit, Some(DimEdit { entity: 0, kind: DimKind::Length, .. })), "{:?}", ws.dim_edit);
+        (ws.dim_edit, ws.numeric) = (None, None);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        tap(&ctx, &mut ws, old);
+        assert_eq!(ws.dim_edit, None);
+    }
+
+    /// Its own value shows only for a picked line without a kept one.
+    #[test]
+    fn only_drawn_values_are_listed() {
+        let (mut ws, _) = sketch(&[
+            line([0.0, 0.0], [20.0, 0.0]),
+            line([20.0, 0.0], [20.0, 9.0]),
+            keep(json!({"kind": "distance", "entities": [0], "value": 20})),
+        ]);
+        let sketch = ws.session.active_sketch.unwrap();
+        let mut shown = |picked: &[u32]| {
+            ws.session.selection = picked.iter().map(|&entity| Pick::SketchEntity { sketch, entity }).collect();
+            ws.shown_entity_dims().iter().map(|d| d.entity).collect::<Vec<_>>()
+        };
+        assert_eq!((shown(&[0]), shown(&[1])), (vec![], vec![1]));
+        assert_eq!(shown(&[0, 1]), Vec::<u32>::new(), "a corner shows its angle alone");
     }
 }

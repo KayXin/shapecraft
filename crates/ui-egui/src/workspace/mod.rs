@@ -392,6 +392,9 @@ pub struct Workspace {
     /// A selected sketch line's ↕ being dragged: (sketch, line, the elements before, press point).
     /// What the last sketch tool drew (selected afterwards, shown blue rather than orange).
     pub(crate) just_drawn: Vec<Pick>,
+    /// Where the values of dimensions that aren't kept were dragged, for as long as they show: each a dimension of the
+    /// sketch holding its place (its own value is not used).
+    pub(crate) label_spots: Vec<(ItemId, shapecraft_doc::Constraint)>,
     /// Which elements of the sketch being edited are fully defined, for the revision and sketch it was found for.
     defined: Option<(u64, ItemId, Vec<bool>)>,
     pub(crate) side_drag: Option<(ItemId, u32, Vec<shapecraft_doc::SketchEntity>, Pos2)>,
@@ -926,6 +929,7 @@ impl Workspace {
             curve_drag: None,
             trim_drag: None,
             just_drawn: Vec::new(),
+            label_spots: Vec::new(),
             defined: None,
             live_step: None,
             cut_base: None,

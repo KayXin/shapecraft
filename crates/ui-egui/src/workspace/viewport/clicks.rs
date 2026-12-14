@@ -320,10 +320,8 @@ impl Workspace {
         self.commit_dim_edit();
         // A driving dimension's value: type a new one. On a touch screen the numpad opens beside it, as a
         // tool's value pill does (#84).
-        if let Some((sketch, entity, kind, ..)) =
-            self.driving_dims().0.into_iter().find(|d| (Self::driving_label(d.2, d.5) - c).length() < 30.0)
-        {
-            self.dim_edit = Some(DimEdit { sketch, entity, kind, other: None, pair: None });
+        if let Some(d) = self.driving_dims().0.into_iter().find(|d| (d.label - c).length() < 30.0) {
+            self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
             self.numeric = Some(String::new());
             self.numpad_at = Some(c);
             return;
@@ -350,12 +348,7 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
-        if let Some(d) = self
-            .entity_dims()
-            .into_iter()
-            .filter(|_| self.picked_corner().is_none())
-            .find(|d| (d.label - c).length() < 40.0 && (d.label.y - c.y).abs() < 12.0)
-        {
+        if let Some(d) = self.shown_entity_dims().into_iter().find(|d| (d.label - c).length() < 40.0 && (d.label.y - c.y).abs() < 12.0) {
             self.dim_edit = Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
             self.numeric = Some(String::new());
             self.numpad_at = Some(c);

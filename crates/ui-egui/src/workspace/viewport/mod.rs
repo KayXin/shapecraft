@@ -24,6 +24,8 @@ mod dimensions;
 mod gizmo;
 mod gpu;
 mod handles;
+#[cfg(test)]
+mod in_app;
 mod in_place;
 mod navigate;
 pub(in crate::workspace) mod paint;

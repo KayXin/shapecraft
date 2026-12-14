@@ -70,8 +70,9 @@ pub(super) const DIAMETER: f32 = -2.0;
 pub(super) const ARC_LEADER: f32 = -4.0;
 
 /// A circle's diameter as 26.200 shows it (s11-060/061): a dashed line across, arrowheads at the rim, the value
-/// turned along it a little past the middle toward `b` (boxed while live).
-pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, typed: Option<&str>, live: bool) {
+/// turned along it at `at` (boxed while live). With the value past the rim at `b`, the line runs on to it and both
+/// arrowheads point in from outside.
+pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, at: Pos2, text: &str, typed: Option<&str>, live: bool) {
     let d = b - a;
     if d.length() < 4.0 {
         typed_at_start(painter, a.lerp(b, 0.5), typed);
@@ -80,19 +81,20 @@ pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str
     let u = d.normalized();
     let pp = vec2(-u.y, u.x);
     let white = Color32::WHITE;
+    let outside = (at - b).dot(u) > 0.0;
     // The line stops for the value, or the dashes run through its digits.
-    let at = a + d * 0.775;
     let gap = match typed {
         None if !live => painter.layout_no_wrap(text.to_string(), theme::mono(12.0), white).size().x / 2.0 + 5.0,
         _ => 0.0,
     };
-    let gap = if gap * 2.0 < d.length() { gap } else { 0.0 };
+    let gap = if outside || gap * 2.0 < d.length() { gap } else { 0.0 };
     for (from, to) in [(a, at - u * gap), (at + u * gap, b)] {
         if (to - from).dot(u) > 1.0 {
             painter.add(egui::Shape::dashed_line(&[from, to], Stroke::new(1.0, white), 4.0, 3.0));
         }
     }
-    for (tip, s) in [(a, 1.0f32), (b, -1.0)] {
+    let inward = if outside { -1.0f32 } else { 1.0 };
+    for (tip, s) in [(a, inward), (b, -inward)] {
         painter.add(egui::Shape::convex_polygon(
             vec![tip, tip + u * 9.0 * s + pp * 3.5, tip + u * 9.0 * s - pp * 3.5],
             white,
@@ -102,6 +104,19 @@ pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str
     match typed {
         Some(t) => value_field(painter, at, t),
         None => sketch_dimension_label(painter, at, u, text, live),
+    }
+}
+
+/// How far from a circle's center a value wanted at `at` goes so it covers neither arrowhead: `half` is half its length
+/// with some room, and an arrowhead is 9 px long on either side of the rim.
+pub(super) fn clear_of_rim(radius: f32, at: f32, half: f32) -> f32 {
+    let (inside, outside) = (radius - 9.0 - half, radius + 9.0 + half);
+    if at <= inside || at >= outside {
+        at
+    } else if inside >= 0.0 && at - inside <= outside - at {
+        inside
+    } else {
+        outside
     }
 }
 
@@ -130,9 +145,17 @@ pub(super) fn radius_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, 
 }
 
 /// A sketch dimension as 26.200 draws it: extension lines from the ends `ends` out to `dim`, the dimension line
-/// with arrowheads, and the value along it, upright. `live` puts the value in a black box with a blue rim; typing
-/// shows the value field instead.
-pub(super) fn sketch_dimension(painter: &egui::Painter, ends: [Pos2; 2], dim: [Pos2; 2], text: &str, typed: Option<&str>, live: bool) {
+/// with arrowheads, and the value at `mid` along it, upright. `live` puts the value in a black box with a blue rim;
+/// typing shows the value field instead.
+pub(super) fn sketch_dimension(
+    painter: &egui::Painter,
+    ends: [Pos2; 2],
+    dim: [Pos2; 2],
+    mid: Pos2,
+    text: &str,
+    typed: Option<&str>,
+    live: bool,
+) {
     let d = dim[1] - dim[0];
     if d.length() < 2.0 {
         typed_at_start(painter, ends[0], typed);
@@ -149,7 +172,6 @@ pub(super) fn sketch_dimension(painter: &egui::Painter, ends: [Pos2; 2], dim: [P
     for (p, s) in [(dim[0], 1.0f32), (dim[1], -1.0)] {
         painter.add(egui::Shape::convex_polygon(vec![p, p + u * 9.0 * s + perp * 3.5, p + u * 9.0 * s - perp * 3.5], col, Stroke::NONE));
     }
-    let mid = dim[0] + d * 0.5;
     if let Some(t) = typed {
         value_field(painter, mid, t);
         return;
@@ -215,7 +237,7 @@ pub(super) fn screen_dim(painter: &egui::Painter, a: Pos2, b: Pos2, offset: f32,
     }
     let n = vec2(-(b - a).y, (b - a).x).normalized();
     let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-    sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], text, typed, live);
+    sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], a.lerp(b, 0.5) + n * offset, text, typed, live);
 }
 
 /// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
