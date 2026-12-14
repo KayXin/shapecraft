@@ -2,6 +2,18 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.8-alpha
+**The Move, Scale and Pattern handles get a cleaner look, and the iPhone and iPad icon follows the dark and tinted home screens (thanks kryptoniite on Discord).**
+### New
+- **Dark and tinted app icons on iPhone and iPad** (iOS 18 and later): the icon follows the home screen's Dark and
+  Tinted looks.
+- **Hovering a Move arrow or turning arrow shows its value and Copy along it** before you drag, and keeps them for a
+  moment after the pointer leaves, so Copy is in reach. A plane tab lights up.
+### Changed
+- **New look for the Move, Scale, Linear and Circular Pattern handles:** each arrow is one rounded outline with a
+  chevron head, turning arrows are slimmer with a barb at each end, plane tabs and Scale's hammers have rounded
+  corners, and a handle turns light blue under the pointer and deeper blue while in use.
+
 ## 0.14.7-alpha
 **Touch screens pick and undo the way they should (thanks kryptoniite on Discord for the list), plus three sketching additions.**
 ### New
