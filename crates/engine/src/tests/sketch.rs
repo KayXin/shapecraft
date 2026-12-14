@@ -2365,3 +2365,77 @@ fn a_moved_dimension_goes_with_its_line() {
         assert_eq!(s.active_sketch().unwrap().entities.len(), left);
     }
 }
+
+#[test]
+fn a_dimension_is_deleted_by_what_it_measures() {
+    let (mut s, mut names) = dimensioned();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "along": "horizontal", "value": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "entities": [0, 1], "value": 30})).unwrap();
+    names.extend([
+        json!({"kind": "distance", "elements": [side(1)], "type": "horizontal"}),
+        json!({"kind": "angle", "elements": [side(0), side(1)]}),
+        json!({"kind": "radius", "elements": [rim(5)]}),
+    ]);
+    for name in names {
+        let before = s.active_sketch().unwrap().clone();
+        s.execute("delete_constraint", &name).unwrap();
+        let after = s.active_sketch().unwrap().clone();
+        assert_eq!(after.entities, before.entities);
+        assert_eq!(after.constraints.len() + 1, before.constraints.len());
+        let removed: Vec<_> = before.constraints.iter().filter(|c| !after.constraints.contains(c)).collect();
+        assert_eq!(removed.len(), 1);
+        let c = removed[0];
+        assert_eq!(serde_json::to_value(c).unwrap()["kind"], name["kind"]);
+        assert_eq!(serde_json::to_value(c.elements()).unwrap(), name["elements"]);
+        if let shapecraft_doc::Constraint::Distance { along, .. } = c {
+            assert_eq!(serde_json::to_value(along).unwrap(), name.get("type").cloned().unwrap_or(json!("absolute")));
+        }
+        let mut wanted = before.constraints.clone();
+        wanted.retain(|other| other != c);
+        assert_eq!(after.constraints, wanted);
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, after.constraints);
+    }
+}
+
+#[test]
+fn deleting_a_dimension_that_is_not_there_changes_nothing() {
+    let (mut s, _) = dimensioned();
+    for name in [
+        json!({"kind": "distance", "elements": [side(3)]}),
+        json!({"kind": "distance", "elements": [side(0)], "type": "vertical"}),
+        json!({"kind": "parallel", "elements": [side(0), side(1)]}),
+        json!({"kind": "radius", "elements": [rim(4), rim(5)]}),
+        json!({"kind": "radius", "elements": []}),
+        json!({}),
+    ] {
+        let before = s.active_sketch().unwrap().clone();
+        assert!(s.execute("delete_constraint", &name).is_err());
+        assert_eq!(s.active_sketch().unwrap(), &before);
+    }
+}
+
+#[test]
+fn named_dimension_deletion_refuses_closed_sketches_and_invalid_selectors() {
+    let (mut s, _) = dimensioned();
+    let first = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [1,1], "b": [11,1]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
+    for p in [
+        json!({"sketch": first.0, "kind": "distance", "elements": [side(0)]}),
+        json!({"kind": "distance", "elements": [side(0)], "type": 7}),
+        json!({"kind": "distance", "elements": [side(0)], "type": null}),
+        json!({"kind": 7, "index": 0}),
+        json!({"kind": null, "index": 0}),
+    ] {
+        let before = s.doc.sketches.clone();
+        let history = s.doc.history.clone();
+        assert!(s.execute("delete_constraint", &p).is_err(), "{p}");
+        assert_eq!(s.doc.sketches, before);
+        assert_eq!(s.doc.history, history);
+    }
+}

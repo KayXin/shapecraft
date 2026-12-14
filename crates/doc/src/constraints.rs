@@ -401,12 +401,13 @@ impl Constraint {
 
     /// Whether both are the same dimension: its kind, Distance Type, and elements in the same order, whatever the value.
     ///
-    /// Only for the dimensions whose value can be moved: lengths, radii and distances.
+    /// For lengths, radii, distances and angles.
     pub fn same_dimension(&self, o: &Constraint) -> bool {
         match (self, o) {
             (Constraint::Distance { a, along, .. }, Constraint::Distance { a: b, along: other, .. }) => (a, along) == (b, other),
             (Constraint::Radius { a, .. }, Constraint::Radius { a: b, .. }) => a == b,
-            (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) => (a, b) == (x, y),
+            (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. })
+            | (Constraint::Angle { a, b, .. }, Constraint::Angle { a: x, b: y, .. }) => (a, b) == (x, y),
             _ => false,
         }
     }

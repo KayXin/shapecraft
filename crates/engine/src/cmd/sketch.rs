@@ -224,19 +224,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Remove one of the sketch's constraints",
-            params: r#"{"sketch": id?, "index": n}"#,
+            params: r#"{"sketch": id?, "index": n} or {"sketch": id?, "kind": "distance"|"point_distance"|"radius"|"angle", "elements": [Element, …] (in dimension order), "type": "absolute"|"horizontal"|"vertical"? (distance; default absolute)}"#,
             modifies: true,
             enabled: in_sketch,
-            run: |s, p| {
-                let id = target_sketch(s, p)?;
-                let index = p.f64("index")?;
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
-                    return Err(EngineError::BadParams(format!("no constraint {index}")));
-                }
-                sketch.constraints.remove(index as usize);
-                Ok(json!({ "constraints": sketch.constraints.len() }))
-            },
+            run: delete_constraint,
         },
         CommandSpec {
             id: "place_dimension",
@@ -1152,8 +1143,50 @@ fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
     label.and_then(|p| c.placed_at(&sketch.entities, p)).unwrap_or(c)
 }
 
-/// Puts a kept dimension's value somewhere else. The dimension is named by its kind and elements, not by its number: when
-/// the history is rebuilt the constraints can come out in another order.
+/// Removes a dimension by kind and ordered elements, or a constraint by its list index.
+fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = target_sketch(s, p)?;
+    let dimension = if p.raw("kind").is_some() {
+        let kind = p.str("kind")?;
+        if p.raw("sketch").is_some() {
+            p.id("sketch")?;
+        }
+        if s.active_sketch != Some(id) {
+            return Err(EngineError::BadParams("only the open sketch's dimensions can be deleted".into()));
+        }
+        if kind == "distance" && p.raw("type").is_some() {
+            p.str("type")?;
+        }
+        let elements: Vec<Element> = p.parse("elements")?;
+        Some(match (kind, &elements[..]) {
+            ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: None },
+            ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: None },
+            ("radius", &[a]) => Constraint::Radius { a, value: 0.0, spot: None },
+            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0 },
+            _ => return Err(EngineError::BadParams("those aren't a dimension's kind and elements".into())),
+        })
+    } else {
+        None
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let index = if let Some(dimension) = dimension {
+        match sketch.constraints.iter().position(|c| c.same_dimension(&dimension)) {
+            Some(index) => index,
+            None if s.replaying => return Ok(json!({})),
+            None => return Err(EngineError::BadParams("there's no such dimension".into())),
+        }
+    } else {
+        let index = p.f64("index")?;
+        if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
+            return Err(EngineError::BadParams(format!("no constraint {index}")));
+        }
+        index as usize
+    };
+    sketch.constraints.remove(index);
+    Ok(json!({"constraints": sketch.constraints.len()}))
+}
+
+/// Puts a kept dimension's value somewhere else, identified by kind and ordered elements.
 fn place_dimension(s: &mut Session, p: &Params) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams(m.into());
     let number = |key: &str| p.f64(key).and_then(|v| if v.abs() <= 1e9 { Ok(v) } else { Err(bad("that's too far away")) });
