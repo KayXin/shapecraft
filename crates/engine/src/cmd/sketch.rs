@@ -486,12 +486,12 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 let entities = sketch.entities.clone();
                 for c in &mut sketch.constraints {
                     match c {
-                        Constraint::Distance { a, value, along } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
+                        Constraint::Distance { a, value, along, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
                             if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
                                 *value = along.measure(*p, *q);
                             }
                         }
-                        Constraint::Radius { a, value } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
+                        Constraint::Radius { a, value, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
                             match entities.get(a.entity() as usize) {
                                 Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
                                 Some(SketchEntity::Arc { a: p, mid, b: q }) => {
@@ -802,14 +802,14 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
                     Some("vertical") => shapecraft_doc::Along::Vertical,
                     Some(other) => return Err(EngineError::BadParams(format!("no distance type '{other}'"))),
                 };
-                Constraint::Distance { a: shapecraft_doc::constraints::Element::Segment { entity, index }, value, along }
+                Constraint::Distance { a: shapecraft_doc::constraints::Element::Segment { entity, index }, value, along, spot: None }
             } else {
                 // Only round curves have a radius (a line refused here, not left for the solver to choke on).
                 let round = sketch.entities.get(entity as usize).and_then(shapecraft_doc::constraints::curve).is_some();
                 if !round {
                     return Err(EngineError::NotAvailable("a radius needs a circle or an arc".into()));
                 }
-                Constraint::Radius { a: shapecraft_doc::constraints::Element::Curve { entity }, value }
+                Constraint::Radius { a: shapecraft_doc::constraints::Element::Curve { entity }, value, spot: None }
             }
         }
         // The angle between two lines (degrees): the later-picked line turns about the corner they share, keeping
@@ -1095,7 +1095,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         _ => return Err(EngineError::NotAvailable("pick two points, a point and a line, or two parallel lines".into())),
     };
     let between_lines = ok_line(&a);
-    let c = Constraint::PointDistance { a, b, value };
+    let c = Constraint::PointDistance { a, b, value, spot: None };
     sketch.constraints.retain(|o| !same(o, a, b));
     let mut all = sketch.constraints.clone();
     if between_lines {
@@ -1541,7 +1541,7 @@ fn fillet_radius(s: &mut Session, p: &Params) -> Result<Value> {
     }
     sketch.entities = list;
     for c in &mut sketch.constraints {
-        if let Constraint::Radius { a, value } = c
+        if let Constraint::Radius { a, value, .. } = c
             && group.contains(&a.entity())
         {
             *value = r;
@@ -1763,6 +1763,7 @@ fn link_offsets(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64)
                             a: Element::Point { entity: j as u32, index: 0 },
                             b: Element::Segment { entity: i, index: 0 },
                             value: distance,
+                            spot: None,
                         });
                         break;
                     }

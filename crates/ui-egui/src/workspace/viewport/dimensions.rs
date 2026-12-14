@@ -248,7 +248,7 @@ impl Workspace {
             let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
             for c in &sk.constraints {
                 match *c {
-                    shapecraft_doc::Constraint::Distance { a, value, along } => {
+                    shapecraft_doc::Constraint::Distance { a, value, along, .. } => {
                         let entity = a.entity();
                         has.push((sk.id, entity));
                         let rect = shapecraft_doc::rectangle_loop(&sk.entities, entity).and_then(|lp| {
@@ -293,7 +293,7 @@ impl Workspace {
                             dims.push((sk.id, entity, DimKind::Length, value, [sa, sb], [sa + n, sb + n]));
                         }
                     }
-                    shapecraft_doc::Constraint::Radius { a, value } => {
+                    shapecraft_doc::Constraint::Radius { a, value, .. } => {
                         let entity = a.entity();
                         has.push((sk.id, entity));
                         let center = match sk.entities.get(entity as usize) {
@@ -548,7 +548,7 @@ impl Workspace {
     /// square to the first line, if they have turned.
     fn gap_dim(&self, sk: &Sketch, a: Element, b: Element, live: bool) -> Option<PointDim> {
         // How far the lines are from a distance of 0: what the solver measures.
-        let value = residuals(&sk.entities, &Constraint::PointDistance { a, b, value: 0.0 })?.first().copied()?;
+        let value = residuals(&sk.entities, &Constraint::PointDistance { a, b, value: 0.0, spot: None })?.first().copied()?;
         let line = |el: Element| match sk.entities.get(el.entity() as usize) {
             Some(SketchEntity::Line { a, b }) => Some([*a, *b]),
             _ => None,

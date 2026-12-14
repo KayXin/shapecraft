@@ -625,7 +625,7 @@ fn a_distance_between_two_edges_moves_the_second() {
         assert!((upright(&s, k) - x).abs() < 1e-5, "line {k} at {}", upright(&s, k));
     }
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 100.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 100.0, spot: None }], 1));
     s.execute("undo", &json!({})).unwrap();
     let after = s.active_sketch().unwrap();
     assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints), "one undo takes it all back");
@@ -651,7 +651,7 @@ fn an_edge_distance_replaces_one_from_an_end() {
     gap(&mut s, 4, 3, 70.0).unwrap();
     assert!((upright(&s, 3) + 60.0).abs() < 1e-5, "{}", upright(&s, 3));
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0, spot: None }], 1));
 }
 
 /// The corner may be the end of the side that meets the edge there.
@@ -666,7 +666,7 @@ fn an_edge_distance_replaces_one_from_a_shared_corner() {
     gap(&mut s, 4, 3, 70.0).unwrap();
     assert!((upright(&s, 4) + 130.0).abs() < 1e-5 && (upright(&s, 3) + 60.0).abs() < 1e-5, "{} {}", upright(&s, 4), upright(&s, 3));
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0, spot: None }], 1));
 }
 
 /// Without its Parallel constraint a kept distance lets the lines turn; typing it again straightens them.

@@ -773,8 +773,8 @@ fn shapr_sketch_constraints_go_out_and_come_back() {
         C::Perpendicular { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 } },
         C::Coincident { a: E::Point { entity: 0, index: 1 }, b: E::Point { entity: 1, index: 0 } },
         C::Coincident { a: E::Point { entity: 0, index: 0 }, b: E::origin_at(glam::DVec2::ZERO).unwrap() },
-        C::Distance { a: E::Segment { entity: 0, index: 0 }, value: 30.0, along: shapecraft_doc::Along::Absolute },
-        C::Radius { a: E::Curve { entity: 2 }, value: 6.0 },
+        C::Distance { a: E::Segment { entity: 0, index: 0 }, value: 30.0, along: shapecraft_doc::Along::Absolute, spot: None },
+        C::Radius { a: E::Curve { entity: 2 }, value: 6.0, spot: None },
         C::Angle { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 90.0 },
     ];
     let mut k = k.clone();
@@ -850,7 +850,7 @@ fn shapr_edge_distances_go_out_and_come_back() {
     s.execute("line", &json!({"a": [15, 0], "b": [15, 30]})).unwrap();
     let want = vec![
         C::Parallel { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 } },
-        C::PointDistance { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 15.0 },
+        C::PointDistance { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 15.0, spot: None },
     ];
     let sk = s.active_sketch.unwrap();
     s.doc.sketch_mut(sk).unwrap().constraints = want.clone();

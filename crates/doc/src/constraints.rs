@@ -126,6 +126,41 @@ pub struct OffsetSpot {
     pub t: Option<f64>,
 }
 
+/// Where a length's or a distance's value was put, relative to what it measures.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LineSpot {
+    /// 0 at the first measured end, 1 at the second.
+    pub along: f64,
+    /// How far the dimension line is from what it measures, in mm: positive is to the left of first end → second,
+    /// up for a horizontal length, right for a vertical one, and along the first line for a gap between two.
+    pub out: f64,
+}
+
+/// Where a circle's diameter was put.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundSpot {
+    /// The value's direction from the center, in radians from the sketch's X axis.
+    pub angle: f64,
+    /// 0 at the center, 1 at the rim, more outside.
+    pub along: f64,
+}
+
+/// A moved dimension, in sketch coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedDimension {
+    /// The value's place on the dimension line.
+    pub label: DVec2,
+    /// The dimension line's ends; for a diameter the far rim point, then the one by the value.
+    pub line: [DVec2; 2],
+    /// Where the extension lines start (the same as `line` where there is none).
+    pub ends: [DVec2; 2],
+}
+
+/// A stored or given number that can place something: not NaN, infinite or absurdly large.
+fn usable(x: f64) -> Option<f64> {
+    (x.abs() <= 1e9).then_some(x)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Constraint {
@@ -195,11 +230,17 @@ pub enum Constraint {
         /// Measured straight, or across one sketch axis only.
         #[serde(default, skip_serializing_if = "Along::is_absolute")]
         along: Along,
+        /// Where its value was put; `None` is its automatic place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spot: Option<LineSpot>,
     },
     /// A driving dimension: a circle's or arc's radius.
     Radius {
         a: Element,
         value: f64,
+        /// Where a circle's diameter was put; `None` is its automatic place. An arc's stays put.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spot: Option<RoundSpot>,
     },
     /// A driving dimension: the angle in degrees between two straight sides, measured between the rays leaving the
     /// corner they share (their nearest ends), as observed s15-006 (an obtuse corner reads 120.9638°).
@@ -214,6 +255,9 @@ pub enum Constraint {
         a: Element,
         b: Element,
         value: f64,
+        /// Where its value was put; `None` is its automatic place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spot: Option<LineSpot>,
     },
     /// A driving dimension: curves and their copies, all the same distance apart.
     Offset {
@@ -266,10 +310,10 @@ impl Constraint {
             Constraint::Tangent { inside, .. } => Constraint::Tangent { a: el(0)?, b: el(1)?, inside },
             Constraint::Symmetric { .. } => Constraint::Symmetric { a: el(0)?, b: el(1)?, axis: el(2)? },
             Constraint::Lock { .. } => Constraint::Lock { entity: el(0)?.entity() },
-            Constraint::Distance { value, along, .. } => Constraint::Distance { a: el(0)?, value, along },
-            Constraint::Radius { value, .. } => Constraint::Radius { a: el(0)?, value },
+            Constraint::Distance { value, along, spot, .. } => Constraint::Distance { a: el(0)?, value, along, spot },
+            Constraint::Radius { value, spot, .. } => Constraint::Radius { a: el(0)?, value, spot },
             Constraint::Angle { value, .. } => Constraint::Angle { a: el(0)?, b: el(1)?, value },
-            Constraint::PointDistance { value, .. } => Constraint::PointDistance { a: el(0)?, b: el(1)?, value },
+            Constraint::PointDistance { value, spot, .. } => Constraint::PointDistance { a: el(0)?, b: el(1)?, value, spot },
             Constraint::Offset { ref pairs, value, at } => {
                 let moved = |(i, p): (usize, &OffsetPair)| Some(OffsetPair { source: el(2 * i)?, copy: el(2 * i + 1)?, ..*p });
                 Constraint::Offset { pairs: pairs.iter().enumerate().map(moved).collect::<Option<_>>()?, value, at }
@@ -295,10 +339,10 @@ impl Constraint {
             Constraint::Tangent { a, b, inside } => Constraint::Tangent { a: m(a)?, b: m(b)?, inside },
             Constraint::Symmetric { a, b, axis } => Constraint::Symmetric { a: m(a)?, b: m(b)?, axis: m(axis)? },
             Constraint::Lock { entity } => Constraint::Lock { entity: map(entity)? },
-            Constraint::Distance { a, value, along } => Constraint::Distance { a: m(a)?, value, along },
-            Constraint::Radius { a, value } => Constraint::Radius { a: m(a)?, value },
+            Constraint::Distance { a, value, along, spot } => Constraint::Distance { a: m(a)?, value, along, spot },
+            Constraint::Radius { a, value, spot } => Constraint::Radius { a: m(a)?, value, spot },
             Constraint::Angle { a, b, value } => Constraint::Angle { a: m(a)?, b: m(b)?, value },
-            Constraint::PointDistance { a, b, value } => Constraint::PointDistance { a: m(a)?, b: m(b)?, value },
+            Constraint::PointDistance { a, b, value, spot } => Constraint::PointDistance { a: m(a)?, b: m(b)?, value, spot },
             Constraint::Offset { ref pairs, value, at } => {
                 let mut left = Vec::new();
                 let mut spot = OffsetSpot::default();
@@ -348,11 +392,139 @@ impl Constraint {
             .flat_map(|p| match (p.source, p.copy) {
                 (a @ Element::Segment { .. }, b @ Element::Segment { entity, .. }) => vec![
                     Constraint::Parallel { a, b },
-                    Constraint::PointDistance { a: Element::Point { entity, index: 0 }, b: a, value: *value },
+                    Constraint::PointDistance { a: Element::Point { entity, index: 0 }, b: a, value: *value, spot: None },
                 ],
                 (a, b) => vec![Constraint::Concentric { a, b }],
             })
             .collect()
+    }
+
+    /// Whether both are the same kind of dimension on the same elements in the same order, whatever their values.
+    ///
+    /// Only for the dimensions whose value can be moved: lengths, radii and distances.
+    pub fn same_dimension(&self, o: &Constraint) -> bool {
+        match (self, o) {
+            (Constraint::Distance { a, .. }, Constraint::Distance { a: b, .. })
+            | (Constraint::Radius { a, .. }, Constraint::Radius { a: b, .. }) => a == b,
+            (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) => (a, b) == (x, y),
+            _ => false,
+        }
+    }
+
+    /// Where a moved dimension is drawn.
+    ///
+    /// `None` when it is in its automatic place, can't be moved, or its stored numbers are unusable.
+    pub fn placed(&self, es: &[SketchEntity]) -> Option<PlacedDimension> {
+        match *self {
+            Constraint::Radius { a, spot: Some(RoundSpot { angle, along }), .. } => {
+                let (center, radius) = circle_of(es, a)?;
+                let out = DVec2::from_angle(usable(angle)?) * radius;
+                let line = [center - out, center + out];
+                Some(PlacedDimension { label: center + out * usable(along).filter(|t| *t >= 0.0)?, line, ends: line })
+            }
+            Constraint::Distance { spot: Some(spot), .. } | Constraint::PointDistance { spot: Some(spot), .. } => {
+                let rail = self.rail(es)?;
+                let out = usable(spot.out)?;
+                let line = [rail.from + rail.n * out, rail.to + rail.n * out];
+                let label = line[0].lerp(line[1], usable(spot.along)?.clamp(0.0, 1.0));
+                let ends = match rail.measured {
+                    Measured::Points(ends) => ends,
+                    // A line's nearest end when the dimension line is past it, else no extension line.
+                    Measured::Lines(sides) => {
+                        let t = |p: DVec2| (p - rail.from).dot(rail.n);
+                        let end = |(p, q): (DVec2, DVec2), own: DVec2| {
+                            let (low, high) = if t(p) <= t(q) { (p, q) } else { (q, p) };
+                            if out > t(high) {
+                                high
+                            } else if out < t(low) {
+                                low
+                            } else {
+                                own
+                            }
+                        };
+                        [end(sides[0], line[0]), end(sides[1], line[1])]
+                    }
+                };
+                Some(PlacedDimension { label, line, ends })
+            }
+            _ => None,
+        }
+    }
+
+    /// The same dimension with its value moved to `p`, or as near as it goes; `None` when it can't be moved.
+    pub fn placed_at(&self, es: &[SketchEntity], p: DVec2) -> Option<Constraint> {
+        let p = DVec2::new(usable(p.x)?, usable(p.y)?);
+        let mut moved = self.clone();
+        match &mut moved {
+            Constraint::Radius { a, spot, .. } => {
+                let (center, radius) = circle_of(es, *a)?;
+                let d = p - center;
+                *spot = Some(RoundSpot { angle: d.to_angle(), along: d.length() / radius });
+            }
+            Constraint::Distance { spot, .. } | Constraint::PointDistance { spot, .. } => {
+                let rail = self.rail(es)?;
+                let (d, across) = (p - rail.from, rail.to - rail.from);
+                *spot = Some(LineSpot { along: (d.dot(across) / across.length_squared()).clamp(0.0, 1.0), out: d.dot(rail.n) });
+            }
+            _ => return None,
+        }
+        Some(moved)
+    }
+
+    /// How a length or a distance is laid out; `None` when it measures nothing.
+    fn rail(&self, es: &[SketchEntity]) -> Option<Rail> {
+        let aligned =
+            |p: DVec2, q: DVec2| Rail { from: p, to: q, n: (q - p).normalize_or_zero().perp(), measured: Measured::Points([p, q]) };
+        let rail = match *self {
+            Constraint::Distance { a, along, .. } => {
+                let (p, q) = segment_of(es, a)?;
+                let m = (p + q) / 2.0;
+                let measured = Measured::Points([p, q]);
+                match along {
+                    Along::Absolute => aligned(p, q),
+                    Along::Horizontal => Rail { from: DVec2::new(p.x, m.y), to: DVec2::new(q.x, m.y), n: DVec2::Y, measured },
+                    Along::Vertical => Rail { from: DVec2::new(m.x, p.y), to: DVec2::new(m.x, q.y), n: DVec2::X, measured },
+                }
+            }
+            Constraint::PointDistance { a, b, .. } => match (segment_of(es, a), segment_of(es, b)) {
+                (Some(s), Some(t)) => {
+                    let n = (s.1 - s.0).try_normalize()?;
+                    let (from, across) = ((s.0 + s.1) / 2.0, n.perp());
+                    let to = from + across * ((t.0 + t.1) / 2.0 - from).dot(across);
+                    Rail { from, to, n, measured: Measured::Lines([s, t]) }
+                }
+                (None, Some(t)) => {
+                    let (p, d) = (point_of(es, a)?, (t.1 - t.0).try_normalize()?);
+                    aligned(p, t.0 + d * (p - t.0).dot(d))
+                }
+                (None, None) => aligned(point_of(es, a)?, point_of(es, b)?),
+                (Some(_), None) => return None,
+            },
+            _ => return None,
+        };
+        (rail.from.distance(rail.to) > 1e-9).then_some(rail)
+    }
+}
+
+/// A dimension line before it is moved out: its two ends, and the direction it moves in.
+struct Rail {
+    from: DVec2,
+    to: DVec2,
+    n: DVec2,
+    measured: Measured,
+}
+
+/// What the extension lines of a dimension start from.
+enum Measured {
+    Points([DVec2; 2]),
+    Lines([(DVec2, DVec2); 2]),
+}
+
+/// A whole circle's center and radius (an arc's radius isn't drawn across it).
+fn circle_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
+    match (el, es.get(el.entity() as usize)?) {
+        (Element::Curve { .. }, SketchEntity::Circle { center, radius }) if *radius > 1e-9 => Some((*center, *radius)),
+        _ => None,
     }
 }
 
@@ -792,12 +964,12 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
             es.get(entity as usize)?;
             Vec::new()
         }
-        Constraint::Distance { a, value, along } => {
+        Constraint::Distance { a, value, along, .. } => {
             let s = segment_of(es, a)?;
             vec![along.measure(s.0, s.1) - value]
         }
-        Constraint::Radius { a, value } => vec![curve_of(es, a)?.1 - value],
-        Constraint::PointDistance { a, b, value } => {
+        Constraint::Radius { a, value, .. } => vec![curve_of(es, a)?.1 - value],
+        Constraint::PointDistance { a, b, value, .. } => {
             let p = point_of(es, a)?;
             match b {
                 Element::Segment { .. } => vec![line_distance(p, segment_of(es, b)?).abs() - value],
@@ -1455,7 +1627,7 @@ mod tests {
         assert_eq!(line_gap(&es, side(0), side(3)), None, "not parallel");
         assert_eq!(line_gap(&es, side(0), side(4)), None, "not a line");
         let end = Element::Point { entity: 1, index: 0 };
-        let kept = |a, b| Constraint::PointDistance { a, b, value: 7.0 };
+        let kept = |a, b| Constraint::PointDistance { a, b, value: 7.0, spot: None };
         for c in [kept(side(0), side(1)), kept(side(1), side(0)), kept(end, side(0))] {
             assert!(keeps_gap(&es, &c, side(0), side(1)) && keeps_gap(&es, &c, side(1), side(0)), "{c:?}");
             assert!(!keeps_gap(&es, &c, side(0), side(2)));
@@ -1502,14 +1674,15 @@ mod tests {
             Constraint::Coincident { a: pt(1, 1), b: pt(0, 1) },
         ];
         assert_eq!(fully_defined(&es, &cs), vec![true, false], "the radius is still free");
-        cs.push(Constraint::Radius { a: Element::Curve { entity: 1 }, value: 10.0 });
+        cs.push(Constraint::Radius { a: Element::Curve { entity: 1 }, value: 10.0, spot: None });
         assert_eq!(fully_defined(&es, &cs), vec![true, true]);
     }
 
     #[test]
     fn a_driving_distance_sets_a_lines_length() {
         let es = vec![line((0.0, 0.0), (3.0, 4.0))];
-        let cs = vec![Constraint::Distance { a: Element::Segment { entity: 0, index: 0 }, value: 10.0, along: Along::Absolute }];
+        let cs =
+            vec![Constraint::Distance { a: Element::Segment { entity: 0, index: 0 }, value: 10.0, along: Along::Absolute, spot: None }];
         let out = solve(&es, &cs, &Default::default()).unwrap();
         let SketchEntity::Line { a, b } = out[0] else { panic!("not a line") };
         assert!((a.distance(b) - 10.0).abs() < 1e-6);
@@ -1518,7 +1691,8 @@ mod tests {
     #[test]
     fn a_horizontal_distance_sets_only_the_lines_width() {
         let es = vec![line((0.0, 0.0), (3.0, 4.0))];
-        let cs = vec![Constraint::Distance { a: Element::Segment { entity: 0, index: 0 }, value: 6.0, along: Along::Horizontal }];
+        let cs =
+            vec![Constraint::Distance { a: Element::Segment { entity: 0, index: 0 }, value: 6.0, along: Along::Horizontal, spot: None }];
         let out = solve(&es, &cs, &Default::default()).unwrap();
         let SketchEntity::Line { a, b } = out[0] else { panic!("not a line") };
         assert!(((b.x - a.x).abs() - 6.0).abs() < 1e-6, "{a} {b}");
@@ -1643,7 +1817,7 @@ mod definition_tests {
         assert_eq!(fully_defined(&es, &cs), vec![false, false]);
         cs.push(Constraint::Lock { entity: 0 });
         assert_eq!(fully_defined(&es, &cs), vec![true, false], "the second line can still grow");
-        cs.push(Constraint::Distance { a: seg(1), value: 5.0, along: Along::Absolute });
+        cs.push(Constraint::Distance { a: seg(1), value: 5.0, along: Along::Absolute, spot: None });
         assert_eq!(fully_defined(&es, &cs), vec![true, true]);
     }
 
@@ -1671,10 +1845,10 @@ mod definition_tests {
             Constraint::Perpendicular { a: seg(2), b: seg(3) },
             Constraint::Horizontal { a: seg(4) },
             Constraint::Symmetric { a: p(2, 1), b: p(4, 0), axis: seg(1) },
-            Constraint::Distance { a: seg(3), value: 32.0, along: Along::Absolute },
+            Constraint::Distance { a: seg(3), value: 32.0, along: Along::Absolute, spot: None },
         ];
         assert_eq!(fully_defined(&es, &cs), vec![true, true, false, false, false], "the upright line can still slide out");
-        cs.push(Constraint::Distance { a: seg(2), value: 95.0 - x, along: Along::Absolute });
+        cs.push(Constraint::Distance { a: seg(2), value: 95.0 - x, along: Along::Absolute, spot: None });
         assert_eq!(fully_defined(&es, &cs), vec![true; 5]);
     }
 }
@@ -1809,7 +1983,7 @@ pub(crate) mod offset_tests {
         let cs = [
             c,
             Constraint::Coincident { a: center, b: Element::Origin { u: 0, v: 0 } },
-            Constraint::Radius { a: Element::Curve { entity: 0 }, value: 15.0 },
+            Constraint::Radius { a: Element::Curve { entity: 0 }, value: 15.0, spot: None },
         ];
         assert_eq!(fully_defined(&es, &cs[..2]), vec![false, false]);
         assert_eq!(fully_defined(&es, &cs), vec![true, true]);
@@ -1897,5 +2071,165 @@ pub(crate) mod offset_tests {
         assert_eq!((count(&c, "Concentric"), c.spelled_out().len()), (1, 1));
         let lock = Constraint::Lock { entity: 0 };
         assert_eq!(lock.spelled_out(), vec![lock.clone()]);
+    }
+}
+
+#[cfg(test)]
+mod placing_tests {
+    use super::*;
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> SketchEntity {
+        SketchEntity::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1) }
+    }
+
+    fn side(entity: u32) -> Element {
+        Element::Segment { entity, index: 0 }
+    }
+
+    fn length(along: Along) -> Constraint {
+        Constraint::Distance { a: side(0), value: 10.0, along, spot: None }
+    }
+
+    fn gap(a: Element, b: Element) -> Constraint {
+        Constraint::PointDistance { a, b, value: 15.0, spot: None }
+    }
+
+    fn radius() -> Constraint {
+        Constraint::Radius { a: Element::Curve { entity: 0 }, value: 5.0, spot: None }
+    }
+
+    /// `c` moved to `p`, and where it is drawn then.
+    fn moved(c: &Constraint, es: &[SketchEntity], p: (f64, f64)) -> (Constraint, PlacedDimension) {
+        let c = c.placed_at(es, DVec2::new(p.0, p.1)).unwrap();
+        let at = c.placed(es).unwrap();
+        (c, at)
+    }
+
+    #[track_caller]
+    fn near(got: DVec2, want: (f64, f64)) {
+        assert!(got.distance(DVec2::new(want.0, want.1)) < 1e-9, "{got} is not {want:?}");
+    }
+
+    #[track_caller]
+    fn near_both(got: [DVec2; 2], want: [(f64, f64); 2]) {
+        near(got[0], want[0]);
+        near(got[1], want[1]);
+    }
+
+    #[test]
+    fn a_moved_length_keeps_its_place_beside_the_line() {
+        let es = [line((0.0, 0.0), (10.0, 0.0))];
+        assert_eq!(length(Along::Absolute).placed(&es), None, "not moved");
+        let (c, at) = moved(&length(Along::Absolute), &es, (2.5, 4.0));
+        let Constraint::Distance { value: 10.0, spot: Some(spot), .. } = c else { panic!("{c:?}") };
+        assert!((spot.along - 0.25).abs() < 1e-9 && (spot.out - 4.0).abs() < 1e-9, "{spot:?}");
+        near(at.label, (2.5, 4.0));
+        near_both(at.line, [(0.0, 4.0), (10.0, 4.0)]);
+        near_both(at.ends, [(0.0, 0.0), (10.0, 0.0)]);
+        near(moved(&length(Along::Absolute), &es, (14.0, -3.0)).1.label, (10.0, -3.0));
+        near(c.placed(&[line((0.0, 0.0), (20.0, 0.0))]).unwrap().label, (5.0, 4.0));
+
+        let es = [line((0.0, 0.0), (6.0, 8.0))];
+        near_both(moved(&length(Along::Horizontal), &es, (3.0, 12.0)).1.line, [(0.0, 12.0), (6.0, 12.0)]);
+        let (_, at) = moved(&length(Along::Vertical), &es, (10.0, 4.0));
+        near_both(at.line, [(10.0, 0.0), (10.0, 8.0)]);
+        near_both(at.ends, [(0.0, 0.0), (6.0, 8.0)]);
+    }
+
+    #[test]
+    fn a_moved_distance_keeps_its_place() {
+        let es = [line((0.0, 5.0), (0.0, 9.0)), line((-10.0, 0.0), (10.0, 0.0))];
+        let (c, at) = moved(&gap(Element::Point { entity: 0, index: 0 }, side(1)), &es, (3.0, 2.5));
+        let Constraint::PointDistance { spot: Some(spot), .. } = c else { panic!("{c:?}") };
+        assert!((spot.along - 0.5).abs() < 1e-9 && (spot.out - 3.0).abs() < 1e-9, "{spot:?}");
+        near(at.label, (3.0, 2.5));
+        near_both(at.ends, [(0.0, 5.0), (0.0, 0.0)]);
+
+        let es = [line((0.0, 0.0), (0.0, 20.0)), line((15.0, 0.0), (15.0, 30.0))];
+        let (_, at) = moved(&gap(side(0), side(1)), &es, (5.0, 40.0));
+        near_both(at.line, [(0.0, 40.0), (15.0, 40.0)]);
+        near_both(at.ends, [(0.0, 20.0), (15.0, 30.0)]);
+        near_both(moved(&gap(side(0), side(1)), &es, (5.0, 25.0)).1.ends, [(0.0, 20.0), (15.0, 25.0)]);
+        near_both(moved(&gap(side(0), side(1)), &es, (5.0, 10.0)).1.ends, [(0.0, 10.0), (15.0, 10.0)]);
+        near_both(moved(&gap(side(0), side(1)), &es, (5.0, -7.0)).1.ends, [(0.0, 0.0), (15.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_moved_diameter_turns_about_its_center() {
+        let circle = |radius| [SketchEntity::Circle { center: DVec2::new(3.0, 2.0), radius }];
+        let (c, at) = moved(&radius(), &circle(5.0), (3.0, 9.5));
+        let Constraint::Radius { spot: Some(spot), .. } = c else { panic!("{c:?}") };
+        assert!((spot.along - 1.5).abs() < 1e-9, "{spot:?}");
+        near(at.label, (3.0, 9.5));
+        near_both(at.line, [(3.0, -3.0), (3.0, 7.0)]);
+        assert_eq!(at.ends, at.line);
+        near(c.placed(&circle(10.0)).unwrap().label, (3.0, 17.0));
+
+        let arc = [SketchEntity::Arc { a: DVec2::new(5.0, 0.0), mid: DVec2::new(0.0, 5.0), b: DVec2::new(-5.0, 0.0) }];
+        assert_eq!(c.placed(&arc), None);
+        assert_eq!(radius().placed_at(&arc, DVec2::ONE), None);
+    }
+
+    #[test]
+    fn unusable_positions_are_automatic() {
+        let es = [line((0.0, 0.0), (10.0, 0.0))];
+        let at = |along, out| Constraint::Distance { a: side(0), value: 10.0, along: Along::Absolute, spot: Some(LineSpot { along, out }) };
+        assert!(at(0.5, 3.0).placed(&es).is_some());
+        for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300] {
+            assert_eq!(at(x, 1.0).placed(&es), None, "along {x}");
+            assert_eq!(at(0.5, x).placed(&es), None, "out {x}");
+            assert_eq!(length(Along::Absolute).placed_at(&es, DVec2::new(1.0, x)), None, "{x}");
+        }
+        assert_eq!(at(0.5, 3.0).placed(&[line((1.0, 1.0), (1.0, 1.0))]), None, "no length");
+        assert_eq!(at(0.5, 3.0).placed(&[]), None, "no line");
+        let circle = [SketchEntity::Circle { center: DVec2::ZERO, radius: 5.0 }];
+        let round =
+            |along, angle| Constraint::Radius { a: Element::Curve { entity: 0 }, value: 5.0, spot: Some(RoundSpot { along, angle }) };
+        assert!(round(0.5, 3.0).placed(&circle).is_some());
+        for (along, angle) in [(-1.0, 0.0), (f64::NAN, 0.0), (1e300, 0.0), (0.5, f64::INFINITY)] {
+            assert_eq!(round(along, angle).placed(&circle), None, "{along} {angle}");
+        }
+    }
+
+    #[test]
+    fn positions_follow_renumbering_and_old_files_load() {
+        let line_spot = Some(LineSpot { along: 0.25, out: 4.0 });
+        let all = [
+            Constraint::Distance { a: side(0), value: 10.0, along: Along::Horizontal, spot: line_spot },
+            Constraint::PointDistance { a: side(0), b: side(1), value: 10.0, spot: line_spot },
+            Constraint::Radius { a: Element::Curve { entity: 0 }, value: 5.0, spot: Some(RoundSpot { along: 1.5, angle: 0.5 }) },
+        ];
+        for c in &all {
+            let up = c.remapped(&|e| Some(e + 1)).unwrap();
+            assert_ne!(up.elements(), c.elements());
+            assert_eq!(up.with_elements(&c.elements()).as_ref(), Some(c));
+            let json = serde_json::to_string(c).unwrap();
+            assert_eq!(&serde_json::from_str::<Constraint>(&json).unwrap(), c);
+        }
+        let old = r#"{"kind":"distance","a":{"kind":"segment","entity":0,"index":0},"value":10.0}"#;
+        let c: Constraint = serde_json::from_str(old).unwrap();
+        assert_eq!(c, length(Along::Absolute));
+        assert_eq!(serde_json::to_string(&c).unwrap(), old);
+    }
+
+    #[test]
+    fn only_the_same_dimension_is_the_same() {
+        let es = [line((0.0, 0.0), (10.0, 0.0)), line((0.0, 5.0), (10.0, 5.0))];
+        let c = gap(side(0), side(1));
+        assert!(c.same_dimension(&c.placed_at(&es, DVec2::new(1.0, 20.0)).unwrap()));
+        assert!(!c.same_dimension(&gap(side(1), side(0))), "the other way round");
+        assert!(!length(Along::Absolute).same_dimension(&gap(side(0), side(1))));
+        let lock = Constraint::Lock { entity: 0 };
+        assert!(!lock.same_dimension(&lock), "not a dimension");
+    }
+
+    #[test]
+    fn the_position_does_not_reach_the_solver() {
+        let es = [line((0.0, 0.0), (7.0, 0.0))];
+        let plain = length(Along::Absolute);
+        let placed = plain.placed_at(&es, DVec2::new(1.0, 30.0)).unwrap();
+        assert_ne!(plain, placed);
+        assert_eq!(residuals(&es, &plain), residuals(&es, &placed));
+        assert_eq!(solve(&es, &[plain], &BTreeSet::new()), solve(&es, &[placed], &BTreeSet::new()));
     }
 }
