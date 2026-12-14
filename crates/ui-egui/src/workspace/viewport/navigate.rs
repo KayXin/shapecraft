@@ -177,7 +177,8 @@ impl Workspace {
             self.press_at = self.cursor;
         }
         // (A curve's drag is still on in the frame that ends it, when the pointer isn't dragging any more.)
-        if self.curve_drag.is_some()
+        if self.over_lock(ui.ctx())
+            || self.curve_drag.is_some()
             || self.side_drag.is_some()
             || self.label_drag.is_some()
             || editing && resp.dragged_by(egui::PointerButton::Primary)

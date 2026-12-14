@@ -10,6 +10,7 @@
 //! - `handles`: the other tools' drag handles (arrows, draft, section, pattern, edge plane).
 //! - `in_place`: Text and Sketch Fillet, which work in the view, and the bottom Cancel / Done buttons.
 //! - `annotations`: labels, handles and value boxes drawn in screen space over the view.
+//! - `dim_lock`: the hover lock that removes one kept dimension.
 //! - `label_drag`: dragging a dimension's value out of the way.
 //! - `dimensions`: sketch dimensions: which there are, where they sit, and applying typed ones.
 //! - `paint`: small painter helpers (dimension lines, pills, value boxes, arrows).
@@ -21,6 +22,7 @@ mod circular;
 mod clicks;
 mod curve_drag;
 pub(crate) mod detail;
+mod dim_lock;
 mod dimensions;
 mod gizmo;
 mod gpu;
@@ -49,6 +51,7 @@ use crate::theme::{self, Tokens, radius};
 
 pub(in crate::workspace) use clicks::PenStroke;
 pub(in crate::workspace) use curve_drag::CurveDrag;
+pub(in crate::workspace) use dim_lock::DimLock;
 pub(in crate::workspace) use dimensions::{DimEdit, DimKind, format_degrees};
 pub use gpu::ViewportGpu;
 pub(in crate::workspace) use label_drag::LabelDrag;
@@ -112,6 +115,7 @@ impl Workspace {
             self.confirm_click = None;
         }
         if self.drawings.is_some() {
+            self.dim_lock = DimLock::default();
             super::drawings::sheet_view(self, ui);
             return;
         }
@@ -150,6 +154,7 @@ impl Workspace {
             self.cursor = cursor;
         }
         self.viewport_hot = resp.hovered() || resp.dragged();
+        self.track_lock(ui, &resp);
         if self.finger_moves_only() {
             // A finger on a touch screen only moves the view, as on iPad: no picking, no hover, no
             // handles (the pen does those). A double tap zooms to the face under it.

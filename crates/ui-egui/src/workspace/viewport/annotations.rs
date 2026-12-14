@@ -70,7 +70,7 @@ impl Workspace {
                 let opposite = *ctr * 2.0 - c;
                 if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(opposite)), self.to_screen(pl.to_world(c))) {
                     let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
-                    diameter_dim(&painter, a, b, a.lerp(b, 0.775), &text, typed, true);
+                    diameter_dim(&painter, a, b, a.lerp(b, 0.775), &text, typed, true, 0.0);
                 }
             }
             // A slot: its center line's length, then (boxed, live) its radius, pointing in at the second end's side.
@@ -86,7 +86,7 @@ impl Workspace {
                         let n = vec2(-u.y, u.x);
                         let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
                         let u = if u.x < 0.0 { -u } else { u };
-                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0));
+                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0), u, false);
                     }
                 }
                 if let Some(b) = b {
@@ -184,7 +184,7 @@ impl Workspace {
                         let u = (b2 - a2).normalized();
                         let u = if u.x < 0.0 { -u } else { u };
                         let w = format_length(l.distance(c), units).len() as f32 * 3.6 + 16.0;
-                        padlock(&painter, m + u * w);
+                        padlock(&painter, m + u * w, u, false);
                     }
                 }
             }
@@ -1344,7 +1344,7 @@ impl Workspace {
             match d.line {
                 Some((a, b, RADIAL)) => radius_dim(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here, false),
                 Some((a, b, DASHED_RADIUS)) => dashed_radius(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here),
-                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, d.label, &format!("{}{}", d.prefix, text), typed_here, false),
+                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, d.label, &format!("{}{}", d.prefix, text), typed_here, false, 0.0),
                 Some((a, b, off)) if (b - a).length() > 2.0 => {
                     // Same placement rule as before (outside: up or right), drawn the 26.200 way.
                     let n = vec2(-(b - a).y, (b - a).x).normalized();
@@ -1395,7 +1395,7 @@ impl Workspace {
             double_arrow(&painter, c, ns, 11.0, fill, theme::c(0x1c1c1e));
         }
         self.paint_origin_and_starts(&painter);
-        self.paint_constraint_badges(&painter, self.cursor);
+        self.paint_constraint_badges(&painter, self.cursor.filter(|_| !self.over_lock(ui.ctx())));
         self.paint_point_label(&painter);
         // Picked key points: orange dots with a white ring; a line's end a ring on an orange disc, blue while it's only
         // under the pointer.
@@ -1417,6 +1417,7 @@ impl Workspace {
                 }
             }
         }
+        self.paint_dimension_lock(&painter);
     }
 
     /// Where a rectangle was started, while it's being drawn or dragged by its middle (as observed: no X otherwise).

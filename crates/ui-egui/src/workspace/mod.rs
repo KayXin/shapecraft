@@ -401,6 +401,7 @@ pub struct Workspace {
     /// A sketch curve being dragged straight in the view (a side, a rectangle's corner, a circle's rim…): #87.
     pub(crate) curve_drag: Option<viewport::CurveDrag>,
     /// A dimension's value being dragged out of the way.
+    pub(crate) dim_lock: viewport::DimLock,
     pub(crate) label_drag: Option<viewport::LabelDrag>,
     /// Trim by dragging: where the pointer was last frame, and how many pieces this drag has cut.
     pub(crate) trim_drag: Option<(Pos2, usize)>,
@@ -929,6 +930,7 @@ impl Workspace {
             pen_stroke: viewport::PenStroke::default(),
             side_drag: None,
             curve_drag: None,
+            dim_lock: viewport::DimLock::default(),
             label_drag: None,
             trim_drag: None,
             just_drawn: Vec::new(),

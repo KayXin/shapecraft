@@ -120,6 +120,11 @@ pub(in crate::workspace) struct AngleDim {
 }
 
 impl AngleDim {
+    /// The reading direction of its value, tangent to the middle of the arc.
+    pub(super) fn along(&self) -> egui::Vec2 {
+        (self.at(ANGLE_RADIUS, 0.55) - self.at(ANGLE_RADIUS, 0.45)).normalized()
+    }
+
     /// The point `r` px out from the corner, `t` of the way from the first line to the second.
     pub(super) fn at(&self, r: f32, t: f32) -> Pos2 {
         let a1 = self.u1.y.atan2(self.u1.x);
@@ -399,10 +404,25 @@ impl Workspace {
             return has;
         }
         let units = self.session.doc.units;
-        for DrivingDim { sketch, entity, kind, value, ends, dim, label, .. } in dims {
+        let labels = self.kept_labels(painter.ctx());
+        let shifted = |sketch, dimension: &Constraint, at| {
+            labels.iter().find(|l| l.sketch == sketch && l.dimension.same_dimension(dimension)).filter(|l| l.lock.is_some()).map_or(
+                at,
+                |l| {
+                    if matches!(dimension, Constraint::Distance { .. } | Constraint::PointDistance { .. }) {
+                        at - l.along * 10.0
+                    } else {
+                        at
+                    }
+                },
+            )
+        };
+        for DrivingDim { sketch, entity, kind, dimension, value, ends, dim, label, .. } in dims {
+            let label = shifted(sketch, &dimension, label);
             let typed = self.dim_edit.filter(|e| e.sketch == sketch && e.entity == entity).map(|_| self.numeric.as_deref().unwrap_or(""));
             if kind == DimKind::Diameter {
-                diameter_dim(painter, ends[0], ends[1], label, &self.diameter_text(value / 2.0), typed, false);
+                let room = if self.wears_lock(sketch, |c| c.same_dimension(&dimension)) { 20.0 } else { 0.0 };
+                diameter_dim(painter, ends[0], ends[1], label, &self.diameter_text(value / 2.0), typed, false, room);
             } else if kind == DimKind::Radius {
                 leader_dim(painter, ends[0], ends[1], &format!("R {}", format_length(value, units)), typed, false);
             } else {
@@ -418,7 +438,8 @@ impl Workspace {
                 // A faint purple line joins the two picked points.
                 painter.line_segment([d.ends[0], d.ends[1]], Stroke::new(1.0, Color32::from_rgba_unmultiplied(161, 98, 248, 150)));
             }
-            sketch_dimension(painter, d.ends, d.dim, d.label, &format_length(d.value, units), typed, false);
+            let dimension = Constraint::PointDistance { a: d.a, b: d.b, value: 0.0, spot: None };
+            sketch_dimension(painter, d.ends, d.dim, shifted(d.sketch, &dimension, d.label), &format_length(d.value, units), typed, false);
         }
         for d in self.offset_dims() {
             let typed = self

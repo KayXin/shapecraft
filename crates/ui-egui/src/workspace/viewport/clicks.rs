@@ -37,6 +37,13 @@ impl Workspace {
             self.context_menu = Some((c, under, self.now));
             return;
         }
+        if resp.clicked() && self.lock_click(ui.ctx()) {
+            self.unlock_dimension();
+            return;
+        }
+        if resp.double_clicked() && self.cursor.is_some_and(|p| self.unlocked_here(ui.ctx(), p)) {
+            return;
+        }
         if resp.double_clicked()
             && let Some(c) = self.cursor
             && self.double_click(c)
@@ -320,7 +327,7 @@ impl Workspace {
         self.commit_dim_edit();
         // A dimension's value: type a new one. On a touch screen the numpad opens beside it, as a tool's value pill
         // does (#84).
-        if let Some(edit) = self.value_at(c) {
+        if let Some(edit) = self.kept_value_at(ui.ctx(), c).or_else(|| self.value_at(c)) {
             self.dim_edit = Some(edit);
             self.numeric = Some(String::new());
             self.numpad_at = Some(c);

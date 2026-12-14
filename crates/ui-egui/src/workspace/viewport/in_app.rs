@@ -22,6 +22,11 @@ pub(super) fn frame_after(ctx: &egui::Context, ws: &mut Workspace, events: Vec<E
     out.textures_delta.clear();
 }
 
+/// One frame after `seconds`, with the pointer where it was.
+pub(super) fn pass(ctx: &egui::Context, ws: &mut Workspace, seconds: f64) {
+    frame_after(ctx, ws, Vec::new(), seconds);
+}
+
 /// The texts one frame paints: each with its middle and half its size, unturned.
 pub(super) fn painted(ctx: &egui::Context, ws: &mut Workspace) -> Vec<(String, Pos2, egui::Vec2)> {
     fn texts(shape: &egui::Shape, out: &mut Vec<(String, Pos2, egui::Vec2)>) {
