@@ -6,7 +6,7 @@ use shapecraft_doc::{ItemId, Pick};
 
 use super::paint::{axis_pill_ex, keep_row_in, pill_half};
 use super::snap::{seg_dist, to_d};
-use crate::theme::{self, Tokens};
+use crate::theme;
 use crate::workspace::Workspace;
 use crate::workspace::badges::Badge;
 use crate::workspace::tools::{CircularPatternTool, Handle, PatternTool, Tool};
@@ -208,7 +208,6 @@ impl Workspace {
     }
 
     pub(super) fn draw_circular(&self, ui: &Ui, painter: &egui::Painter, t: &CircularPatternTool, typed: Option<&str>) {
-        let rim = theme::c(0x6e6e73);
         let Some(c) = self.to_screen(t.pivot) else { return };
         if let Some((d, arm)) = t.turn {
             // The circle the copies go round, with a dashed radius to where they start and where they end.
@@ -246,22 +245,12 @@ impl Workspace {
             if pts.len() < 2 {
                 continue;
             }
-            let fill = if pulled || hover == Some(a) { Tokens::accent() } else { theme::c(0xf4f4f6) };
-            painter.add(egui::Shape::line(pts.clone(), Stroke::new(5.5, rim)));
-            painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.2, fill)));
-            for (tip, from) in [(pts[0], pts[1]), (pts[pts.len() - 1], pts[pts.len() - 2])] {
-                let dir = (tip - from).normalized();
-                let perp = vec2(-dir.y, dir.x);
-                let head = vec![tip + dir * 6.0, tip + perp * 4.5, tip - perp * 4.5];
-                painter.add(egui::Shape::convex_polygon(head, fill, Stroke::new(1.0, rim)));
-            }
+            super::handle_look::turning_arrow(painter, &pts, super::handle_look::tone(hover == Some(a), pulled));
         }
         // The dot (purple on a snap point); it can be moved until an arrow is pulled.
         if !pulled {
-            let ring = if t.snapped { theme::c(0x8b5cf6) } else { rim };
-            painter.circle_filled(c, 7.0, theme::c(0xf4f4f6));
-            painter.circle_stroke(c, 7.0, Stroke::new(if t.snapped { 2.0 } else { 1.0 }, ring));
-            painter.circle_filled(c, 2.5, if t.snapped { ring } else { Tokens::accent() });
+            let ring = theme::c(0x8b5cf6);
+            super::handle_look::center(painter, c, if t.snapped { ring } else { super::handle_look::dot() }, t.snapped.then_some(ring));
             return;
         }
         let Some(h) = self.circular_shapes(t).first().and_then(|(_, pts)| pts.get(pts.len() / 2).copied()) else { return };

@@ -4,6 +4,7 @@ use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec2, DVec3};
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 
+use super::handle_look;
 use super::handles::{DraftRing, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
@@ -192,41 +193,17 @@ impl Workspace {
         }
         let handle = self.arrow_handle();
         if let Tool::Move(t) = &self.tool {
-            // As observed: white handles with a grey rim, blue under the pointer or while dragged.
+            // As observed: light handles in one dark rim, periwinkle under the pointer, deep blue while in use.
             let (pivot, frame) = (t.shown_pivot(), self.move_frame(t));
             let hover = self.cursor.and_then(|c| self.gizmo_hit(pivot, frame, c));
             // The handle that moved the items stays blue while its step is live, as observed.
             let moved = t.dragging.is_some() || t.value.abs() > 1e-9 || t.planar.length() > 1e-9;
-            let rim = theme::c(0x6e6e73);
             for (h, pts) in self.gizmo_shapes(pivot, frame) {
-                let hot = hover == Some(h) || t.handle == h && moved;
-                let fill = if hot { Tokens::accent() } else { theme::c(0xf4f4f6) };
+                let fill = handle_look::tone(hover == Some(h), t.handle == h && moved);
                 match (h, pts.as_slice()) {
-                    (Handle::Arrow(_), [a, b]) => {
-                        let dir = (*b - *a).normalized();
-                        let perp = vec2(-dir.y, dir.x);
-                        let neck = *b - dir * 10.0;
-                        painter.line_segment([*a, neck], Stroke::new(7.0, rim));
-                        painter.line_segment([*a, neck], Stroke::new(4.8, fill));
-                        let head = vec![*b + dir * 2.0, neck + perp * 8.0, neck - perp * 8.0];
-                        painter.add(egui::Shape::convex_polygon(head, fill, Stroke::new(1.2, rim)));
-                    }
-                    (Handle::Ring(_), _) if pts.len() >= 2 => {
-                        painter.add(egui::Shape::line(pts.clone(), Stroke::new(5.5, rim)));
-                        painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.2, fill)));
-                        for (tip, from) in [(pts[0], pts[1]), (pts[pts.len() - 1], pts[pts.len() - 2])] {
-                            let dir = (tip - from).normalized();
-                            let perp = vec2(-dir.y, dir.x);
-                            painter.add(egui::Shape::convex_polygon(
-                                vec![tip + dir * 6.0, tip + perp * 4.5, tip - perp * 4.5],
-                                fill,
-                                Stroke::new(1.0, rim),
-                            ));
-                        }
-                    }
-                    (Handle::Plane(_), _) if pts.len() == 5 => {
-                        painter.add(egui::Shape::convex_polygon(pts[..4].to_vec(), fill, Stroke::new(1.2, rim)));
-                    }
+                    (Handle::Arrow(_), [a, b]) => handle_look::arrow(&painter, *a, *b, fill),
+                    (Handle::Ring(_), _) => handle_look::turning_arrow(&painter, &pts, fill),
+                    (Handle::Plane(_), _) => handle_look::tab(&painter, &pts, fill),
                     _ => {}
                 }
             }
@@ -307,9 +284,7 @@ impl Workspace {
                 }
             }
             if let Some(c) = center {
-                painter.circle_filled(c, 7.0, theme::c(0xf4f4f6));
-                painter.circle_stroke(c, 7.0, Stroke::new(1.0, rim));
-                painter.circle_filled(c, 2.5, if t.snapped { theme::c(0x8b5cf6) } else { Tokens::accent() });
+                handle_look::center(&painter, c, if t.snapped { theme::c(0x8b5cf6) } else { handle_look::dot() }, None);
                 if let Some((tip, dir)) = arrow_tip {
                     // Moving along an arrow: the value capsule past its tip, then Copy, both along the axis.
                     // Along the arrow as drawn: pulling an arrow out reads positive whichever way the axis runs.
@@ -627,32 +602,17 @@ impl Workspace {
             let typed_f = typed.and_then(|n| self.eval_field(n, shapecraft_doc::VarKind::Number).ok());
             // The value, Copy and the badge run out through the active handle from the start ("1.00×").
             let active = true;
-            let rim = theme::c(0x6e6e73);
             let shapes = self.scale_shapes(t);
             for (h, pts) in &shapes {
-                let hot = hover == Some(*h) || t.handle == *h && active;
-                let fill = if hot { Tokens::accent() } else { theme::c(0xf4f4f6) };
+                let fill = handle_look::tone(hover == Some(*h), t.handle == *h && active);
                 match pts.as_slice() {
-                    [a, b] => {
-                        // A hammer: a stem and a square head.
-                        let dir = (*b - *a).normalized();
-                        let perp = vec2(-dir.y, dir.x);
-                        let neck = *b - dir * 9.0;
-                        painter.line_segment([*a, neck], Stroke::new(6.5, rim));
-                        painter.line_segment([*a, neck], Stroke::new(4.3, fill));
-                        let head = vec![neck + perp * 7.0, *b + perp * 7.0, *b - perp * 7.0, neck - perp * 7.0];
-                        painter.add(egui::Shape::convex_polygon(head, fill, Stroke::new(1.2, rim)));
-                    }
-                    _ if pts.len() == 5 => {
-                        painter.add(egui::Shape::convex_polygon(pts[..4].to_vec(), fill, Stroke::new(1.2, rim)));
-                    }
+                    [a, b] => handle_look::hammer(&painter, *a, *b, fill),
+                    _ if pts.len() == 5 => handle_look::tab(&painter, pts, fill),
                     _ => {}
                 }
             }
             if let Some(c) = self.to_screen(t.pivot) {
-                painter.circle_filled(c, 7.0, theme::c(0xf4f4f6));
-                painter.circle_stroke(c, 7.0, Stroke::new(1.0, rim));
-                painter.circle_filled(c, 2.5, if t.snapped { theme::c(0x8b5cf6) } else { Tokens::accent() });
+                handle_look::center(&painter, c, if t.snapped { theme::c(0x8b5cf6) } else { handle_look::dot() }, None);
                 // The factor and Copy run outward through the handle; before that, Copy waits under the center.
                 let through = shapes.iter().find(|(h, _)| *h == t.handle).and_then(|(_, pts)| {
                     let far = match pts.as_slice() {
@@ -745,7 +705,6 @@ impl Workspace {
         if let Tool::Pattern(t) = &self.tool {
             // As observed (324–326): plain white arrows (no rings or tabs). Pulling one moves it out to the spacing,
             // blue, with a dashed dimension back to the start, and the pills run on along the axis.
-            let rim = theme::c(0x6e6e73);
             // Typed text belongs to the spacing, or to Quantity once Tab (or a click on it) moved there.
             let (typed, typed_count) = if t.count_field { (None, typed) } else { (typed, None) };
             let spacing = typed.and_then(|t| self.eval_typed(t)).unwrap_or(t.spacing);
@@ -762,26 +721,15 @@ impl Workspace {
                 let Handle::Arrow(a) = h else { continue };
                 let [p0, p1] = pts.as_slice() else { continue };
                 let (p0, p1) = (*p0 + shift(a), *p1 + shift(a));
-                let hot = (a == t.axis && pulled) || hover == Some(h);
-                let fill = if hot { Tokens::accent() } else { theme::c(0xf4f4f6) };
+                let fill = handle_look::tone(hover == Some(h), a == t.axis && pulled);
                 let dir = (p1 - p0).normalized();
-                let perp = vec2(-dir.y, dir.x);
-                let neck = p1 - dir * 10.0;
-                painter.line_segment([p0, neck], Stroke::new(7.0, rim));
-                painter.line_segment([p0, neck], Stroke::new(4.8, fill));
-                painter.add(egui::Shape::convex_polygon(
-                    vec![p1 + dir * 2.0, neck + perp * 8.0, neck - perp * 8.0],
-                    fill,
-                    Stroke::new(1.2, rim),
-                ));
+                handle_look::arrow(&painter, p0, p1, fill);
                 if a == t.axis && pulled {
                     tip_dir = Some((p1, dir, p0));
                 }
             }
             if let Some(c) = self.to_screen(t.pivot) {
-                painter.circle_filled(c, 7.0, theme::c(0xf4f4f6));
-                painter.circle_stroke(c, 7.0, Stroke::new(1.0, rim));
-                painter.circle_filled(c, 2.5, Tokens::accent());
+                handle_look::center(&painter, c, handle_look::dot(), None);
                 let many = crate::i18n::tr("Quantity");
                 let quantity = match typed_count {
                     Some(n) => format!("{many}  {n}"),

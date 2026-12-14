@@ -23,6 +23,7 @@ pub(crate) mod detail;
 mod dimensions;
 mod gizmo;
 mod gpu;
+mod handle_look;
 mod handles;
 mod in_place;
 mod navigate;

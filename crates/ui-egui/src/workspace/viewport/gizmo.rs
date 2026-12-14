@@ -28,7 +28,7 @@ impl Workspace {
         let face_on = |a: usize| frame.axes[a].normalize_or_zero().dot(back).abs() > EDGE_ON;
         let mut out = Vec::new();
         for (a, ax) in axes.iter().enumerate().filter(|(a, _)| frame.has(Handle::Arrow(*a))) {
-            if let (Some(p0), Some(p1)) = (self.to_screen(pivot + *ax * wpp * 24.0), self.to_screen(pivot + *ax * wpp * 54.0)) {
+            if let (Some(p0), Some(p1)) = (self.to_screen(pivot + *ax * wpp * 28.0), self.to_screen(pivot + *ax * wpp * 50.0)) {
                 out.push((Handle::Arrow(a), vec![p0, p1]));
             }
         }
@@ -37,7 +37,7 @@ impl Workspace {
             let r = wpp * 58.0;
             let pts: Vec<Pos2> = (0..=6)
                 .filter_map(|i| {
-                    let t = (0.38 + 0.24 * i as f64 / 6.0) * std::f64::consts::FRAC_PI_2;
+                    let t = (0.40 + 0.20 * i as f64 / 6.0) * std::f64::consts::FRAC_PI_2;
                     self.to_screen(pivot + (u * t.cos() + v * t.sin()) * r)
                 })
                 .collect();
@@ -45,8 +45,8 @@ impl Workspace {
         }
         for a in (0..3).filter(|a| frame.has(Handle::Plane(*a)) && face_on(*a)) {
             let (u, v) = (axes[(a + 1) % 3], axes[(a + 2) % 3]);
-            let c = pivot + (u + v) * wpp * 19.0;
-            let h = wpp * 7.5;
+            let c = pivot + (u + v) * wpp * 20.0;
+            let h = wpp * 8.5;
             let pts: Vec<Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]
                 .iter()
                 .filter_map(|(x, y)| self.to_screen(c + u * h * x + v * h * y))
