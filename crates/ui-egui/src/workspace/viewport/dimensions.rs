@@ -237,7 +237,7 @@ impl Workspace {
 
     /// The sketches' driving dimensions as drawn: (sketch, element, kind, value, ends, dimension-line ends) — a
     /// line's on its left of start→end 45 px out, a rectangle side's 70 px outside it, a circle's as a diameter
-    /// across (ends = the rim points). Also every element that has one (a rectangle counts all four sides).
+    /// across (ends = the rim points). Also every element that has one (with a rectangle's side, the one across from it).
     pub(super) fn driving_dims(&self) -> (Vec<DrivingDim>, Vec<(ItemId, u32)>) {
         let (mut dims, mut has) = (Vec::new(), Vec::new());
         for sk in self.session.doc.sketches.iter().filter(|s| {
@@ -252,7 +252,7 @@ impl Workspace {
                         let entity = a.entity();
                         has.push((sk.id, entity));
                         let rect = shapecraft_doc::rectangle_loop(&sk.entities, entity).and_then(|lp| {
-                            has.extend(lp.iter().map(|e| (sk.id, *e)));
+                            has.push((sk.id, lp[2]));
                             shapecraft_doc::rectangle_frame(&sk.entities, lp)
                         });
                         let Some(SketchEntity::Line { a: p, b: q }) = sk.entities.get(entity as usize) else { continue };
@@ -657,9 +657,15 @@ impl Workspace {
                 }
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
                     if let (Some(a), Some(b)) = (a, b) {
+                        // The side it's shown beside: the one with the nearest middle.
+                        let middle = a + (b - a) * 0.5;
+                        let away = |k: &u32| match sk.entities.get(*k as usize) {
+                            Some(SketchEntity::Line { a, b }) => world((*a + *b) / 2.0).map_or(f32::INFINITY, |m| m.distance(middle)),
+                            _ => f32::INFINITY,
+                        };
                         out.push(Dim {
                             sketch,
-                            entity: key,
+                            entity: lp.into_iter().min_by(|x, y| away(x).total_cmp(&away(y))).unwrap_or(key),
                             kind,
                             value,
                             label: dim_label_pos(a, b, off),
