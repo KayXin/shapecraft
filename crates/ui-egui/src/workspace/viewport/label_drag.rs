@@ -71,7 +71,7 @@ impl Workspace {
             let along = Vec2::angled(upright(d));
             // Mono 12 px: about 7.2 px a character, 16 px high. A diameter's value sits in its line, the others above it.
             let chars = format_length(value, self.session.doc.units).chars().count() + if round { 2 } else { 0 };
-            let center = if round { at } else { at - along.rot90() * LABEL_LIFT };
+            let center = if round { at } else { at + along.rot90() * LABEL_LIFT };
             Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, center, along, half: vec2(chars as f32 * 3.6, 8.0) })
         };
         let opens = |entity, kind, pair| DimEdit { sketch: sk.id, entity, kind, other: None, pair };
@@ -202,7 +202,7 @@ mod tests {
     use shapecraft_doc::Pick;
     use shapecraft_render::StandardView;
 
-    use super::super::in_app::{button, drag, frame, look_from, screen, sketch_with, tap, watch};
+    use super::super::in_app::{button, drag, frame, look_from, painted, screen, sketch_with, tap, watch};
     use super::*;
 
     const PULL: Vec2 = vec2(12.0, -25.0);
@@ -313,6 +313,34 @@ mod tests {
                     near(label(&ws, k).at, want, &what);
                     assert_eq!(ws.label_spots.is_empty(), before.kept, "{what}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_is_grabbed_where_it_is_painted() {
+        let circle = json!(["circle", {"center": [0, 0], "radius": 14}]);
+        let gap = json!(["constrain", {"kind": "point_distance", "value": 16, "elements": [side(0), side(1)]}]);
+        let cases = [
+            (vec![line([-10.0, 0.0], [10.0, 0.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([10.0, 0.0], [-10.0, 0.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([0.0, -10.0], [0.0, 10.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([0.0, 10.0], [0.0, -10.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([-8.0, -6.0], [8.0, 6.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([-8.0, 6.0], [8.0, -6.0]), keep_length(0, 20.0)], "20mm"),
+            (vec![line([-8.0, -6.0], [-8.0, 6.0]), line([8.0, -6.0], [8.0, 9.0]), gap], "16mm"),
+            (vec![circle, json!(["constrain", {"kind": "radius", "entities": [0], "value": 14}])], "Ø28mm"),
+        ];
+        for (k, (steps, text)) in cases.iter().enumerate() {
+            for view in [StandardView::Top, StandardView::Bottom] {
+                let (mut ws, ctx) = sketch(steps);
+                look_from(&ctx, &mut ws, view);
+                let all = painted(&ctx, &mut ws);
+                let shown: Vec<_> = all.iter().filter(|t| t.0 == *text).collect();
+                let [(_, middle, half)] = shown[..] else { panic!("{k} {view:?}: {all:?}") };
+                let label = label(&ws, 0);
+                assert!(label.center.distance(*middle) < 2.0, "{k} {view:?}: {:?} is not {middle:?}", label.center);
+                assert!((label.half.x - half.x).abs() < 6.0 && (label.half.y - half.y).abs() < 2.0, "{k}: {:?} {half:?}", label.half);
             }
         }
     }

@@ -16,6 +16,27 @@ pub(super) fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>)
     out.textures_delta.clear();
 }
 
+/// The texts one frame paints: each with its middle and half its size, unturned.
+pub(super) fn painted(ctx: &egui::Context, ws: &mut Workspace) -> Vec<(String, Pos2, egui::Vec2)> {
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, Pos2, egui::Vec2)>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => {
+                let half = t.galley.size() / 2.0;
+                let middle = t.pos + egui::emath::Rot2::from_angle(t.angle) * half;
+                out.push((t.galley.text().replace(' ', ""), middle, half));
+            }
+            _ => {}
+        }
+    }
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+    let mut shown = ctx.run_ui(input, |ui| ws.ui(ui, None));
+    shown.textures_delta.clear();
+    let mut out = Vec::new();
+    shown.shapes.iter().for_each(|s| texts(&s.shape, &mut out));
+    out
+}
+
 /// The primary button going down or up.
 pub(super) fn button(at: Pos2, pressed: bool) -> Event {
     Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }

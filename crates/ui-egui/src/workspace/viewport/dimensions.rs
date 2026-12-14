@@ -103,7 +103,7 @@ pub(super) struct DrivingDim {
     pub label: Pos2,
 }
 
-/// The dimension arc's radius around the corner, as measured (s15-006: about 50 px).
+/// The dimension arc's radius around the corner: about 50 px.
 pub(super) const ANGLE_RADIUS: f32 = 50.0;
 
 /// An angle dimension between two lines on screen: the corner, the unit directions of the two lines from it, and
@@ -269,14 +269,21 @@ impl Workspace {
         let s = |p: DVec2| self.to_screen(sk.plane.to_world(p));
         let both = |[p, q]: [DVec2; 2]| Some([s(p)?, s(q)?]);
         let (ends, line, label) = (both(at.ends)?, both(at.line)?, s(at.label)?);
-        let Constraint::Radius { a, .. } = dimension else { return Some((ends, line, label)) };
+        // Mono 12 px: about 7.2 px a character. With a little room beside it.
+        let half = |text: &str| text.chars().count() as f32 * 3.6 + 5.0;
+        let Constraint::Radius { a, .. } = dimension else {
+            // The whole text stays between the extension lines, or in the middle where it doesn't fit.
+            let text = format_length(at.line[0].distance(at.line[1]), self.session.doc.units);
+            let length = line[0].distance(line[1]).max(1e-3);
+            let end = (half(&text) / length).min(0.5);
+            let t = (label.distance(line[0]) / length).clamp(end, 1.0 - end);
+            return Some((ends, line, line[0].lerp(line[1], t)));
+        };
         // A diameter's keeps off the arrowheads, however far the view is zoomed.
         let (_, radius) = shapecraft_doc::constraints::curve(sk.entities.get(a.entity() as usize)?)?;
         let center = line[0].lerp(line[1], 0.5);
         let (r, u) = (line[0].distance(line[1]) / 2.0, (line[1] - line[0]).normalized());
-        // Mono 12 px: about 7.2 px a character.
-        let half = self.diameter_text(radius).chars().count() as f32 * 3.6 + 5.0;
-        Some((ends, line, center + u * clear_of_rim(r, (label - center).dot(u), half)))
+        Some((ends, line, center + u * clear_of_rim(r, (label - center).dot(u), half(&self.diameter_text(radius)))))
     }
 
     fn diameter_text(&self, radius: f64) -> String {
@@ -639,7 +646,7 @@ impl Workspace {
     }
 
     /// The [`Self::entity_dims`] that are drawn: an element with a kept dimension shows that one instead, and two lines
-    /// picked at a corner only their angle (s15-006).
+    /// picked at a corner only their angle.
     pub(in crate::workspace) fn shown_entity_dims(&self) -> Vec<Dim> {
         if self.picked_corner().is_some() {
             return Vec::new();
@@ -1371,6 +1378,27 @@ mod moved_tests {
         near_both(dim, [screen(&ws, DVec2::new(0.0, 40.0)), screen(&ws, DVec2::new(15.0, 40.0))]);
         near(label, screen(&ws, DVec2::new(7.5, 40.0)));
         near_both(ws.point_dims()[0].ends, [screen(&ws, DVec2::new(0.0, 20.0)), screen(&ws, DVec2::new(15.0, 30.0))]);
+    }
+
+    /// Slid as far as it goes, the whole text is still between the extension lines; longer than them, it is in the middle.
+    #[test]
+    fn a_slid_value_stays_between_the_extension_lines() {
+        for (length, along) in [(20.0, 0.0), (20.0, 1.0), (1.0, 1.0)] {
+            let (ws, _) = sketch(&[
+                line([0.0, 0.0], [length, 0.0]),
+                keep(json!({"kind": "distance", "entities": [0], "value": length})),
+                place(json!({"kind": "distance", "elements": [side(0)], "along": along, "out": 6})),
+            ]);
+            let ([a, b], label) = driving(&ws);
+            // "20 mm" is about 36 px wide, "1 mm" 29.
+            let room = (label.x - a.x).min(b.x - label.x);
+            if length > 1.0 {
+                assert!((18.0..24.0).contains(&room), "{along}: {room}");
+            } else {
+                assert!(b.x - a.x < 29.0, "{a:?} {b:?}");
+                near(label, a.lerp(b, 0.5));
+            }
+        }
     }
 
     #[test]
