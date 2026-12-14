@@ -314,7 +314,12 @@ impl Workspace {
     pub(super) fn paint_point_label(&self, painter: &egui::Painter) {
         // Only without a tool running; a drawing tool shows its purple snap mark instead, and
         // names only the origin (as observed). Nor while a curve, a side or a point is dragged.
-        if self.session.active_sketch.is_none() || self.sketch_drag.is_some() || self.curve_drag.is_some() || self.side_drag.is_some() {
+        if self.session.active_sketch.is_none()
+            || self.sketch_drag.is_some()
+            || self.curve_drag.is_some()
+            || self.side_drag.is_some()
+            || self.over_lock(painter.ctx())
+        {
             return;
         }
         let Some(snap) = self.sketch_snap() else { return };

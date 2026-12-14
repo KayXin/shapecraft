@@ -621,6 +621,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_hides_the_snap_name_of_the_curve_under_it() {
+        let (mut ws, ctx, dim) = setup(0);
+        let lock = show(&mut ws, &ctx, &dim);
+        let a = ws.on_sketch(lock - egui::vec2(0.0, 40.0)).unwrap();
+        let b = ws.on_sketch(lock + egui::vec2(0.0, 80.0)).unwrap();
+        ws.session.execute("line", &json!({"a": a.to_array(), "b": b.to_array()})).unwrap();
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(lock - egui::vec2(0.0, 20.0))]);
+        assert!(painted(&ctx, &mut ws).iter().any(|(text, ..)| text == "Edge"));
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(lock)]);
+        assert!(ws.hover.is_none());
+        assert!(!painted(&ctx, &mut ws).iter().any(|(text, ..)| text == "Edge"));
+    }
+
+    #[test]
     fn a_double_click_on_the_lock_deletes_one_dimension() {
         let (mut ws, ctx, dim) = setup(0);
         let lock = show(&mut ws, &ctx, &dim);
