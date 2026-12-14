@@ -27,7 +27,7 @@ pub(crate) struct DimLock {
 #[derive(Clone, Debug)]
 enum Pressed {
     Lock(ItemId, Constraint),
-    Value(ItemId, Constraint, Vec2),
+    Value(ItemId, Constraint),
 }
 
 #[derive(Clone, Debug)]
@@ -147,9 +147,9 @@ impl Workspace {
     }
 
     /// A value pressed where its text was shifted, retained until the drag picks it up.
-    pub(super) fn pressed_dimension(&self) -> Option<(ItemId, &Constraint, Vec2)> {
+    pub(super) fn pressed_dimension(&self) -> Option<(ItemId, &Constraint)> {
         match &self.dim_lock.pressed {
-            Some(Pressed::Value(sketch, dimension, offset)) => Some((*sketch, dimension, *offset)),
+            Some(Pressed::Value(sketch, dimension)) => Some((*sketch, dimension)),
             _ => None,
         }
     }
@@ -198,8 +198,6 @@ impl Workspace {
             || !matches!(self.tool, Tool::Idle)
             || self.numeric.is_some()
             || self.dim_edit.is_some()
-            || resp.dragged()
-            || self.dragging_handle()
             || self.touch_drag
             || self.finger_moves_only()
             || self.visualizing
@@ -208,14 +206,22 @@ impl Workspace {
             || self.section.is_some_and(|s| s.editing)
             || self.drawings.is_some()
         {
-            let pressed = if resp.dragged() { self.dim_lock.pressed.take().filter(|p| matches!(p, Pressed::Value(..))) } else { None };
-            self.dim_lock = DimLock { pressed, ..Default::default() };
+            self.dim_lock = DimLock::default();
             return;
         }
         let ctx = ui.ctx();
         let labels = self.kept_labels(ctx);
         if self.dim_lock.shown.as_ref().is_some_and(|w| !labels.iter().any(|l| l.is(w.sketch, &w.dimension))) {
             self.dim_lock.shown = None;
+        }
+        if resp.dragged() || self.dragging_handle() {
+            self.dim_lock.waiting = None;
+            self.dim_lock.pressed = self.dim_lock.pressed.take().filter(|p| matches!(p, Pressed::Value(..)));
+            if let Some(w) = &mut self.dim_lock.shown {
+                w.last_on = self.now;
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(HIDE_AFTER));
+            }
+            return;
         }
         if let (Some(w), Some(p)) = (&mut self.dim_lock.shown, self.cursor)
             && w.from.is_some_and(|from| p.distance(from) >= 3.0)
@@ -226,14 +232,9 @@ impl Workspace {
             self.dim_lock.pressed = if self.on_lock(ctx) {
                 self.dim_lock.shown.as_ref().map(|w| Pressed::Lock(w.sketch, w.dimension.clone()))
             } else {
-                self.cursor.and_then(|p| labels.iter().find(|l| l.lock.is_some() && l.holds(p))).map(|l| {
-                    let offset = if matches!(l.dimension, Constraint::Distance { .. } | Constraint::PointDistance { .. }) {
-                        -l.along * (LOCK_ROOM / 2.0)
-                    } else {
-                        Vec2::ZERO
-                    };
-                    Pressed::Value(l.sketch, l.dimension.clone(), offset)
-                })
+                self.cursor
+                    .and_then(|p| labels.iter().find(|l| l.lock.is_some() && l.holds(p)))
+                    .map(|l| Pressed::Value(l.sketch, l.dimension.clone()))
             };
         } else if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.dim_lock.pressed = None;
@@ -736,7 +737,50 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, Constraint::Distance { a, spot: Some(_), .. } if *a == segment(0)))
         );
-        assert!(label(&ws, &ctx, &dim).center.distance(l.center + egui::vec2(20.0, 25.0)) < 0.5, "the value jumped when its lock hid");
+        assert!(label(&ws, &ctx, &dim).center.distance(l.center + egui::vec2(20.0, 25.0)) < 0.5, "the value jumped during its drag");
+    }
+
+    #[test]
+    fn a_visible_lock_stays_with_its_value_through_a_long_drag() {
+        for case in [0, 1, 2, 3] {
+            let (mut ws, ctx, dim) = setup(case);
+            if case == 3 {
+                ws.run("place_dimension", json!({"kind": "radius", "elements": dim.elements(), "along": 3.0, "angle": 0})).unwrap();
+            }
+            show(&mut ws, &ctx, &dim);
+            let before = ws.session.active_sketch().unwrap().entities.clone();
+            let l = label(&ws, &ctx, &dim);
+            let from = l.center - l.along * (l.half.x - 1.0);
+            let to = from + egui::vec2(20.0, 25.0);
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from)]);
+            frame(&ctx, &mut ws, vec![button(from, true)]);
+            for k in 1..=8 {
+                frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from.lerp(to, k as f32 / 8.0))]);
+                assert!(worn(&ws, &dim), "case {case}, move {k}");
+                assert!(label(&ws, &ctx, &dim).lock.is_some());
+                if k >= 2 {
+                    assert!(ws.label_drag.is_some(), "case {case}, the value did not take the drag");
+                }
+            }
+            pass(&ctx, &mut ws, 3.0);
+            assert!(worn(&ws, &dim), "case {case}, held still while dragging");
+            frame(&ctx, &mut ws, vec![button(to, false)]);
+            frame(&ctx, &mut ws, Vec::new());
+            assert!(worn(&ws, &dim), "case {case}, released");
+            assert_eq!(ws.session.active_sketch().unwrap().entities, before);
+            if case == 0 {
+                assert!(
+                    label(&ws, &ctx, &dim).center.distance(l.center + egui::vec2(20.0, 25.0)) < 0.5,
+                    "the value jumped during its drag"
+                );
+            }
+            let away = to + egui::vec2(200.0, 200.0);
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(away)]);
+            pass(&ctx, &mut ws, 1.9);
+            assert!(worn(&ws, &dim), "case {case}, before the hide delay");
+            pass(&ctx, &mut ws, 0.2);
+            assert!(!worn(&ws, &dim), "case {case}, after the hide delay");
+        }
     }
 
     #[test]

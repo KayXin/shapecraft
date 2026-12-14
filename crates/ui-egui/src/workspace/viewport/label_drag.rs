@@ -139,19 +139,13 @@ impl Workspace {
     fn grab_label(&mut self, p: Pos2) -> Option<LabelDrag> {
         let pressed = self.pressed_dimension();
         let was_pressed = |l: &MovableLabel| {
-            l.kept && pressed.is_some_and(|(sketch, dimension, _)| l.sketch == sketch && l.dimension.same_dimension(dimension))
+            l.kept && pressed.is_some_and(|(sketch, dimension)| l.sketch == sketch && l.dimension.same_dimension(dimension))
         };
         let mut held: Vec<_> = self.movable_labels().into_iter().filter(|l| l.holds(p) || was_pressed(l)).collect();
         // Of values drawn over each other, the one a click opens.
         let opens = self.value_at(p);
         let k = held.iter().position(was_pressed).or_else(|| held.iter().position(|l| Some(l.opens) == opens)).unwrap_or(0);
-        let mut label = (k < held.len()).then(|| held.swap_remove(k))?;
-        if was_pressed(&label)
-            && let Some((_, _, offset)) = pressed
-        {
-            label.at += offset;
-            label.center += offset;
-        }
+        let label = (k < held.len()).then(|| held.swap_remove(k))?;
         if self.side_handle().is_some_and(|h| p.distance(h.2) < 14.0) || self.grabs_point(p) {
             return None;
         }
