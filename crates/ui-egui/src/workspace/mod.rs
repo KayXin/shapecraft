@@ -704,6 +704,8 @@ pub(crate) struct Preview {
     pub doc: Option<shapecraft_doc::Document>,
     /// Why there's nothing to show.
     pub error: Option<String>,
+    /// A pulled History step and its look, worked out from this preview's rebuild.
+    pub look: Option<(usize, history::StepLook)>,
 }
 
 impl Workspace {
@@ -716,7 +718,7 @@ impl Workspace {
 impl Preview {
     fn new(key: String, now: f64, made: std::result::Result<shapecraft_doc::Document, shapecraft_engine::EngineError>) -> Self {
         let error = made.as_ref().err().map(ToString::to_string);
-        Preview { key, computed_at: now, doc: made.ok(), error }
+        Preview { key, computed_at: now, doc: made.ok(), error, look: None }
     }
 }
 
@@ -1626,7 +1628,7 @@ mod pull_limit {
             // Pulled to 10 at once; sizes up to 2.97 work.
             size = l.reach(if step == 0 { 1.0 } else { 10.0 });
             let doc = (size <= 2.97).then(shapecraft_doc::Document::default);
-            let mut p = Preview { key: format!("{size}"), computed_at: 0.0, doc, error: None };
+            let mut p = Preview { key: format!("{size}"), computed_at: 0.0, doc, error: None, look: None };
             l.learn(size, &mut p);
             assert!(p.doc.is_some(), "something rounded shows all the way ({size})");
         }

@@ -48,17 +48,15 @@ impl Workspace {
         // A History step under the pointer or open: what it made, as it was then, tinted green over everything. A
         // step that took material away (a fillet, a cut): the faces it made green, what it took a dark see-through
         // ghost (#118). Its look is worked out before the view draws (refresh_step_look).
-        let look = self
-            .shown_step()
-            .and_then(|step| self.history.removed.as_ref().filter(|(s, r, _)| *s == step && *r == self.session.content_revision));
-        if let Some((_, _, look)) = look
+        let look = self.shown_look();
+        if let Some((_, look)) = look
             && !(look.gone.is_empty() && look.made.is_empty())
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
             out.extend(look.outline.iter().map(|[a, b]| Overlay::Line { a: *a, b: *b, color: Rgba::hex(0x000000), width: 1.0 }));
-        } else if let Some((step, _, _)) = look
-            && let Some(meshes) = self.session.step_result(*step).or_else(|| self.history.touched_now(*step, &self.session.doc))
+        } else if let Some((step, _)) = look
+            && let Some(meshes) = self.session.step_result(step).or_else(|| self.history.touched_now(step, &self.session.doc))
         {
             const MAX_TRIANGLES: usize = 400_000;
             let mut tris = Vec::new();
