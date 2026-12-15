@@ -302,7 +302,7 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
 pub(crate) struct PickEdit {
     /// The step's place in the list while rolled back (the open card's).
     pub(crate) step: usize,
-    orig: usize,
+    pub(super) orig: usize,
     depth: usize,
     held: Option<usize>,
     pub(super) slot: Slot,
