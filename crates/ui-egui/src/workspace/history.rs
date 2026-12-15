@@ -128,6 +128,33 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
     Some(StepLook { made, gone })
 }
 
+impl Workspace {
+    /// The History step whose look the view shows: the one under the pointer, else the one open (its card, or its
+    /// handles on the canvas). Never a sketch, a suppressed or failed step, or one after the breakpoint.
+    pub(in crate::workspace) fn shown_step(&self) -> Option<usize> {
+        let hovered = self.history.hovered.filter(|(_, seen)| self.now - seen < 0.1).map(|(i, _)| i);
+        let open = self.tool.opened_step().map(|(i, _)| i).or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)));
+        let step = hovered.or(open)?;
+        let h = self.session.doc.history.get(step)?;
+        (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)
+    }
+
+    /// Works out the shown step's look once per step and model, before the view draws it.
+    pub(in crate::workspace) fn refresh_step_look(&mut self, ctx: &egui::Context) {
+        let Some(step) = self.shown_step() else { return };
+        let rev = self.session.revision;
+        if self.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
+            let look = step_look(&self.session, step).unwrap_or_default();
+            self.history.removed = Some((step, rev, look));
+        }
+        // No look of its own: the bodies it touched stand in, found by History's filter replay.
+        let empty = self.history.removed.as_ref().is_some_and(|(_, _, l)| l.made.is_empty() && l.gone.is_empty());
+        if empty && self.session.step_result(step).is_none() {
+            touches_found(self, ctx);
+        }
+    }
+}
+
 impl HistoryUi {
     /// The bodies a step made or changed, as they are now (when the models after each step aren't kept): from the
     /// touches History found for its filter.
@@ -860,14 +887,6 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         let hovered = (resp.hovered() || ui.rect_contains_pointer(row)) && !locked && !ws.history.bp_drag && ws.history.step_drag.is_none();
         if hovered && !future && !step.suppressed && step.error.is_none() {
             ws.history.hovered = Some((i, ws.now));
-            let rev = ws.session.revision;
-            if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != i || *r != rev) {
-                let look = step_look(&ws.session, i).unwrap_or_default();
-                ws.history.removed = Some((i, rev, look));
-            }
-            if ws.session.step_result(i).is_none() {
-                touches_found(ws, ui.ctx());
-            }
         }
         let hover_lit = crate::motion::lit(ui.ctx(), resp.id, hovered);
         if open && carded {
@@ -1510,5 +1529,96 @@ mod typed_tests {
         assert_eq!(parse_value(FieldKind::Count, "0", mm, &vars), None);
         assert_eq!(parse_value(FieldKind::Length, "depth +", mm, &vars), None);
         assert_eq!(parse_value(FieldKind::Angle, "5 mm", mm, &vars), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod look_tests {
+    use super::*;
+
+    /// A 20×10×10 box (step 1) and a 15×6×6 block joined onto its side (step 3), the part outside the box at x 20..30.
+    fn fixture() -> Workspace {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Look");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [15, 2], "opposite": [30, 8]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 6, "result": "union"})).unwrap();
+        s.selection.clear();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws
+    }
+
+    fn refresh(ws: &mut Workspace) {
+        ws.refresh_step_look(&egui::Context::default());
+    }
+
+    fn made(ws: &Workspace) -> Vec<glam::DVec3> {
+        ws.history.removed.as_ref().map(|(_, _, l)| l.made.iter().flatten().copied().collect()).unwrap_or_default()
+    }
+
+    fn made_x_range(ws: &Workspace) -> (f64, f64) {
+        let m = made(ws);
+        assert!(!m.is_empty(), "no faces made green");
+        m.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)))
+    }
+
+    fn made_z_max(ws: &Workspace) -> f64 {
+        made(ws).iter().fold(f64::MIN, |hi, p| hi.max(p.z))
+    }
+
+    #[test]
+    fn an_open_step_keeps_its_look_with_the_pointer_away() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        assert_eq!(ws.shown_step(), Some(3));
+        assert!(ws.step_shown(), "see-through while open");
+        let (lo, hi) = made_x_range(&ws);
+        assert!(lo >= 20.0 - 1e-3 && hi <= 30.0 + 1e-3, "only the joined block: {lo}..{hi}");
+    }
+
+    #[test]
+    fn hover_wins_over_the_open_step() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        ws.history.hovered = Some((1, ws.now));
+        assert_eq!(ws.shown_step(), Some(1));
+        ws.now += 0.2;
+        assert_eq!(ws.shown_step(), Some(3), "back to the open step once the pointer leaves");
+    }
+
+    #[test]
+    fn the_look_follows_an_edit() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        ws.session.execute("edit_step", &json!({"step": 3, "params": {"distance": 12}})).unwrap();
+        refresh(&mut ws);
+        let top = made_z_max(&ws);
+        assert!((top - 12.0).abs() < 1e-3, "the green follows the new height: {top}");
+    }
+
+    #[test]
+    fn look_is_worked_out_once_per_revision() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let first = ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr());
+        refresh(&mut ws);
+        assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
+    }
+
+    #[test]
+    fn no_look_for_a_sketch_or_suppressed_step() {
+        let mut ws = fixture();
+        ws.history.open = Some(2);
+        assert_eq!(ws.shown_step(), None, "a sketch step");
+        ws.session.execute("suppress_step", &json!({"step": 3})).unwrap();
+        ws.history.open = Some(3);
+        assert_eq!(ws.shown_step(), None, "a suppressed step");
     }
 }
