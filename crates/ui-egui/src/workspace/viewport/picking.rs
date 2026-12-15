@@ -384,27 +384,11 @@ impl Workspace {
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
         };
         let local = self.local(cursor);
-        let mut hit = pick(&ctx, local)?;
-        // At the border of a filled sketch region, a straight edge on its plane can be picked for a dimension.
-        if matches!(hit.0, Pick::Region { sketch, .. } if Some(sketch) == self.session.active_sketch)
-            && matches!(self.tool, Tool::Idle)
-            && matches!(self.pick_filter, "all" | "edges")
-            && let Some(sk) = self.session.active_sketch()
-        {
-            let edges = self.body_edges_on(&sk.plane);
-            let near = edges.iter().any(|e| {
-                let SketchEntity::Line { a, b } = e.curve else { return false };
-                let screen = |p| self.to_screen(sk.plane.to_world(p)).map(|p| self.local(p));
-                let (Some(a), Some(b)) = (screen(a), screen(b)) else { return false };
-                super::snap::seg_dist(local, a, b).0 <= 6.0 * ctx.slop
-            });
-            if near
-                && let Some((edge_pick @ Pick::Edge { body, edge }, at)) = pick(&PickContext { active_sketch: None, ..ctx }, local)
-                && edges.iter().any(|e| e.body == body && e.edge == edge && matches!(e.curve, SketchEntity::Line { .. }))
-            {
-                hit = (edge_pick, at);
-            }
-        }
+        let hit = if matches!(self.tool, Tool::Idle) && matches!(self.pick_filter, "all" | "edges") {
+            shapecraft_render::pick_with_sketch_edges(&ctx, local)
+        } else {
+            pick(&ctx, local)
+        }?;
         // Selection filter: a body for anything on it, or the nearest face or edge under the point.
         let wanted = |p: &Pick| match self.pick_filter {
             "faces" => matches!(p, Pick::Face { .. }),

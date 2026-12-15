@@ -712,6 +712,46 @@ mod tests {
             }
         }
 
+        #[test]
+        fn visible_body_edges_win_over_other_sketches_at_every_zoom() {
+            use glam::DVec3;
+            use shapecraft_doc::Pick;
+            use shapecraft_render::{Camera, StandardView};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 200}), 1400.0);
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, 100, 100], "normal": [0, 1, 0]})).unwrap();
+            ws.session.execute("rectangle", &json!({"corner": [-200, -100], "opposite": [200, 100]})).unwrap();
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, -100, 100], "normal": [0, -1, 0]})).unwrap();
+            ws.session.execute("rectangle", &json!({"corner": [-60, -40], "opposite": [60, 40]})).unwrap();
+            ws.session.selection.clear();
+
+            for distance in [1180.0, 1500.0, 2200.0] {
+                ws.camera = Camera::standard(StandardView::Front, DVec3::new(0.0, -100.0, 100.0), distance);
+                ws.camera.yaw = 0.052;
+                frame(&ctx, &mut ws, Vec::new());
+                for at in [
+                    DVec3::new(-200.0, -100.0, 60.0),
+                    DVec3::new(200.0, -100.0, 80.0),
+                    DVec3::new(90.0, -100.0, 200.0),
+                    DVec3::new(-80.0, -100.0, 0.0),
+                ] {
+                    let cursor = ws.to_screen(at).unwrap();
+                    let picked = ws.pick_at(cursor);
+                    assert!(
+                        matches!(picked, Some((Pick::Edge { .. }, hit)) if hit.distance(at) < 1e-3),
+                        "{distance}: {at:?} picked {picked:?}"
+                    );
+                }
+            }
+
+            let sk = ws.session.active_sketch.unwrap();
+            ws.session.execute("line", &json!({"a": [-140, -100], "b": [-30, -100], "hold": false})).unwrap();
+            let cursor = ws.to_screen(DVec3::new(-80.0, -100.0, 0.0)).unwrap();
+            assert!(matches!(ws.pick_at(cursor), Some((Pick::SketchEntity { sketch, entity: 4 }, _)) if sketch == sk));
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;

@@ -67,6 +67,15 @@ impl SketchPlane {
         DVec2::new(d.dot(self.x), d.dot(self.y))
     }
 
+    /// Whether an edge's polyline lies on the plane, within the precision of its mesh coordinates.
+    pub fn contains_mesh_edge(&self, line: &[[f32; 3]]) -> bool {
+        let n = self.normal();
+        line.iter().all(|p| {
+            let q = DVec3::new(p[0].into(), p[1].into(), p[2].into());
+            (q - self.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
+        })
+    }
+
     /// Where a ray meets the plane, if it isn't parallel to it.
     pub fn intersect_ray(&self, origin: DVec3, dir: DVec3) -> Option<DVec3> {
         let n = self.normal();

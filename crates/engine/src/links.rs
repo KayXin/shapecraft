@@ -11,7 +11,7 @@ use shapecraft_doc::constraints::{error, holds_at, placed, points, residuals, so
 use shapecraft_doc::sketch_ops::lies_on;
 use shapecraft_doc::{Body, Constraint, Document, EdgeShape, Element, ItemId, Sketch, SketchEntity, SketchPlane, circle_through};
 
-use crate::cmd::{body_edge_entities, edge_entity, edge_on_plane, keep_sizes};
+use crate::cmd::{body_edge_entities, edge_entity, keep_sizes};
 use crate::keep::follow;
 use crate::{EngineError, Params, Result, Session, refs};
 
@@ -44,7 +44,7 @@ fn edges_of(s: &Session, b: &Body, plane: &SketchPlane, near: Option<(DVec3, f64
         .edges
         .iter()
         .zip(&b.mesh.edge_ids)
-        .filter(|(line, _)| !line.is_empty() && edge_on_plane(plane, line) && near.is_none_or(|n| close(line, n)))
+        .filter(|(line, _)| !line.is_empty() && plane.contains_mesh_edge(line) && near.is_none_or(|n| close(line, n)))
         .filter_map(|(_, &edge)| {
             let curve = edge_entity(plane, s.kernel.edge_curve(&b.shape, edge).ok()?)?;
             Some(BodyEdgeOn { body: b.id, edge, curve })

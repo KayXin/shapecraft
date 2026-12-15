@@ -2118,15 +2118,6 @@ pub fn face_offset(s: &Session, body: ItemId, face: u32, distance: f64) -> Resul
     Ok((plane, on_body, out))
 }
 
-/// Whether an edge's polyline lies on the plane, to the tolerance single-precision meshes allow.
-pub(crate) fn edge_on_plane(plane: &SketchPlane, line: &[[f32; 3]]) -> bool {
-    let n = plane.normal();
-    line.iter().all(|p| {
-        let q = glam::DVec3::new(p[0].into(), p[1].into(), p[2].into());
-        (q - plane.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
-    })
-}
-
 /// Body edges lying on a sketch's plane, as curves of it (in its coordinates). An edge off the plane is refused.
 pub fn body_edge_entities(s: &Session, sketch: ItemId, edges: &[(ItemId, u32)]) -> Result<Vec<SketchEntity>> {
     let sk = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
@@ -2135,7 +2126,7 @@ pub fn body_edge_entities(s: &Session, sketch: ItemId, edges: &[(ItemId, u32)]) 
         .map(|&(body, edge)| {
             let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
             let k = b.mesh.edge_ids.iter().position(|e| *e == edge).ok_or_else(|| EngineError::BadParams(format!("no edge {edge}")))?;
-            let on = b.mesh.edges.get(k).is_some_and(|line| edge_on_plane(&sk.plane, line));
+            let on = b.mesh.edges.get(k).is_some_and(|line| sk.plane.contains_mesh_edge(line));
             if !on {
                 return Err(EngineError::NotAvailable("pick edges that lie on the sketch's plane".into()));
             }
