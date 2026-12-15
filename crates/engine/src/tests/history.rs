@@ -655,6 +655,24 @@ fn models_made_again_show_what_a_step_added_after_reopening() {
     assert!((lo_x - 20.0).abs() < 1e-3, "only the part outside the box: {lo_x}");
 }
 
+/// An extrude joined through a body made all of its length, the part inside the body too.
+#[test]
+fn a_joined_extrude_made_its_whole_length() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [15, 2], "opposite": [30, 8]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 6, "result": "union"})).unwrap();
+    let step = s.all_steps().len() - 1;
+    let made = s.step_made(step).expect("models kept");
+    let xs = made.iter().flat_map(|m| m.positions.iter()).map(|p| p[0]);
+    let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+    assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "the whole block: {lo}..{hi}");
+    assert_eq!(s.doc.bodies.len(), 1, "the model itself is left alone");
+}
+
 /// Models made for the history before a step was deleted don't replace the ones kept for the history as it is, even
 /// when there are more of them.
 #[test]
