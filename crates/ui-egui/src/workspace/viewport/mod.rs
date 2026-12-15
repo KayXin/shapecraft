@@ -277,9 +277,7 @@ impl Workspace {
             // On the printer's plate the build volume stands in for the axes.
             show_axes: (self.settings.show_axes || self.grid_flashing()) && !self.printing,
             show_edges: self.view_opts.edges,
-            // A History step under the pointer or open: the model goes see-through, its hidden edges showing, so what the
-            // step made shows wherever it is (#118).
-            show_hidden_edges: self.view_opts.hidden_edges || self.step_shown(),
+            show_hidden_edges: self.view_opts.hidden_edges,
             show_decals: self.view_opts.decals || self.printing,
             grid,
             display: if self.printing {
@@ -288,8 +286,6 @@ impl Workspace {
                 } else {
                     shapecraft_render::DisplayMode::Shaded
                 }
-            } else if self.step_shown() {
-                shapecraft_render::DisplayMode::XRay
             } else {
                 self.display
             },
