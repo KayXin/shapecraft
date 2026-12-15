@@ -196,6 +196,7 @@ impl Workspace {
 
     /// Recomputes the live result of the running tool when its value changed (at most every 30 ms).
     pub(super) fn update_preview(&mut self) {
+        self.step_preview_due = false;
         match &self.tool {
             // A History step opened on the canvas shows the model as it is: each pull rebuilds it (#115), so a
             // picture of the part from when the tool started would go stale.

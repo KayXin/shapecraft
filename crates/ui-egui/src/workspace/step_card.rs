@@ -2436,6 +2436,23 @@ mod cut_tests {
         assert!((top(&ws.shown_doc()) - 16.0).abs() < 1e-4, "after 80 ms: {}", top(&ws.shown_doc()));
     }
 
+    /// A pull held back by the 80 ms gap keeps frames coming, so the model catches up while the pointer rests.
+    #[test]
+    fn a_held_back_step_preview_keeps_frames_coming() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        let landed = ws.now;
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        ws.now = landed + 0.05;
+        ws.update_preview();
+        assert!(ws.preview_pending(), "a frame is asked for once the gap is over");
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t);
+        ws.update_preview();
+        assert!(!ws.preview_pending(), "let go, nothing is due");
+    }
+
     #[test]
     fn a_held_history_fillet_and_shell_show_the_pull() {
         let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pull");
