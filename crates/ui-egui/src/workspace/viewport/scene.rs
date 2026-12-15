@@ -56,6 +56,7 @@ impl Workspace {
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
+            out.extend(look.outline.iter().map(|[a, b]| Overlay::Line { a: *a, b: *b, color: Rgba::hex(0x000000), width: 1.0 }));
         } else if let Some((step, _, _)) = look
             && let Some(meshes) = self.session.step_result(*step).or_else(|| self.history.touched_now(*step, &self.session.doc))
         {

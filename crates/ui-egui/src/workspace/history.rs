@@ -70,6 +70,8 @@ pub struct HistoryUi {
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
     pub gone: Vec<[glam::DVec3; 3]>,
+    /// The edges of the solid a step made, drawn over everything like its faces.
+    pub outline: Vec<[glam::DVec3; 2]>,
 }
 
 fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
@@ -108,7 +110,9 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
         // added to a body already there. Not the whole body (#118).
         let solid = s.step_made(step).filter(|m| !m.is_empty()).or_else(|| s.step_added(step))?;
         let made: Vec<[glam::DVec3; 3]> = solid.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
-        return (!made.is_empty()).then_some(StepLook { made, gone });
+        let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+        let outline = solid.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect();
+        return (!made.is_empty()).then_some(StepLook { made, gone, outline });
     }
     let (lo, hi) =
         gone.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -130,7 +134,7 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
             best.into_iter().filter(|(_, (_, mid))| gone.iter().any(|t| to_triangle(*mid, t) < tol)).map(|(f, _)| f).collect();
         made.extend(triangles(&m).filter(|(k, _)| m.triangle_faces.get(*k).is_some_and(|f| new.contains(f))).map(|(_, t)| t));
     }
-    Some(StepLook { made, gone })
+    Some(StepLook { made, gone, outline: Vec::new() })
 }
 
 impl Workspace {
@@ -1631,6 +1635,17 @@ mod look_tests {
         assert_eq!(ws.shown_step(), Some(3));
         let (lo, hi) = made_x_range(&ws);
         assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "only the joined block: {lo}..{hi}");
+    }
+
+    #[test]
+    fn a_made_solid_is_outlined_all_its_length() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let outline: Vec<glam::DVec3> =
+            ws.history.removed.as_ref().map(|(_, _, l)| l.outline.iter().flatten().copied().collect()).unwrap_or_default();
+        let (lo, hi) = outline.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "the block's edges, inside the box too: {lo}..{hi}");
     }
 
     #[test]
