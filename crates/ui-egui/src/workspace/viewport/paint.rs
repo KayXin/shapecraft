@@ -1,7 +1,7 @@
 //! Painter helpers for what is drawn over the view: dimension lines and labels, value fields, pills, arrows and
 //! badges.
 
-use egui::{Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::dimensions::{ANGLE_RADIUS, AngleDim, format_degrees};
 use crate::theme::{self, Tokens, radius};
@@ -37,11 +37,15 @@ pub(super) fn leader_dim(painter: &egui::Painter, from: Pos2, tip: Pos2, text: &
     let tail = tip + u * 48.0;
     painter.line_segment([tip, tail], Stroke::new(1.0, white));
     painter.add(egui::Shape::convex_polygon(vec![tip, tip + u * 9.0 + pp * 3.5, tip + u * 9.0 - pp * 3.5], white, Stroke::NONE));
-    let half = text.chars().count() as f32 * 3.6 + 5.0;
     match typed {
         Some(t) => value_field(painter, tail + u * 40.0, t),
-        None => sketch_dimension_label(painter, tail + u * half, u, text, live),
+        None => sketch_dimension_label(painter, leader_label(from, tip, text), u, text, live),
     }
+}
+
+/// The middle of the value on a radius leader.
+pub(super) fn leader_label(from: Pos2, tip: Pos2, text: &str) -> Pos2 {
+    tip + (tip - from).normalized() * (48.0 + text.chars().count() as f32 * 3.6 + 5.0)
 }
 
 /// A radius drawn dashed from the center to `b`, its value beside the middle (a placed polygon, s11-066).
@@ -70,8 +74,9 @@ pub(super) const DIAMETER: f32 = -2.0;
 pub(super) const ARC_LEADER: f32 = -4.0;
 
 /// A circle's diameter as 26.200 shows it (s11-060/061): a dashed line across, arrowheads at the rim, the value
-/// turned along it a little past the middle toward `b` (boxed while live).
-pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, typed: Option<&str>, live: bool) {
+/// turned along it at `at` (boxed while live). With the value past the rim at `b`, the line runs on to it and both
+/// arrowheads point in from outside.
+pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, at: Pos2, text: &str, typed: Option<&str>, live: bool, room: f32) {
     let d = b - a;
     if d.length() < 4.0 {
         typed_at_start(painter, a.lerp(b, 0.5), typed);
@@ -80,19 +85,27 @@ pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str
     let u = d.normalized();
     let pp = vec2(-u.y, u.x);
     let white = Color32::WHITE;
+    let outside = (at - b).dot(u) > 0.0;
     // The line stops for the value, or the dashes run through its digits.
-    let at = a + d * 0.775;
     let gap = match typed {
-        None if !live => painter.layout_no_wrap(text.to_string(), theme::mono(12.0), white).size().x / 2.0 + 5.0,
+        None if !live => value_size(painter.ctx(), text, true).x / 2.0 + 5.0,
         _ => 0.0,
     };
-    let gap = if gap * 2.0 < d.length() { gap } else { 0.0 };
-    for (from, to) in [(a, at - u * gap), (at + u * gap, b)] {
+    let gap = if outside || gap * 2.0 < d.length() { gap } else { 0.0 };
+    let along = Vec2::angled(upright(u));
+    let low = at - u * (gap + if along.dot(u) < 0.0 { room } else { 0.0 });
+    let high = at + u * (gap + if along.dot(u) >= 0.0 { room } else { 0.0 });
+    for (from, to) in [(a, low), (high, b)] {
         if (to - from).dot(u) > 1.0 {
             painter.add(egui::Shape::dashed_line(&[from, to], Stroke::new(1.0, white), 4.0, 3.0));
         }
     }
-    for (tip, s) in [(a, 1.0f32), (b, -1.0)] {
+    if outside && room > 0.0 {
+        let half = value_size(painter.ctx(), text, true).x / 2.0;
+        painter.add(egui::Shape::dashed_line(&[at + along * (half + 2.0), at + along * (half + room)], Stroke::new(1.0, white), 4.0, 3.0));
+    }
+    let inward = if outside { -1.0f32 } else { 1.0 };
+    for (tip, s) in [(a, inward), (b, -inward)] {
         painter.add(egui::Shape::convex_polygon(
             vec![tip, tip + u * 9.0 * s + pp * 3.5, tip + u * 9.0 * s - pp * 3.5],
             white,
@@ -102,6 +115,19 @@ pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str
     match typed {
         Some(t) => value_field(painter, at, t),
         None => sketch_dimension_label(painter, at, u, text, live),
+    }
+}
+
+/// How far from a circle's center a value wanted at `at` goes so it covers neither arrowhead: `half` is half its length
+/// with some room, and an arrowhead is 9 px long on either side of the rim.
+pub(super) fn clear_of_rim(radius: f32, at: f32, half: f32) -> f32 {
+    let (inside, outside) = (radius - 9.0 - half, radius + 9.0 + half);
+    if at <= inside || at >= outside {
+        at
+    } else if inside >= 0.0 && at - inside <= outside - at {
+        inside
+    } else {
+        outside
     }
 }
 
@@ -129,10 +155,31 @@ pub(super) fn radius_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, 
     sketch_dimension_label(painter, if live { mid } else { mid + side * 9.0 }, u, text, live);
 }
 
+/// The dimension line `dim` with its value at `mid`, `half` the value's length: it runs on under a value past its end.
+pub(super) fn line_under(dim: [Pos2; 2], mid: Pos2, half: f32) -> [Pos2; 2] {
+    let u = (dim[1] - dim[0]).normalized();
+    let at = (mid - dim[0]).dot(u);
+    if at < 0.0 {
+        [mid - u * half, dim[1]]
+    } else if at > dim[0].distance(dim[1]) {
+        [dim[0], mid + u * half]
+    } else {
+        dim
+    }
+}
+
 /// A sketch dimension as 26.200 draws it: extension lines from the ends `ends` out to `dim`, the dimension line
-/// with arrowheads, and the value along it, upright. `live` puts the value in a black box with a blue rim; typing
-/// shows the value field instead.
-pub(super) fn sketch_dimension(painter: &egui::Painter, ends: [Pos2; 2], dim: [Pos2; 2], text: &str, typed: Option<&str>, live: bool) {
+/// with arrowheads, and the value at `mid` along it, upright. `live` puts the value in a black box with a blue rim;
+/// typing shows the value field instead.
+pub(super) fn sketch_dimension(
+    painter: &egui::Painter,
+    ends: [Pos2; 2],
+    dim: [Pos2; 2],
+    mid: Pos2,
+    text: &str,
+    typed: Option<&str>,
+    live: bool,
+) {
     let d = dim[1] - dim[0];
     if d.length() < 2.0 {
         typed_at_start(painter, ends[0], typed);
@@ -144,27 +191,19 @@ pub(super) fn sketch_dimension(painter: &egui::Painter, ends: [Pos2; 2], dim: [P
         let out = (dim[i] - ends[i]).normalized();
         painter.line_segment([ends[i] + out * 3.0, dim[i] + out * 5.0], Stroke::new(1.0, col));
     }
-    painter.line_segment([dim[0], dim[1]], Stroke::new(1.0, col));
+    let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
+    let size = galley.size();
+    painter.line_segment(line_under(dim, mid, size.x / 2.0 + 4.0), Stroke::new(1.0, col));
     let perp = vec2(-u.y, u.x);
     for (p, s) in [(dim[0], 1.0f32), (dim[1], -1.0)] {
         painter.add(egui::Shape::convex_polygon(vec![p, p + u * 9.0 * s + perp * 3.5, p + u * 9.0 * s - perp * 3.5], col, Stroke::NONE));
     }
-    let mid = dim[0] + d * 0.5;
     if let Some(t) = typed {
         value_field(painter, mid, t);
         return;
     }
-    let mut angle = u.y.atan2(u.x);
-    let q = std::f32::consts::FRAC_PI_2;
-    if angle > q {
-        angle -= std::f32::consts::PI;
-    } else if angle < -q + 0.01 {
-        // Vertical values read top to bottom (s11-053).
-        angle += std::f32::consts::PI;
-    }
+    let angle = upright(u);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
-    let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
-    let size = galley.size();
     if live {
         let (hw, hh) = (size.x / 2.0 + 5.0, size.y / 2.0 + 2.0);
         let corners = vec![mid - ax * hw - ay * hh, mid + ax * hw - ay * hh, mid + ax * hw + ay * hh, mid - ax * hw + ay * hh];
@@ -191,19 +230,25 @@ pub(super) fn offset_dimension(painter: &egui::Painter, ends: [Pos2; 2], label: 
 }
 
 /// A small white padlock in a dark disc (a fixed value, s11-035).
-pub(super) fn padlock(painter: &egui::Painter, at: Pos2) {
+pub(super) fn padlock(painter: &egui::Painter, at: Pos2, along: egui::Vec2, open: bool) {
     painter.circle_filled(at, 8.0, Color32::from_black_alpha(200));
-    let body = Rect::from_center_size(at + vec2(0.0, 1.5), vec2(7.0, 5.5));
-    painter.rect_filled(body, radius(1), Color32::WHITE);
-    painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+    let down = -along.rot90();
+    let point = |x: f32, y: f32| at + along * x + down * y;
+    painter.add(egui::Shape::convex_polygon(
+        vec![point(-3.5, -1.25), point(3.5, -1.25), point(3.5, 4.25), point(-3.5, 4.25)],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::line(
         (0..=8)
             .map(|i| {
                 let t = std::f32::consts::PI * i as f32 / 8.0;
-                at + vec2(-2.3 * t.cos(), -1.0 - 2.6 * t.sin())
+                point(-2.3 * t.cos(), -1.0 - 2.6 * t.sin() - if open { 2.0 } else { 0.0 })
             })
             .collect(),
         Stroke::new(1.3, Color32::WHITE),
-    )));
+    ));
+    painter.line_segment([point(-2.3, -1.0), point(-2.3, if open { -3.0 } else { -1.0 })], Stroke::new(1.3, Color32::WHITE));
 }
 
 /// [`sketch_dimension`] for an edge a→b on screen, `offset` px out on the outside (up or right; negative: down or
@@ -215,11 +260,11 @@ pub(super) fn screen_dim(painter: &egui::Painter, a: Pos2, b: Pos2, offset: f32,
     }
     let n = vec2(-(b - a).y, (b - a).x).normalized();
     let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-    sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], text, typed, live);
+    sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], a.lerp(b, 0.5) + n * offset, text, typed, live);
 }
 
-/// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
-pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui::Vec2, text: &str, live: bool) {
+/// The angle a value running along `u` is drawn at, so it never stands on its head.
+pub(super) fn upright(u: egui::Vec2) -> f32 {
     let mut angle = u.y.atan2(u.x);
     let q = std::f32::consts::FRAC_PI_2;
     if angle > q {
@@ -228,18 +273,39 @@ pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui
         // Vertical values read top to bottom (s11-053).
         angle += std::f32::consts::PI;
     }
-    let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
+    angle
+}
+
+/// How far above its dimension line the middle of a value sits (mono 12 px is 16 px high, with 2 px of room).
+pub(super) const LABEL_LIFT: f32 = 10.0;
+
+/// A dimension value measured exactly as its painter lays it out.
+pub(super) fn value_size(ctx: &egui::Context, text: &str, small_unit: bool) -> egui::Vec2 {
+    value_galley(ctx, text, small_unit).size()
+}
+
+fn value_galley(ctx: &egui::Context, text: &str, small_unit: bool) -> std::sync::Arc<egui::Galley> {
+    if !small_unit {
+        return ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE));
+    }
     // The number, then its unit smaller and close after it ("6.3246 mm").
-    let galley = match text.rsplit_once(' ') {
+    match text.rsplit_once(' ') {
         Some((num, unit)) if !unit.is_empty() && unit.chars().all(|c| c.is_alphabetic() || c == '"' || c == '\'') => {
             let mut job = egui::text::LayoutJob::default();
             let fmt = |font: egui::FontId| egui::TextFormat { font_id: font, color: Color32::WHITE, ..Default::default() };
             job.append(num, 0.0, fmt(theme::mono(12.0)));
             job.append(unit, 2.0, fmt(theme::body(9.0)));
-            painter.layout_job(job)
+            ctx.fonts_mut(|f| f.layout_job(job))
         }
-        _ => painter.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE),
-    };
+        _ => ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE)),
+    }
+}
+
+/// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
+pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui::Vec2, text: &str, live: bool) {
+    let angle = upright(u);
+    let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
+    let galley = value_galley(painter.ctx(), text, true);
     let size = galley.size();
     if live {
         let (hw, hh) = (size.x / 2.0 + 5.0, size.y / 2.0 + 2.0);
@@ -723,13 +789,40 @@ pub(super) fn angle_dim(painter: &egui::Painter, a: &AngleDim, typed: Option<&st
     if let Some(t) = typed {
         value_field(painter, a.label, t);
     } else {
-        let u = (a.at(ANGLE_RADIUS, 0.55) - a.at(ANGLE_RADIUS, 0.45)).normalized();
+        let u = a.along();
         sketch_dimension_label(painter, a.label, u, &format_degrees(a.degrees), false);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_outside_diameter_line_reaches_past_its_lock() {
+        let ctx = egui::Context::default();
+        let mut end = 0.0_f32;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let at = egui::pos2(300.0, 200.0);
+                super::diameter_dim(ui.painter(), egui::pos2(40.0, 200.0), egui::pos2(240.0, 200.0), at, "Ø 12 mm", None, false, 20.0);
+                end = at.x + super::value_size(&ctx, "Ø 12 mm", true).x / 2.0 + 20.0;
+            },
+        );
+        output.textures_delta.clear();
+        fn farthest(s: &egui::Shape) -> f32 {
+            match s {
+                egui::Shape::LineSegment { points, .. } => points[0].x.max(points[1].x),
+                egui::Shape::Vec(shapes) => shapes.iter().map(farthest).fold(0.0_f32, f32::max),
+                _ => 0.0,
+            }
+        }
+        let farthest = output.shapes.iter().map(|s| farthest(&s.shape)).fold(0.0_f32, f32::max);
+        assert!(farthest >= end - 0.5, "diameter ends at {farthest}, needs {end}");
+    }
+
     /// #96: a pattern's pills stay inside the canvas, and off the arrow they were pushed back over.
     #[test]
     fn a_row_of_pills_stays_in_reach() {

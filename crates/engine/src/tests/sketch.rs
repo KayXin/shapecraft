@@ -641,7 +641,7 @@ fn a_distance_between_two_edges_moves_the_second() {
         assert!((upright(&s, k) - x).abs() < 1e-5, "line {k} at {}", upright(&s, k));
     }
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 100.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 100.0, spot: None }], 1));
     s.execute("undo", &json!({})).unwrap();
     let after = s.active_sketch().unwrap();
     assert_eq!((&after.entities, &after.constraints), (&before.entities, &before.constraints), "one undo takes it all back");
@@ -667,7 +667,7 @@ fn an_edge_distance_replaces_one_from_an_end() {
     gap(&mut s, 4, 3, 70.0).unwrap();
     assert!((upright(&s, 3) + 60.0).abs() < 1e-5, "{}", upright(&s, 3));
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0, spot: None }], 1));
 }
 
 /// The corner may be the end of the side that meets the edge there.
@@ -682,7 +682,7 @@ fn an_edge_distance_replaces_one_from_a_shared_corner() {
     gap(&mut s, 4, 3, 70.0).unwrap();
     assert!((upright(&s, 4) + 130.0).abs() < 1e-5 && (upright(&s, 3) + 60.0).abs() < 1e-5, "{} {}", upright(&s, 4), upright(&s, 3));
     let side = |entity| E::Segment { entity, index: 0 };
-    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0 }], 1));
+    assert_eq!(distances_and_parallels(&s), (vec![C::PointDistance { a: side(4), b: side(3), value: 70.0, spot: None }], 1));
 }
 
 /// Without its Parallel constraint a kept distance lets the lines turn; typing it again straightens them.
@@ -2197,5 +2197,261 @@ mod offset_dimension {
             let (lo, hi) = bounds(&s, 4..8);
             assert!(near(lo, -6.0, -6.0) && near(hi, 46.0, 26.0), "{cut} after: {lo} {hi}");
         }
+    }
+}
+
+fn side(entity: u32) -> serde_json::Value {
+    json!({"kind": "segment", "entity": entity, "index": 0})
+}
+
+fn end(entity: u32, index: u32) -> serde_json::Value {
+    json!({"kind": "point", "entity": entity, "index": index})
+}
+
+fn rim(entity: u32) -> serde_json::Value {
+    json!({"kind": "curve", "entity": entity})
+}
+
+/// Four lines, a circle and an arc, with a kept length, diameter, radius, and a distance between two points, a point and a
+/// line, and two lines. Also what `place_dimension` calls each one that moves.
+fn dimensioned() -> (Session, Vec<serde_json::Value>) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    for [x0, y0, x1, y1] in [[1, 1, 11, 1], [1, 20, 11, 22], [1, 40, 11, 40], [1, 50, 13, 50]] {
+        s.execute("line", &json!({"a": [x0, y0], "b": [x1, y1]})).unwrap();
+    }
+    s.execute("circle", &json!({"center": [50, 1], "radius": 5})).unwrap();
+    s.execute("arc", &json!({"a": [80, 0], "mid": [75, 5], "b": [70, 0]})).unwrap();
+    for c in [
+        json!({"kind": "distance", "entities": [0], "value": 10}),
+        json!({"kind": "radius", "entities": [4], "value": 5}),
+        json!({"kind": "point_distance", "elements": [end(0, 1), end(1, 1)], "value": 21}),
+        json!({"kind": "point_distance", "elements": [end(1, 0), side(2)], "value": 20}),
+        json!({"kind": "point_distance", "elements": [side(2), side(3)], "value": 10}),
+        json!({"kind": "radius", "entities": [5], "value": 5}),
+    ] {
+        s.execute("constrain", &c).unwrap();
+    }
+    let places = vec![
+        json!({"kind": "distance", "elements": [side(0)], "along": 0.25, "out": -6}),
+        json!({"kind": "radius", "elements": [rim(4)], "along": 1.5, "angle": 90}),
+        json!({"kind": "point_distance", "elements": [end(0, 1), end(1, 1)], "along": 0.25, "out": -6}),
+        json!({"kind": "point_distance", "elements": [end(1, 0), side(2)], "along": 0.25, "out": -6}),
+        json!({"kind": "point_distance", "elements": [side(2), side(3)], "along": 0.25, "out": -6}),
+    ];
+    (s, places)
+}
+
+/// Where the sketch's moved dimensions were put, by their place in its constraints.
+fn spots(s: &Session) -> Vec<(usize, [f64; 2])> {
+    use shapecraft_doc::Constraint as C;
+    let cs = &s.active_sketch().unwrap().constraints;
+    let spot = |c: &C| match *c {
+        C::Distance { spot, .. } | C::PointDistance { spot, .. } => spot.map(|s| [s.along, s.out]),
+        C::Radius { spot, .. } => spot.map(|s| [s.along, s.angle]),
+        _ => None,
+    };
+    cs.iter().enumerate().filter_map(|(i, c)| Some((i, spot(c)?))).collect()
+}
+
+#[test]
+fn moving_a_dimension_changes_nothing_else() {
+    let (mut s, places) = dimensioned();
+    for place in places {
+        let before = s.active_sketch().unwrap().clone();
+        let index = s.execute("place_dimension", &place).unwrap().value["constraint"].as_u64().unwrap() as usize;
+        let second = if place["kind"] == "radius" { std::f64::consts::FRAC_PI_2 } else { -6.0 };
+        assert_eq!(spots(&s), [(index, [place["along"].as_f64().unwrap(), second])], "{place}");
+        let after = s.active_sketch().unwrap();
+        assert_eq!(after.entities, before.entities);
+        assert!(after.constraints[index].same_dimension(&before.constraints[index]));
+        let others = |sk: &shapecraft_doc::Sketch| {
+            let mut cs = sk.constraints.clone();
+            cs.remove(index);
+            cs
+        };
+        assert_eq!(others(after), others(&before), "{place}");
+        let moved = spots(&s);
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(spots(&s), moved);
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
+
+#[test]
+fn moving_a_dimension_refuses_bad_input() {
+    let (mut s, places) = dimensioned();
+    let (length, round) = (&places[0], &places[1]);
+    let with = |place: &serde_json::Value, key: &str, v: serde_json::Value| {
+        let mut p = place.clone();
+        p[key] = v;
+        p
+    };
+    let mut bad = vec![
+        with(round, "along", json!(-0.5)),
+        with(length, "kind", json!("angle")),
+        with(length, "kind", json!("parallel")),
+        with(length, "elements", json!([side(1)])),
+        with(length, "elements", json!([])),
+        with(length, "elements", json!([rim(99)])),
+        with(length, "type", json!("horizontal")),
+        with(length, "type", json!("sideways")),
+        with(&places[4], "elements", json!([side(3), side(2)])),
+        with(round, "elements", json!([rim(5)])),
+    ];
+    for x in [json!(f64::NAN), json!(f64::INFINITY), json!("1/0"), json!(1e300), json!(null)] {
+        bad.extend([
+            with(length, "along", x.clone()),
+            with(length, "out", x.clone()),
+            with(round, "along", x.clone()),
+            with(round, "angle", x),
+        ]);
+    }
+    let before = s.active_sketch().unwrap().clone();
+    for p in bad {
+        let err = s.execute("place_dimension", &p).map(|o| o.value);
+        assert!(matches!(err, Err(crate::EngineError::BadParams(_))), "{p}: {err:?}");
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints, "{p}");
+    }
+    s.execute("place_dimension", &with(length, "along", json!(1.7))).unwrap();
+    assert_eq!(spots(&s)[0].1, [1.7, -6.0]);
+}
+
+#[test]
+fn a_typed_value_keeps_the_dimensions_place() {
+    let (mut s, places) = dimensioned();
+    for (place, retyped) in [
+        (&places[0], json!({"kind": "distance", "entities": [0], "value": 14})),
+        (&places[1], json!({"kind": "radius", "entities": [4], "value": 9})),
+        (&places[4], json!({"kind": "point_distance", "elements": [side(2), side(3)], "value": 17})),
+    ] {
+        s.execute("place_dimension", place).unwrap();
+        let before: Vec<_> = spots(&s).into_iter().map(|p| p.1).collect();
+        s.execute("constrain", &retyped).unwrap();
+        assert_eq!(spots(&s).into_iter().map(|p| p.1).collect::<Vec<_>>(), before, "{retyped}");
+        s.execute("undo", &json!({})).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
+
+#[test]
+fn a_distance_typed_the_other_way_round_stays_put() {
+    let (mut s, _) = rectangle_and_line();
+    gap(&mut s, 4, 3, 90.0).unwrap();
+    s.execute("place_dimension", &json!({"kind": "point_distance", "elements": [side(4), side(3)], "along": 0.2, "out": 70})).unwrap();
+    let label = |s: &Session| {
+        let sk = s.active_sketch().unwrap();
+        sk.constraints.iter().find_map(|c| c.placed(&sk.entities)).unwrap().label
+    };
+    let before = label(&s);
+    gap(&mut s, 3, 4, 90.0).unwrap();
+    assert!(label(&s).distance(before) < 1e-6, "{} {before}", label(&s));
+    // Along 0.2 from the line at -130 toward the one at -40; out 70 down from the middle, the way line 4 runs.
+    assert!(before.distance(glam::DVec2::new(-112.0, -70.0)) < 1e-6, "{before}");
+}
+
+#[test]
+fn a_new_distance_type_puts_the_value_back() {
+    let (mut s, places) = dimensioned();
+    s.execute("place_dimension", &places[0]).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10, "along": "horizontal"})).unwrap();
+    assert_eq!(spots(&s), []);
+    s.execute("place_dimension", &json!({"kind": "distance", "type": "horizontal", "elements": [side(0)], "along": 0.5, "out": 3}))
+        .unwrap();
+    assert_eq!(spots(&s).len(), 1);
+}
+
+#[test]
+fn a_moved_dimension_goes_with_its_line() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let id = s.active_sketch.unwrap();
+    for y in [3, 9] {
+        s.execute("line", &json!({"a": [1, y], "b": [11, y]})).unwrap();
+    }
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 10})).unwrap();
+    s.execute("place_dimension", &json!({"kind": "distance", "elements": [side(1)], "along": 0.25, "out": 4})).unwrap();
+    for left in [1, 0] {
+        s.selection = vec![Pick::SketchEntity { sketch: id, entity: 0 }];
+        s.execute("delete", &json!({})).unwrap();
+        let at: Vec<_> = spots(&s).into_iter().map(|p| p.1).collect();
+        assert_eq!(at, vec![[0.25, 4.0]; left]);
+        assert_eq!(s.active_sketch().unwrap().entities.len(), left);
+    }
+}
+
+#[test]
+fn a_dimension_is_deleted_by_what_it_measures() {
+    let (mut s, mut names) = dimensioned();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "along": "horizontal", "value": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "entities": [0, 1], "value": 30})).unwrap();
+    names.extend([
+        json!({"kind": "distance", "elements": [side(1)], "type": "horizontal"}),
+        json!({"kind": "angle", "elements": [side(0), side(1)]}),
+        json!({"kind": "radius", "elements": [rim(5)]}),
+    ]);
+    for name in names {
+        let before = s.active_sketch().unwrap().clone();
+        s.execute("delete_constraint", &name).unwrap();
+        let after = s.active_sketch().unwrap().clone();
+        assert_eq!(after.entities, before.entities);
+        assert_eq!(after.constraints.len() + 1, before.constraints.len());
+        let removed: Vec<_> = before.constraints.iter().filter(|c| !after.constraints.contains(c)).collect();
+        assert_eq!(removed.len(), 1);
+        let c = removed[0];
+        assert_eq!(serde_json::to_value(c).unwrap()["kind"], name["kind"]);
+        assert_eq!(serde_json::to_value(c.elements()).unwrap(), name["elements"]);
+        if let shapecraft_doc::Constraint::Distance { along, .. } = c {
+            assert_eq!(serde_json::to_value(along).unwrap(), name.get("type").cloned().unwrap_or(json!("absolute")));
+        }
+        let mut wanted = before.constraints.clone();
+        wanted.retain(|other| other != c);
+        assert_eq!(after.constraints, wanted);
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, after.constraints);
+    }
+}
+
+#[test]
+fn deleting_a_dimension_that_is_not_there_changes_nothing() {
+    let (mut s, _) = dimensioned();
+    for name in [
+        json!({"kind": "distance", "elements": [side(3)]}),
+        json!({"kind": "distance", "elements": [side(0)], "type": "vertical"}),
+        json!({"kind": "parallel", "elements": [side(0), side(1)]}),
+        json!({"kind": "radius", "elements": [rim(4), rim(5)]}),
+        json!({"kind": "radius", "elements": []}),
+        json!({}),
+    ] {
+        let before = s.active_sketch().unwrap().clone();
+        assert!(s.execute("delete_constraint", &name).is_err());
+        assert_eq!(s.active_sketch().unwrap(), &before);
+    }
+}
+
+#[test]
+fn named_dimension_deletion_refuses_closed_sketches_and_invalid_selectors() {
+    let (mut s, _) = dimensioned();
+    let first = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [1,1], "b": [11,1]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
+    for p in [
+        json!({"sketch": first.0, "kind": "distance", "elements": [side(0)]}),
+        json!({"kind": "distance", "elements": [side(0)], "type": 7}),
+        json!({"kind": "distance", "elements": [side(0)], "type": null}),
+        json!({"kind": 7, "index": 0}),
+        json!({"kind": null, "index": 0}),
+    ] {
+        let before = s.doc.sketches.clone();
+        let history = s.doc.history.clone();
+        assert!(s.execute("delete_constraint", &p).is_err(), "{p}");
+        assert_eq!(s.doc.sketches, before);
+        assert_eq!(s.doc.history, history);
     }
 }

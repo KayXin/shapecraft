@@ -1096,7 +1096,7 @@ impl PointMove {
                     && hosts.remove(&entity)
                     && let Some(shapecraft_doc::SketchEntity::Circle { radius, .. }) = self.base.get(entity as usize)
                 {
-                    cs.push(Constraint::Radius { a: Element::Curve { entity }, value: *radius });
+                    cs.push(Constraint::Radius { a: Element::Curve { entity }, value: *radius, spot: None });
                 }
                 cs.push(pin.clone());
                 solve(&moved, &cs, &hosts).or_else(|| solve(&moved, &cs[..cs.len() - 1], &hosts))

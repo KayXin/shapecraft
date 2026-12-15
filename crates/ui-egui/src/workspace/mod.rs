@@ -392,11 +392,17 @@ pub struct Workspace {
     /// A selected sketch line's ↕ being dragged: (sketch, line, the elements before, press point).
     /// What the last sketch tool drew (selected afterwards, shown blue rather than orange).
     pub(crate) just_drawn: Vec<Pick>,
+    /// Where the values of dimensions that aren't kept were dragged, for as long as they show: each a dimension of the
+    /// sketch holding its place (its own value is not used).
+    pub(crate) label_spots: Vec<(ItemId, shapecraft_doc::Constraint)>,
     /// Which elements of the sketch being edited are fully defined, for the revision and sketch it was found for.
     defined: Option<(u64, ItemId, Vec<bool>)>,
     pub(crate) side_drag: Option<(ItemId, u32, Vec<shapecraft_doc::SketchEntity>, Pos2)>,
     /// A sketch curve being dragged straight in the view (a side, a rectangle's corner, a circle's rim…): #87.
     pub(crate) curve_drag: Option<viewport::CurveDrag>,
+    /// A dimension's value being dragged out of the way.
+    pub(crate) dim_lock: viewport::DimLock,
+    pub(crate) label_drag: Option<viewport::LabelDrag>,
     /// Trim by dragging: where the pointer was last frame, and how many pieces this drag has cut.
     pub(crate) trim_drag: Option<(Pos2, usize)>,
     /// The revision a pulled tool's step left (Extrude, Offset Face, Shell, Chamfer/Fillet): pulling again amends
@@ -970,8 +976,11 @@ impl Workspace {
             pen_stroke: viewport::PenStroke::default(),
             side_drag: None,
             curve_drag: None,
+            dim_lock: viewport::DimLock::default(),
+            label_drag: None,
             trim_drag: None,
             just_drawn: Vec::new(),
+            label_spots: Vec::new(),
             defined: None,
             live_step: None,
             cut_base: None,
@@ -1441,6 +1450,7 @@ impl Workspace {
         {
             self.just_drawn.clear();
         }
+        self.forget_label_spots();
         self.update_preview();
         if self.printing {
             let _ = self.print_scene();

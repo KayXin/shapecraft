@@ -227,9 +227,14 @@ impl Workspace {
     }
 
     /// Where a screen point lands on the sketch being edited.
-    fn on_sketch(&self, p: Pos2) -> Option<DVec2> {
+    pub(super) fn on_sketch(&self, p: Pos2) -> Option<DVec2> {
         let plane = self.sketch_plane()?;
         Some(plane.to_local(self.sketch_cursor_raw(p)?))
+    }
+
+    /// Whether a press at `p` would drag a point or a rectangle's corner.
+    pub(super) fn grabs_point(&self, p: Pos2) -> bool {
+        self.grab_curve(p).is_some_and(|d| matches!(d.grab, Grab::Point | Grab::Corner(..)))
     }
 
     /// What a press at `p` would drag: a rectangle's corner, else the curve under it.
@@ -454,78 +459,13 @@ mod tests {
     }
 
     mod in_the_app {
-        use std::sync::Arc;
-
-        use egui::{Event, Pos2, Rect, pos2, vec2};
+        use egui::{Event, Rect, pos2, vec2};
         use glam::DVec2;
         use serde_json::json;
         use shapecraft_doc::SketchEntity;
 
+        use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
-
-        fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
-            out.textures_delta.clear();
-        }
-
-        fn button(at: Pos2, pressed: bool) -> Event {
-            Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
-        }
-
-        fn drag(ctx: &egui::Context, ws: &mut Workspace, from: Pos2, to: Pos2) {
-            frame(ctx, ws, vec![Event::PointerMoved(from)]);
-            frame(ctx, ws, vec![button(from, true)]);
-            for k in 1..=8 {
-                frame(ctx, ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
-            }
-            frame(ctx, ws, vec![button(to, false)]);
-            frame(ctx, ws, Vec::new());
-        }
-
-        fn tap(ctx: &egui::Context, ws: &mut Workspace, at: Pos2) {
-            frame(ctx, ws, vec![Event::PointerMoved(at)]);
-            frame(ctx, ws, vec![button(at, true)]);
-            frame(ctx, ws, vec![button(at, false)]);
-            frame(ctx, ws, Vec::new());
-        }
-
-        /// Press at `from` and drag to `to` in eight moves; `see` looks at every frame from the first move to the release.
-        fn watch(ctx: &egui::Context, ws: &mut Workspace, from: Pos2, to: Pos2, mut see: impl FnMut(&Workspace, &str)) {
-            frame(ctx, ws, vec![Event::PointerMoved(from)]);
-            frame(ctx, ws, vec![button(from, true)]);
-            for k in 1..=8 {
-                frame(ctx, ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
-                see(ws, &format!("move {k}"));
-            }
-            frame(ctx, ws, vec![button(to, false)]);
-            see(ws, "release");
-        }
-
-        fn sketch_with(shapes: &[serde_json::Value]) -> (Workspace, egui::Context) {
-            let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Drag");
-            let mut ws = Workspace::new(session, crate::settings::Settings::default());
-            ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
-            for s in shapes {
-                let (id, p) = (s[0].as_str().unwrap(), &s[1]);
-                ws.session.execute(id, p).unwrap();
-            }
-            ws.session.selection.clear();
-            let ctx = egui::Context::default();
-            for _ in 0..3 {
-                frame(&ctx, &mut ws, Vec::new());
-            }
-            (ws, ctx)
-        }
-
-        fn screen(ws: &Workspace, p: DVec2) -> Pos2 {
-            let plane = ws.sketch_plane().unwrap();
-            ws.to_screen(plane.to_world(p)).unwrap()
-        }
 
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {

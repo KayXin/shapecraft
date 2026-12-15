@@ -1146,7 +1146,9 @@ fn imported_constraints(
                 }
                 K::OnCurve { curve, point } => vec![C::Coincident { a: pt(point)?, b: part(curve)? }],
                 K::Midpoint { line, point } => vec![C::Midpoint { a: pt(point)?, b: seg(line)? }],
-                K::Radius { curve, value } => vec![C::Radius { a: part(curve).filter(|p| matches!(p, E::Curve { .. }))?, value }],
+                K::Radius { curve, value } => {
+                    vec![C::Radius { a: part(curve).filter(|p| matches!(p, E::Curve { .. }))?, value, spot: None }]
+                }
                 K::Distance { a, b, value, along } => {
                     let along = match along {
                         0 => Along::Horizontal,
@@ -1155,14 +1157,14 @@ fn imported_constraints(
                     };
                     match (a, b) {
                         (P::Of(k, R::Start), P::Of(j, R::End)) | (P::Of(k, R::End), P::Of(j, R::Start)) if k == j && seg(k).is_some() => {
-                            vec![C::Distance { a: seg(k)?, value, along }]
+                            vec![C::Distance { a: seg(k)?, value, along, spot: None }]
                         }
-                        _ if along == Along::Absolute => vec![C::PointDistance { a: pt(a)?, b: pt(b)?, value }],
+                        _ if along == Along::Absolute => vec![C::PointDistance { a: pt(a)?, b: pt(b)?, value, spot: None }],
                         _ => return None,
                     }
                 }
-                K::PointLine { point, line, value } => vec![C::PointDistance { a: pt(point)?, b: seg(line)?, value }],
-                K::LineLine { a, b, value } => vec![C::PointDistance { a: seg(a)?, b: seg(b)?, value }],
+                K::PointLine { point, line, value } => vec![C::PointDistance { a: pt(point)?, b: seg(line)?, value, spot: None }],
+                K::LineLine { a, b, value } => vec![C::PointDistance { a: seg(a)?, b: seg(b)?, value, spot: None }],
                 K::Angle { a, b, value, .. } => vec![C::Angle { a: seg(a)?, b: seg(b)?, value: value.to_degrees() }],
                 K::Symmetric { a, b, axis } => vec![C::Symmetric { a: pt(a)?, b: pt(b)?, axis: seg(axis)? }],
             })
@@ -1258,18 +1260,18 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
                 }
                 C::Tangent { a, b, .. } => K::Tangent(curve(a)?, curve(b)?),
                 C::Symmetric { a, b, axis } => K::Symmetric { a: point(a)?, b: point(b)?, axis: curve(axis)? },
-                C::Distance { a: a @ E::Segment { .. }, value, along: Along::Absolute } => {
+                C::Distance { a: a @ E::Segment { .. }, value, along: Along::Absolute, .. } => {
                     let k = curve(a)?;
                     K::Distance { a: P::Of(k, R::Start), b: P::Of(k, R::End), value, along: 2 }
                 }
-                C::Radius { a, value } => K::Radius { curve: curve(a)?, value },
-                C::PointDistance { a, b: b @ (E::Point { .. } | E::Origin { .. }), value } => {
+                C::Radius { a, value, .. } => K::Radius { curve: curve(a)?, value },
+                C::PointDistance { a, b: b @ (E::Point { .. } | E::Origin { .. }), value, .. } => {
                     K::Distance { a: point(a)?, b: point(b)?, value, along: 2 }
                 }
-                C::PointDistance { a: a @ E::Segment { .. }, b: b @ E::Segment { .. }, value } => {
+                C::PointDistance { a: a @ E::Segment { .. }, b: b @ E::Segment { .. }, value, .. } => {
                     K::LineLine { a: curve(a)?, b: curve(b)?, value }
                 }
-                C::PointDistance { a, b, value } => K::PointLine { point: point(a)?, line: curve(b)?, value },
+                C::PointDistance { a, b, value, .. } => K::PointLine { point: point(a)?, line: curve(b)?, value },
                 C::Angle { a, b, value } => {
                     // The corner the two lines share, by their ends.
                     let ends = |el: E| {

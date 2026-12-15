@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use glam::{DVec2, DVec3};
 use serde_json::{Value, json};
-use shapecraft_doc::{Constraint, ItemId, Pick, Sketch, SketchEntity, SketchPlane};
+use shapecraft_doc::{Along, Constraint, Element, ItemId, LineSpot, Pick, RoundSpot, Sketch, SketchEntity, SketchPlane};
 use shapecraft_kernel::EdgeCurve;
 
 use super::{CommandSpec, always};
@@ -224,19 +224,21 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Remove one of the sketch's constraints",
-            params: r#"{"sketch": id?, "index": n}"#,
+            params: r#"{"sketch": id?, "index": n} or {"sketch": id?, "kind": "distance"|"point_distance"|"radius"|"angle", "elements": [Element, …] (in dimension order), "type": "absolute"|"horizontal"|"vertical"? (distance; default absolute)}"#,
             modifies: true,
             enabled: in_sketch,
-            run: |s, p| {
-                let id = target_sketch(s, p)?;
-                let index = p.f64("index")?;
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
-                    return Err(EngineError::BadParams(format!("no constraint {index}")));
-                }
-                sketch.constraints.remove(index as usize);
-                Ok(json!({ "constraints": sketch.constraints.len() }))
-            },
+            run: delete_constraint,
+        },
+        CommandSpec {
+            id: "place_dimension",
+            label: "Move Dimension",
+            menu: "",
+            shortcut: None,
+            help: "Move a kept dimension's value out of the way; nothing it measures changes",
+            params: r#"{"kind": "distance"|"point_distance"|"radius", "sketch": id?, "elements": [{"kind": "segment"|"point"|"curve", "entity", "index"}, …] (as the dimension has them), "along": n (a length or distance: 0 at its first end, 1 at its second, less or more past them; a circle: 0 at the center, 1 at the rim, more outside), "out": mm (a length or distance: how far from what it measures, negative on the other side), "angle": degrees (a circle), "type": "absolute"|"horizontal"|"vertical"? (distance: its Distance Type)}"#,
+            modifies: true,
+            enabled: in_sketch,
+            run: place_dimension,
         },
         CommandSpec {
             id: "disconnect",
@@ -486,12 +488,12 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 let entities = sketch.entities.clone();
                 for c in &mut sketch.constraints {
                     match c {
-                        Constraint::Distance { a, value, along } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
+                        Constraint::Distance { a, value, along, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
                             if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
                                 *value = along.measure(*p, *q);
                             }
                         }
-                        Constraint::Radius { a, value } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
+                        Constraint::Radius { a, value, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
                             match entities.get(a.entity() as usize) {
                                 Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
                                 Some(SketchEntity::Arc { a: p, mid, b: q }) => {
@@ -796,20 +798,15 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
             if kind == "distance" {
                 let index = p.f64_or("index", 0.0)?.clamp(0.0, 1e6) as u32;
                 // "along": a Distance Type of horizontal or vertical measures across that sketch axis only.
-                let along = match p.opt_str("along") {
-                    None | Some("absolute") => shapecraft_doc::Along::Absolute,
-                    Some("horizontal") => shapecraft_doc::Along::Horizontal,
-                    Some("vertical") => shapecraft_doc::Along::Vertical,
-                    Some(other) => return Err(EngineError::BadParams(format!("no distance type '{other}'"))),
-                };
-                Constraint::Distance { a: shapecraft_doc::constraints::Element::Segment { entity, index }, value, along }
+                let along = distance_type(p, "along")?;
+                Constraint::Distance { a: shapecraft_doc::constraints::Element::Segment { entity, index }, value, along, spot: None }
             } else {
                 // Only round curves have a radius (a line refused here, not left for the solver to choke on).
                 let round = sketch.entities.get(entity as usize).and_then(shapecraft_doc::constraints::curve).is_some();
                 if !round {
                     return Err(EngineError::NotAvailable("a radius needs a circle or an arc".into()));
                 }
-                Constraint::Radius { a: shapecraft_doc::constraints::Element::Curve { entity }, value }
+                Constraint::Radius { a: shapecraft_doc::constraints::Element::Curve { entity }, value, spot: None }
             }
         }
         // The angle between two lines (degrees): the later-picked line turns about the corner they share, keeping
@@ -851,7 +848,8 @@ fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
     if let Constraint::Angle { a, b, .. } = c {
         sketch.constraints.retain(|o| !matches!(o, Constraint::Angle { a: x, b: y, .. } | Constraint::Perpendicular { a: x, b: y } if (*x == a && *y == b) || (*x == b && *y == a)));
     }
-    // A new value for a dimension that's already there replaces it.
+    // A new value for a dimension that's already there replaces it, and shows where the old one did.
+    let c = keep_place(sketch, c);
     if let Constraint::Distance { a, .. } | Constraint::Radius { a, .. } = c {
         sketch.constraints.retain(|o| !matches!(o, Constraint::Distance { a: b, .. } | Constraint::Radius { a: b, .. } if *b == a));
     }
@@ -1095,7 +1093,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         _ => return Err(EngineError::NotAvailable("pick two points, a point and a line, or two parallel lines".into())),
     };
     let between_lines = ok_line(&a);
-    let c = Constraint::PointDistance { a, b, value };
+    let c = keep_place(sketch, Constraint::PointDistance { a, b, value, spot: None });
     sketch.constraints.retain(|o| !same(o, a, b));
     let mut all = sketch.constraints.clone();
     if between_lines {
@@ -1112,6 +1110,112 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     sketch.entities = solved;
     sketch.constraints = all;
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": "Distance" }))
+}
+
+/// The Distance Type given as `key`, straight between the ends when there is none.
+fn distance_type(p: &Params, key: &str) -> Result<Along> {
+    match p.opt_str(key) {
+        None | Some("absolute") => Ok(Along::Absolute),
+        Some("horizontal") => Ok(Along::Horizontal),
+        Some("vertical") => Ok(Along::Vertical),
+        Some(other) => Err(EngineError::BadParams(format!("no distance type '{other}'"))),
+    }
+}
+
+/// Puts `c`'s value where `from`, the same dimension, has it.
+fn take_place(c: &mut Constraint, from: &Constraint) {
+    match (c, from) {
+        (Constraint::Distance { spot, .. }, Constraint::Distance { spot: to, .. })
+        | (Constraint::PointDistance { spot, .. }, Constraint::PointDistance { spot: to, .. }) => *spot = *to,
+        (Constraint::Radius { spot, .. }, Constraint::Radius { spot: to, .. }) => *spot = *to,
+        _ => {}
+    }
+}
+
+/// `c` with its value where the dimension it replaces had it, also when that one had its elements the other way round.
+fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
+    if let Some(old) = sketch.constraints.iter().find(|o| o.same_dimension(&c)) {
+        take_place(&mut c, old);
+        return c;
+    }
+    let turned = |o: &&Constraint| matches!((&c, *o), (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) if (a, b) == (y, x));
+    let label = sketch.constraints.iter().find(turned).and_then(|o| o.placed(&sketch.entities)).map(|at| at.label);
+    label.and_then(|p| c.placed_at(&sketch.entities, p)).unwrap_or(c)
+}
+
+/// Removes a dimension by kind and ordered elements, or a constraint by its list index.
+fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = target_sketch(s, p)?;
+    let dimension = if p.raw("kind").is_some() {
+        let kind = p.str("kind")?;
+        if p.raw("sketch").is_some() {
+            p.id("sketch")?;
+        }
+        if s.active_sketch != Some(id) {
+            return Err(EngineError::BadParams("only the open sketch's dimensions can be deleted".into()));
+        }
+        if kind == "distance" && p.raw("type").is_some() {
+            p.str("type")?;
+        }
+        let elements: Vec<Element> = p.parse("elements")?;
+        Some(match (kind, &elements[..]) {
+            ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: None },
+            ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: None },
+            ("radius", &[a]) => Constraint::Radius { a, value: 0.0, spot: None },
+            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0 },
+            _ => return Err(EngineError::BadParams("those aren't a dimension's kind and elements".into())),
+        })
+    } else {
+        None
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let index = if let Some(dimension) = dimension {
+        match sketch.constraints.iter().position(|c| c.same_dimension(&dimension)) {
+            Some(index) => index,
+            None if s.replaying => return Ok(json!({})),
+            None => return Err(EngineError::BadParams("there's no such dimension".into())),
+        }
+    } else {
+        let index = p.f64("index")?;
+        if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
+            return Err(EngineError::BadParams(format!("no constraint {index}")));
+        }
+        index as usize
+    };
+    sketch.constraints.remove(index);
+    Ok(json!({"constraints": sketch.constraints.len()}))
+}
+
+/// Puts a kept dimension's value somewhere else, identified by kind and ordered elements.
+fn place_dimension(s: &mut Session, p: &Params) -> Result<Value> {
+    let bad = |m: &str| EngineError::BadParams(m.into());
+    let number = |key: &str| p.f64(key).and_then(|v| if v.abs() <= 1e9 { Ok(v) } else { Err(bad("that's too far away")) });
+    let id = target_sketch(s, p)?;
+    let els: Vec<Element> = p.parse("elements")?;
+    let along = number("along")?;
+    let on_line = || Ok::<_, EngineError>(Some(LineSpot { along, out: number("out")? }));
+    let moved = match (p.str("kind")?, &els[..]) {
+        ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: on_line()? },
+        ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: on_line()? },
+        ("radius", &[a]) if along >= 0.0 => {
+            Constraint::Radius { a, value: 0.0, spot: Some(RoundSpot { angle: number("angle")?.to_radians(), along }) }
+        }
+        ("radius", &[_]) => return Err(bad("a diameter's value can't be past the center")),
+        ("distance" | "point_distance" | "radius", _) => return Err(bad("those aren't a dimension's elements")),
+        _ => return Err(bad("only a length, a distance or a diameter can be moved")),
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    // (An arc's radius and a line without a length have nowhere to go.)
+    let movable = moved.placed(&sketch.entities).is_some();
+    match sketch.constraints.iter_mut().enumerate().find(|(_, c)| movable && c.same_dimension(&moved)) {
+        Some((index, c)) => {
+            take_place(c, &moved);
+            Ok(json!({ "constraint": index }))
+        }
+        // An earlier step edited since may have taken it away: a label is no reason to fail the sketch.
+        None if s.replaying => Ok(json!({})),
+        None => Err(bad("there's no such dimension to move")),
+    }
 }
 
 fn target_sketch(s: &Session, p: &Params) -> Result<ItemId> {
@@ -1541,7 +1645,7 @@ fn fillet_radius(s: &mut Session, p: &Params) -> Result<Value> {
     }
     sketch.entities = list;
     for c in &mut sketch.constraints {
-        if let Constraint::Radius { a, value } = c
+        if let Constraint::Radius { a, value, .. } = c
             && group.contains(&a.entity())
         {
             *value = r;
@@ -1763,6 +1867,7 @@ fn link_offsets(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64)
                             a: Element::Point { entity: j as u32, index: 0 },
                             b: Element::Segment { entity: i, index: 0 },
                             value: distance,
+                            spot: None,
                         });
                         break;
                     }

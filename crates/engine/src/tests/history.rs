@@ -529,3 +529,107 @@ fn a_renamed_sketch_keeps_its_name_while_it_is_edited() {
     s.execute("exit_sketching", &json!({})).unwrap();
     assert_eq!(s.doc.item_name(sketch), Some("Piso-Debajo-Fondo"), "after it closes");
 }
+
+/// A 20 × 10 rectangle whose bottom keeps its length, moved out of the way, pulled up 5.
+fn pulled_up_with_a_moved_dimension() -> Session {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 20})).unwrap();
+    let side = json!([{"kind": "segment", "entity": 0, "index": 0}]);
+    s.execute("place_dimension", &json!({"kind": "distance", "elements": side, "along": 0.25, "out": -8})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+    s
+}
+
+fn moved_dimensions(s: &Session) -> Vec<shapecraft_doc::LineSpot> {
+    let spot = |c: &shapecraft_doc::Constraint| if let shapecraft_doc::Constraint::Distance { spot, .. } = c { *spot } else { None };
+    s.doc.sketches[0].constraints.iter().filter_map(spot).collect()
+}
+
+#[test]
+fn a_moved_dimension_survives_a_rebuild() {
+    let mut s = pulled_up_with_a_moved_dimension();
+    s.execute("edit_step", &json!({"step": 1, "params": {"distance": 8}})).unwrap();
+    assert!((volume(&mut s) - 1600.0).abs() < 1e-6);
+    assert_eq!(moved_dimensions(&s), [shapecraft_doc::LineSpot { along: 0.25, out: -8.0 }]);
+    assert_eq!(s.doc.history.iter().map(|h| (h.kind.as_str(), &h.error)).collect::<Vec<_>>(), [("sketch", &None), ("extrude", &None)]);
+}
+
+#[test]
+fn a_moved_dimension_that_is_gone_fails_no_step() {
+    let mut s = pulled_up_with_a_moved_dimension();
+    let entry = s.doc.history[0].entries.iter_mut().find(|e| e.command == "place_dimension").unwrap();
+    entry.params["elements"] = json!([{"kind": "segment", "entity": 1, "index": 0}]);
+    s.execute("edit_step", &json!({"step": 1, "params": {"distance": 8}})).unwrap();
+    assert!((volume(&mut s) - 1600.0).abs() < 1e-6);
+    assert_eq!(moved_dimensions(&s), [], "nothing else moved instead");
+    assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+}
+
+fn deleted_length() -> Session {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [1, 1], "b": [21, 1]})).unwrap();
+    s.execute("line", &json!({"a": [1, 10], "b": [31, 10]})).unwrap();
+    s.execute("circle", &json!({"center": [50, 50], "radius": 5})).unwrap();
+    s.execute("constrain", &json!({"kind": "parallel", "entities": [0, 1]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 20})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 30})).unwrap();
+    delete_first_length(&mut s);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 5})).unwrap();
+    s
+}
+
+fn delete_first_length(s: &mut Session) {
+    s.execute("delete_constraint", &json!({"kind": "distance", "elements": [{"kind": "segment", "entity": 0, "index": 0}]})).unwrap();
+}
+
+fn assert_only_second_length(s: &Session) {
+    use shapecraft_doc::{Constraint, Element};
+    let lengths: Vec<_> = s.doc.sketches[0]
+        .constraints
+        .iter()
+        .filter_map(|c| match c {
+            Constraint::Distance { a: Element::Segment { entity, .. }, value, .. } => Some((*entity, *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lengths, [(1, 30.0)]);
+    assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+}
+
+#[test]
+fn a_deleted_dimension_stays_deleted_after_a_rebuild() {
+    let mut s = deleted_length();
+    s.doc.history[0].entries.retain(|e| e.params["kind"] != "parallel");
+    s.execute("edit_step", &json!({"step": 1, "params": {"distance": 8}})).unwrap();
+    assert_only_second_length(&s);
+}
+
+#[test]
+fn a_rebuild_skips_deleting_a_dimension_that_is_gone() {
+    let mut s = deleted_length();
+    s.doc.history[0].entries.retain(|e| !(e.command == "constrain" && e.params["value"] == 20));
+    s.execute("edit_step", &json!({"step": 1, "params": {"distance": 8}})).unwrap();
+    assert_only_second_length(&s);
+}
+
+#[test]
+fn a_dimension_deleted_in_an_older_sketch_stays_deleted() {
+    let mut s = pulled_up_with_a_moved_dimension();
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    delete_first_length(&mut s);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    assert!(moved_dimensions(&s).is_empty());
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let dir = std::env::temp_dir().join(format!("sc-deleted-dimension-{}", std::process::id()));
+    s.execute("save", &json!({"path": dir})).unwrap();
+    let doc = shapecraft_doc::project::load(s.kernel.as_ref(), &dir).unwrap();
+    let mut s = Session::with_document(s.kernel.clone(), doc, Some(dir.clone()));
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    assert!(!s.active_sketch().unwrap().constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::Distance { .. })));
+    std::fs::remove_dir_all(dir).unwrap();
+}

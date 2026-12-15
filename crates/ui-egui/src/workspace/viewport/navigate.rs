@@ -142,6 +142,7 @@ impl Workspace {
         self.side_drag.is_some()
             || self.print.drag.is_some()
             || self.curve_drag.is_some()
+            || self.label_drag.is_some()
             // Trim in a sketch: a drag trims (continuous trimming), it doesn't orbit or box.
             || self.trim_drag.is_some()
             || matches!(self.tool, Tool::Trim { .. }) && self.session.active_sketch.is_some() && !self.touch_drag
@@ -176,7 +177,12 @@ impl Workspace {
             self.press_at = self.cursor;
         }
         // (A curve's drag is still on in the frame that ends it, when the pointer isn't dragging any more.)
-        if self.curve_drag.is_some() || self.side_drag.is_some() || editing && resp.dragged_by(egui::PointerButton::Primary) {
+        if self.over_lock(ui.ctx())
+            || self.curve_drag.is_some()
+            || self.side_drag.is_some()
+            || self.label_drag.is_some()
+            || editing && resp.dragged_by(egui::PointerButton::Primary)
+        {
             self.hover = None;
         } else if !(editing && ui.input(|i| i.pointer.primary_down() && !i.pointer.primary_pressed())) {
             self.update_hover();

@@ -71,7 +71,7 @@ impl Workspace {
                 let opposite = *ctr * 2.0 - c;
                 if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(opposite)), self.to_screen(pl.to_world(c))) {
                     let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
-                    diameter_dim(&painter, a, b, &text, typed, true);
+                    diameter_dim(&painter, a, b, a.lerp(b, 0.775), &text, typed, true, 0.0);
                 }
             }
             // A slot: its center line's length, then (boxed, live) its radius, pointing in at the second end's side.
@@ -87,7 +87,7 @@ impl Workspace {
                         let n = vec2(-u.y, u.x);
                         let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
                         let u = if u.x < 0.0 { -u } else { u };
-                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0));
+                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0), u, false);
                     }
                 }
                 if let Some(b) = b {
@@ -130,10 +130,10 @@ impl Workspace {
                             let d = b - a;
                             if d.length() > 2.0 {
                                 let n = vec2(d.y, -d.x).normalized() * 45.0;
-                                sketch_dimension(&painter, [a, b], [a + n, b + n], &text, typed, true);
+                                sketch_dimension(&painter, [a, b], [a + n, b + n], a.lerp(b, 0.5) + n, &text, typed, true);
                             } else {
                                 // Still on the center: the typed value shows there (#32).
-                                sketch_dimension(&painter, [a, a], [a, a], &text, typed, true);
+                                sketch_dimension(&painter, [a, a], [a, a], a, &text, typed, true);
                             }
                         }
                     }
@@ -178,14 +178,14 @@ impl Workspace {
                 let off = side * k * if toward(1.0) >= toward(-1.0) { 1.0 } else { -1.0 };
                 let s = |p: DVec2| self.to_screen(pl.to_world(p));
                 if let (Some(a), Some(b), Some(a2), Some(b2)) = (s(*l), s(c), s(*l + off), s(c + off)) {
-                    sketch_dimension(&painter, [a, b], [a2, b2], &format_length(l.distance(c), units), typed, true);
+                    sketch_dimension(&painter, [a, b], [a2, b2], a2.lerp(b2, 0.5), &format_length(l.distance(c), units), typed, true);
                     // A fixed length wears a padlock beside its label (s11-035).
                     if self.line_len.is_some() && typed.is_none() {
                         let m = a2 + (b2 - a2) * 0.5;
                         let u = (b2 - a2).normalized();
                         let u = if u.x < 0.0 { -u } else { u };
                         let w = format_length(l.distance(c), units).len() as f32 * 3.6 + 16.0;
-                        padlock(&painter, m + u * w);
+                        padlock(&painter, m + u * w, u, false);
                     }
                 }
             }
@@ -1292,21 +1292,20 @@ impl Workspace {
         // Driving dimensions (typed values kept, s11-037/056/061) stay up on every shown sketch: plain values on
         // their lines (left of start→end), circles as a dashed diameter.
         let driven = self.paint_driving_dims(&painter, chaining || matches!(self.tool, Tool::Text { .. }));
-        // Two lines picked at a corner show only their angle (s15-006).
-        let cornered = self.picked_corner().is_some();
-        for d in self.entity_dims().into_iter().filter(|_| !chaining && !cornered).filter(|d| !driven.contains(&(d.sketch, d.entity))) {
+        for d in self.shown_entity_dims().into_iter().filter(|_| !chaining) {
             let is_edit = editing.is_some_and(|e| e.sketch == d.sketch && e.entity == d.entity && e.kind == d.kind);
             let text = format_length(d.value, units);
             let typed_here = if is_edit { Some(typed.unwrap_or("")) } else { None };
             match d.line {
                 Some((a, b, RADIAL)) => radius_dim(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here, false),
                 Some((a, b, DASHED_RADIUS)) => dashed_radius(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here),
-                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here, false),
+                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, d.label, &format!("{}{}", d.prefix, text), typed_here, false, 0.0),
                 Some((a, b, off)) if (b - a).length() > 2.0 => {
                     // Same placement rule as before (outside: up or right), drawn the 26.200 way.
                     let n = vec2(-(b - a).y, (b - a).x).normalized();
                     let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-                    sketch_dimension(&painter, [a, b], [a + n * off, b + n * off], &text, typed_here, false);
+                    let dim = d.moved.unwrap_or([a + n * off, b + n * off]);
+                    sketch_dimension(&painter, [a, b], dim, d.label, &text, typed_here, false);
                 }
                 Some(_) => {}
                 None => value_box(&painter, d.label, &format!("{}{}", d.prefix, text), typed_here),
@@ -1318,8 +1317,8 @@ impl Workspace {
                 .driving_dims()
                 .0
                 .into_iter()
-                .find(|d| d.0 == sketch && d.1 == entity)
-                .map(|d| Self::driving_label(d.2, d.5))
+                .find(|d| d.sketch == sketch && d.entity == entity)
+                .map(|d| d.label)
                 .or_else(|| self.entity_dims().into_iter().find(|d| d.sketch == sketch && d.entity == entity).map(|d| d.label));
             if let Some(at) = at {
                 crate::workspace::badges::paint_row(self, ui, &painter, at - vec2(110.0, 0.0), vec2(-1.0, 0.0));
@@ -1351,7 +1350,7 @@ impl Workspace {
             double_arrow(&painter, c, ns, 11.0, fill, theme::c(0x1c1c1e));
         }
         self.paint_origin_and_starts(&painter);
-        self.paint_constraint_badges(&painter, self.cursor);
+        self.paint_constraint_badges(&painter, self.cursor.filter(|_| !self.over_lock(ui.ctx())));
         self.paint_point_label(&painter);
         // Picked key points: orange dots with a white ring; a line's end a ring on an orange disc, blue while it's only
         // under the pointer.
@@ -1373,6 +1372,7 @@ impl Workspace {
                 }
             }
         }
+        self.paint_dimension_lock(&painter);
     }
 
     /// Where a rectangle was started, while it's being drawn or dragged by its middle (as observed: no X otherwise).

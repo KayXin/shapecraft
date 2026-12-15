@@ -490,3 +490,21 @@ fn a_hidden_folder_hides_its_bodies_from_select_all_and_exports() {
     assert!(s.doc.item_shown(shapecraft_doc::ItemId(ids[1])), "Show Hidden Bodies opens the folder too");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_moved_dimension_survives_saving() {
+    use shapecraft_doc::{Along, Constraint, Element, LineSpot};
+    let dir = std::env::temp_dir().join(format!("shapecraft-moved-dimension-{}", std::process::id()));
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+    s.execute("line", &json!({"a": [0, 5], "b": [10, 8]})).unwrap();
+    let length =
+        |entity, spot| Constraint::Distance { a: Element::Segment { entity, index: 0 }, value: 10.0, along: Along::Horizontal, spot };
+    let kept = vec![length(0, Some(LineSpot { along: 0.25, out: -6.5 })), length(1, None)];
+    s.doc.sketches[0].constraints = kept.clone();
+    s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
+    let doc = shapecraft_doc::project::load(&*crate::tests::kernel(), &dir).unwrap();
+    assert_eq!(doc.sketches[0].constraints, kept);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
