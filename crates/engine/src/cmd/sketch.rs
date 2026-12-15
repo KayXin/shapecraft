@@ -1932,6 +1932,7 @@ fn offset_curves_of(s: &Session, sk: &Sketch, picked: Vec<SketchEntity>, distanc
     if picked.len() >= 2 {
         let mut one = sk.clone();
         one.entities = picked.clone();
+        one.construction.clear();
         if let Ok(shape) = s.kernel.offset_curves(sk.frame(), &one.curves(), distance) {
             let out = shape_entities(s, &sk.plane, &shape)?;
             if !out.is_empty() {
