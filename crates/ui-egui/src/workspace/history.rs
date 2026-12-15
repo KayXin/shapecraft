@@ -128,6 +128,19 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
     Some(StepLook { made, gone })
 }
 
+/// Whether `at` lies on what step `step` shows green: the faces it made, else its whole result. A step that shows
+/// nothing has nothing to be on.
+pub(crate) fn on_step(s: &shapecraft_engine::Session, step: usize, at: glam::DVec3) -> bool {
+    let made = step_look(s, step).map(|l| l.made).filter(|m| !m.is_empty());
+    let tris: Vec<[glam::DVec3; 3]> = made.unwrap_or_else(|| {
+        s.step_result(step).unwrap_or_default().iter().flat_map(|m| triangles(m).map(|(_, t)| t).collect::<Vec<_>>()).collect()
+    });
+    let (lo, hi) =
+        tris.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+    let tol = (hi - lo).length() * 1e-3 + 1e-5;
+    tris.iter().any(|t| to_triangle(at, t) < tol)
+}
+
 impl HistoryUi {
     /// The bodies a step made or changed, as they are now (when the models after each step aren't kept): from the
     /// touches History found for its filter.
