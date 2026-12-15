@@ -3031,11 +3031,8 @@ mod cut_tests {
     #[test]
     fn a_held_shell_handle_isnt_pulled_back_and_shows_in_the_card() {
         let (mut ws, step) = opened_shell();
-        ws.tool = Tool::Shell(super::super::tools::ShellTool {
-            thickness: 4.0,
-            dragging: Some((egui::pos2(0.0, 0.0), 2.0)),
-            ..shell_tool(&ws)
-        });
+        ws.tool =
+            Tool::Shell(super::super::tools::ShellTool { thickness: 4.0, dragging: Some((egui::pos2(0.0, 0.0), 2.0)), ..shell_tool(&ws) });
         step_tool(&mut ws);
         assert_eq!((shell_tool(&ws).thickness, card_value(&ws, step, "thickness")), (4.0, Some(4.0)));
     }
