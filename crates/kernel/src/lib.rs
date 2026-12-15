@@ -820,6 +820,19 @@ pub trait Kernel: Send + Sync {
         Ok((self.mass_props(shape)?, false))
     }
 
+    /// [`Kernel::bounds`] within `budget` seconds: past it the box comes from [`Kernel::bounds_mesh`]. Also says
+    /// whether it did that.
+    fn bounds_within(&self, shape: &Shape, budget: f64) -> Result<(Aabb, bool)> {
+        let _ = budget;
+        Ok((self.bounds(shape)?, false))
+    }
+
+    /// A quick box from the shape's triangles (or the geometry's own box where it has none), always the same for the
+    /// same shape.
+    fn bounds_mesh(&self, shape: &Shape) -> Result<Aabb> {
+        self.bounds(shape)
+    }
+
     /// [`Kernel::heal`] with a time limit on the repair (seconds, 0 = none), so one bad shape can't hang an import
     /// (#21). Also says how the repair was cut short: 0 not, 1 its slowest part left out, 2 no repair at all.
     fn heal_within(&self, shape: &Shape, opts: HealOptions, budget: f64) -> Result<(Shape, u8)> {

@@ -2954,6 +2954,46 @@ pub(crate) fn has_table(c: &rusqlite::Connection, name: &str) -> bool {
 /// Solids that couldn't be read, with their partition (when they have one) and why.
 type Unreadable = Vec<(Option<i64>, String)>;
 
+/// `f` of each item, on all cores; the results in the items' order. Reading a large project is mostly parsing its
+/// many bodies, each on its own.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(items.len());
+    if workers < 2 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (tx, next, f) = (tx.clone(), &next, &f);
+            scope.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    if tx.send((i, f(item))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (i, r) in rx {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = Some(r);
+            }
+        }
+    });
+    // Every index was sent unless a worker panicked, which the scope would have passed on.
+    out.into_iter().flatten().collect()
+}
+
+/// Each blob's bodies, or why it can't be read.
+fn parse_all(blobs: &[(Option<i64>, Vec<u8>)]) -> Vec<std::result::Result<Vec<shapecraft_xt::Body>, String>> {
+    par_map(blobs, |(_, b)| shapecraft_xt::parse(b).and_then(|f| shapecraft_xt::bodies(&f)).map_err(|e| e.to_string()))
+}
+
 /// The solids of the cached partitions; the imported prototypes when no partition is cached.
 fn current_bodies(c: &rusqlite::Connection, paint: &FacePaint) -> Result<(Vec<Body>, Unreadable)> {
     let mut parts: BTreeMap<i64, Vec<(i64, Vec<u8>)>> = BTreeMap::new();
@@ -3035,10 +3075,19 @@ fn current_bodies(c: &rusqlite::Connection, paint: &FacePaint) -> Result<(Vec<Bo
             });
         }
     }
-    for ((partition, b), t) in blobs.into_iter().zip(placed) {
+    // Parsing each partition is most of reading a large project and each is its own: on all cores, in order.
+    let parsed = parse_all(&blobs);
+    for (((partition, _), t), got) in blobs.into_iter().zip(placed).zip(parsed) {
         let (t, import) = t.map_or((None, None), |(t, id)| (Some(t), Some(id)));
         let motion = t.as_deref().and_then(rigid);
-        for mut body in read(&b, partition) {
+        let got = match got {
+            Ok(bodies) => bodies,
+            Err(e) => {
+                unreadable.push((partition, e));
+                Vec::new()
+            }
+        };
+        for mut body in got {
             paint.apply(&mut body, import.or_else(|| partition.and_then(|pid| paint.import_of.get(&pid).copied())));
             if let Some((rot, shift)) = motion {
                 body.brep.transform_rigid(rot, shift);
@@ -3256,20 +3305,24 @@ fn import_slots(c: &rusqlite::Connection, steps: &[Step]) -> Result<Vec<(i64, Op
         for (pid, chunk, b) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, blob(r.get(2)?))))?.flatten() {
             chunks.entry(pid).or_default().push((chunk, b));
         }
-        for (pid, mut cs) in chunks {
-            cs.sort_by_key(|c| c.0);
-            let data: Vec<u8> = cs.into_iter().flat_map(|c| c.1).collect();
-            part_size.insert(pid, size_of(&data));
-        }
+        let blobs: Vec<(i64, Vec<u8>)> = chunks
+            .into_iter()
+            .map(|(pid, mut cs)| {
+                cs.sort_by_key(|c| c.0);
+                (pid, cs.into_iter().flat_map(|c| c.1).collect())
+            })
+            .collect();
+        part_size.extend(blobs.iter().map(|b| b.0).zip(par_map(&blobs, |(_, data)| size_of(data))));
     }
+    // Many imported bodies share a prototype: each prototype is sized once.
     let mut proto_size: BTreeMap<i64, Option<[f64; 3]>> = BTreeMap::new();
     {
-        let mut q = c.prepare(
-            "SELECT b.ImportedBodyID, p.BodyData FROM HistoryImportedBodies b \
-             JOIN HistoryImportedPrototypes p ON p.ImportedPrototypeID = b.ImportedPrototypeID",
-        )?;
-        for (id, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, blob(r.get(1)?))))?.flatten() {
-            proto_size.insert(id, size_of(&data));
+        let mut q = c.prepare("SELECT ImportedPrototypeID, BodyData FROM HistoryImportedPrototypes")?;
+        let protos: Vec<(i64, Vec<u8>)> = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, blob(r.get(1)?))))?.flatten().collect();
+        let sizes: BTreeMap<i64, Option<[f64; 3]>> = protos.iter().map(|p| p.0).zip(par_map(&protos, |(_, data)| size_of(data))).collect();
+        let mut q = c.prepare("SELECT ImportedBodyID, ImportedPrototypeID FROM HistoryImportedBodies")?;
+        for (id, proto) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.flatten() {
+            proto_size.insert(id, sizes.get(&proto).copied().flatten());
         }
     }
     let near = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5;
@@ -3346,10 +3399,13 @@ fn uncovered_import_bodies(
     }
     let mut out = Vec::new();
     let mut unreadable: Unreadable = Vec::new();
-    for import_id in wanted {
-        let Some((t, data)) = proto.get(&import_id) else { continue };
+    // (import, placement, body bytes)
+    let wanted: Vec<(i64, &[u8], &[u8])> =
+        wanted.into_iter().filter_map(|id| proto.get(&id).map(|(t, data)| (id, t.as_slice(), data.as_slice()))).collect();
+    let parsed = par_map(&wanted, |(_, _, data)| shapecraft_xt::parse(data).and_then(|f| shapecraft_xt::bodies(&f)));
+    for ((import_id, t, _), got) in wanted.into_iter().zip(parsed) {
         let motion = rigid(t);
-        match shapecraft_xt::parse(data).and_then(|f| shapecraft_xt::bodies(&f)) {
+        match got {
             Ok(bodies) => {
                 for mut body in bodies {
                     paint.apply(&mut body, Some(import_id));

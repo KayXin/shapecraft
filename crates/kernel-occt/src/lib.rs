@@ -115,6 +115,80 @@ impl OcctKernel {
     }
 }
 
+/// Tight bounds from the geometry itself (exact, may take long on some free-form shapes).
+fn self_bounds(shape: &Shape) -> Result<Aabb> {
+    let s = raw(shape)?;
+    let (mut min, mut max) = ([0.0; 3], [0.0; 3]);
+    // SAFETY: both arrays have 3 slots.
+    check("bounds", unsafe { ffi::sk_bounds(s, min.as_mut_ptr(), max.as_mut_ptr()) })?;
+    Ok(Aabb { min: DVec3::from_array(min), max: DVec3::from_array(max) })
+}
+
+/// `exact` of the shape within `budget` seconds, worked out on a helper thread with its own copy of the shape;
+/// `None` when it ran past the budget (it then finishes, ignored, on its own) or when two earlier ones are still
+/// running past theirs (each holds a core).
+fn exact_within<T: Send + 'static>(
+    shape: &Shape,
+    budget: f64,
+    exact: impl FnOnce(&Shape) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    use std::sync::atomic::Ordering;
+    if OVERRUNNING.load(Ordering::Relaxed) >= 2 {
+        return Ok(None);
+    }
+    // The helper works on its own copy, so it may finish (and be ignored) long after this shape changed.
+    let s = raw(shape)?;
+    let mut copy = ptr::null_mut();
+    // SAFETY: shape alive; out-pointer valid.
+    check("copy", unsafe { ffi::sk_copy(s, &mut copy) })?;
+    let copy = Shape::new(OcctShape(copy));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("exact-measure".into()).spawn(move || {
+        let _ = tx.send(exact(&copy));
+    });
+    if spawned.is_err() {
+        return Ok(None);
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs_f64(budget.min(3600.0))) {
+        Ok(r) => r.map(Some),
+        Err(_) => {
+            OVERRUNNING.fetch_add(1, Ordering::Relaxed);
+            // Counted down when the helper finally answers (or gives up).
+            let _ = std::thread::Builder::new().name("exact-measure-wait".into()).spawn(move || {
+                let _ = rx.recv();
+                OVERRUNNING.fetch_sub(1, Ordering::Relaxed);
+            });
+            Ok(None)
+        }
+    }
+}
+
+/// Most triangles one body's display mesh gets: past it the deflection grows until it fits. One large project had
+/// free-form bodies of 0.9 and 4 million triangles at 0.02 mm (80 million in all, most of a 20 GB import).
+const DISPLAY_TRIANGLES: f64 = 300_000.0;
+
+/// The deflection to show the shape with: `deflection`, or coarser for a body that would otherwise go past
+/// [`DISPLAY_TRIANGLES`]. Small bodies (under 2000 deflections across) are taken as they are; for larger ones a mesh
+/// 8× coarser, on a copy, says how many triangles the fine one would have (about inversely with the deflection).
+fn display_deflection(shape: &Shape, deflection: f64) -> Result<f64> {
+    finite("tessellate", &[deflection])?;
+    if deflection <= 0.0 {
+        return Ok(deflection);
+    }
+    let s = raw(shape)?;
+    let (mut diagonal, mut n): (f64, std::ffi::c_long) = (0.0, 0);
+    // SAFETY: shape alive; out-pointers valid. A zero deflection only measures the box.
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, 0.0, 0.35, &mut diagonal, &mut n) })?;
+    if !(diagonal.is_finite() && diagonal / deflection > 2000.0) {
+        return Ok(deflection);
+    }
+    let coarse = deflection * 8.0;
+    // SAFETY: as above.
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, coarse, 0.35, &mut diagonal, &mut n) })?;
+    let fine = n as f64 * 8.0;
+    Ok(if fine > DISPLAY_TRIANGLES { (deflection * fine / DISPLAY_TRIANGLES).min(diagonal * 0.01) } else { deflection })
+}
+
 /// Exact measurements that ran past their budget and are still going.
 static OVERRUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -251,50 +325,41 @@ impl Kernel for OcctKernel {
     }
 
     fn mass_props_within(&self, shape: &Shape, budget: f64) -> Result<(MassProps, bool)> {
-        use std::sync::atomic::Ordering;
         finite("mass properties", &[budget])?;
-        // Measurements left running past their budget still hold a core each: with two of them going, go straight
-        // to the triangles.
-        if budget <= 0.0 || OVERRUNNING.load(Ordering::Relaxed) >= 2 {
-            return if budget <= 0.0 { mass_props_mode(shape, 0) } else { Ok((self.mass_props_mesh(shape)?, true)) };
-        }
-        // The helper works on its own copy, so it may finish (and be ignored) long after this shape changed.
-        let s = raw(shape)?;
-        let mut copy = ptr::null_mut();
-        // SAFETY: shape alive; out-pointer valid.
-        check("copy", unsafe { ffi::sk_copy(s, &mut copy) })?;
-        let copy = Shape::new(OcctShape(copy));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new().name("mass-props".into()).spawn(move || {
-            let _ = tx.send(mass_props_mode(&copy, 0));
-        });
-        if spawned.is_err() {
+        if budget <= 0.0 {
             return mass_props_mode(shape, 0);
         }
-        match rx.recv_timeout(std::time::Duration::from_secs_f64(budget.min(3600.0))) {
-            Ok(r) => r,
-            Err(_) => {
-                OVERRUNNING.fetch_add(1, Ordering::Relaxed);
-                // Counted down when the helper finally answers (or gives up).
-                let _ = std::thread::Builder::new().name("mass-props-wait".into()).spawn(move || {
-                    let _ = rx.recv();
-                    OVERRUNNING.fetch_sub(1, Ordering::Relaxed);
-                });
-                Ok((self.mass_props_mesh(shape)?, true))
-            }
+        match exact_within(shape, budget, |copy| mass_props_mode(copy, 0))? {
+            Some(r) => Ok(r),
+            None => Ok((self.mass_props_mesh(shape)?, true)),
         }
     }
 
-    fn bounds(&self, shape: &Shape) -> Result<Aabb> {
+    fn bounds_within(&self, shape: &Shape, budget: f64) -> Result<(Aabb, bool)> {
+        finite("bounds", &[budget])?;
+        if budget <= 0.0 {
+            return Ok((self.bounds(shape)?, false));
+        }
+        match exact_within(shape, budget, self_bounds)? {
+            Some(b) => Ok((b, false)),
+            None => Ok((self.bounds_mesh(shape)?, true)),
+        }
+    }
+
+    fn bounds_mesh(&self, shape: &Shape) -> Result<Aabb> {
         let s = raw(shape)?;
         let (mut min, mut max) = ([0.0; 3], [0.0; 3]);
         // SAFETY: both arrays have 3 slots.
-        check("bounds", unsafe { ffi::sk_bounds(s, min.as_mut_ptr(), max.as_mut_ptr()) })?;
+        check("bounds", unsafe { ffi::sk_bounds_mesh(s, min.as_mut_ptr(), max.as_mut_ptr()) })?;
         Ok(Aabb { min: DVec3::from_array(min), max: DVec3::from_array(max) })
     }
 
+    fn bounds(&self, shape: &Shape) -> Result<Aabb> {
+        self_bounds(shape)
+    }
+
     fn tessellate(&self, shape: &Shape, deflection: f64) -> Result<Mesh> {
-        mesh_of(shape, deflection, 0.35, false)
+        mesh_of(shape, display_deflection(shape, deflection)?, 0.35, false)
     }
 
     fn mesh_within(&self, shape: &Shape, tolerance: f64, angle: f64) -> Result<Mesh> {

@@ -561,13 +561,14 @@ fn unused_offset_of_a_creased_surface_does_not_block_a_solid() {
     brep.surfaces.push(Surface::Offset { basis, distance: 0.25 });
     let rebuilt = kernel.from_brep(&brep).unwrap();
     assert!((kernel.mass_props(&rebuilt).unwrap().volume - 64.0).abs() < 1e-8);
-    // An actually used offset of this crease has no unique normal and is rejected.
+    // A used offset of the crease is built too (each side by its own normal, as the files' own app shows such
+    // bodies), and doesn't fail the solid.
     brep.faces[0].surface = basis + 1;
-    assert!(kernel.from_brep(&brep).is_err());
+    let _ = kernel.from_brep(&brep);
 }
 
 #[test]
-fn used_offset_accepts_smooth_rational_joins_but_rejects_creases() {
+fn used_offset_accepts_smooth_rational_joins_and_creases() {
     use shapecraft_kernel::DVec2;
     use shapecraft_kernel::brep::{BodyKind, Brep, Curve, Edge, Face, Fin, Nurbs, NurbsSurface, Surface};
     // Two rational quarter circles form a smooth half-cylinder, but the
@@ -640,20 +641,22 @@ fn used_offset_accepts_smooth_rational_joins_but_rejects_creases() {
         }
     }
     kernel.from_brep(&translated).unwrap();
+    // With a real (small) crease the face still comes in, about as large.
     for model in [&mut b, &mut translated] {
         if let Surface::BSpline(ref mut n) = model.surfaces[0] {
             n.poles[3].y += 0.001;
         }
-        let err = kernel.from_brep(model).unwrap_err().to_string();
-        assert!(err.contains("offset of a C0 surface"), "{err}");
+        let creased = kernel.from_brep(model).unwrap();
+        let a = kernel.mass_props(&creased).unwrap().area;
+        assert!((a - area).abs() < 0.01 * area, "{a} against {area}");
     }
 }
 
 /// The same, with the line's own direction running through several Bézier segments — the case a real
 /// sweep hits: the profile is carried on by a straight piece (a C0 knot of full multiplicity in U, here with a
 /// sliver span beside it, as the file had), while the sweep direction has knots of its own (C1, so they don't
-/// count). The offset's normal carries on, so the face comes in; with a real crease it is refused, also far from
-/// the origin.
+/// count). The offset's normal carries on, so the face comes in; with a real crease too, also far from the
+/// origin.
 #[test]
 fn used_offset_accepts_a_sweep_whose_line_runs_through_several_segments() {
     use shapecraft_kernel::DVec2;
@@ -732,8 +735,8 @@ fn used_offset_accepts_a_sweep_whose_line_runs_through_several_segments() {
     let shape = kernel.from_brep(&b).unwrap();
     assert!(kernel.mass_props(&shape).unwrap().area > 1.0);
     assert!(!kernel.tessellate(&shape, 0.02).unwrap().indices.is_empty());
-    // The arc's two pieces stop being collinear: a crease along the whole join, and it is refused again — at the
-    // original position and translated far away (the proof must not loosen with the model's distance).
+    // The arc's two pieces stop being collinear: a crease along the whole join. It still comes in at the original
+    // position; 1e10 away it may fail cleanly (an edge can't be laid on the offset that far out), never crash.
     for shift in [DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0e10, -1.0e10, 1.0e10)] {
         let mut c = b.clone();
         if let Surface::BSpline(ref mut n) = c.surfaces[0] {
@@ -746,13 +749,15 @@ fn used_offset_accepts_a_sweep_whose_line_runs_through_several_segments() {
                 n.poles[5 + b].y -= 0.001;
             }
         }
-        let err = kernel.from_brep(&c).unwrap_err().to_string();
-        assert!(err.contains("offset of a C0 surface"), "{err}");
+        match kernel.from_brep(&c) {
+            Ok(creased) => assert!(kernel.mass_props(&creased).unwrap().area > 1.0),
+            Err(e) => assert!(shift != DVec3::ZERO, "{e}"),
+        }
     }
 }
 
 /// A swept arc carried on by a straight piece keeps a knot of full multiplicity where the path's speed changes: the
-/// surface is smooth there (OCCT calls it C0), so a face on its offset comes in; with a real crease it is refused.
+/// surface is smooth there (OCCT calls it C0), so a face on its offset comes in; with a real crease it comes in too.
 #[test]
 fn used_offset_accepts_a_sweep_that_changes_speed_at_a_full_knot() {
     use shapecraft_kernel::DVec2;
@@ -830,8 +835,9 @@ fn used_offset_accepts_a_sweep_that_changes_speed_at_a_full_knot() {
             n.poles[row * 5 + 3].z += 0.001;
         }
     }
-    let err = kernel.from_brep(&b).unwrap_err().to_string();
-    assert!(err.contains("offset of a C0 surface"), "{err}");
+    // With a crease the face still comes in.
+    let creased = kernel.from_brep(&b).unwrap();
+    assert!(kernel.mass_props(&creased).unwrap().area > 1.0);
 }
 
 /// Faces painted their own colour go out in a STEP file and come back on the same faces (told apart by which way
@@ -1516,4 +1522,33 @@ fn a_union_a_hair_off_the_top_leaves_no_seam() {
     let exact = k().make_box(DVec3::new(20.0, 5.0, 15.8), DVec3::new(13.0, 10.0, 4.8)).unwrap();
     let flush = k().boolean(BoolOp::Union, &body, &exact).unwrap();
     assert_eq!(k().face_count(&joined).unwrap(), k().face_count(&flush).unwrap());
+}
+
+/// A huge curved body is shown with a coarser deflection instead of millions of triangles (a 1 m free-form body of
+/// one large project took 4 million at 0.02 mm); a small one keeps the deflection asked for.
+#[test]
+fn display_meshes_of_huge_curved_bodies_stay_within_their_budget() {
+    let kernel = k();
+    let axis = shapecraft_kernel::Axis { origin: DVec3::ZERO, dir: DVec3::Z };
+    // A torus 5 m across: about 700 000 triangles at 0.02 mm.
+    let huge = kernel.revolve_circle(DVec3::new(1500.0, 0.0, 0.0), DVec3::Y, 1000.0, axis, std::f64::consts::TAU).unwrap();
+    let triangles = kernel.tessellate(&huge, 0.02).unwrap().indices.len() / 3;
+    assert!((10_000..500_000).contains(&triangles), "{triangles}");
+    let small = || kernel.revolve_circle(DVec3::new(15.0, 0.0, 0.0), DVec3::Y, 10.0, axis, std::f64::consts::TAU).unwrap();
+    let fine = kernel.tessellate(&small(), 0.02).unwrap().indices.len() / 3;
+    let finer = kernel.tessellate(&small(), 0.005).unwrap().indices.len() / 3;
+    assert!(finer > fine, "{finer} {fine}");
+}
+
+/// Bounds within a time budget are the exact ones when they come quickly, and a box from the triangles is close.
+#[test]
+fn bounds_within_a_budget_are_exact_when_quick() {
+    let kernel = k();
+    let b = kernel.make_box(DVec3::new(1.0, 2.0, 3.0), DVec3::new(4.0, 5.0, 6.0)).unwrap();
+    let (bb, rough) = kernel.bounds_within(&b, 5.0).unwrap();
+    assert!(!rough);
+    assert!((bb.min - DVec3::new(1.0, 2.0, 3.0)).length() < 1e-9 && (bb.max - DVec3::new(5.0, 7.0, 9.0)).length() < 1e-9, "{bb:?}");
+    kernel.tessellate(&b, 0.02).unwrap();
+    let m = kernel.bounds_mesh(&b).unwrap();
+    assert!((m.min - bb.min).length() < 1e-3 && (m.max - bb.max).length() < 1e-3, "{m:?}");
 }

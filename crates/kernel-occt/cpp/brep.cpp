@@ -406,6 +406,56 @@ static Handle(Geom_BSplineSurface) without_c0_knots(const Handle(Geom_BSplineSur
   }
 }
 
+// An offset of a surface with a real crease, as an ordinary B-spline within 5 µm (null if none can be had). Each side
+// of the crease follows its own normal.
+// Whether a creased offset is built as itself instead (a second try, for a body whose edges won't lie on the
+// approximation).
+static thread_local int g_creased_mode = 0;  // 0: fitted B-spline, 1: the offset itself, 2: refused
+// The creased offsets made for the body being built, to check the faces on them afterwards.
+static thread_local std::vector<Handle(Geom_Surface)> g_creased;
+
+static Handle(Geom_Surface) approx_offset(const Handle(Geom_Surface)& base, double distance) {
+  if (g_creased_mode == 2) return Handle(Geom_Surface)();
+  Handle(Geom_OffsetSurface) off = new Geom_OffsetSurface(base, distance, Standard_True);
+  if (g_creased_mode == 1) {
+    g_creased.push_back(off);
+    return off;
+  }
+  GeomConvert_ApproxSurface approx(off, 0.005, GeomAbs_C0, GeomAbs_C0, 5, 5, 1000, 0);
+  // A failed fit can come back with poles flung far off (a face of 10^81 mm² that the mesher never finished): only a
+  // fit within 0.05 mm everywhere, checked again on a grid, is used.
+  if (!approx.HasResult() || !approx.IsDone() || approx.MaxError() > 0.05) return Handle(Geom_Surface)();
+  Handle(Geom_BSplineSurface) fit = approx.Surface();
+  if (fit.IsNull()) return Handle(Geom_Surface)();
+  double u0, u1, v0, v1;
+  off->Bounds(u0, u1, v0, v1);
+  Bnd_Box near;
+  for (int i = 0; i <= 16; ++i) {
+    for (int j = 0; j <= 16; ++j) {
+      const double u = u0 + (u1 - u0) * i / 16.0, v = v0 + (v1 - v0) * j / 16.0;
+      gp_Pnt want;
+      try {
+        want = off->Value(u, v);
+      } catch (Standard_Failure&) {
+        continue;
+      }
+      near.Add(want);
+      if (fit->Value(u, v).Distance(want) > 0.05) return Handle(Geom_Surface)();
+    }
+  }
+  // The surface lies within its poles: every pole near the offset (by a fifth of its size) keeps it from bulging
+  // between the points checked.
+  if (near.IsVoid()) return Handle(Geom_Surface)();
+  near.Enlarge(0.2 * std::sqrt(near.SquareExtent()) + 0.1);
+  for (int i = 1; i <= fit->NbUPoles(); ++i) {
+    for (int j = 1; j <= fit->NbVPoles(); ++j) {
+      if (near.IsOut(fit->Pole(i, j))) return Handle(Geom_Surface)();
+    }
+  }
+  g_creased.push_back(fit);
+  return fit;
+}
+
 static bool ruled_c1_joins(const Handle(Geom_BSplineSurface)& s) {
   if (s->IsUPeriodic() || s->IsVPeriodic() || s->UDegree() != 1 ||
       s->NbUPoles() != 2 || s->NbUKnots() != 2 || s->VDegree() < 2 ||
@@ -1108,7 +1158,35 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
       const bool smooth = c0 && (!reduced.IsNull() || ruled_c1_joins(spline) || tangent_joins(spline) || tangent_joins_single(spline));
       bool unchecked = unchecked_offsets[b] || (c0 && !smooth);
       Handle(Geom_Surface) base = reduced.IsNull() ? surfaces[b] : Handle(Geom_Surface)(reduced);
-      surfaces[o.first] = unchecked ? surfaces[b] : Handle(Geom_Surface)(new Geom_OffsetSurface(base, o.second.second, smooth && reduced.IsNull()));
+      // A real crease (C0 and not tangent): the offset is still built, each side of the crease following its own
+      // normal, as the files' own app shows these bodies (whole bass drivers and chair legs of one large project were
+      // left out before). OCCT checks a base's continuity only when asked to.
+      // It is fitted with an ordinary B-spline first (approx_offset; see build_either for the other tries).
+      if (unchecked && !unchecked_offsets[b]) {
+        try {
+          surfaces[o.first] = approx_offset(base, o.second.second);
+          unchecked = surfaces[o.first].IsNull();
+          if (unchecked) surfaces[o.first] = surfaces[b];
+        } catch (Standard_Failure&) {
+          surfaces[o.first] = surfaces[b];
+        }
+        unchecked_offsets[o.first] = unchecked;
+        progress = true;
+        continue;
+      }
+      if (unchecked) {
+        surfaces[o.first] = surfaces[b];
+      } else {
+        // A base that isn't a B-spline (a swept or revolved C0 curve) is refused by OCCT's own check: the same
+        // offset without it, as above.
+        try {
+          surfaces[o.first] = new Geom_OffsetSurface(base, o.second.second, smooth && reduced.IsNull());
+        } catch (Standard_Failure&) {
+          Handle(Geom_Surface) a = approx_offset(base, o.second.second);
+          if (a.IsNull()) throw;
+          surfaces[o.first] = a;
+        }
+      }
       unchecked_offsets[o.first] = unchecked;
       progress = true;
     }
@@ -1736,12 +1814,74 @@ int guard_b(F&& f) {
 
 }  // namespace
 
+// Whether every face on a creased offset keeps its trim within the surface's own parameter range: past it a B-spline
+// runs off (one face came out at 10^36 mm², and meshing it never ended).
+static bool creased_faces_in_range(const TopoDS_Shape& shape) {
+  if (g_creased.empty()) return true;
+  // The body's edges bound it; a face whose surface strays well past them over its own trim has run off (an offset
+  // turning inside out on a tight crease made a tweeter face of 3·10^9 mm²).
+  Bnd_Box edges;
+  for (TopExp_Explorer ex(shape, TopAbs_EDGE); ex.More(); ex.Next()) BRepBndLib::Add(ex.Current(), edges, Standard_False);
+  if (edges.IsVoid()) return false;
+  edges.Enlarge(0.25 * std::sqrt(edges.SquareExtent()) + 1.0);
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face& f = TopoDS::Face(ex.Current());
+    TopLoc_Location loc;
+    Handle(Geom_Surface) surf = BRep_Tool::Surface(f, loc);
+    if (std::find(g_creased.begin(), g_creased.end(), surf) == g_creased.end()) continue;
+    double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
+    surf->Bounds(u0, u1, v0, v1);
+    BRepTools::UVBounds(f, fu0, fu1, fv0, fv1);
+    const double su = 1e-3 * (u1 - u0), sv = 1e-3 * (v1 - v0);
+    // A periodic direction wraps (a revolved face's seam) and has no edge to run off.
+    const bool u_out = !surf->IsUPeriodic() && (fu0 < u0 - su || fu1 > u1 + su);
+    const bool v_out = !surf->IsVPeriodic() && (fv0 < v0 - sv || fv1 > v1 + sv);
+    if (u_out || v_out) return false;
+    for (int i = 0; i <= 12; ++i) {
+      for (int j = 0; j <= 12; ++j) {
+        try {
+          if (edges.IsOut(surf->Value(fu0 + (fu1 - fu0) * i / 12.0, fv0 + (fv1 - fv0) * j / 12.0).Transformed(loc.Transformation()))) return false;
+        } catch (Standard_Failure&) {
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// Builds the body with creased offsets as fitted B-splines; when that fails or a face on one runs off its surface,
+// with the offsets as themselves; then as before (refused, so the body reports why).
+template <typename F>
+static TopoDS_Shape build_either(F&& f) {
+  struct Restore {
+    ~Restore() {
+      g_creased_mode = 0;
+      g_creased.clear();
+    }
+  } restore;
+  for (int mode = 0; mode < 2; ++mode) {
+    g_creased_mode = mode;
+    g_creased.clear();
+    try {
+      TopoDS_Shape s = f();
+      if (creased_faces_in_range(s)) return s;
+    } catch (Standard_Failure&) {
+    } catch (Bad&) {
+    }
+  }
+  g_creased_mode = 2;
+  g_creased.clear();
+  return f();
+}
+
 extern "C" {
 
 int sk_from_brep(const double* data, size_t n, SkShape** out) {
   return guard_b([&] {
-    Rd r{data, n};
-    TopoDS_Shape s = build(r);
+    TopoDS_Shape s = build_either([&] {
+      Rd r{data, n};
+      return build(r);
+    });
     if (s.IsNull()) return sk_fail_external("empty body");
     *out = new SkShape{s};
     return 0;
@@ -1753,9 +1893,12 @@ int sk_from_brep(const double* data, size_t n, SkShape** out) {
 int sk_from_brep_faces(const double* data, size_t n, SkShape** out, uint32_t* face_index, size_t nfaces) {
   return guard_b([&] {
     for (size_t i = 0; i < nfaces; ++i) face_index[i] = UINT32_MAX;
-    Rd r{data, n};
     std::vector<TopoDS_Shape> made;
-    TopoDS_Shape s = build(r, &made);
+    TopoDS_Shape s = build_either([&] {
+      made.clear();
+      Rd r{data, n};
+      return build(r, &made);
+    });
     if (s.IsNull()) return sk_fail_external("empty body");
     TopTools_IndexedMapOfShape map;
     TopExp::MapShapes(s, TopAbs_FACE, map);

@@ -144,7 +144,9 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
             by_name.insert(name_id, id);
         }
     }
+    s.stage("Finding sketch regions…", 0);
     s.refresh_regions();
+    s.stage("Redoing extrudes…", 0);
     let mut redone = 0;
     for (index, body, e) in deferred {
         let sketch = sketch_links.iter().find(|l| l.id == e.sketch).map(|l| l.sketch);
@@ -184,6 +186,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
     // The file's own folder tree, in the order the file lists it — not the paths each body carries, which only know
     // where it sits, and came out in step order. After the deferred bodies, so those that came in as they are find
     // their folders too.
+    s.stage("Building the folder tree…", 0);
     let made_folders = import_named_folders(s, &project, &by_name);
     // A file Shapr3D hasn't opened since we wrote it keeps no solids for its own steps (Shapr3D rebuilds them): its
     // simple extrudes are redone from their profiles instead, or those bodies would be missing.
@@ -210,6 +213,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
     }
     // The first Shapr3D project brought into this one is remembered, so exports go back into its history.
     let linked = linking;
+    s.stage("Linking back to the file…", 0);
     if linked {
         let mut refs = Vec::new();
         for (id, step, item_name_id) in links {
@@ -247,6 +251,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
         s.adopt = Some(h);
     }
     // Shapr3D's steps go under the Import step (bookkeeping steps without a name are left out, as Shapr3D lists them).
+    s.stages_done();
     s.shapr_steps =
         project.steps.iter().filter(|st| !st.name.is_empty()).take(100_000).map(|st| [st.name.clone(), st.op.clone()]).collect();
     Ok(
@@ -423,11 +428,7 @@ fn prepare(s: &Session, bodies: &[shapecraft_shapr::Body], prints: bool) -> Vec<
     let build_body = |body: &shapecraft_shapr::Body| -> shapecraft_kernel::Result<Ready> {
         let (shape, faces) = build_shape(kernel, &body.brep)?;
         let mesh = kernel.tessellate(&shape, deflection)?;
-        let print = (prints && body.step.is_some())
-            .then(|| {
-                kernel.mass_props_within(&shape, EXACT_SECONDS).ok().and_then(|(m, mesh)| Some((print_with(kernel, &shape, m).ok()?, mesh)))
-            })
-            .flatten();
+        let print = (prints && body.step.is_some()).then(|| print_within(kernel, &shape).ok()).flatten();
         Ok(Ready { shape, mesh, print, faces })
     };
     let build = |body: &shapecraft_shapr::Body| {
@@ -1679,31 +1680,49 @@ const EXACT_SECONDS: f64 = 8.0;
 
 /// [`fingerprint`] within [`EXACT_SECONDS`], and whether it had to come from the triangles.
 fn fingerprint_within(s: &Session, shape: &shapecraft_kernel::Shape) -> Result<(Vec<f64>, bool)> {
-    let (m, mesh) = s.kernel.mass_props_within(shape, EXACT_SECONDS)?;
-    Ok((print_of(s, shape, m)?, mesh))
+    Ok(print_within(s.kernel.as_ref(), shape)?)
 }
 
 /// A fingerprint measured the way an earlier one was (`mesh`: from the triangles), to compare with it; `None` when an
 /// exact one can't be had in time any more.
 fn fingerprint_like(s: &Session, shape: &shapecraft_kernel::Shape, mesh: bool) -> Result<Option<Vec<f64>>> {
     if mesh {
-        return print_of(s, shape, s.kernel.mass_props_mesh(shape)?).map(Some);
+        let k = s.kernel.as_ref();
+        return Ok(Some(print_from(k, shape, k.mass_props_mesh(shape)?, k.bounds_mesh(shape)?)?));
     }
     let (print, meshed) = fingerprint_within(s, shape)?;
     Ok((!meshed).then_some(print))
 }
 
 fn print_of(s: &Session, shape: &shapecraft_kernel::Shape, m: shapecraft_kernel::MassProps) -> Result<Vec<f64>> {
-    Ok(print_with(s.kernel.as_ref(), shape, m)?)
+    Ok(print_from(s.kernel.as_ref(), shape, m, s.kernel.bounds(shape)?)?)
 }
 
-fn print_with(
+/// The fingerprint: exact where each part of it takes at most [`EXACT_SECONDS`] (volume, then the box), else all
+/// of it from the triangles, and says which. Exact bounds of some free-form bodies take many minutes (one took over
+/// ten), so they are timed like the volume.
+fn print_within(kernel: &dyn shapecraft_kernel::Kernel, shape: &shapecraft_kernel::Shape) -> shapecraft_kernel::Result<(Vec<f64>, bool)> {
+    let (mut m, mut mesh) = kernel.mass_props_within(shape, EXACT_SECONDS)?;
+    let b = if mesh {
+        kernel.bounds_mesh(shape)?
+    } else {
+        let (b, rough) = kernel.bounds_within(shape, EXACT_SECONDS)?;
+        if rough {
+            m = kernel.mass_props_mesh(shape)?;
+            mesh = true;
+        }
+        b
+    };
+    Ok((print_from(kernel, shape, m, b)?, mesh))
+}
+
+fn print_from(
     kernel: &dyn shapecraft_kernel::Kernel,
     shape: &shapecraft_kernel::Shape,
     m: shapecraft_kernel::MassProps,
+    b: shapecraft_kernel::Aabb,
 ) -> shapecraft_kernel::Result<Vec<f64>> {
     let faces = kernel.face_count(shape)? as f64;
-    let b = kernel.bounds(shape)?;
     Ok([m.volume, m.area, faces].into_iter().chain(m.centroid.to_array()).chain(b.min.to_array()).chain(b.max.to_array()).collect())
 }
 

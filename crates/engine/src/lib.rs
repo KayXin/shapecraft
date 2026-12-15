@@ -148,10 +148,19 @@ impl Session {
 
     /// A new stage of a long command, for whatever is waiting to show it (nothing, mostly): its line of text and its
     /// number of steps, 0 when that isn't known.
+    /// Each stage's time goes to the log when the next one starts (or [`Session::stages_done`]), so a slow import says
+    /// where its time went.
     pub(crate) fn stage(&self, text: impl Into<String>, total: u64) {
+        let text = text.into();
+        stage_timing(Some(format!("{text} ({total})")));
         if let Some(p) = &self.progress {
             p.stage(text, total);
         }
+    }
+
+    /// The last stage of a long command is over: its time goes to the log.
+    pub(crate) fn stages_done(&self) {
+        stage_timing(None);
     }
 
     /// One more step of the stage done.
@@ -903,4 +912,18 @@ mod tests;
 fn strict_params() -> bool {
     static STRICT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *STRICT.get_or_init(|| std::env::var("SHAPECRAFT_STRICT_PARAMS").is_ok_and(|v| v == "1"))
+}
+
+/// Logs how long the running stage took and starts timing `next`.
+fn stage_timing(next: Option<String>) {
+    static RUNNING: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+    let Ok(mut running) = RUNNING.lock() else { return };
+    if let Some((text, at)) = running.take() {
+        let secs = at.elapsed().as_secs_f64();
+        log::info!("stage {secs:.1}s: {text}");
+        if std::env::var_os("SHAPECRAFT_STAGES").is_some() {
+            eprintln!("stage {secs:.1}s: {text}");
+        }
+    }
+    *running = next.map(|t| (t, std::time::Instant::now()));
 }

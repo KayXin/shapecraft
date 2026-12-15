@@ -1552,11 +1552,23 @@ fn comb(cx: &Cx<'_>, comb: &Node, count_field: &str) -> Vec<f64> {
     out
 }
 
+/// A mesh position (meters) placed by its MESH's transform, in millimeters: rotated, shifted, then scaled.
+fn mesh_point(c: [f64; 3], rot: DMat3, shift: DVec3, scale: f64) -> DVec3 {
+    (rot * DVec3::from_array(c) + shift) * (scale * MM)
+}
+
 /// Adds a MESH surface's triangles to `mesh`: positions (meters) through the mesh's transform, 1-based corners.
+/// The transform's scale applies to the rotated and shifted point: a mesh imported in other units keeps its numbers
+/// and a scale (0.0116 seen), with the shift in the same units.
 fn facets(cx: &Cx<'_>, surf: &Node, mesh: &mut Mesh) -> Result<()> {
     let psm = cx.node(cx.ptr(surf, "psm_imesh")).ok_or_else(|| bad(format!("mesh #{} has no facets", surf.index)))?;
     let pool = cx.node(cx.ptr(psm, "position_pool")).ok_or_else(|| bad("mesh without positions"))?;
     let idx = cx.node(cx.ptr(psm, "position_indices")).ok_or_else(|| bad("mesh without triangles"))?;
+    let scale = cx
+        .node(cx.ptr(surf, "transform"))
+        .and_then(|t| cx.get(t, "scale").and_then(Val::real))
+        .filter(|s| s.is_finite() && *s > 1e-9 && *s < 1e9)
+        .unwrap_or(1.0);
     let (rot, shift) = match cx.node(cx.ptr(surf, "transform")) {
         Some(t) => {
             let m = numbers(cx.get(t, "rotation_matrix"));
@@ -1575,7 +1587,7 @@ fn facets(cx: &Cx<'_>, surf: &Node, mesh: &mut Mesh) -> Result<()> {
     if xyz.len() > 30_000_000 {
         return Err(bad("mesh too large"));
     }
-    mesh.points.extend(xyz.as_chunks::<3>().0.iter().map(|c| (rot * DVec3::new(c[0], c[1], c[2]) + shift) * MM));
+    mesh.points.extend(xyz.as_chunks::<3>().0.iter().map(|c| mesh_point(*c, rot, shift, scale)));
     let count = (xyz.len() / 3) as u32;
     let corners = comb(cx, idx, "n_integers");
     for t in corners.as_chunks::<3>().0 {
@@ -1590,6 +1602,18 @@ fn facets(cx: &Cx<'_>, surf: &Node, mesh: &mut Mesh) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mesh imported in other units keeps its own numbers and a scale (0.0116 in a real file): the scale applies
+    /// after the shift, which is in the same units. Without it such a mesh sat 86× too large, 1.5 km away.
+    #[test]
+    fn a_mesh_transform_scales_after_its_shift() {
+        let rot = DMat3::from_cols_array(&[0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        let p = mesh_point([1.0, 0.0, 0.0], rot, DVec3::new(1470.7, 2357.7, 2.66), 0.0116);
+        let want = (DVec3::new(0.0, -1.0, 0.0) + DVec3::new(1470.7, 2357.7, 2.66)) * 0.0116 * 1000.0;
+        assert!((p - want).length() < 1e-9, "{p} {want}");
+        assert!((p.x - 17060.12).abs() < 0.01 && (p.y - 27337.72).abs() < 0.01, "{p}");
+        assert_eq!(mesh_point([1.0, 2.0, 3.0], DMat3::IDENTITY, DVec3::ZERO, 1.0), DVec3::new(1000.0, 2000.0, 3000.0));
+    }
 
     /// A closed-in-`u` strip: `u = 0` and `u = 1` land on the same poles.
     fn wall_surface() -> NurbsSurface {

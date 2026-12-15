@@ -33,6 +33,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
     ]
 }
 
+/// Seconds one body's exact volume or box may take in `inspect` before its triangles are measured instead.
+const INSPECT_SECONDS: f64 = 5.0;
 fn round3(v: glam::DVec3) -> [f64; 3] {
     let r = |x: f64| {
         let y = (x * 1e4).round() / 1e4;
@@ -80,8 +82,12 @@ fn inspect(s: &mut Session, p: &Params) -> Result<Value> {
                     "appearance": b.appearance,
                 });
             }
-            let mp = s.kernel.mass_props(&b.shape).ok();
-            let bb = s.kernel.bounds(&b.shape).ok();
+            // Exact when quick; a free-form body whose exact volume or box takes long is measured from its
+            // triangles (one large project's took over ten minutes for a single box), and says so.
+            let mp = s.kernel.mass_props_within(&b.shape, INSPECT_SECONDS).ok();
+            let bb = s.kernel.bounds_within(&b.shape, INSPECT_SECONDS).ok();
+            let approximate = mp.is_some_and(|m| m.1) || bb.is_some_and(|b| b.1);
+            let (mp, bb) = (mp.map(|m| m.0), bb.map(|b| b.0));
             let face_count = s.kernel.face_count(&b.shape).unwrap_or(0);
             // Planar faces with their outward normals, so agents can say which face to work on.
             let faces: Vec<Value> = (0..if with_faces { face_count.min(500) } else { 0 })
@@ -97,6 +103,7 @@ fn inspect(s: &mut Session, p: &Params) -> Result<Value> {
                 "volume_mm3": mp.map(|m| m.volume),
                 "area_mm2": mp.map(|m| m.area),
                 "bounds": bb.map(|bb| json!({ "min": bb.min.to_array(), "max": bb.max.to_array() })),
+                "approximate": approximate,
                 "face_count": face_count,
                 "faces": faces,
                 "edges": b.mesh.edge_ids.len(),
