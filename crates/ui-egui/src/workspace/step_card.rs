@@ -990,6 +990,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         _ => None,
                     };
                     let slot_editing = slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    // Extrude's To Object and Start Plane: a chip clicked picks again, and a dot beats while picking.
+                    let extrude_row = matches!(*label, "To Object" | "Start Plane");
+                    let extrude_picking = extrude_row
+                        && match &source {
+                            Source::Step(i) => slot_editing && ws.session.all_steps().get(*i).is_some_and(|h| h.kind == "extrude"),
+                            Source::Tool(t) => *label == "To Object" && t.picking == Some("to"),
+                            _ => false,
+                        };
                     let edge_editing = slot.is_none()
                         && *label == "Edge"
                         && matches!((&source, ws.edge_edit.as_ref()), (Source::Step(i), Some(e)) if e.step == *i);
@@ -1007,6 +1015,13 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     if matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_)) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 6.5, Tokens::accent().gamma_multiply(0.3));
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
+                    }
+                    if extrude_picking {
+                        // A halo that swells and fades around a steady core, 0.4 s a beat.
+                        let s = (0.5 - 0.5 * (std::f64::consts::TAU * ui.input(|i| i.time) / 0.4).cos()) as f32;
+                        p.circle_filled(pos2(rx - 6.0, y + 48.0), 5.5 + 2.0 * s, Tokens::accent().gamma_multiply(0.15 + 0.3 * s));
+                        p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
+                        ui.ctx().request_repaint();
                     }
                     if editable {
                         p.text(
@@ -1060,7 +1075,8 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     // profiles too, each with its own × (as observed).
                     let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
                     let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own) && count <= 4;
-                    let picking = slot_editing || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
+                    let picking =
+                        slot_editing || extrude_picking || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
                     for k in 0..if each { count } else { 1 } {
@@ -1077,6 +1093,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         let xc = pos2(chip.right() - 9.0, chip.center().y);
                         p.circle_filled(xc, 5.0, Color32::from_white_alpha(170));
                         p.text(xc, Align2::CENTER_CENTER, "×", theme::strong(8.0), theme::c(0x4a4848));
+                        // The chip itself picks again, as Edit... does (the × over it keeps its own click).
+                        if extrude_row
+                            && !extrude_picking
+                            && ui.interact(chip, ui.scope_id().with(("chip-pick", n, k)), Sense::click()).clicked()
+                        {
+                            match &source {
+                                Source::Step(_) => slot_click = slot,
+                                Source::Tool(_) => tool_to = Some(true),
+                                _ => {}
+                            }
+                        }
                         // The × lets go of what the chip counts: for a cut, the bodies, picked again with Edit...
                         let off = ui.interact(
                             Rect::from_center_size(xc, vec2(16.0, 16.0)),
