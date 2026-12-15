@@ -211,9 +211,17 @@ impl Workspace {
         // keep the part as it was while the field is open).
         // A pattern keeps showing its copies while a value is typed.
         let patterning = matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_));
-        // A History step opened on the canvas changes the step itself when let go: no preview on top of it.
-        if self.tool.opened_step().is_some() {
+        // A History step opened on the canvas shows the step rebuilt while its handle is held, and changes the step
+        // itself when let go.
+        let held = match &self.tool {
+            Tool::Extrude(t) => t.dragging.is_some() || t.drafting.is_some(),
+            Tool::Fillet(t) => t.dragging.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()),
+            Tool::Shell(t) => t.dragging.is_some(),
+            _ => false,
+        };
+        if self.tool.opened_step().is_some() && !held {
             self.preview = None;
+            self.preview_job = None;
             return;
         }
         if (self.is_live() || self.numeric.is_some() && !patterning) && !self.dragging_handle() {
@@ -269,13 +277,18 @@ impl Workspace {
             Tool::EdgePlane(t) => Some(t.request(t.value)),
             _ => None,
         };
+        // An opened step's pull rebuilds the History from that step.
+        let request = match self.tool.step_edit() {
+            Some((step, p)) if request.is_some() => Some(("edit_step", serde_json::json!({ "step": step, "params": p }))),
+            _ => request,
+        };
         let Some((id, params)) = request else {
             self.preview = None;
             self.preview_job = None;
             return;
         };
         let key = format!("{id}{params}");
-        if super::working::HEAVY.contains(&id) {
+        if super::working::HEAVY.contains(&id) || id == "edit_step" {
             if self.working.is_none() {
                 self.heavy_preview(id, &params, key.clone());
                 if let Tool::Fillet(t) = &self.tool

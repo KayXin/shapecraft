@@ -629,7 +629,7 @@ impl Workspace {
     pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) -> bool {
         // A History step opened on the canvas: the handle worked on changes that step's distance or its draft.
         if let Some((i, _)) = t.step {
-            let params = if t.draft_active { json!({ "draft": t.draft }) } else { json!({ "distance": t.distance }) };
+            let params = t.step_params();
             let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": params })).is_some();
             self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
             return ok || self.working.is_some();
