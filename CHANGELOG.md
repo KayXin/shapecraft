@@ -2,6 +2,29 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.10-alpha
+**Sketch dimensions you can drag and delete, sketching straight onto a body's edges, and a round of fixes from your reports.**
+### New
+- **Sketch: drag a dimension's value out of the way.** Its dimension line, extension lines and arrows follow, and
+  nothing it measures moves. Thanks [@jmtscaff](https://github.com/jmtscaff) (#152).
+- **Sketch: click a dimension's lock to delete it.** Resting the pointer on a kept value shows a lock beside it;
+  clicking it removes just that dimension. Thanks [@jmtscaff](https://github.com/jmtscaff) (#153).
+- **Sketch: snap to body edges.** A sketch on a body's face can use that face's edges at once, with no Project step,
+  and with Auto-constraining on, an end drawn onto an edge stays linked to it. Thanks [@jmtscaff](https://github.com/jmtscaff) (#159).
+- **Extrude steps opened from History can pick a To Object or From Plane target.** Thanks [@jmtscaff](https://github.com/jmtscaff) (#160).
+- **Round edges offer their center while sketching.** Aim a sketch tool at the middle of a hole or a disc to start
+  there; before a sketch is open, aiming at it lights the flat face around it and shows the center dot. Thanks [@jgjd691995](https://github.com/jgjd691995) (#157).
+### Changed
+- **Isolate works the expected way:** while isolating, the right-click menus offer Exit Isolation, Show/Hide on a body
+  outside the isolation adds it, bodies left out go dim in Items, and a short note says Isolation Mode is on. Thanks [@jgjd691995](https://github.com/jgjd691995) (#157).
+- **Windows: a projects folder blocked by Controlled folder access says so,** with where to allow ShapeCraft. Thanks [@jgjd691995](https://github.com/jgjd691995) (#151).
+### Fixed
+- **Align and Measure take circles that were turned into splines** (by stretching a body with Scale) as round again,
+  so circle-to-circle Align works on them. Thanks [@jgjd691995](https://github.com/jgjd691995) (#158, #157).
+- **Arc takes a typed sweep** after its first point. Thanks [@jgjd691995](https://github.com/jgjd691995) (#156).
+- **Sketch: a size typed on a drawn rectangle's side is kept** as a dimension. Thanks [@jmtscaff](https://github.com/jmtscaff) (#150).
+- **Offset: every picked curve is offset** when several are offset at once. Thanks [@jmtscaff](https://github.com/jmtscaff) (#149).
+
 ## 0.14.9-alpha
 **Big and copy-heavy .shapr projects open the way they were saved (thanks jgjd691995 on Discord for the test projects).**
 ### Fixed
