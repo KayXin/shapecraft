@@ -477,6 +477,7 @@ mod tests {
     }
 
     mod in_the_app {
+
         use egui::{Event, Rect, pos2, vec2};
         use glam::DVec2;
         use serde_json::json;
@@ -1342,7 +1343,12 @@ mod tests {
                     assert_eq!(dims.len(), 2, "{view:?} {corner}: the width and the height");
                     for (kind, value) in [(DimKind::Width, 12.0), (DimKind::Height, 8.0)] {
                         let d = dims.iter().find(|d| d.kind == kind).unwrap();
-                        let (a, b, _) = d.line.unwrap();
+                        let line = match d.line {
+                            crate::workspace::viewport::dimensions::DimLine::Linear(line) => Some(line),
+                            _ => None,
+                        }
+                        .unwrap();
+                        let [a, b] = line.ends;
                         let side = a + (b - a) * 0.5;
                         assert!((d.value - value).abs() < 1e-9);
                         assert!(a.distance(at) < 0.5 || b.distance(at) < 0.5, "{view:?} {corner} {kind:?}: on a side meeting there");
@@ -1394,6 +1400,23 @@ mod tests {
         fn a_thin_rectangles_sizes_know_the_side_they_are_on_from_every_direction() {
             let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [100, 4]}])]);
             (ws.camera.target, ws.camera.distance, ws.camera.ortho) = (glam::DVec3::new(50.0, 2.0, 0.0), 200.0, 0.0);
+            for (pitch, turn) in [0.3, 0.52].into_iter().flat_map(|pitch| (0..36).map(move |k| (pitch, k * 10))) {
+                (ws.camera.pitch, ws.camera.yaw) = (pitch, f64::from(turn).to_radians());
+                for side in [0, 2] {
+                    pick_side(&mut ws, side);
+                    assert_eq!(sizes_on(&ws).0, side, "the width, {turn}° around at {pitch}");
+                }
+            }
+        }
+
+        /// The same on a tilted plane, where a side's ends sit at different depths.
+        #[test]
+        fn a_thin_rectangles_typed_size_stays_on_its_side_in_a_tilted_plane() {
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [100, 4]}])]);
+            let normal = glam::DVec3::new(1.0, -2.0, 3.0);
+            let plane = shapecraft_doc::SketchPlane::on_face(glam::DVec3::new(3.0, 2.0, 11.0), normal, false).unwrap();
+            ws.session.doc.sketches[0].plane = plane;
+            (ws.camera.target, ws.camera.distance, ws.camera.ortho) = (plane.to_world(DVec2::new(50.0, 2.0)), 200.0, 0.0);
             for (pitch, turn) in [0.3, 0.52].into_iter().flat_map(|pitch| (0..36).map(move |k| (pitch, k * 10))) {
                 (ws.camera.pitch, ws.camera.yaw) = (pitch, f64::from(turn).to_radians());
                 for side in [0, 2] {
@@ -1501,7 +1524,7 @@ mod tests {
             let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
             assert!(d.live && (d.value - 8.0).abs() < 1e-9, "{}", d.value);
             for (text, x) in [("10", -2.0), ("14", 2.0)] {
-                let label = ws.point_dims()[0].label;
+                let label = ws.point_dims()[0].linear.label;
                 tap(&ctx, &mut ws, label);
                 assert!(ws.dim_edit.is_some(), "{text}: the value opens");
                 frame(&ctx, &mut ws, vec![Event::Text(text.into())]);
@@ -1526,7 +1549,7 @@ mod tests {
             let drawn = |ws: &Workspace, lines: [usize; 2]| {
                 let dims = ws.point_dims();
                 let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
-                (d.dim, lines.map(|k| ends(ws, k).map(|p| screen(ws, p))), d.live)
+                (d.linear.dim, lines.map(|k| ends(ws, k).map(|p| screen(ws, p))), d.live)
             };
             let keep = |ws: &mut Workspace| {
                 let d = ws.point_dims().remove(0);

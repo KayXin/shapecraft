@@ -4,12 +4,12 @@ use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec2, DVec3};
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 
+use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
 use super::handle_look;
 use super::handles::{DraftRing, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
-    DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
-    double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, paint_arrow, pill, radius_dim, screen_dim,
-    sketch_dimension, target_badge, value_box, value_field,
+    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, double_arrow, face_arrow, lead_cone, lead_drop, link_pill, padlock,
+    paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box, value_field,
 };
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::theme::{self, Tokens, radius};
@@ -38,49 +38,59 @@ impl Workspace {
         let typed = self.numeric.as_deref();
         let plane = self.sketch_plane();
         let cursor = self.sketch_cursor();
+        let measure = |plane, ends: [DVec2; 2], style, text: String, typed, live| {
+            if let Some(span) = PlaneSpan::new(self, plane, ends, style, text.chars().count()) {
+                paint_span(self, &painter, span, &text, typed, live);
+            } else if ends[0].distance_squared(ends[1]) <= 1e-18
+                && let Some(at) = PlaneProjection::new(self, plane, ends[0]).and_then(|p| p.project(ends[0]))
+            {
+                typed_at_start(&painter, at, typed);
+            }
+        };
         match (&self.tool, plane, cursor) {
             (Tool::Rectangle { first: Some(f) }, Some(pl), Some(c)) => {
                 let c = self.rect_cursor(*f, c);
                 let a = self.rect_corner(*f, c);
                 let min = a.min(c);
                 let max = a.max(c);
-                let (Some(tl), Some(tr), Some(br)) = (
-                    self.to_screen(pl.to_world(DVec2::new(min.x, max.y))),
-                    self.to_screen(pl.to_world(max)),
-                    self.to_screen(pl.to_world(DVec2::new(max.x, min.y))),
-                ) else {
-                    return;
-                };
-                // The width is the live field (it takes typed values); after Tab it's fixed and the height is live.
+                let tl = DVec2::new(min.x, max.y);
+                let br = DVec2::new(max.x, min.y);
                 let (w, h) = (format_length(max.x - min.x, units), format_length(max.y - min.y, units));
-                // 26.200 (s11-053): ~70 px out, the live one boxed (typing opens the field), the other plain.
                 let width_live = self.rect_width.is_none();
-                screen_dim(&painter, tl, tr, 70.0, &w, typed.filter(|_| width_live), width_live);
-                screen_dim(&painter, tr, br, 70.0, &h, typed.filter(|_| !width_live), !width_live);
+                for (ends, n, text, live) in [([tl, max], DVec2::Y, w, width_live), ([max, br], DVec2::X, h, !width_live)] {
+                    let typed = typed.filter(|_| live);
+                    if let Some(projection) = PlaneProjection::new(self, pl, ends[0].midpoint(ends[1])) {
+                        if let Some(line) = projection.linear_ends(ends, n * (70.0 * projection.mm_per_point)) {
+                            sketch_dimension(self, &painter, line, &text, typed, live);
+                        } else if let Some(at) = projection.project(ends[0]) {
+                            typed_at_start(&painter, at, typed);
+                        }
+                    }
+                }
             }
             // As observed: a circle being drawn is measured across, "Ø 20 mm" on a line through the center, and a
             // typed value is that diameter (unless Preferences ask for radius everywhere).
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some(c)) if self.settings.circular_annotations != "Always Radius" => {
                 let opposite = *ctr * 2.0 - c;
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(opposite)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
-                    diameter_dim(&painter, a, b, a.lerp(b, 0.775), &text, typed, true, 0.0);
-                }
+                let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
+                measure(pl, [opposite, c], SpanStyle::Diameter, text, typed, true);
             }
             // A slot: its center line's length, then (boxed, live) its radius, pointing in at the second end's side.
             (Tool::Slot { middle, a: Some(a), b, length, radius }, Some(pl), Some(c)) => {
                 let s = |p: DVec2| self.to_screen(pl.to_world(p));
                 let (p, q) = slot_ends(*middle, *a, b.unwrap_or_else(|| slot_end(*middle, *a, c, *length)));
-                if let (Some(sp), Some(sq)) = (s(p), s(q)) {
+                if let Some(projection) = PlaneProjection::new(self, pl, p.midpoint(q)) {
                     let (text, live) = (format_length(p.distance(q), units), b.is_none() || radius.is_some());
-                    screen_dim(&painter, sp, sq, 60.0, &text, typed.filter(|_| live), live);
-                    // A fixed length wears a padlock while it is the live value, like a line's.
-                    if live && length.is_some() && typed.is_none() && sp.distance(sq) >= 2.0 {
-                        let u = (sq - sp).normalized();
-                        let n = vec2(-u.y, u.x);
-                        let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-                        let u = if u.x < 0.0 { -u } else { u };
-                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0), u, false);
+                    if let Some(line) = projection.side([p, q], 60.0, true).and_then(|off| projection.linear_ends([p, q], off)) {
+                        sketch_dimension(self, &painter, line, &text, typed.filter(|_| live), live);
+                        let dim = line.dim;
+                        if live && length.is_some() && typed.is_none() && dim[0].distance(dim[1]) >= 2.0 {
+                            let u = (dim[1] - dim[0]).normalized();
+                            let u = if u.x < 0.0 { -u } else { u };
+                            padlock(&painter, dim[0].lerp(dim[1], 0.5) + u * (text.len() as f32 * 3.6 + 16.0), u, false);
+                        }
+                    } else if let Some(at) = projection.project(p) {
+                        typed_at_start(&painter, at, typed.filter(|_| live));
                     }
                 }
                 if let Some(b) = b {
@@ -91,42 +101,29 @@ impl Workspace {
                         (Some(x), Some(y)) if y.y < x.y => -n,
                         _ => n,
                     };
-                    if let (Some(from), Some(tip)) = (s(q), s(q + up)) {
-                        let live = radius.is_none();
-                        leader_dim(&painter, from, tip, &format!("R {}", format_length(r, units)), typed.filter(|_| live), live);
-                    }
+                    let live = radius.is_none();
+                    let text = format!("R {}", format_length(r, units));
+                    measure(pl, [q, q + up], SpanStyle::Leader, text, typed.filter(|_| live), live);
                 }
             }
-            // A polygon (or a circle with radius labels) is measured from the center to the cursor: "R 20 mm".
-            // A polygon's R is a leader pointing in at the corner under the pointer, its value boxed out past it
-            // (s11-065).
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some(c)) => {
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(*ctr)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("R {}", format_length(ctr.distance(c), units));
-                    leader_dim(&painter, a, b, &text, typed, true);
-                }
+                let text = format!("R {}", format_length(ctr.distance(c), units));
+                measure(pl, [*ctr, c], SpanStyle::Leader, text, typed, true);
             }
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some(c)) => {
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(*ctr)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("R {}", format_length(ctr.distance(c), units));
-                    radius_dim(&painter, a, b, &text, typed, true);
-                }
+                let text = format!("R {}", format_length(ctr.distance(c), units));
+                measure(pl, [*ctr, c], SpanStyle::Radius, text, typed, true);
             }
             (Tool::Ellipse { center: Some(ctr), major }, Some(pl), Some(c)) => {
-                let s = |p: DVec2| self.to_screen(pl.to_world(p));
                 match major {
                     // The first axis: a dimension beside the line, the live field.
                     None => {
-                        if let (Some(a), Some(b)) = (s(*ctr), s(c)) {
-                            // Like a line's: on the left of center→pointer, boxed while live (s11-062).
-                            let text = format_length(ctr.distance(c), units);
-                            let d = b - a;
-                            if d.length() > 2.0 {
-                                let n = vec2(d.y, -d.x).normalized() * 45.0;
-                                sketch_dimension(&painter, [a, b], [a + n, b + n], a.lerp(b, 0.5) + n, &text, typed, true);
-                            } else {
-                                // Still on the center: the typed value shows there (#32).
-                                sketch_dimension(&painter, [a, a], [a, a], a, &text, typed, true);
+                        if let Some(projection) = PlaneProjection::new(self, pl, ctr.midpoint(c)) {
+                            let ends = [*ctr, c];
+                            if let Some(line) = projection.side(ends, 45.0, false).and_then(|off| projection.linear_ends(ends, off)) {
+                                sketch_dimension(self, &painter, line, &format_length(ctr.distance(c), units), typed, true);
+                            } else if let Some(at) = projection.project(*ctr) {
+                                typed_at_start(&painter, at, typed);
                             }
                         }
                     }
@@ -135,11 +132,10 @@ impl Workspace {
                         let ry = ellipse_minor(*ctr, *m, c);
                         let v = (*m - *ctr).normalize_or_zero().perp();
                         let rim = *ctr + v * ry * if (c - *ctr).dot(v) < 0.0 { -1.0 } else { 1.0 };
-                        if let (Some(a), Some(b), Some(r)) = (s(*ctr), s(*m), s(rim)) {
-                            radius_dim(&painter, a, b, &format!("R {}", format_length(ctr.distance(*m), units)), None, false);
-                            let text = format!("R {}", format_length(ry, units));
-                            radius_dim(&painter, a, r, &text, typed, true);
-                        }
+                        let major_text = format!("R {}", format_length(ctr.distance(*m), units));
+                        measure(pl, [*ctr, *m], SpanStyle::Radius, major_text, None, false);
+                        let text = format!("R {}", format_length(ry, units));
+                        measure(pl, [*ctr, rim], SpanStyle::Radius, text, typed, true);
                     }
                 }
             }
@@ -154,27 +150,16 @@ impl Workspace {
             // turned along it; typing swaps the box for the value field (s11-009, s11-014).
             (Tool::Line { last: Some(l), .. }, Some(pl), Some(c)) if l.distance(c) > 1e-9 => {
                 let c = self.line_end(*l, c);
-                let side = (c - *l).normalize().perp();
-                let k = self.camera.world_per_pixel(self.size().y) * 45.0;
-                // On the left of the drawing direction as seen on screen (s11-009, s11-030).
-                let toward = |s: f64| match (
-                    self.to_screen(pl.to_world(*l)),
-                    self.to_screen(pl.to_world(c)),
-                    self.to_screen(pl.to_world((*l + c) * 0.5 + side * k * s)),
-                ) {
-                    (Some(a), Some(b), Some(m)) => {
-                        let d = b - a;
-                        (m - (a + d * 0.5)).dot(vec2(d.y, -d.x))
-                    }
-                    _ => 0.0,
-                };
-                let off = side * k * if toward(1.0) >= toward(-1.0) { 1.0 } else { -1.0 };
-                let s = |p: DVec2| self.to_screen(pl.to_world(p));
-                if let (Some(a), Some(b), Some(a2), Some(b2)) = (s(*l), s(c), s(*l + off), s(c + off)) {
-                    sketch_dimension(&painter, [a, b], [a2, b2], a2.lerp(b2, 0.5), &format_length(l.distance(c), units), typed, true);
+                let ends = [*l, c];
+                if let Some(projection) = PlaneProjection::new(self, pl, l.midpoint(c))
+                    && let Some(off) = projection.side(ends, 45.0, false)
+                    && let Some(line) = projection.linear_ends(ends, off)
+                {
+                    sketch_dimension(self, &painter, line, &format_length(l.distance(c), units), typed, true);
                     // A fixed length wears a padlock beside its label (s11-035).
                     if self.line_len.is_some() && typed.is_none() {
-                        let m = a2 + (b2 - a2) * 0.5;
+                        let [a2, b2] = line.dim;
+                        let m = line.label;
                         let u = (b2 - a2).normalized();
                         let u = if u.x < 0.0 { -u } else { u };
                         let w = format_length(l.distance(c), units).len() as f32 * 3.6 + 16.0;
@@ -1276,33 +1261,13 @@ impl Workspace {
         }
         // Selected sketch elements keep their dimensions up, like the reference; click one to type a new value.
         let editing = self.dim_edit;
-        // Drawing the next segment of a chain hides the last one's dimension (it shows until the pointer moves).
-        let chaining = match (&self.tool, self.sketch_cursor()) {
-            (Tool::Line { last: Some(l), .. }, Some(c)) => l.distance(c) > 1e-9,
-            // Transforming (or rounding) picked curves hides their dimensions (s11-088, s11-093, s11-095).
-            _ => self.sketch_transform().is_some() || matches!(self.tool, Tool::SketchFillet { .. }),
-        };
+        let chaining = self.dimensions_chaining();
         // Driving dimensions (typed values kept, s11-037/056/061) stay up on every shown sketch: plain values on
         // their lines (left of start→end), circles as a dashed diameter.
-        let driven = self.paint_driving_dims(&painter, chaining || matches!(self.tool, Tool::Text { .. }));
+        self.paint_driving_dims(&painter, chaining || matches!(self.tool, Tool::Text { .. }));
         for d in self.shown_entity_dims().into_iter().filter(|_| !chaining) {
             let is_edit = editing.is_some_and(|e| e.sketch == d.sketch && e.entity == d.entity && e.kind == d.kind);
-            let text = format_length(d.value, units);
-            let typed_here = if is_edit { Some(typed.unwrap_or("")) } else { None };
-            match d.line {
-                Some((a, b, RADIAL)) => radius_dim(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here, false),
-                Some((a, b, DASHED_RADIUS)) => dashed_radius(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here),
-                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, d.label, &format!("{}{}", d.prefix, text), typed_here, false, 0.0),
-                Some((a, b, off)) if (b - a).length() > 2.0 => {
-                    // Same placement rule as before (outside: up or right), drawn the 26.200 way.
-                    let n = vec2(-(b - a).y, (b - a).x).normalized();
-                    let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-                    let dim = d.moved.unwrap_or([a + n * off, b + n * off]);
-                    sketch_dimension(&painter, [a, b], dim, d.label, &text, typed_here, false);
-                }
-                Some(_) => {}
-                None => value_box(&painter, d.label, &format!("{}{}", d.prefix, text), typed_here),
-            }
+            self.paint_entity_dim(&painter, d, is_edit.then(|| typed.unwrap_or("")));
         }
         // An opened line dimension's Distance Type badge sits just left of its value field (the panel reaches 94 px left of the value).
         if let Some((sketch, entity, ..)) = self.opened_line() {
@@ -1318,23 +1283,13 @@ impl Workspace {
             }
         }
         // A picked arc keeps its angle and radius up, as it showed while drawn (s11-043).
-        if let (Some(sk), false) = (self.session.active_sketch(), chaining) {
+        if let (Some(sk), false) = (self.session.active_sketch().filter(|s| s.visible && self.session.doc.item_shown(s.id)), chaining) {
             for pick in &self.session.selection {
                 if let Pick::SketchEntity { sketch, entity } = *pick
                     && sketch == sk.id
                     && let Some(SketchEntity::Arc { a, mid, b }) = sk.entities.get(entity as usize)
                 {
-                    // Its radius as a field while it's being typed; none when a kept radius shows instead.
-                    let radius = if driven.contains(&(sketch, entity)) {
-                        None
-                    } else if editing
-                        .is_some_and(|e| e.sketch == sketch && e.entity == entity && e.kind == super::dimensions::DimKind::Radius)
-                    {
-                        Some(Some(typed.unwrap_or("")))
-                    } else {
-                        Some(None)
-                    };
-                    self.paint_arc_dims(&painter, &sk.plane, *a, *mid, *b, false, None, false, radius);
+                    self.paint_arc_dims(&painter, &sk.plane, *a, *mid, *b, false, None, false, None);
                 }
             }
         }

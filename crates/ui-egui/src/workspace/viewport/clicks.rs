@@ -333,7 +333,7 @@ impl Workspace {
         self.commit_dim_edit();
         // A dimension's value: type a new one. On a touch screen the numpad opens beside it, as a tool's value pill
         // does (#84).
-        if let Some(edit) = self.kept_value_at(ui.ctx(), c).or_else(|| self.value_at(c)) {
+        if let Some(edit) = self.kept_value_at(ui.ctx(), c).or_else(|| self.value_at(ui.ctx(), c)) {
             self.dim_edit = Some(edit);
             self.numeric = Some(String::new());
             self.numpad_at = Some(c);
@@ -345,26 +345,42 @@ impl Workspace {
         self.click_at(held.unwrap_or(c), shift);
     }
 
-    /// The dimension whose value a click at `c` opens.
-    pub(super) fn value_at(&self, c: Pos2) -> Option<DimEdit> {
-        // A driving dimension's.
-        if let Some(d) = self.driving_dims().0.into_iter().find(|d| (d.label - c).length() < 30.0) {
-            return Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
+    /// The dimension whose value a click at `cursor` opens. Selection order follows the displayed dimension groups,
+    /// after handles and constraint badges.
+    pub(super) fn value_at(&self, ctx: &egui::Context, cursor: Pos2) -> Option<DimEdit> {
+        use super::paint::{hit_angle, hit_linear, hit_span};
+
+        if self.dimensions_chaining() || !self.view_rect.contains(cursor) {
+            return None;
         }
-        // A distance from a point, kept or shown for what's picked.
-        if let Some(d) = self.point_dims().into_iter().find(|d| (d.label - c).length() < 34.0 && (d.label.y - c.y).abs() < 14.0) {
-            return Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((d.a, d.b)) });
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), self.view_rect);
+        let text = |value| shapecraft_doc::format_length(value, self.session.doc.units);
+        let (driving, driven) = self.driving_dims();
+        if !matches!(self.tool, Tool::Text { .. }) {
+            if let Some(d) = driving.into_iter().find(|d| self.hit_entity_dim(&painter, d, cursor)) {
+                return Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None });
+            }
+            if let Some(d) = self.point_dims().into_iter().find(|d| hit_linear(self, &painter, d.linear, &text(d.value), cursor)) {
+                return Some(DimEdit {
+                    sketch: d.sketch,
+                    entity: u32::MAX,
+                    kind: DimKind::PointDistance,
+                    other: None,
+                    pair: Some((d.a, d.b)),
+                });
+            }
+            if let Some(d) = self.offset_dims().into_iter().find(|d| hit_span(self, &painter, d.span, &text(d.value), cursor, false)) {
+                return Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::Offset, other: None, pair: Some(d.pair) });
+            }
+            if let Some(a) = self.angle_dims().into_iter().find(|a| hit_angle(self, &painter, a, cursor)) {
+                return Some(DimEdit { sketch: a.sketch, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None });
+            }
         }
-        // An offset's one dimension.
-        if let Some(d) = self.offset_dims().into_iter().find(|d| d.on_label(c)) {
-            return Some(DimEdit { sketch: d.sketch, entity: u32::MAX, kind: DimKind::Offset, other: None, pair: Some(d.pair) });
+        if self.picked_corner().is_some() {
+            return None;
         }
-        // An angle between two lines, kept or shown for the two picked ones (s15-007).
-        if let Some(a) = self.angle_dims().into_iter().find(|a| (a.label - c).length() < 30.0) {
-            return Some(DimEdit { sketch: a.sketch, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None });
-        }
-        let on = |d: &super::dimensions::Dim| (d.label - c).length() < 40.0 && (d.label.y - c.y).abs() < 12.0;
-        let d = self.shown_entity_dims().into_iter().find(on)?;
+        let d =
+            self.entity_dims().into_iter().find(|d| !driven.contains(&(d.sketch, d.entity)) && self.hit_entity_dim(&painter, d, cursor))?;
         Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None })
     }
 
@@ -2300,6 +2316,97 @@ mod offset_edge_tests {
         ws.session.active_sketch().unwrap().constraints.iter().filter(|c| matches!(c, Constraint::Offset { .. })).count()
     }
 
+    fn oblique_line_dimension() -> Workspace {
+        let mut ws = sketching(&[
+            ("line", json!({"a": [-15, 0], "b": [20, 0]})),
+            ("constrain", json!({"entities": [0], "kind": "distance", "value": 35})),
+        ]);
+        ws.camera = shapecraft_render::Camera { distance: 140.0, ..Default::default() };
+        ws.session.doc.sketches[0].plane =
+            shapecraft_doc::SketchPlane::on_face(DVec3::new(5.0, -3.0, 10.0), DVec3::new(0.25, -0.1, 1.0), false).unwrap();
+        frame(&egui::Context::default(), &mut ws, Vec::new());
+        ws
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn dimension_plane_click_opens_drawn_label() {
+        use super::super::dimension_plane::PlaneProjection;
+        use super::super::dimensions::DimLine;
+        let mut ws = oblique_line_dimension();
+        let dims = ws.driving_dims().0;
+        let DimLine::Linear(line) = dims[0].line else { panic!("expected a length") };
+        let text = line.plane_label();
+        let projection = PlaneProjection::new(&ws, line.plane, text.anchor).unwrap();
+        let printed = projection.project(projection.lifted_label(text, 9.0).unwrap().anchor).unwrap();
+        tap(&mut ws, printed);
+        assert!(ws.dim_edit.is_some_and(|edit| edit.entity == 0 && edit.kind == DimKind::Length));
+        ws.commit_dim_edit();
+        let stale = line.label + egui::vec2(0.0, 22.0);
+        tap(&mut ws, stale);
+        assert!(ws.dim_edit.is_none(), "a click outside the value still opened it");
+        ws.session.doc.sketches[0].visible = false;
+        tap(&mut ws, printed);
+        assert!(ws.dim_edit.is_none(), "a hidden dimension was picked");
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn dimension_plane_clicks_open_curved_and_angular_values() {
+        use super::super::dimension_plane::PlaneProjection;
+        use super::super::dimensions::DimLine;
+        use shapecraft_doc::Pick;
+
+        for (commands, kinds) in [
+            (vec![("circle", json!({"center": [0, 0], "radius": 12}))], vec![DimKind::Diameter, DimKind::Radius]),
+            (vec![("ellipse", json!({"center": [0, 0], "rx": 18, "ry": 12}))], vec![DimKind::EllipseX, DimKind::EllipseY]),
+            (vec![("arc", json!({"a": [10, 0], "mid": [0, 10], "b": [-10, 0]}))], vec![DimKind::Radius]),
+        ] {
+            let mut ws = sketching(&commands);
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+            ws.camera = shapecraft_render::Camera { distance: 160.0, ..Default::default() };
+            for kind in kinds {
+                if commands[0].0 == "circle" && kind == DimKind::Radius {
+                    ws.settings.circular_annotations = "Always Radius".into();
+                }
+                let d = ws.entity_dims().into_iter().find(|d| d.kind == kind).unwrap();
+                let DimLine::Span(span) = d.line else { panic!("expected a curved dimension") };
+                let p = PlaneProjection::new(&ws, span.plane, span.text.anchor).unwrap();
+                let label = p.project(span.plain_label(&p, false).unwrap().anchor).unwrap();
+                tap(&mut ws, label);
+                assert!(ws.dim_edit.is_some_and(|e| e.entity == 0 && e.kind == kind), "{kind:?}: {:?}", ws.dim_edit);
+                ws.commit_dim_edit();
+            }
+        }
+        let mut ws = sketching(&[("line", json!({"a": [0, 0], "b": [14, 0]})), ("line", json!({"a": [0, 0], "b": [0, 14]}))]);
+        let sketch = ws.session.active_sketch.unwrap();
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }, Pick::SketchEntity { sketch, entity: 1 }];
+        let angle = ws.angle_dims()[0].label;
+        tap(&mut ws, angle);
+        assert!(ws.dim_edit.is_some_and(|e| e.kind == DimKind::Angle && e.entity == 0 && e.other == Some(1)));
+    }
+
+    #[test]
+    fn dimension_plane_edit_keeps_anchor() {
+        let mut ws = oblique_line_dimension();
+        let before = ws.driving_dims().0[0].label;
+        tap(&mut ws, before);
+        assert!(ws.dim_edit.is_some_and(|edit| edit.entity == 0 && edit.kind == DimKind::Length));
+        ws.camera.orbit(32.0, -25.0);
+        ws.camera.distance *= 1.2;
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        let after = ws.driving_dims().0[0].label;
+        assert!(before.distance(after) > 2.0);
+        let field = super::super::paint::field_rect(&ctx).unwrap();
+        assert_eq!(field.size(), egui::vec2(222.0, 42.0));
+        assert!(field.center().distance(after + egui::vec2(13.0, 0.0)) < 0.01);
+        frame(&ctx, &mut ws, vec![egui::Event::Text("43".into())]);
+        ws.commit_dim_edit();
+        assert!((ws.driving_dims().0[0].value - 43.0).abs() < 1e-6);
+    }
+
     #[test]
     fn an_offset_shows_one_dimension_where_it_was_made() {
         let ws = sketching(&[
@@ -2309,7 +2416,7 @@ mod offset_edge_tests {
         let dims = ws.offset_dims();
         let [d] = &dims[..] else { panic!("{}", dims.len()) };
         assert_eq!(d.value, 3.5);
-        for (end, x) in d.ends.iter().zip([0.0, -3.5]) {
+        for (end, x) in d.span.ends.iter().zip([0.0, -3.5]) {
             let want = ws.to_screen(DVec3::new(x, 8.0, 0.0)).unwrap();
             assert!(end.distance(want) < 0.5, "{end:?} {want:?}");
         }
@@ -2319,7 +2426,7 @@ mod offset_edge_tests {
     #[test]
     fn typing_into_an_offset_dimension_moves_the_copy() {
         let mut ws = with_ring(5.0);
-        let label = ws.offset_dims()[0].label;
+        let label = ws.offset_dims()[0].span.label;
         tap(&mut ws, label);
         assert!(ws.dim_edit.is_some_and(|e| e.kind == DimKind::Offset), "{:?}", ws.dim_edit);
         ws.numeric = Some("8".into());
@@ -2327,7 +2434,7 @@ mod offset_edge_tests {
         assert!((radius(&ws, 0) - 15.0).abs() < 1e-9 && (radius(&ws, 1) - 23.0).abs() < 1e-6, "{}", radius(&ws, 1));
         // An inward copy has no room for 20: it stays, and a note says why.
         let mut ws = with_ring(-5.0);
-        let label = ws.offset_dims()[0].label;
+        let label = ws.offset_dims()[0].span.label;
         tap(&mut ws, label);
         ws.numeric = Some("20".into());
         ws.commit_dim_edit();
@@ -2338,9 +2445,9 @@ mod offset_edge_tests {
     #[test]
     fn a_click_on_the_copy_by_its_dimension_picks_the_copy() {
         let mut ws = with_ring(5.0);
-        let [from, to] = ws.offset_dims()[0].ends;
+        let [from, to] = ws.offset_dims()[0].span.ends;
         // Just along the copy from the arrowhead, on the side away from the value.
-        let side = (to - ws.offset_dims()[0].label).dot((to - from).rot90()).signum();
+        let side = (to - ws.offset_dims()[0].span.label).dot((to - from).rot90()).signum();
         tap(&mut ws, to + (to - from).rot90().normalized() * side * 12.0);
         assert!(ws.dim_edit.is_none(), "{:?}", ws.dim_edit);
         assert!(matches!(ws.session.selection[..], [shapecraft_doc::Pick::SketchEntity { entity: 1, .. }]), "{:?}", ws.session.selection);
