@@ -1236,8 +1236,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             if esc {
                                 ws.card.editing = None;
                             } else if enter || resp.lost_focus() {
-                                // Return here finishes the field only, not the tool on the canvas.
-                                if enter {
+                                // A History step opened on the canvas: Return here finishes the field only, not the
+                                // step's tool (it would put the tool's old value back). A running tool's card still
+                                // applies and finishes with one Return.
+                                if enter && ws.tool.opened_step().is_some() {
                                     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                                 }
                                 if let Some(v) = super::history::parse_value(*kind, text, units, &ws.session.doc.variables) {
@@ -2368,6 +2370,53 @@ mod cut_tests {
         let (pulled, handle) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("frames kept running");
         assert_eq!(pulled, 15.0, "the step keeps the typed distance");
         assert_eq!(handle, 15.0, "and the handle shows it");
+    }
+
+    /// A running Extrude's card: a distance typed and finished with Return applies it and finishes the tool, as Done.
+    #[test]
+    fn return_in_a_running_tools_card_applies_and_finishes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Running card");
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+            let sketch = s.active_sketch.take().unwrap();
+            s.selection = vec![shapecraft_doc::Pick::Region { sketch, region: 0 }];
+            let t = ExtrudeTool { distance: 10.0, ..ExtrudeTool::from_selection(&s, None).unwrap() };
+            let mut ws = Workspace::new(s, crate::settings::Settings::default());
+            ws.tool = Tool::Extrude(t.clone());
+            assert!(ws.apply_extrude(&t));
+            ws.options_menu = Some(egui::pos2(400.0, 300.0));
+            let ctx = egui::Context::default();
+            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            };
+            run(&mut ws, Vec::new());
+            ws.card.editing = Some(("distance", "12".into(), true));
+            run(&mut ws, Vec::new());
+            let enter = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            run(&mut ws, enter);
+            run(&mut ws, Vec::new());
+            let last = ws.session.all_steps().last().map(|h| h.entries[0].params["distance"].as_f64());
+            let _ = tx.send((matches!(ws.tool, Tool::Idle), last));
+        });
+        let (idle, last) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the frame thread finished");
+        assert_eq!(last, Some(Some(12.0)), "Return applied the typed distance");
+        assert!(idle, "and finished the tool");
     }
 
     #[test]
