@@ -104,9 +104,10 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
     let removed = s.step_removed(step)?;
     let gone: Vec<[glam::DVec3; 3]> = removed.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
     if gone.is_empty() {
-        // Nothing taken: what it added to a body already there (a block joined on) is what goes green, not the
-        // whole body (#118).
-        let made: Vec<[glam::DVec3; 3]> = s.step_added(step)?.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
+        // Nothing taken: the solid it made goes green, all of it, inside a body it runs through too; else what it
+        // added to a body already there. Not the whole body (#118).
+        let solid = s.step_made(step).filter(|m| !m.is_empty()).or_else(|| s.step_added(step))?;
+        let made: Vec<[glam::DVec3; 3]> = solid.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
         return (!made.is_empty()).then_some(StepLook { made, gone });
     }
     let (lo, hi) =
@@ -1629,7 +1630,7 @@ mod look_tests {
         refresh(&mut ws);
         assert_eq!(ws.shown_step(), Some(3));
         let (lo, hi) = made_x_range(&ws);
-        assert!(lo >= 20.0 - 1e-3 && hi <= 30.0 + 1e-3, "only the joined block: {lo}..{hi}");
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "only the joined block: {lo}..{hi}");
     }
 
     #[test]
@@ -1688,7 +1689,7 @@ mod look_tests {
         ws.history.open = Some(3);
         refresh_until_kept(&mut ws);
         let (lo, hi) = made_x_range(&ws);
-        assert!(lo >= 20.0 - 1e-3 && hi <= 30.0 + 1e-3, "not the whole body: {lo}..{hi}");
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "not the whole body: {lo}..{hi}");
     }
 
     #[test]

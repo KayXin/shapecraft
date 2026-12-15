@@ -1196,6 +1196,43 @@ impl Session {
         self.step_change(index, true)
     }
 
+    /// The solid the step at `index` made on its own, before it was joined to or cut from anything: an extrude
+    /// that runs through a body, all of its length. `None` when the models kept don't fit the history, the step
+    /// isn't one that makes a solid (extrude, revolve, loft, sweep, fill), or running it again fails.
+    pub fn step_made(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
+        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill"];
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let mut step = self.doc.history[index].clone();
+        if !step.entries.iter().any(|e| MAKERS.contains(&e.command.as_str())) {
+            return None;
+        }
+        for e in &mut step.entries {
+            if let (true, Some(params)) = (MAKERS.contains(&e.command.as_str()), e.params.as_object_mut()) {
+                params.insert("result".into(), serde_json::json!("new"));
+            }
+        }
+        let before = &self.replayed[index - 1].doc;
+        let mut fork = self.fork();
+        fork.doc = before.clone();
+        fork.run_step(&mut step).ok()?;
+        Some(fork.doc.bodies.iter().filter(|b| !before.bodies.iter().any(|o| o.id == b.id)).map(|b| b.mesh.clone()).collect())
+    }
+
+    /// The models kept for the steps up to `index` are those of the history as it is now.
+    fn kept_fit(&self, index: usize) -> bool {
+        let steps = &self.doc.history;
+        if index == 0 || index >= steps.len() || self.replayed.len() <= index {
+            return false;
+        }
+        let mut key = replay_root(&self.doc);
+        steps.iter().zip(self.replayed.iter()).take(index + 1).all(|(step, kept)| {
+            key = step_key(key, step);
+            key == kept.key
+        })
+    }
+
     fn step_change(&self, index: usize, added: bool) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
         const MOVES: &[&str] = &["move", "rotate", "translate", "scale", "align", "mirror", "pattern", "circular_pattern", "transform"];
         let steps = &self.doc.history;
@@ -1205,12 +1242,8 @@ impl Session {
         if steps[index].entries.iter().any(|e| MOVES.iter().any(|m| e.command.starts_with(m))) {
             return Some(Vec::new());
         }
-        let mut key = replay_root(&self.doc);
-        for (step, kept) in steps.iter().zip(self.replayed.iter()).take(index + 1) {
-            key = step_key(key, step);
-            if key != kept.key {
-                return None;
-            }
+        if !self.kept_fit(index) {
+            return None;
         }
         let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
         let mut out = Vec::new();
