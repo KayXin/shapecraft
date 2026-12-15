@@ -872,6 +872,10 @@ impl Session {
 /// Steps a rebuild keeps the model after (from the first): a long history's later steps run again each time.
 const REPLAYS_KEPT: usize = 256;
 
+/// The models after each step, made on another thread by [`Session::models_rebuilt`].
+#[derive(Clone)]
+pub struct KeptModels(std::sync::Arc<Vec<Replayed>>);
+
 /// The model as it stood after one step of a rebuild, and what the step came out as.
 #[derive(Clone)]
 pub(crate) struct Replayed {
@@ -1140,6 +1144,26 @@ impl Session {
             self.replayed = fork.replayed.clone();
         }
         Some(fork.doc)
+    }
+
+    /// The models kept after each step, made again in a fork: a project just opened keeps none. Slow on a long
+    /// history, so it's meant for another thread; [`Session::keep_models`] takes the answer. `None` while a sketch
+    /// is edited in the past or when the history can't be replayed.
+    pub fn models_rebuilt(&self) -> Option<KeptModels> {
+        if self.editing_past() || self.doc.history.is_empty() {
+            return None;
+        }
+        let mut fork = self.fork();
+        fork.replay(self.doc.history.clone()).ok()?;
+        Some(KeptModels(fork.replayed))
+    }
+
+    /// Keeps models made by [`Session::models_rebuilt`] when they cover more steps than the ones kept now. Models
+    /// made for an older history are harmless: each is checked against its step's key before it's used.
+    pub fn keep_models(&mut self, kept: KeptModels) {
+        if kept.0.len() > self.replayed.len() {
+            self.replayed = kept.0;
+        }
     }
 
     /// What the step at `index` took away (#118): each body it changed, as it was before minus as it is after (a
