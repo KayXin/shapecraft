@@ -654,7 +654,7 @@ impl Workspace {
         if self.open_step_alone()
             && let Some(step) = self.history.open
         {
-            if self.pick_at(c).is_some_and(|(_, at)| crate::workspace::history::on_step(&self.session, step, at)) {
+            if self.pick_at(c).is_some_and(|(_, at)| crate::workspace::history::on_step(self, step, at)) {
                 return;
             }
             self.accept_open_step();
@@ -2757,6 +2757,15 @@ mod open_step_click_tests {
         ws.visualizing = true;
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert!(!ws.session.selection.is_empty(), "no card on screen: the click picks");
+    }
+
+    /// What the step made is worked out once per step and model (History's own cache), not on every click.
+    #[test]
+    fn the_steps_look_is_worked_out_once_for_its_clicks() {
+        let (mut ws, step) = opened();
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        let rev = ws.session.revision;
+        assert!(ws.history.removed.as_ref().is_some_and(|(s, r, _)| *s == step && *r == rev));
     }
 
     #[test]

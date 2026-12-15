@@ -129,11 +129,15 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
 }
 
 /// Whether `at` lies on what step `step` shows green: the faces it made, else its whole result. A step that shows
-/// nothing has nothing to be on.
-pub(crate) fn on_step(s: &shapecraft_engine::Session, step: usize, at: glam::DVec3) -> bool {
-    let made = step_look(s, step).map(|l| l.made).filter(|m| !m.is_empty());
+/// nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
+pub(crate) fn on_step(ws: &mut Workspace, step: usize, at: glam::DVec3) -> bool {
+    let rev = ws.session.revision;
+    if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
+        ws.history.removed = Some((step, rev, step_look(&ws.session, step).unwrap_or_default()));
+    }
+    let made = ws.history.removed.as_ref().map(|(.., l)| l.made.clone()).filter(|m| !m.is_empty());
     let tris: Vec<[glam::DVec3; 3]> = made.unwrap_or_else(|| {
-        s.step_result(step).unwrap_or_default().iter().flat_map(|m| triangles(m).map(|(_, t)| t).collect::<Vec<_>>()).collect()
+        ws.session.step_result(step).unwrap_or_default().iter().flat_map(|m| triangles(m).map(|(_, t)| t).collect::<Vec<_>>()).collect()
     });
     let (lo, hi) =
         tris.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
