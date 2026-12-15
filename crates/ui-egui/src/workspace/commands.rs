@@ -220,7 +220,10 @@ impl Workspace {
             _ => false,
         };
         if self.tool.opened_step().is_some() && !held {
-            self.preview = None;
+            // Let go while the History still rebuilds: the pull stays shown until it lands.
+            if self.working.is_none() {
+                self.preview = None;
+            }
             self.preview_job = None;
             return;
         }
