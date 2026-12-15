@@ -302,13 +302,13 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
 pub(crate) struct PickEdit {
     /// The step's place in the list while rolled back (the open card's).
     pub(crate) step: usize,
-    orig: usize,
+    pub(super) orig: usize,
     depth: usize,
     held: Option<usize>,
     pub(super) slot: Slot,
     pub(crate) picks: Vec<Pick>,
     /// Set along with the picks (Extent becoming To Object).
-    extra: Map<String, Value>,
+    pub(super) extra: Map<String, Value>,
 }
 
 /// Starts picking one of a step's settings: the model rolls back to just before the step, its picks lit.

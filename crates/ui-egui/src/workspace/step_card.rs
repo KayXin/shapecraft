@@ -202,6 +202,7 @@ fn nothing_picked(label: &str) -> &'static str {
         "Guides" => "Select edges or curves...",
         "Guide Curves" => "Select sketch edges...",
         "Path" => "Select edges or curves...",
+        "To Object" => "Select a face or a plane...",
         _ => "Select...",
     }
 }
@@ -504,6 +505,19 @@ struct Extrude {
     /// A step's To Object and Start Plane picks (how many), which its card can pick again.
     to_picks: Option<usize>,
     start_picks: Option<usize>,
+    /// What one To Object / Start Plane pick is called on its chip ("1 face").
+    to_noun: &'static str,
+    start_noun: &'static str,
+}
+
+/// What a To Object or Start Plane target is called on its chip.
+fn target_noun(v: Option<&Value>) -> &'static str {
+    match v {
+        Some(v) if v.get("plane").is_some() => "plane",
+        Some(v) if v.get("face").is_some() => "face",
+        Some(v) if v.get("body").is_some() => "body",
+        _ => "item",
+    }
 }
 
 fn extrude_rows(e: &Extrude) -> (Vec<Row>, String) {
@@ -558,7 +572,7 @@ fn extrude_rows(e: &Extrude) -> (Vec<Row>, String) {
     if e.to_object
         && let Some(n) = e.to_picks
     {
-        rows.push(Row::Picks("To Object", "item", n));
+        rows.push(Row::Picks("To Object", e.to_noun, n));
     }
     rows.push(Row::Number("Draft Angle", "draft", FieldKind::Angle, e.draft, e.exprs[1].clone()));
     rows.push(Row::Choice(
@@ -576,7 +590,7 @@ fn extrude_rows(e: &Extrude) -> (Vec<Row>, String) {
     if e.from_plane
         && let Some(n) = e.start_picks
     {
-        rows.push(Row::Picks("Start Plane", "item", n));
+        rows.push(Row::Picks("Start Plane", e.start_noun, n));
     }
     if let Some(o) = e.offset {
         rows.push(Row::Number("Start Offset", "start_offset", FieldKind::Length, o, None));
@@ -610,6 +624,8 @@ fn tool_extrude(ws: &Workspace, t: &ExtrudeTool) -> Extrude {
         // To Object names what it reaches, and Edit... picks another (#115).
         to_picks: (t.to.is_some() || t.picking == Some("to")).then_some(usize::from(t.to.is_some())),
         start_picks: None,
+        to_noun: target_noun(t.to.as_ref()),
+        start_noun: target_noun(t.start_plane.as_ref()),
     }
 }
 
@@ -645,6 +661,20 @@ fn step_extrude(ws: &Workspace, i: usize) -> Option<Extrude> {
         exprs: [history::expression(step, &fields[0]).map(str::to_string), history::expression(step, &fields[1]).map(str::to_string)],
         to_picks: Some(usize::from(get("to").is_some_and(|v| !v.is_null()))),
         start_picks: Some(usize::from(get("start_plane").is_some_and(|v| !v.is_null()))),
+        to_noun: target_noun(get("to")),
+        start_noun: target_noun(get("start_plane")),
+    })
+    .map(|mut x| {
+        // A To Object or Start Plane being picked shows on the card before Done puts it in the step.
+        if let Some(ed) = ws.pick_edit.as_ref().filter(|ed| ed.step == i) {
+            let noun = target_noun(ed.picks.first().map(step_picks::pick_json).as_ref());
+            match ed.slot.key {
+                "to" => (x.to_object, x.to_picks, x.to_noun) = (true, Some(ed.picks.len()), noun),
+                "start_plane" => (x.from_plane, x.start_picks, x.start_noun) = (true, Some(ed.picks.len()), noun),
+                _ => {}
+            }
+        }
+        x
     })
 }
 
@@ -1380,6 +1410,15 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
 }
 
 fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
+    // Extent or Start changed while a step's target is being picked: the pick ends unapplied, the change goes on.
+    if let Source::Step(i) = source
+        && matches!(key, "extent" | "start")
+        && let Some(orig) = ws.pick_edit.as_ref().filter(|ed| ed.step == i).map(|ed| ed.orig)
+    {
+        step_picks::end(ws, false);
+        apply(ws, Source::Step(orig), key, value);
+        return;
+    }
     match source {
         Source::Primitive(t) => {
             let mut t = *t;
@@ -2409,5 +2448,100 @@ mod cut_tests {
         assert!(ws.cut_edit.is_none() && ws.history.open == Some(step));
         ws.escape();
         assert!(ws.history.open.is_none());
+    }
+
+    /// A box, and over it a circle extruded 5 mm as a new body; the circle's Extrude step is opened from History.
+    /// Returns the workspace, that step, the box and the box's top face (z = 10).
+    fn to_object_scene() -> (Workspace, usize, ItemId, u32) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "To Object");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let boxb = s.doc.bodies[0].id;
+        s.execute("sketch", &json!({"origin": [0, 0, 30], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+        s.execute("circle", &json!({"center": [10, 5], "radius": 3})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5, "result": "new"})).unwrap();
+        let step = s.all_steps().len() - 1;
+        let shape = s.doc.body(boxb).unwrap().shape.clone();
+        let top = (0..6u32)
+            .find(|&f| {
+                s.kernel
+                    .face_plane(&shape, f)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|fp| (fp.origin.z - 10.0).abs() < 1e-6 && fp.normal.z.abs() > 0.99)
+            })
+            .unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        (ws, step, boxb, top)
+    }
+
+    /// An Extrude step's Extent ▸ To Object is picked from its card: the To Object row and its Done show while
+    /// picking, the chip names the face, and Done rebuilds the step up to it as one undo step.
+    #[test]
+    fn an_extrude_steps_to_object_is_picked_from_its_card() {
+        let (mut ws, step, boxb, top) = to_object_scene();
+        let depth = ws.session.undo_depth();
+        apply(&mut ws, Source::Step(step), "extent", json!("to_object"));
+        let at = ws.pick_edit.as_ref().unwrap().step;
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Choice("Extent", _, "To Object", _))));
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("To Object", _, 0))));
+        assert!(!rows.iter().any(|r| matches!(r, Row::Number("Distance", ..))));
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body: boxb, face: top }));
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("To Object", "face", 1))));
+        step_picks::end(&mut ws, true);
+        let p = ws.session.all_steps()[step].entries[0].params.clone();
+        assert_eq!(p["extent"], json!("to_object"));
+        assert_eq!(p["to"], json!({"body": boxb.0, "face": top}));
+        // The cylinder now runs from the box's top (z = 10) up to its sketch (z = 30).
+        let cyl = ws.session.doc.bodies.iter().find(|b| b.id != boxb).unwrap();
+        let bb = ws.session.kernel.bounds(&cyl.shape).unwrap();
+        assert!((bb.min.z - 10.0).abs() < 1e-6 && (bb.max.z - 30.0).abs() < 1e-6, "{bb:?}");
+        assert_eq!(ws.session.undo_depth(), depth + 1);
+        let _ = ws.run("undo", json!({}));
+        assert!(ws.session.all_steps()[step].entries[0].params.get("extent").is_none_or(|v| v == "distance"));
+    }
+
+    /// A step's To Object pick left with Escape changes nothing; Done with nothing picked keeps picking; another
+    /// Extent chosen meanwhile ends the pick and is what the step gets.
+    #[test]
+    fn a_steps_to_object_pick_can_be_left() {
+        let (mut ws, step, boxb, top) = to_object_scene();
+        let depth = ws.session.undo_depth();
+        let no_target = |ws: &Workspace| ws.session.all_steps()[step].entries[0].params.get("to").is_none_or(Value::is_null);
+        apply(&mut ws, Source::Step(step), "extent", json!("to_object"));
+        ws.escape();
+        assert!(ws.pick_edit.is_none() && no_target(&ws) && ws.session.undo_depth() == depth);
+        assert_eq!(ws.session.doc.bodies.len(), 2, "the circle's body is back");
+
+        apply(&mut ws, Source::Step(step), "extent", json!("to_object"));
+        step_picks::end(&mut ws, true);
+        let at = ws.pick_edit.as_ref().map(|e| e.step).unwrap();
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("To Object", _, 0))));
+
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body: boxb, face: top }));
+        apply(&mut ws, Source::Step(at), "extent", json!("through_all"));
+        assert!(ws.pick_edit.is_none() && no_target(&ws));
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["extent"], json!("through_all"));
+    }
+
+    /// Start ▸ From Plane on an Extrude step is picked from its card the same way.
+    #[test]
+    fn a_steps_start_plane_is_picked_from_its_card() {
+        let (mut ws, step, boxb, top) = to_object_scene();
+        apply(&mut ws, Source::Step(step), "start", json!("plane"));
+        let at = ws.pick_edit.as_ref().unwrap().step;
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Choice("Start", _, "From Plane", _))));
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("Start Plane", _, 0))));
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body: boxb, face: top }));
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("Start Plane", "face", 1))));
+        step_picks::end(&mut ws, true);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["start_plane"], json!({"body": boxb.0, "face": top}));
     }
 }
