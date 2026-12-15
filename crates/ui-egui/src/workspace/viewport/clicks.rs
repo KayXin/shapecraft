@@ -2744,6 +2744,22 @@ mod open_step_click_tests {
     }
 
     #[test]
+    fn with_history_hidden_a_click_picks_as_usual() {
+        let (mut ws, _) = opened();
+        ws.show_history = false;
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        assert!(!ws.session.selection.is_empty(), "no card on screen: the click picks");
+    }
+
+    #[test]
+    fn in_visualize_a_click_picks_as_usual() {
+        let (mut ws, _) = opened();
+        ws.visualizing = true;
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        assert!(!ws.session.selection.is_empty(), "no card on screen: the click picks");
+    }
+
+    #[test]
     fn a_click_on_the_steps_own_body_keeps_the_card() {
         let (mut ws, step) = opened();
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));

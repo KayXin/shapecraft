@@ -583,10 +583,14 @@ impl Workspace {
         self.tool.opened_step().is_some_and(|(i, _)| self.history.open == Some(i))
     }
 
-    /// A History step's card is open with nothing else under way (no sketch, none of the card's picking): Return or a
-    /// click off the step ends it.
+    /// A History step's card is on screen with nothing else under way (no sketch, none of the card's picking): Return
+    /// or a click off the step ends it. With History hidden, in Visualize or on a drawing the card isn't shown.
     pub(in crate::workspace) fn open_step_alone(&self) -> bool {
         self.history.open.is_some()
+            && self.show_history
+            && self.settings.card_on_history_edit
+            && !self.visualizing
+            && self.drawings.is_none()
             && self.session.active_sketch.is_none()
             && self.edge_edit.is_none()
             && self.pick_edit.is_none()
