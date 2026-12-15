@@ -689,7 +689,16 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     let all = ws.session.all_steps();
     let step = all.get(i)?;
     if step.kind == "extrude" {
-        let (rows, sub) = extrude_rows(&step_extrude(ws, i)?);
+        let mut e = step_extrude(ws, i)?;
+        // Its distance handle held on the canvas: the card shows the pull, as the handle's label does.
+        if let Tool::Extrude(t) = &ws.tool
+            && t.step.is_some_and(|(s, _)| s == i)
+            && t.dragging.is_some()
+        {
+            e.distance = t.distance;
+            e.exprs[0] = None;
+        }
+        let (rows, sub) = extrude_rows(&e);
         return Some((step.label.clone(), rows, sub));
     }
     if step.kind == "fillet" {
@@ -2317,6 +2326,22 @@ mod cut_tests {
         apply(&mut ws, Source::Step(step), "draft", json!(60));
         step_tool(&mut ws);
         assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (8.0, 8.0), "one that can't be built moves nothing");
+    }
+
+    /// While an opened Extrude's distance handle is held, the card's Distance shows the pull.
+    #[test]
+    fn the_cards_distance_follows_a_held_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        step_tool(&mut ws);
+        let card_distance = |ws: &Workspace| {
+            step_rows(ws, step)
+                .and_then(|(_, rows, _)| rows.into_iter().find_map(|r| matches!(r, Row::Number(_, "distance", ..)).then_some(r)))
+                .and_then(|r| if let Row::Number(_, _, _, v, _) = r { Some(v) } else { None })
+        };
+        let start = extrude_tool(&ws).distance;
+        ws.tool = Tool::Extrude(ExtrudeTool { distance: 23.0, dragging: Some((egui::pos2(0.0, 0.0), start)), ..extrude_tool(&ws) });
+        assert_eq!(card_distance(&ws), Some(23.0), "the pull shows while held");
+        assert_eq!(pull_of(&ws, step).0, start, "nothing committed while held");
     }
 
     #[test]
