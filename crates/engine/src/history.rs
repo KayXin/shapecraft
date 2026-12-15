@@ -888,6 +888,11 @@ fn replay_root(doc: &shapecraft_doc::Document) -> u64 {
     h.finish()
 }
 
+/// Whether a step recorded sketch links to body edges, which a replay finds again and may let go.
+fn has_links(step: &HistoryStep) -> bool {
+    step.entries.iter().any(|e| e.params.get("holds").is_some())
+}
+
 /// `before` with one more step: its commands as they ran and whether it was suppressed.
 fn step_key(before: u64, step: &HistoryStep) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -952,7 +957,16 @@ impl Session {
             let before: std::collections::HashMap<ItemId, std::sync::Arc<shapecraft_kernel::Mesh>> =
                 fresh.doc.bodies.iter().map(|b| (b.id, b.mesh.clone())).collect();
             if !step.suppressed && step.error.is_none() {
-                fresh.run_step(&mut step.clone()).ok()?;
+                // The steps were remapped by the replay that recorded them: only sketch links need finding again.
+                if has_links(step) {
+                    fresh.run_step(&mut step.clone()).ok()?;
+                } else {
+                    for e in &step.entries {
+                        fresh.selection = e.selection.clone();
+                        fresh.active_sketch = e.active_sketch;
+                        fresh.execute(&e.command, &e.params).ok()?;
+                    }
+                }
             }
             fresh.doc.reserve_ids(step.ids);
             high = high.max(fresh.doc.next_id());
@@ -1040,7 +1054,7 @@ impl Session {
         let saved = (self.doc.clone(), self.active_sketch);
         let Err(first) = self.run_entries(step) else { return Ok(()) };
         (self.doc, self.active_sketch) = saved.clone();
-        if step.entries.iter().any(|e| e.params.get("holds").is_some()) {
+        if has_links(step) {
             self.links_off = true;
             let again = self.run_entries(step);
             self.links_off = false;

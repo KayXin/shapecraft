@@ -1925,6 +1925,18 @@ fn disconnect_frees_one_end() {
 }
 
 #[test]
+fn disconnect_refuses_a_free_end() {
+    let mut s = session();
+    board(&mut s);
+    draw(&mut s, [-120.0, 30.0], [-50.0, 60.0]);
+    let was = s.active_sketch().unwrap().clone();
+    let err = s.execute("disconnect", &json!({"points": [[0, 0]]})).unwrap_err();
+    assert!(err.to_string().contains("that end isn't held on anything"), "{err}");
+    let sk = s.active_sketch().unwrap();
+    assert_eq!((&sk.entities, &sk.constraints), (&was.entities, &was.constraints));
+}
+
+#[test]
 fn disconnect_frees_the_joint_and_keeps_it_joined() {
     let mut s = session();
     board(&mut s);
