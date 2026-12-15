@@ -763,7 +763,11 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let field = history::feature("shell")?.fields.first()?;
         let faces = e.params.get("faces").and_then(Value::as_array).map_or(0, Vec::len);
         let round = e.params.get("corners").and_then(Value::as_str) == Some("round");
-        let (th, expr) = (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string));
+        let (th, expr) = match &ws.tool {
+            // Its arrow held on the canvas: the card shows the pull.
+            Tool::Shell(t) if t.step.is_some_and(|(s, _)| s == i) && t.dragging.is_some() => (t.thickness, None),
+            _ => (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string)),
+        };
         return Some((step.label.clone(), shell_rows(faces, th, expr, round), String::new()));
     }
     // A primitive's card from History: its sizes and Result (the article: Base Center isn't changed here).
@@ -1985,6 +1989,15 @@ fn step_tool(ws: &mut Workspace) {
             }
         }
     }
+    // And an opened Shell's thickness arrow.
+    if ws.working.is_none()
+        && let Tool::Shell(super::tools::ShellTool { step: Some((i, _)), dragging: None, .. }) = ws.tool
+        && let Some(field) = history::feature("shell").and_then(|f| f.fields.first())
+        && let Some(th) = ws.session.all_steps().get(i).map(|h| history::value(h, field, &ws.session.doc.variables))
+        && let Tool::Shell(t) = &mut ws.tool
+    {
+        t.thickness = th;
+    }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
         return;
@@ -2959,5 +2972,59 @@ mod cut_tests {
         step_tool(&mut ws);
         assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(4.0));
         assert_eq!(card_value(&ws, step, "distance2"), Some(4.0));
+    }
+
+    /// A 20 mm box shelled 2 thick with its top open, its step opened.
+    fn opened_shell() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Shell step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let top = s.execute("inspect", &json!({})).unwrap().value["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["normal"][2].as_f64() == Some(1.0))
+            .unwrap()["face"]
+            .clone();
+        s.execute("shell", &json!({"body": body.0, "faces": [top], "thickness": 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    fn shell_tool(ws: &Workspace) -> super::super::tools::ShellTool {
+        let Tool::Shell(t) = &ws.tool else { panic!("no shell tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    #[test]
+    fn the_cards_thickness_moves_the_shell_handle() {
+        let (mut ws, step) = opened_shell();
+        apply(&mut ws, Source::Step(step), "thickness", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((shell_tool(&ws).thickness, step_param(&ws, step, "thickness")), (3.0, Some(3.0)));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "thickness"), Some(3.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "thickness", json!(12));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "thickness"), Some(3.0), "the step can't take 12");
+        assert_eq!(shell_tool(&ws).thickness, 3.0, "one the step can't take moves nothing");
+    }
+
+    #[test]
+    fn a_held_shell_handle_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_shell();
+        ws.tool = Tool::Shell(super::super::tools::ShellTool {
+            thickness: 4.0,
+            dragging: Some((egui::pos2(0.0, 0.0), 2.0)),
+            ..shell_tool(&ws)
+        });
+        step_tool(&mut ws);
+        assert_eq!((shell_tool(&ws).thickness, card_value(&ws, step, "thickness")), (4.0, Some(4.0)));
     }
 }
