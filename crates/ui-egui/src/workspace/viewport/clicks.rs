@@ -2598,7 +2598,7 @@ mod touch_pick_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod arc_typing {
-    use super::super::in_app::{frame, screen, sketch_with, tap};
+    use super::super::in_app::{frame, pass, screen, sketch_with, tap};
     use crate::workspace::ToolKind;
     use crate::workspace::Workspace;
     use serde_json::json;
@@ -2615,9 +2615,14 @@ mod arc_typing {
         let (mut ws, ctx) = sketch_with(&[json!(["line", {"a": [-60, -60], "b": [-50, -60]}])]);
         ws.start_tool(ToolKind::Arc);
         let at = |ws: &Workspace, x: f64, y: f64| screen(ws, glam::DVec2::new(x, y));
-        let (a, b, bulge) = (at(&ws, 0.0, 0.0), at(&ws, 20.0, 0.0), at(&ws, 10.0, 6.0));
+        // Left of the middle: the constraint column slides in over the right side within a second.
+        let (a, b, bulge) = (at(&ws, -25.0, 0.0), at(&ws, -5.0, 0.0), at(&ws, -15.0, 6.0));
+        // Clicks a second apart, as a hand makes them (two within egui's double-click time are one double-click).
         tap(&ctx, &mut ws, a);
+        pass(&ctx, &mut ws, 1.0);
         tap(&ctx, &mut ws, b);
+        pass(&ctx, &mut ws, 1.0);
+        assert!(matches!(ws.tool, crate::workspace::Tool::Arc { a: Some(_), b: Some(_) }), "both ends placed: {:?}", ws.tool);
         frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(bulge)]);
         frame(&ctx, &mut ws, vec![key(egui::Key::Num9), egui::Event::Text("9".into())]);
         frame(&ctx, &mut ws, vec![key(egui::Key::Num0), egui::Event::Text("0".into())]);
