@@ -26,9 +26,10 @@ pub struct HistoryUi {
     touches: Option<(Replayed, Touches)>,
     /// The revision at which the history was last compared with the one `touches` is for.
     touches_checked: u64,
-    /// The models after each step being made again on another thread (a project just opened keeps none), and the
-    /// revision that started it.
-    pub(crate) rebuilding: Option<(u64, std::sync::mpsc::Receiver<Option<shapecraft_engine::KeptModels>>)>,
+    /// The models after each step being made again on another thread (a project just opened keeps none).
+    pub(crate) rebuilding: Option<std::sync::mpsc::Receiver<Option<shapecraft_engine::KeptModels>>>,
+    /// The content revision the models were last made again for, whatever came of it: tried once per revision.
+    models_tried: Option<u64>,
     /// The selection whose filter was cleared.
     cleared: Option<Vec<shapecraft_doc::Pick>>,
     /// Merge Modeling Steps' popover under the header: keep sketches, keep variables, and when it opened.
@@ -133,20 +134,29 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
 
 impl Workspace {
     /// The History step whose look the view shows: the one under the pointer, else the one open (its card, or its
-    /// handles on the canvas). Never a sketch, a suppressed or failed step, or one after the breakpoint.
+    /// handles on the canvas) while History shows in Modeling. Never a sketch, a suppressed or failed step, or one
+    /// after the breakpoint.
     pub(in crate::workspace) fn shown_step(&self) -> Option<usize> {
         let hovered = self.history.hovered.filter(|(_, seen)| self.now - seen < 0.1).map(|(i, _)| i);
-        let open = self.tool.opened_step().map(|(i, _)| i).or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)));
+        let modeling =
+            self.show_history && self.drawings.is_none() && !self.visualizing && !self.printing && self.session.active_sketch.is_none();
+        let open = self
+            .tool
+            .opened_step()
+            .map(|(i, _)| i)
+            .or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)))
+            .filter(|_| modeling);
         let step = hovered.or(open)?;
         let h = self.session.doc.history.get(step)?;
         (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)
     }
 
-    /// Works out the shown step's look once per step and model, before the view draws it.
+    /// Works out the shown step's look once per step and model (a selection doesn't change it), before the view
+    /// draws it.
     pub(in crate::workspace) fn refresh_step_look(&mut self, ctx: &egui::Context) {
         self.take_rebuilt_models(ctx);
         let Some(step) = self.shown_step() else { return };
-        let rev = self.session.revision;
+        let rev = self.session.content_revision;
         if self.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
             let look = step_look(&self.session, step);
             // (A body too big to work out quickly has no look either, with its models kept: nothing to make again.)
@@ -163,32 +173,33 @@ impl Workspace {
     }
 
     /// The models after each step aren't kept (a project just opened): they're made again on another thread, once
-    /// per revision; until then the bodies the step touched stand in.
+    /// per revision whatever comes of it; until then the bodies the step touched stand in.
     fn rebuild_models(&mut self, rev: u64) {
-        if self.history.rebuilding.as_ref().is_some_and(|(r, _)| *r == rev) {
+        if self.history.models_tried == Some(rev) {
             return;
         }
+        self.history.models_tried = Some(rev);
         let fork = self.session.fork();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("history-models".into()).spawn(move || {
+            // (Nobody waits for an answer once a project closes.)
             let _ = tx.send(fork.models_rebuilt());
         });
-        // ponytail: no thread, no rebuild; the stand-in stays until the next revision tries again.
+        // No thread, no rebuild: the stand-in stays until the next revision tries again.
         if spawned.is_ok() {
-            self.history.rebuilding = Some((rev, rx));
+            self.history.rebuilding = Some(rx);
         }
     }
 
     /// Keeps the models made on another thread when they arrive, so the shown step's look is worked out again.
     fn take_rebuilt_models(&mut self, ctx: &egui::Context) {
-        let Some((_, rx)) = &self.history.rebuilding else { return };
+        let Some(rx) = &self.history.rebuilding else { return };
         match rx.try_recv() {
             Ok(kept) => {
-                if let Some(kept) = kept {
-                    self.session.keep_models(kept);
-                }
                 self.history.rebuilding = None;
-                self.history.removed = None;
+                if kept.is_some_and(|k| self.session.keep_models(k)) {
+                    self.history.removed = None;
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.history.rebuilding = None,
@@ -1690,6 +1701,60 @@ mod look_tests {
         refresh_until_kept(&mut ws);
         let top = made_z_max(&ws);
         assert!((top - 12.0).abs() < 1e-3, "the look is for the edited history: {top}");
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_not_tried_again_at_the_same_revision() {
+        let ws = fixture();
+        let mut doc = ws.session.doc.clone();
+        // A step made by an older version: the history can't be replayed.
+        doc.history[1].entries.clear();
+        let opened = shapecraft_engine::Session::with_document(ws.session.kernel.clone(), doc, None);
+        let mut ws = Workspace::new(opened, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        assert!(ws.history.rebuilding.is_some(), "tried once");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ws.history.rebuilding.is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh(&mut ws);
+        }
+        assert!(ws.history.rebuilding.is_none(), "the answer came and no second rebuild started");
+        refresh(&mut ws);
+        assert!(ws.history.rebuilding.is_none(), "not again at the same revision");
+    }
+
+    #[test]
+    fn an_open_step_has_no_look_where_history_isnt_shown() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        assert_eq!(ws.shown_step(), Some(3));
+        ws.show_history = false;
+        assert_eq!(ws.shown_step(), None, "History hidden");
+        ws.show_history = true;
+        ws.visualizing = true;
+        assert_eq!(ws.shown_step(), None, "Visualize");
+        ws.visualizing = false;
+        ws.printing = true;
+        assert_eq!(ws.shown_step(), None, "Print");
+        ws.printing = false;
+        ws.session.active_sketch = Some(shapecraft_doc::ItemId(1));
+        assert_eq!(ws.shown_step(), None, "a sketch open");
+    }
+
+    #[test]
+    fn a_selection_change_doesnt_work_the_look_out_again() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let first = ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr());
+        let rev = ws.session.revision;
+        ws.session.selection = vec![shapecraft_doc::Pick::Face { body: ws.session.doc.bodies[0].id, face: 0 }];
+        ws.session.record_selection(Vec::new(), None);
+        assert_ne!(ws.session.revision, rev, "a selection step");
+        refresh(&mut ws);
+        assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
     }
 
     #[test]

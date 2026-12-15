@@ -53,8 +53,9 @@ impl Workspace {
         // A History step under the pointer or open: what it made, as it was then, tinted green over everything. A
         // step that took material away (a fillet, a cut): the faces it made green, what it took a dark see-through
         // ghost (#118). Its look is worked out before the view draws (refresh_step_look).
-        let look =
-            self.shown_step().and_then(|step| self.history.removed.as_ref().filter(|(s, r, _)| *s == step && *r == self.session.revision));
+        let look = self
+            .shown_step()
+            .and_then(|step| self.history.removed.as_ref().filter(|(s, r, _)| *s == step && *r == self.session.content_revision));
         if let Some((_, _, look)) = look
             && !(look.gone.is_empty() && look.made.is_empty())
         {

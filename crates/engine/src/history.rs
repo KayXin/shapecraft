@@ -1158,12 +1158,29 @@ impl Session {
         Some(KeptModels(fork.replayed))
     }
 
-    /// Keeps models made by [`Session::models_rebuilt`] when they cover more steps than the ones kept now. Models
-    /// made for an older history are harmless: each is checked against its step's key before it's used.
-    pub fn keep_models(&mut self, kept: KeptModels) {
-        if kept.0.len() > self.replayed.len() {
+    /// Keeps models made by [`Session::models_rebuilt`] when more of them, from the first step on, fit the history
+    /// as it is now than of the ones kept now (models made before a step was deleted fit only up to it). Returns
+    /// whether they were kept.
+    pub fn keep_models(&mut self, kept: KeptModels) -> bool {
+        let take = self.models_fitting(&kept.0) > self.models_fitting(&self.replayed);
+        if take {
             self.replayed = kept.0;
         }
+        take
+    }
+
+    /// How many of `kept`, from the first, are the models after this history's steps (their keys match).
+    fn models_fitting(&self, kept: &[Replayed]) -> usize {
+        let mut key = replay_root(&self.doc);
+        self.doc
+            .history
+            .iter()
+            .zip(kept)
+            .take_while(|(step, was)| {
+                key = step_key(key, step);
+                key == was.key
+            })
+            .count()
     }
 
     /// What the step at `index` took away (#118): each body it changed, as it was before minus as it is after (a
