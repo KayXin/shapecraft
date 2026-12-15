@@ -2591,3 +2591,38 @@ mod touch_pick_tests {
         assert_eq!(ws.session.doc.bodies.len(), 0, "the points went, not a step");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod arc_typing {
+    use super::super::in_app::{frame, screen, sketch_with, tap};
+    use crate::workspace::ToolKind;
+    use crate::workspace::Workspace;
+    use serde_json::json;
+    use shapecraft_doc::SketchEntity;
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// #156: while an Arc is drawn, typed digits open the value field (its sweep) and Return makes the arc with that
+    /// sweep between the two placed ends.
+    #[test]
+    fn an_arcs_sweep_can_be_typed() {
+        let (mut ws, ctx) = sketch_with(&[json!(["line", {"a": [-60, -60], "b": [-50, -60]}])]);
+        ws.start_tool(ToolKind::Arc);
+        let at = |ws: &Workspace, x: f64, y: f64| screen(ws, glam::DVec2::new(x, y));
+        let (a, b, bulge) = (at(&ws, 0.0, 0.0), at(&ws, 20.0, 0.0), at(&ws, 10.0, 6.0));
+        tap(&ctx, &mut ws, a);
+        tap(&ctx, &mut ws, b);
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(bulge)]);
+        frame(&ctx, &mut ws, vec![key(egui::Key::Num9), egui::Event::Text("9".into())]);
+        frame(&ctx, &mut ws, vec![key(egui::Key::Num0), egui::Event::Text("0".into())]);
+        assert_eq!(ws.numeric.as_deref(), Some("90"));
+        frame(&ctx, &mut ws, vec![key(egui::Key::Enter)]);
+        let sk = ws.session.active_sketch().unwrap();
+        let Some(&SketchEntity::Arc { a, mid, b }) = sk.entities.last() else { panic!("{:?}", sk.entities) };
+        let (center, r) = shapecraft_doc::circle_through(a, mid, b).unwrap();
+        assert!((r - 10.0 * std::f64::consts::SQRT_2).abs() < 1e-3, "a quarter circle over a 20 chord: r {r}, center {center}");
+    }
+}

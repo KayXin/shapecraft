@@ -641,7 +641,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         // New Drawing...; "" is a divider.
         let mut entries: Vec<&str> = vec!["New Folder with Item", "Show/Hide"];
         if is_body {
-            entries.push("Isolate");
+            entries.push(if ws.isolated.is_some() { "Exit Isolation" } else { "Isolate" });
         }
         entries.push("Rename");
         if is_sketch {
@@ -667,7 +667,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 ws.item_menu = None;
             }
             Some("Show/Hide") => {
-                let _ = ws.run("show_hide", json!({ "items": [id.0] }));
+                ws.show_hide_items(vec![id]);
                 ws.item_menu = None;
             }
             Some("Edit Sketch") => {
@@ -692,7 +692,11 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 ws.item_menu = None;
             }
             Some("Isolate") => {
-                ws.isolated = Some(vec![id]);
+                ws.isolate(vec![id]);
+                ws.item_menu = None;
+            }
+            Some("Exit Isolation") => {
+                ws.isolated = None;
                 ws.item_menu = None;
             }
             Some(label @ ("Export Selection…" | "Send Selection to Slicer")) => {

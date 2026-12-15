@@ -279,7 +279,7 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
             ("Search Commands", false),
         ];
     } else {
-        rows.extend([("Show/Hide", false), ("Isolate", false)]);
+        rows.extend([("Show/Hide", false), (if ws.isolated.is_some() { "Exit Isolation" } else { "Isolate" }, false)]);
         // Over an inserted picture: how see-through it is, in steps, as in its Items row (for tracing over it).
         if let Some(Pick::Image { image }) = under {
             let now = ws.session.doc.images.iter().find(|i| i.id == image).map_or(1.0, |i| i.opacity);
@@ -424,9 +424,10 @@ pub(super) fn context_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2, under: Opt
                 None => ws.session.selection.iter().filter_map(|p| p.item()).map(|i| i.0).collect(),
             };
             if !items.is_empty() {
-                let _ = ws.run("show_hide", json!({ "items": items }));
+                ws.show_hide_items(items.into_iter().map(shapecraft_doc::ItemId).collect());
             }
         }
+        "Exit Isolation" => ws.isolated = None,
         "Isolate" => {
             if let Some(b) = body {
                 ws.session.selection = vec![Pick::Body { body: b }];

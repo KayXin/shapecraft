@@ -1005,6 +1005,7 @@ fn touch_more_menu(ws: &mut Workspace, ui: &mut Ui, r: Rect, more: Rect) {
     let w = 222.0;
     let menu = Rect::from_min_size(pos2((r.right() - w - 6.0).max(r.left() + 6.0), more.top() - 4.0 - h), vec2(w, h));
     let has_items = ws.session.selection.iter().any(|p| p.item().is_some());
+    let isolating = ws.isolated.is_some();
     let mut chosen = None;
     egui::Area::new(ui.scope_id().with("items-touch-more")).fixed_pos(menu.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         let p = ui.painter();
@@ -1028,7 +1029,8 @@ fn touch_more_menu(ws: &mut Workspace, ui: &mut Ui, r: Rect, more: Rect) {
                     p.rect_filled(row, radius(10), Tokens::button_hover());
                 }
                 let ink = if on { Tokens::text_strong() } else { Tokens::text_dim() };
-                p.text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr_s(*label), theme::body(15.0), ink);
+                let shown = if *label == "Isolate" && isolating { "Exit Isolation" } else { *label };
+                p.text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr_s(shown), theme::body(15.0), ink);
                 if on && resp.clicked() {
                     chosen = Some(*label);
                 }
@@ -1049,8 +1051,8 @@ fn touch_more_menu(ws: &mut Workspace, ui: &mut Ui, r: Rect, more: Rect) {
         Some("Zoom to") => ws.zoom_to(body),
         Some("Isolate") => ws.ui_action(UiAction::Isolate),
         Some("Show/Hide") => {
-            let items: Vec<u64> = ws.session.selection.iter().filter_map(|p| p.item()).map(|i| i.0).collect();
-            let _ = ws.run("show_hide", json!({ "items": items }));
+            let items: Vec<shapecraft_doc::ItemId> = ws.session.selection.iter().filter_map(|p| p.item()).collect();
+            ws.show_hide_items(items);
         }
         _ => {}
     }

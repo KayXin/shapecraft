@@ -486,6 +486,9 @@ impl ShapeCraftApp {
         let dir = ws.session.path.clone().unwrap_or_else(|| project::unique_dir(&root, &ws.session.doc.name));
         if let Err(e) = project::save(&ws.session.doc, ws.session.kernel.as_ref(), &dir) {
             ws.toast(format!("Couldn't save: {e}"));
+            if let Some(hint) = crate::folder_access::save_hint(&e) {
+                ws.toast(hint);
+            }
             self.unsaved_at = Some(ws.session.revision);
             return;
         }
@@ -518,7 +521,7 @@ impl ShapeCraftApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let started = std::time::Instant::now();
         let spawned = std::thread::Builder::new().name("autosave".into()).spawn(move || {
-            let _ = tx.send(project::save(&doc, kernel.as_ref(), &to).map_err(|e| e.to_string()));
+            let _ = tx.send(project::save(&doc, kernel.as_ref(), &to).map_err(|e| (e.to_string(), crate::folder_access::save_hint(&e))));
         });
         if spawned.is_err() {
             return self.save();
@@ -542,11 +545,11 @@ impl ShapeCraftApp {
         let Some(saving) = &mut self.saving else { return false };
         let result = match saving.early.take() {
             Some(r) => r,
-            None if wait => saving.rx.recv().unwrap_or_else(|_| Err("the save stopped without a result".into())),
+            None if wait => saving.rx.recv().unwrap_or_else(|_| Err(("the save stopped without a result".into(), None))),
             None => match saving.rx.try_recv() {
                 Ok(r) => r,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the save stopped without a result".into()),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(("the save stopped without a result".into(), None)),
             },
         };
         let Some(saving) = self.saving.take() else { return false };
@@ -555,8 +558,11 @@ impl ShapeCraftApp {
         }
         // Only the project the save was started for takes its result (another may be open by now).
         let Some(ws) = self.ws.as_deref_mut().filter(|ws| ws.session.path == saving.from) else { return false };
-        if let Err(e) = result {
+        if let Err((e, hint)) = result {
             ws.toast(format!("Couldn't save: {e}"));
+            if let Some(hint) = hint {
+                ws.toast(hint);
+            }
             self.unsaved_at = Some(saving.revision);
             return false;
         }
@@ -2919,8 +2925,8 @@ fn picture(
 /// A save on its way to disk: the folder, the project's folder when it began (none for a first save), the revision
 /// that was saved, and the result when it came at once.
 struct Saving {
-    rx: std::sync::mpsc::Receiver<Result<(), String>>,
-    early: Option<Result<(), String>>,
+    rx: std::sync::mpsc::Receiver<Result<(), (String, Option<&'static str>)>>,
+    early: Option<Result<(), (String, Option<&'static str>)>>,
     dir: PathBuf,
     from: Option<PathBuf>,
     revision: u64,

@@ -508,3 +508,48 @@ fn a_moved_dimension_survives_saving() {
     assert_eq!(doc.sketches[0].constraints, kept);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A revolved dome (arc or spline), scaled unevenly or not, saved and opened: its mesh stays inside its exact bounds
+/// (#157 showed a spike out of one after reopening).
+#[test]
+fn a_revolved_dome_meshes_inside_itself_after_reopening() {
+    for (scale, spline) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = std::env::temp_dir().join(format!("shapecraft-dome-{}-{scale}-{spline}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+        if spline {
+            s.execute("spline", &json!({"points": [[0, 20], [8, 18], [15, 10], [20, 0]]})).unwrap();
+        } else {
+            s.execute("arc", &json!({"a": [0, 20], "mid": [14.142135623730951, 14.142135623730951], "b": [20, 0]})).unwrap();
+        }
+        s.execute("line", &json!({"a": [20, 0], "b": [0, 0]})).unwrap();
+        s.execute("line", &json!({"a": [0, 0], "b": [0, 20]})).unwrap();
+        let sk = s.active_sketch.unwrap().0;
+        s.execute("revolve", &json!({"sketch": sk, "region": 0, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "new"}))
+            .unwrap();
+        let id = s.doc.bodies[0].id;
+        if scale {
+            s.execute("scale", &json!({"factors": [1.5, 1.0, 0.5], "items": [id.0], "center": [0, 0, 0]})).unwrap();
+        }
+        let check = |s: &Session, what: &str| {
+            let b = &s.doc.bodies[0];
+            let bb = s.kernel.bounds(&b.shape).unwrap();
+            let tol = 1e-3 * (bb.max - bb.min).length();
+            for p in &b.mesh.positions {
+                let p = glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                assert!(
+                    p.cmpge(bb.min - tol).all() && p.cmple(bb.max + tol).all(),
+                    "{what} scale={scale} spline={spline}: {p} outside {bb:?}"
+                );
+            }
+        };
+        check(&s, "before");
+        s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
+        let kernel = crate::tests::kernel();
+        let doc = shapecraft_doc::project::load(kernel.as_ref(), &dir).unwrap();
+        let s2 = Session::with_document(kernel, doc, Some(dir.clone()));
+        check(&s2, "after");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -200,7 +200,9 @@ fn measure(s: &mut Session, p: &Params) -> Result<Value> {
             }
             SubShape::Edge(e) => {
                 v["length_mm"] = json!(value);
-                if let Ok(shapecraft_kernel::EdgeCurve::Circle { radius, .. }) = s.kernel.edge_curve(&b.shape, e) {
+                if let Ok(shapecraft_kernel::EdgeCurve::Circle { radius, .. }) =
+                    s.kernel.edge_curve(&b.shape, e).map(shapecraft_kernel::EdgeCurve::recognized)
+                {
                     v["diameter_mm"] = json!(radius * 2.0);
                 }
             }
@@ -252,7 +254,7 @@ fn measure(s: &mut Session, p: &Params) -> Result<Value> {
         let dir_of = |b: &shapecraft_doc::Body, sub: SubShape| -> Option<glam::DVec3> {
             match sub {
                 SubShape::Face(f) => s.kernel.face_plane(&b.shape, f).ok().flatten().map(|fp| fp.normal),
-                SubShape::Edge(e) => match s.kernel.edge_curve(&b.shape, e).ok()? {
+                SubShape::Edge(e) => match s.kernel.edge_curve(&b.shape, e).ok()?.recognized() {
                     shapecraft_kernel::EdgeCurve::Line { a, b } => (b - a).try_normalize(),
                     _ => None,
                 },
@@ -290,7 +292,8 @@ fn measure(s: &mut Session, p: &Params) -> Result<Value> {
     if let [pick] = picks.as_slice()
         && let Some((body, SubShape::Edge(e))) = sub_of(pick)
         && let Some(b) = s.doc.body(body)
-        && let Ok(shapecraft_kernel::EdgeCurve::Arc { a, mid, b: end }) = s.kernel.edge_curve(&b.shape, e)
+        && let Ok(shapecraft_kernel::EdgeCurve::Arc { a, mid, b: end }) =
+            s.kernel.edge_curve(&b.shape, e).map(shapecraft_kernel::EdgeCurve::recognized)
         && let Some(deg) = arc_sweep(a, mid, end)
     {
         out["arc_angle_deg"] = json!(deg);
@@ -330,7 +333,7 @@ fn feature(s: &Session, b: &shapecraft_doc::Body, sub: shapecraft_kernel::SubSha
     use shapecraft_kernel::{EdgeCurve, SubShape};
     match sub {
         SubShape::Whole => s.kernel.mass_props(&b.shape).ok().map(|m| (Feat::Point(m.centroid), true)),
-        SubShape::Edge(e) => match s.kernel.edge_curve(&b.shape, e).ok()? {
+        SubShape::Edge(e) => match s.kernel.edge_curve(&b.shape, e).ok()?.recognized() {
             EdgeCurve::Line { a, b } => Some((Feat::Line(a, (b - a).try_normalize()?), false)),
             EdgeCurve::Circle { center, .. } => Some((Feat::Point(center), true)),
             EdgeCurve::Arc { a, mid, b } => arc_center(a, mid, b).map(|c| (Feat::Point(c), true)),

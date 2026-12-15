@@ -501,3 +501,29 @@ fn frozen_copies_of_deleted_bodies_come_back() {
     assert_eq!(s.doc.bodies.len(), 1);
     assert!((s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume - 1000.0).abs() < 1e-6);
 }
+
+/// #158: a non-uniform Scale turns a cylinder's rims into splines; Align still takes a rim as round (its center
+/// and axis), the way it did before the scale.
+#[test]
+fn align_takes_a_rim_made_a_spline_by_scaling() {
+    let mut s = session();
+    s.execute("sketch", &json!({"origin": [30, 0, 0], "normal": [0, 0, 1]})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5, "result": "new"})).unwrap();
+    let cyl = s.doc.bodies.last().unwrap().id;
+    s.execute("scale", &json!({"factors": [1.0, 1.0, 2.0], "items": [cyl.0], "center": [30, 0, 0]})).unwrap();
+    let shape = s.doc.body(cyl).unwrap().shape.clone();
+    let top = (0..s.kernel.edge_count(&shape).unwrap())
+        .find(|&e| match s.kernel.edge_curve(&shape, e).unwrap() {
+            shapecraft_kernel::EdgeCurve::Other { points } => points.iter().all(|p| (p.z - 10.0).abs() < 1e-6),
+            shapecraft_kernel::EdgeCurve::Circle { center, .. } => (center.z - 10.0).abs() < 1e-6,
+            _ => false,
+        })
+        .unwrap();
+    s.execute("align", &json!({"from": {"body": cyl.0, "edge": top}, "to": {"axis": "z"}, "items": [cyl.0]})).unwrap();
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let bb = &v["bodies"].as_array().unwrap().iter().find(|b| b["id"].as_u64() == Some(cyl.0)).unwrap()["bounds"];
+    let at = |k: &str, i: usize| bb[k][i].as_f64().unwrap();
+    assert!((at("min", 0) + 10.0).abs() < 1e-3 && (at("max", 0) - 10.0).abs() < 1e-3, "centred on Z: {bb}");
+    assert!((at("max", 2) - at("min", 2) - 10.0).abs() < 1e-3, "still upright: {bb}");
+}

@@ -116,7 +116,15 @@ impl Workspace {
                 // profile snapped to a body's edge then lies exactly on the body's face, so a Union leaves no seam.
                 let pts: Vec<DVec3> = line.iter().map(|p| DVec3::new(exact(p[0]), exact(p[1]), exact(p[2]))).collect();
                 let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { continue };
-                if !pts.iter().all(|p| on(*p)) || a.distance(b) < 1e-9 {
+                if !pts.iter().all(|p| on(*p)) {
+                    continue;
+                }
+                // A closed edge (a hole's or a disc's rim) is no corner: its center is the point to aim at (#157).
+                if a.distance(b) < 1e-6 {
+                    if pts.len() > 3 {
+                        let ring = &pts[..pts.len() - 1];
+                        push(ring.iter().sum::<DVec3>() / ring.len() as f64, "Center", false);
+                    }
                     continue;
                 }
                 push(a, "Endpoint", true);
@@ -649,6 +657,30 @@ mod plane_point_tests {
         assert!(Arc::ptr_eq(&first, &ws.body_points_on(&top)), "kept while nothing changes");
         let other = SketchPlane { origin: DVec3::new(0.0, 0.0, 7.0), x: DVec3::X, y: DVec3::Y };
         assert!(ws.body_points_on(&other).is_empty(), "nothing lies on a plane above the block");
+    }
+
+    /// #157: a plate with a round hole, sketched on its top: the hole's rim offers its center (and no corner at the
+    /// rim's seam), as the 3D picks do.
+    #[test]
+    fn a_round_rim_on_the_plane_offers_its_center() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Rim center");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [40, 40]})).unwrap();
+        s.execute("circle", &json!({"center": [25, 15], "radius": 6})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        let regions = s.execute("inspect", &json!({})).unwrap().value;
+        let outer = regions["sketches"][0]["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|r| r["holes"].as_u64() == Some(1) || r["area"].as_f64().is_some_and(|a| a > 1500.0))
+            .unwrap_or(0);
+        s.execute("extrude", &json!({"sketch": sketch, "region": outer, "distance": 5})).unwrap();
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        let top = SketchPlane { origin: DVec3::new(0.0, 0.0, 5.0), x: DVec3::X, y: DVec3::Y };
+        let points = ws.body_points_on(&top);
+        assert!(points.iter().any(|p| p.1 == "Center" && p.0.distance(DVec2::new(25.0, 15.0)) < 1e-3), "the hole's center: {points:?}");
+        assert_eq!(points.iter().filter(|p| p.2).count(), 4, "only the plate's corners: {points:?}");
     }
 
     /// A dragged gizmo center leaves the model: near the world origin it lands on it (to turn or copy around it),

@@ -195,6 +195,51 @@ pub enum EdgeCurve {
     },
 }
 
+impl EdgeCurve {
+    /// A sampled curve that is really a line, a circle or an arc, said so. A circle turned into a spline (by a
+    /// non-uniform scale, a STEP file's writer, a revolve) is still round for Align, Measure and snapping. Points
+    /// may stray a thousandth of the curve's size, at least a micrometre. Anything else stays as it was.
+    pub fn recognized(self) -> EdgeCurve {
+        let EdgeCurve::Other { points } = &self else { return self };
+        let n = points.len();
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return self };
+        if n < 3 || points.iter().any(|p| !p.is_finite()) {
+            return self;
+        }
+        let (lo, hi) = points.iter().fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let size = (hi - lo).length();
+        if size < 1e-9 {
+            return self;
+        }
+        let tol = (size * 1e-3).max(1e-3);
+        // Straight: every point near the chord.
+        if let Some(dir) = (last - first).try_normalize() {
+            let off = |p: &DVec3| (*p - first).reject_from_normalized(dir).length();
+            if points.iter().all(|p| off(p) <= tol) {
+                return EdgeCurve::Line { a: first, b: last };
+            }
+        }
+        // Round: the circle through three spread points, every point on it and in its plane.
+        let (a, b, c) = (first, points[n / 3], points[2 * n / 3]);
+        let (ab, ac) = (b - a, c - a);
+        let normal = ab.cross(ac);
+        let d = 2.0 * normal.length_squared();
+        if d <= 1e-18 {
+            return self;
+        }
+        let center = a + (ac.length_squared() * normal.cross(ab) + ab.length_squared() * ac.cross(normal)) / d;
+        let (radius, normal) = (center.distance(a), normal.normalize());
+        let on = |p: &DVec3| (p.distance(center) - radius).abs() <= tol && (*p - center).dot(normal).abs() <= tol;
+        if !radius.is_finite() || !points.iter().all(on) {
+            return self;
+        }
+        if first.distance(last) <= tol {
+            return EdgeCurve::Circle { center, normal, radius };
+        }
+        EdgeCurve::Arc { a: first, mid: points[n / 2], b: last }
+    }
+}
+
 /// A drawing view: the view plane through `origin`, looked at from `toward` (pointing at the viewer), with
 /// `x` to the right.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -904,5 +949,47 @@ mod error_text_tests {
         assert!(stopped.to_string().contains("time limit"), "what the callers look for stays");
         let plain = KernelError::Operation { op: "fillet", message: "radius too large".into() };
         assert_eq!(plain.to_string(), "fillet failed: radius too large");
+    }
+}
+
+#[cfg(test)]
+mod recognized_tests {
+    use super::EdgeCurve;
+    use glam::DVec3;
+
+    fn ring(n: usize, sweep: f64, wobble: f64) -> Vec<DVec3> {
+        (0..=n)
+            .map(|k| {
+                let t = sweep * k as f64 / n as f64;
+                let r = 50.0 + wobble * (7.0 * t).sin();
+                DVec3::new(10.0 + r * t.cos(), -4.0 + r * t.sin(), 3.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sampled_circle_is_round() {
+        let EdgeCurve::Circle { center, normal, radius } = (EdgeCurve::Other { points: ring(64, std::f64::consts::TAU, 0.0) }).recognized()
+        else {
+            panic!("not a circle")
+        };
+        assert!(center.distance(DVec3::new(10.0, -4.0, 3.0)) < 1e-9 && (radius - 50.0).abs() < 1e-9);
+        assert!(normal.cross(DVec3::Z).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_sampled_arc_and_line_are_said_so() {
+        let arc = (EdgeCurve::Other { points: ring(64, 1.0, 0.0) }).recognized();
+        assert!(matches!(arc, EdgeCurve::Arc { .. }), "{arc:?}");
+        let line = (EdgeCurve::Other { points: (0..10).map(|k| DVec3::new(k as f64, 2.0 * k as f64, 0.0)).collect() }).recognized();
+        assert!(matches!(line, EdgeCurve::Line { b, .. } if b == DVec3::new(9.0, 18.0, 0.0)), "{line:?}");
+    }
+
+    #[test]
+    fn a_wavy_curve_stays_a_curve() {
+        let wavy = (EdgeCurve::Other { points: ring(64, std::f64::consts::TAU, 2.0) }).recognized();
+        assert!(matches!(wavy, EdgeCurve::Other { .. }), "{wavy:?}");
+        let few = (EdgeCurve::Other { points: vec![DVec3::ZERO, DVec3::X] }).recognized();
+        assert!(matches!(few, EdgeCurve::Other { .. }));
     }
 }

@@ -80,6 +80,26 @@ fn settle(root: PathBuf, legacy: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// What to try when the projects folder can't be made or written, on this system. Windows Security's Controlled
+/// folder access blocks Documents for apps it doesn't know and only reports "file not found" (#151).
+pub fn blocked_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Turn ShapeCraft on in System Settings ▸ Privacy & Security ▸ Files & Folders, then reopen it."
+    } else if cfg!(windows) {
+        "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
+    } else {
+        "Check the folder's permissions, then reopen ShapeCraft."
+    }
+}
+
+/// What to try after a save the folder itself refused (not, say, a full disk): on Windows, where Controlled folder
+/// access reports a blocked write as a missing file.
+pub fn save_hint(e: &shapecraft_doc::project::ProjectError) -> Option<&'static str> {
+    let shapecraft_doc::project::ProjectError::Io(e) = e else { return None };
+    let refused = matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound);
+    (refused && cfg!(windows)).then(blocked_hint)
+}
+
 fn describe(root: &std::path::Path, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
         format!("ShapeCraft isn't allowed to use {}", root.display())

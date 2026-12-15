@@ -648,7 +648,8 @@ fn align_ref(s: &Session, v: &Value) -> Result<AlignRef> {
     if t.has("edge") {
         let body = t.id("body")?;
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-        return match s.kernel.edge_curve(&b.shape, t.f64("edge")? as u32)? {
+        // A circle made a spline (a non-uniform scale, an imported file) is still round (#158).
+        return match s.kernel.edge_curve(&b.shape, t.f64("edge")? as u32)?.recognized() {
             shapecraft_kernel::EdgeCurve::Line { a, b } => Ok(AlignRef::Edge((a + b) / 2.0, (b - a).normalize_or_zero())),
             // A round edge lines up by its center and its axis (a hole onto a peg).
             shapecraft_kernel::EdgeCurve::Circle { center, normal, .. } => Ok(AlignRef::Edge(center, normal.normalize_or_zero())),

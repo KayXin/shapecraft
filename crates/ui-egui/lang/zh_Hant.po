@@ -9311,3 +9311,11 @@ msgstr "✓ 名稱"
 #: crates/ui-egui/src/workspace/print.rs
 msgid "Default ({})"
 msgstr "預設 ({})"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Isolation Mode ON"
+msgstr "隔離模式已開啟"
+
+#: crates/ui-egui/src/folder_access.rs
+msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
+msgstr "如果是 Windows 安全性封鎖的，請在「勒索軟體防護 ▸ 受控資料夾存取」中允許 ShapeCraft，或在「偏好設定 ▸ 檔案與同步」中選擇其他工作資料夾。"

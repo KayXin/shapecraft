@@ -304,15 +304,13 @@ impl Workspace {
                 }
             }
             UiAction::Isolate => {
-                self.isolated = match self.isolated {
-                    Some(_) => None,
-                    None => {
-                        let ids: Vec<ItemId> = self.session.selection.iter().filter_map(Pick::body).collect();
-                        (!ids.is_empty()).then_some(ids)
+                if self.isolated.take().is_none() {
+                    let ids: Vec<ItemId> = self.session.selection.iter().filter_map(Pick::body).collect();
+                    if ids.is_empty() {
+                        self.toast("Select bodies to isolate");
+                    } else {
+                        self.isolate(ids);
                     }
-                };
-                if self.isolated.is_none() && self.session.selection.is_empty() {
-                    self.toast("Select bodies to isolate");
                 }
             }
             UiAction::Rename => {
@@ -894,5 +892,62 @@ mod align_then_slide {
         assert_eq!(t.items, vec![body]);
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         assert_eq!(ws.session.undo_depth(), undo + 1, "the alignment is kept as its step");
+    }
+}
+
+impl Workspace {
+    /// Isolate these bodies: everything else hides until Isolate is turned off (as observed, a short "Isolation Mode
+    /// ON" note says so).
+    pub(crate) fn isolate(&mut self, ids: Vec<ItemId>) {
+        self.isolated = Some(ids);
+        self.toast("Isolation Mode ON");
+    }
+
+    /// Show/Hide on items. While isolating, a body outside the isolation joins it instead, so it shows (as observed,
+    /// #157: it used to end the isolation); the others show or hide as usual.
+    pub(crate) fn show_hide_items(&mut self, items: Vec<ItemId>) {
+        let joining: Vec<ItemId> = match &self.isolated {
+            Some(iso) => items.iter().copied().filter(|i| self.session.doc.body(*i).is_some() && !iso.contains(i)).collect(),
+            None => Vec::new(),
+        };
+        let rest: Vec<u64> = items.iter().filter(|i| !joining.contains(i)).map(|i| i.0).collect();
+        if let Some(iso) = &mut self.isolated {
+            iso.extend(joining.iter().copied());
+        }
+        // A joining body that was hidden on its own shows too.
+        let hidden: Vec<u64> = joining.iter().filter(|i| self.session.doc.body(**i).is_some_and(|b| !b.visible)).map(|i| i.0).collect();
+        if !hidden.is_empty() {
+            let _ = self.run("show_hide", serde_json::json!({ "items": hidden }));
+        }
+        if !rest.is_empty() {
+            let _ = self.run("show_hide", serde_json::json!({ "items": rest }));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod isolate_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// #157, as observed: while isolating, Show/Hide on a body outside the isolation adds it (it used to end the
+    /// isolation), and Isolate turned off shows everything again.
+    #[test]
+    fn show_hide_adds_a_body_to_the_isolation() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Isolate");
+        for x in [0, 40, 80] {
+            s.execute("primitive", &serde_json::json!({"kind": "box", "at": [x, 0, 0], "length": 20, "width": 20, "height": 20})).unwrap();
+        }
+        let ids: Vec<ItemId> = s.doc.bodies.iter().map(|b| b.id).collect();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.session.selection = vec![Pick::Body { body: ids[0] }];
+        ws.ui_action(UiAction::Isolate);
+        assert_eq!(ws.isolated.as_deref(), Some(&ids[..1]));
+        ws.show_hide_items(vec![ids[1]]);
+        assert_eq!(ws.isolated.as_deref(), Some(&ids[..2]), "the second box joins");
+        assert!(ws.session.doc.bodies.iter().all(|b| b.visible), "nothing was hidden on its own");
+        ws.ui_action(UiAction::Isolate);
+        assert!(ws.isolated.is_none(), "Isolate again ends it");
     }
 }

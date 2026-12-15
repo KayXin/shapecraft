@@ -505,6 +505,18 @@ impl Workspace {
                 out.push(Overlay::Dot { p: *p, color: Rgba::hex(0x2e68ff), size: 9.0 });
             }
         }
+        // A sketch tool waiting for its plane: the click on a flat face also places the first point, so a corner,
+        // edge middle or round edge's center of that face under the pointer shows as the sketch's snap dot (#157).
+        if let (Tool::PickPlane { hovered: None }, Some(_), Some(Pick::Face { body, face })) = (&self.tool, self.pending_tool, self.hover)
+            && let Some(at) = self.cursor.and_then(|c| self.snap_key_point(c))
+            && let Some(fp) = self.session.doc.body(body).and_then(|b| self.session.kernel.face_plane(&b.shape, face).ok().flatten())
+            && let Some(n) = fp.normal.try_normalize()
+            && (at - fp.origin).dot(n).abs() < 1e-3 * (1.0 + at.length() * 1e-3)
+        {
+            out.push(Overlay::Dot { p: at, color: Rgba::hex(0x7d4caf), size: 18.0 });
+            out.push(Overlay::Dot { p: at, color: Rgba::hex(0x1a1a1a), size: 9.0 });
+            out.push(Overlay::Dot { p: at, color: Rgba::hex(0xb266ff), size: 5.0 });
+        }
         // The real point a click would take (#117): a ringed dot, so an end point reads as one.
         if matches!(self.tool, Tool::Plane3 { .. } | Tool::Axis2 { .. } | Tool::PointPlane { base: Some(_), .. })
             && let Some(at) = self.cursor.and_then(|c| self.snap_key_point(c))

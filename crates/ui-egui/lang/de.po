@@ -9311,3 +9311,11 @@ msgstr "✓ Name"
 #: crates/ui-egui/src/workspace/print.rs
 msgid "Default ({})"
 msgstr "Standard ({})"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Isolation Mode ON"
+msgstr "Isolationsmodus EIN"
+
+#: crates/ui-egui/src/folder_access.rs
+msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
+msgstr "Falls die Windows-Sicherheit es blockiert hat, erlauben Sie ShapeCraft unter Ransomware-Schutz ▸ Überwachter Ordnerzugriff, oder wählen Sie in Einstellungen ▸ Dateien & Sync einen anderen Arbeitsordner."

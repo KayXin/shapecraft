@@ -1799,7 +1799,9 @@ impl Tool {
             Tool::Slot { a, .. } => a.is_some(),
             Tool::Circle { center } | Tool::Polygon { center } => center.is_some(),
             Tool::Ellipse { center, .. } => center.is_some(),
-            Tool::Arc { .. } | Tool::Spline { .. } | Tool::ByPoints { .. } => false,
+            // An arc's sweep, once its first end is down (#156).
+            Tool::Arc { a, .. } => a.is_some(),
+            Tool::Spline { .. } | Tool::ByPoints { .. } => false,
             Tool::Extrude(_) | Tool::Fillet(_) | Tool::Shell(_) | Tool::Revolve(_) | Tool::Move(_) | Tool::Pattern(_) => true,
             Tool::RotateAxis(_) | Tool::CircularPattern(_) => true,
             Tool::EdgePlane(t) => t.through,

@@ -902,14 +902,7 @@ impl Landing {
                 (since.elapsed() >= crate::folder_access::HINT_AFTER)
                     .then(|| "If macOS asks to let ShapeCraft use your Documents folder, choose Allow.".to_string()),
             )),
-            crate::folder_access::Access::Denied(why) => Some((
-                why.clone(),
-                Some(if cfg!(target_os = "macos") {
-                    "Turn ShapeCraft on in System Settings ▸ Privacy & Security ▸ Files & Folders, then reopen it.".to_string()
-                } else {
-                    "Check the folder's permissions, then reopen ShapeCraft.".to_string()
-                }),
-            )),
+            crate::folder_access::Access::Denied(why) => Some((why.clone(), Some(crate::folder_access::blocked_hint().to_string()))),
         };
         if let Some((line, hint)) = waiting {
             if matches!(self.access, crate::folder_access::Access::Pending(_)) {
