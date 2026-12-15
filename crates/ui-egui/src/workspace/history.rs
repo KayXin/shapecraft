@@ -26,6 +26,9 @@ pub struct HistoryUi {
     touches: Option<(Replayed, Touches)>,
     /// The revision at which the history was last compared with the one `touches` is for.
     touches_checked: u64,
+    /// The models after each step being made again on another thread (a project just opened keeps none), and the
+    /// revision that started it.
+    pub(crate) rebuilding: Option<(u64, std::sync::mpsc::Receiver<Option<shapecraft_engine::KeptModels>>)>,
     /// The selection whose filter was cleared.
     cleared: Option<Vec<shapecraft_doc::Pick>>,
     /// Merge Modeling Steps' popover under the header: keep sketches, keep variables, and when it opened.
@@ -141,16 +144,54 @@ impl Workspace {
 
     /// Works out the shown step's look once per step and model, before the view draws it.
     pub(in crate::workspace) fn refresh_step_look(&mut self, ctx: &egui::Context) {
+        self.take_rebuilt_models(ctx);
         let Some(step) = self.shown_step() else { return };
         let rev = self.session.revision;
         if self.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
-            let look = step_look(&self.session, step).unwrap_or_default();
-            self.history.removed = Some((step, rev, look));
+            let look = step_look(&self.session, step);
+            // (A body too big to work out quickly has no look either, with its models kept: nothing to make again.)
+            if look.is_none() && self.session.step_result(step).is_none() {
+                self.rebuild_models(rev);
+            }
+            self.history.removed = Some((step, rev, look.unwrap_or_default()));
         }
         // No look of its own: the bodies it touched stand in, found by History's filter replay.
         let empty = self.history.removed.as_ref().is_some_and(|(_, _, l)| l.made.is_empty() && l.gone.is_empty());
         if empty && self.session.step_result(step).is_none() {
             touches_found(self, ctx);
+        }
+    }
+
+    /// The models after each step aren't kept (a project just opened): they're made again on another thread, once
+    /// per revision; until then the bodies the step touched stand in.
+    fn rebuild_models(&mut self, rev: u64) {
+        if self.history.rebuilding.as_ref().is_some_and(|(r, _)| *r == rev) {
+            return;
+        }
+        let fork = self.session.fork();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("history-models".into()).spawn(move || {
+            let _ = tx.send(fork.models_rebuilt());
+        });
+        // ponytail: no thread, no rebuild; the stand-in stays until the next revision tries again.
+        if spawned.is_ok() {
+            self.history.rebuilding = Some((rev, rx));
+        }
+    }
+
+    /// Keeps the models made on another thread when they arrive, so the shown step's look is worked out again.
+    fn take_rebuilt_models(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.history.rebuilding else { return };
+        match rx.try_recv() {
+            Ok(kept) => {
+                if let Some(kept) = kept {
+                    self.session.keep_models(kept);
+                }
+                self.history.rebuilding = None;
+                self.history.removed = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.history.rebuilding = None,
         }
     }
 }
@@ -1610,6 +1651,45 @@ mod look_tests {
         let first = ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr());
         refresh(&mut ws);
         assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
+    }
+
+    /// The same project as just opened: no models kept after each step.
+    fn reopened(ws: Workspace) -> Workspace {
+        let s = &ws.session;
+        let opened = shapecraft_engine::Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+        let mut ws = Workspace::new(opened, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws
+    }
+
+    fn refresh_until_kept(ws: &mut Workspace) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        refresh(ws);
+        while ws.history.rebuilding.is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh(ws);
+        }
+        refresh(ws);
+    }
+
+    #[test]
+    fn after_reopening_only_the_steps_faces_go_green() {
+        let mut ws = reopened(fixture());
+        ws.history.open = Some(3);
+        refresh_until_kept(&mut ws);
+        let (lo, hi) = made_x_range(&ws);
+        assert!(lo >= 20.0 - 1e-3 && hi <= 30.0 + 1e-3, "not the whole body: {lo}..{hi}");
+    }
+
+    #[test]
+    fn models_for_an_older_history_show_nothing_wrong() {
+        let mut ws = reopened(fixture());
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        ws.session.execute("edit_step", &json!({"step": 3, "params": {"distance": 12}})).unwrap();
+        refresh_until_kept(&mut ws);
+        let top = made_z_max(&ws);
+        assert!((top - 12.0).abs() < 1e-3, "the look is for the edited history: {top}");
     }
 
     #[test]
