@@ -654,3 +654,23 @@ fn models_made_again_show_what_a_step_added_after_reopening() {
     let lo_x = added.iter().flat_map(|m| m.positions.iter()).fold(f32::MAX, |l, p| l.min(p[0]));
     assert!((lo_x - 20.0).abs() < 1e-3, "only the part outside the box: {lo_x}");
 }
+
+/// Models made for the history before a step was deleted don't replace the ones kept for the history as it is, even
+/// when there are more of them.
+#[test]
+fn models_for_an_older_history_dont_replace_valid_ones() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [40, 0], "opposite": [50, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5, "result": "new"})).unwrap();
+    let mut opened = Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+    let stale = opened.models_rebuilt().expect("replays");
+    opened.execute("delete_step", &json!({"step": 1})).unwrap();
+    let last = opened.all_steps().len() - 1;
+    assert!(opened.step_result(last).is_some(), "kept by the delete's own rebuild");
+    assert!(!opened.keep_models(stale), "the older history's models aren't taken");
+    assert!(opened.step_result(last).is_some(), "the valid ones stay");
+}
