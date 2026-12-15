@@ -1968,14 +1968,19 @@ fn step_tool(ws: &mut Workspace) {
     // The same for an opened Fillet's or Chamfer's arrow, a Fillet's profile slider and Two-Distance's second arrow
     // (which comes and goes with the card's Type).
     if ws.working.is_none()
-        && let Tool::Fillet(FilletTool { step: Some((i, _)), chamfer, .. }) = ws.tool
+        && let Tool::Fillet(FilletTool { step: Some((i, _)), .. }) = ws.tool
     {
         let f = step_fillet(ws, i);
         let all = ws.session.all_steps();
+        // The step's kind, not the tool's flag: an arrow pulled out past the edge clears that flag.
+        let chamfer = all.get(i).is_some_and(|h| h.kind == "chamfer");
         let chamfer_param = |k: &str| all.get(i).and_then(|h| h.entries.first()).and_then(|e| e.params.get(k)).and_then(Value::as_f64);
         let (size, d2) =
             if chamfer { (chamfer_param("distance"), chamfer_param("distance2")) } else { (f.as_ref().map(|f| f.radius), None) };
         if let Tool::Fillet(t) = &mut ws.tool {
+            if t.dragging.is_none() {
+                t.chamfer = chamfer;
+            }
             if chamfer && !t.two.as_ref().is_some_and(|w| w.dragging.is_some()) {
                 if let (Some(w), Some(d2)) = (t.two.as_mut(), d2) {
                     w.d2 = d2;
@@ -3074,5 +3079,27 @@ mod cut_tests {
         ws.tool = Tool::Extrude(ExtrudeTool { two: Some(7.0), two_dragging: Some((egui::pos2(0.0, 0.0), 4.0)), ..extrude_tool(&ws) });
         step_tool(&mut ws);
         assert_eq!((extrude_tool(&ws).two, card_value(&ws, step, "distance2")), (Some(7.0), Some(7.0)));
+    }
+
+    /// Two-Sided's second arrow let go at 7 sets the step's Distance 2 to 7, and stays there.
+    #[test]
+    fn a_dragged_second_extrude_arrow_sets_distance_2() {
+        let (mut ws, step) = opened_two_sided();
+        let t = ExtrudeTool { two: Some(7.0), ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        step_tool(&mut ws);
+        assert_eq!((step_param(&ws, step, "distance2"), extrude_tool(&ws).two), (Some(7.0), Some(7.0)));
+    }
+
+    /// A chamfer's arrow pulled out past its edge and let go stays a chamfer's: back on the step's distance, and
+    /// Return writes no fillet radius into the step.
+    #[test]
+    fn a_chamfer_arrow_pulled_past_its_edge_stays_a_chamfer() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        ws.tool = Tool::Fillet(FilletTool { chamfer: false, radius: 0.0, ..fillet_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).chamfer, fillet_tool(&ws).radius), (true, 2.0));
+        ws.commit_tool();
+        assert_eq!((step_param(&ws, step, "distance"), step_param(&ws, step, "radius")), (Some(2.0), None));
     }
 }
