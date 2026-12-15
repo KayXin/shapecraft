@@ -402,6 +402,38 @@ impl Workspace {
         self.snap_key_point(c).or_else(|| self.pick_at(c).map(|(_, hit)| hit))
     }
 
+    /// A round edge's center within 12 px of `c` and the flat face around that rim it lies on: where a sketch tool
+    /// waiting for its plane starts when its first point is aimed at the middle of a hole or a disc (#157; inside a
+    /// hole the pointer meets nothing of the face).
+    pub(in crate::workspace) fn rim_center_face(&self, c: Pos2) -> Option<(shapecraft_doc::ItemId, u32, DVec3)> {
+        let eye = self.camera.eye();
+        let mut best: Option<(f32, f64, shapecraft_doc::ItemId, [u32; 2], DVec3)> = None;
+        for body in self.session.doc.bodies.iter().filter(|b| self.session.doc.item_shown(b.id)) {
+            let m = &body.mesh;
+            for (k, line) in m.edges.iter().enumerate() {
+                let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
+                let (a, b) = (DVec3::from(a.map(f64::from)), DVec3::from(b.map(f64::from)));
+                if line.len() <= 3 || a.distance(b) > 1e-6 {
+                    continue;
+                }
+                let ring = &line[..line.len() - 1];
+                let center = ring.iter().map(|p| DVec3::from(p.map(f64::from))).sum::<DVec3>() / ring.len() as f64;
+                let Some(s) = self.to_screen(center) else { continue };
+                let (d, depth) = ((s - c).length(), eye.distance(center));
+                if d < 12.0 && best.is_none_or(|(bd, bz, ..)| d < bd - 0.5 || (d <= bd + 0.5 && depth < bz)) {
+                    best = Some((d, depth, body.id, m.edge_faces.get(k).copied().unwrap_or([u32::MAX; 2]), center));
+                }
+            }
+        }
+        let (_, _, body, faces, center) = best?;
+        let shape = &self.session.doc.body(body)?.shape;
+        faces.into_iter().filter(|f| *f != u32::MAX).find_map(|f| {
+            let fp = self.session.kernel.face_plane(shape, f).ok().flatten()?;
+            let n = fp.normal.try_normalize()?;
+            ((center - fp.origin).dot(n).abs() < 1e-3 * (1.0 + center.length() * 1e-3)).then_some((body, f, center))
+        })
+    }
+
     /// The real point near `c` (within 12 px): a body vertex, an edge's middle, a round edge's center, or a shown
     /// sketch's end, corner or center. `None` off them.
     pub(in crate::workspace) fn snap_key_point(&self, c: Pos2) -> Option<DVec3> {

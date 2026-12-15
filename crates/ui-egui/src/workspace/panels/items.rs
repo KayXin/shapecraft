@@ -310,7 +310,9 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         };
         // The row's own flag drives its eye; the effective one (own flag and the folders above it) drives the
         // dimming — a visible item inside a hidden folder shows through neither.
-        let shown = ws.session.doc.item_shown(id);
+        // While isolating, a body left out of it goes dim too (as observed); its eye keeps its own flag.
+        let isolated_out = ws.isolated.as_ref().is_some_and(|ids| ws.session.doc.body(id).is_some() && !ids.contains(&id));
+        let shown = ws.session.doc.item_shown(id) && !isolated_out;
         let contains_picked = containing.contains(&id);
         // The whole item picked (from the list or the view, a tool running or not) fills its row bright blue; a
         // part of it picked (a face or edge, a region, a curve or point) a dim blue-grey (the

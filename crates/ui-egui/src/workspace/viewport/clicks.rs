@@ -1072,6 +1072,9 @@ impl Workspace {
                 let params = if let Some(i) = self.tile_under(c) {
                     let plane = ["xy", "xz", "yz"].get(i).copied().unwrap_or("xy");
                     Some(json!({ "plane": plane }))
+                } else if let Some((body, face, _)) = self.rim_center_face(c).filter(|_| self.pending_tool.is_some()) {
+                    // The first point aimed at a hole's or a disc's center: the flat face around that rim (#157).
+                    Some(self.sketch_on_face_params(body, face).0).filter(|p| p.get("body").is_some())
                 } else {
                     match self.pick_at(c) {
                         // A curved face is no plane: the click does nothing, and the tool keeps waiting.

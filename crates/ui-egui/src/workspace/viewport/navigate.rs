@@ -213,10 +213,14 @@ impl Workspace {
                 if let Tool::PickPlane { hovered } = &mut self.tool {
                     *hovered = tile;
                 }
-                self.hover = if tile.is_none() {
-                    self.pick_at(c).map(|(p, _)| p).filter(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }))
-                } else {
+                // With a tool waiting, aiming at a round edge's center lights the flat face around it (#157).
+                let rim = if self.pending_tool.is_some() { self.rim_center_face(c) } else { None };
+                self.hover = if tile.is_some() {
                     None
+                } else if let Some((body, face, _)) = rim {
+                    Some(Pick::Face { body, face })
+                } else {
+                    self.pick_at(c).map(|(p, _)| p).filter(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }))
                 };
             }
             Tool::Mirror(_) => {
