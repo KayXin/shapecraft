@@ -1856,6 +1856,27 @@ fn a_wedge_run_into_a_notched_block_leaves_no_loose_edge() {
 }
 
 #[test]
+fn a_projected_line_survives_a_boolean_elsewhere() {
+    let block = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let top = (0..k().face_count(&block).unwrap()).find(|&f| k().face_plane(&block, f).unwrap().is_some_and(|p| p.normal.z > 0.9)).unwrap();
+    // One 8 mm edge along X above the top, projected: a line inside the top face that splits nothing.
+    let above = k().make_box(DVec3::new(4.0, 6.0, 15.0), DVec3::new(8.0, 2.0, 1.0)).unwrap();
+    let along_x = (0..k().edge_count(&above).unwrap())
+        .find(|&e| matches!(k().edge_curve(&above, e), Ok(EdgeCurve::Line { a, b }) if (b - a).x.abs() > 7.0))
+        .unwrap();
+    let lined = k().imprint(&block, top, &[(above, Some(along_x))]).unwrap();
+    assert_eq!(k().edge_count(&lined).unwrap(), 13);
+    let plain = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let side = k().make_box(DVec3::new(20.0, 14.0, 0.0), DVec3::new(5.0, 4.0, 4.0)).unwrap();
+    let hole = k().extrude_circle(DVec3::new(17.0, 17.0, 0.0), 1.0, DVec3::new(0.0, 0.0, 10.0)).unwrap();
+    for (op, tool) in [(BoolOp::Union, &side), (BoolOp::Subtract, &hole)] {
+        let with_line = k().boolean(op, &lined, tool).unwrap();
+        let without = k().boolean(op, &plain, tool).unwrap();
+        assert_eq!(k().edge_count(&with_line).unwrap(), k().edge_count(&without).unwrap() + 1, "{op:?}");
+    }
+}
+
+#[test]
 fn a_cylinder_on_a_box_keeps_its_seam() {
     let body = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
     let cyl = k().extrude_circle(DVec3::new(10.0, 10.0, 10.0), 5.0, DVec3::new(0.0, 0.0, 10.0)).unwrap();

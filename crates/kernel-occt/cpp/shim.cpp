@@ -278,28 +278,38 @@ TopoDS_Shape merge_near_coplanar(const TopoDS_Shape& shape, double tol) {
   }
 }
 
-// `shape` without edges that lie inside a face with that face on both sides (an edge of the tool lying in a face is
-// cut into it), when there are such and the result stays valid. A seam and the open rim of a surface body stay.
-TopoDS_Shape drop_lone_edges(const TopoDS_Shape& shape) {
+// The edges of `shape` that lie inside a face with that face on both sides: walked both ways in its wires, or
+// INTERNAL. A seam and the open rim of a surface body aren't.
+void lone_edges(const TopoDS_Shape& shape, TopTools_IndexedMapOfShape& out) {
+  TopTools_IndexedDataMapOfShapeListOfShape faces_of;
+  TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, faces_of);
+  for (int i = 1; i <= faces_of.Extent(); ++i) {
+    if (faces_of(i).Extent() != 1) continue;
+    const TopoDS_Edge& edge = TopoDS::Edge(faces_of.FindKey(i));
+    const TopoDS_Face& face = TopoDS::Face(faces_of(i).First());
+    if (BRep_Tool::IsClosed(edge, face)) continue;
+    int uses = 0;
+    bool internal = false;
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+      if (!e.Current().IsSame(edge)) continue;
+      ++uses;
+      internal = internal || e.Current().Orientation() == TopAbs_INTERNAL;
+    }
+    if (internal || uses >= 2) out.Add(edge);
+  }
+}
+
+// `shape` without its lone edges other than those in `keep` (an edge of the tool lying in a face is cut into it and
+// left there), when there are such and the result stays valid.
+TopoDS_Shape drop_lone_edges(const TopoDS_Shape& shape, const TopTools_MapOfShape& keep) {
   try {
-    TopTools_IndexedDataMapOfShapeListOfShape faces_of;
-    TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, faces_of);
+    TopTools_IndexedMapOfShape lone;
+    lone_edges(shape, lone);
     BRepTools_ReShape reshape;
     bool any = false;
-    for (int i = 1; i <= faces_of.Extent(); ++i) {
-      if (faces_of(i).Extent() != 1) continue;
-      const TopoDS_Edge& edge = TopoDS::Edge(faces_of.FindKey(i));
-      const TopoDS_Face& face = TopoDS::Face(faces_of(i).First());
-      if (BRep_Tool::IsClosed(edge, face)) continue;
-      int uses = 0;
-      bool internal = false;
-      for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
-        if (!e.Current().IsSame(edge)) continue;
-        ++uses;
-        internal = internal || e.Current().Orientation() == TopAbs_INTERNAL;
-      }
-      if (!internal && uses < 2) continue;
-      reshape.Remove(edge);
+    for (int i = 1; i <= lone.Extent(); ++i) {
+      if (keep.Contains(lone(i))) continue;
+      reshape.Remove(lone(i));
       any = true;
     }
     if (!any) return shape;
@@ -323,7 +333,24 @@ TopoDS_Shape merged_result(Op& op) {
   } catch (const Standard_Failure&) {
     return plain;
   }
-  return drop_lone_edges(merge_near_coplanar(op.Shape(), 1e-5));
+  const TopoDS_Shape merged = merge_near_coplanar(op.Shape(), 1e-5);
+  // Lines that already lay loose in a face (Project as Edge) stay, with the pieces this boolean cut them into.
+  TopTools_MapOfShape keep;
+  try {
+    for (const TopTools_ListOfShape* inputs : {&op.Arguments(), &op.Tools()}) {
+      for (TopTools_ListIteratorOfListOfShape in(*inputs); in.More(); in.Next()) {
+        TopTools_IndexedMapOfShape lone;
+        lone_edges(in.Value(), lone);
+        for (int i = 1; i <= lone.Extent(); ++i) {
+          keep.Add(lone(i));
+          for (TopTools_ListIteratorOfListOfShape m(op.Modified(lone(i))); m.More(); m.Next()) keep.Add(m.Value());
+        }
+      }
+    }
+  } catch (const Standard_Failure&) {
+    return merged;
+  }
+  return drop_lone_edges(merged, keep);
 }
 
 // Two straight-walled free-form faces that run on into each other over a straight edge, as a thread's walls do once a
