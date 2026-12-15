@@ -317,6 +317,12 @@ impl Workspace {
         if self.handle_click(ui, c) {
             return;
         }
+        if let Some((r, sketch, entity, index)) = self.link_button()
+            && r.contains(c)
+        {
+            let _ = self.run("disconnect", json!({ "sketch": sketch.0, "points": [[entity, index]] }));
+            return;
+        }
         // A constraint badge: select it (Delete removes it).
         if let Some((_, sketch, i, _)) = self.constraint_badges().into_iter().find(|b| b.0.contains(c)) {
             self.selected_constraint = Some((sketch, i));

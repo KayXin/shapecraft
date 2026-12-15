@@ -15,7 +15,7 @@ mod sketch;
 pub mod sketch_curve;
 pub mod sketch_ops;
 pub mod text;
-pub use constraints::{Along, Constraint, Element, LineSpot, OffsetPair, OffsetSpot, PlacedDimension, RoundSpot};
+pub use constraints::{Along, Constraint, EdgeShape, Element, LineSpot, OffsetPair, OffsetSpot, PlacedDimension, RoundSpot};
 pub use expr::{VarKind, Variable};
 pub use sketch::{
     RectFrame, Region, Sketch, SketchEntity, SketchPattern, SketchPlane, arc_points, bspline_points, circle_through, rectangle_centers,
@@ -764,6 +764,24 @@ pub struct TopoRef {
     pub dir: Option<[f64; 3]>,
     /// Area or length.
     pub size: f64,
+    /// For an edge a sketch is linked to: the faces beside it, which tell it from an edge that only looks like it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Box<EdgeSides>>,
+}
+
+/// The faces beside an edge, and how many edges could be taken for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeSides {
+    pub faces: Vec<TopoRef>,
+    /// How many edges those faces share, this one included.
+    pub shared: u32,
+    /// How many of the body's edges run its way; for a curved edge, how many are curved. Cutting the edge in two or
+    /// setting it back makes more of them.
+    pub alike: u32,
+    /// Whether another edge met it at both its ends when the link was made (a half disc's line and arc): nothing tells
+    /// those two corners apart later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

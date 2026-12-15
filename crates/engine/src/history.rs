@@ -3,10 +3,12 @@
 //! numbered step ("Extrude 01", 26.200), and changing a step's parameters rebuilds the model by replaying every step
 //! from an empty document.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 
 use serde_json::{Map, Value};
-use shapecraft_doc::{HistoryStep, ItemId, LogEntry, Pick};
+use shapecraft_doc::{Body, HistoryStep, ItemId, LogEntry, Pick};
 
 use crate::{EngineError, Result, Session};
 
@@ -655,7 +657,10 @@ impl Session {
             // Names aren't modeling steps: a rename made after the sketch still holds while it's open (#110).
             let names = self.doc.item_names();
             self.replay(steps[..=index].to_vec())?;
-            self.replayed = kept;
+            // (A project just opened has none: then the ones just made stay.)
+            if self.replayed.len() <= kept.len() {
+                self.replayed = kept;
+            }
             self.doc.future = held;
             for (id, name) in names {
                 self.doc.set_item_name(id, &name);
@@ -810,7 +815,6 @@ impl Session {
             fresh.doc.set_next_id(if own { step.first_id } else { high });
             fresh.doc.set_name_counters(step.first_counters.filter(|_| own).unwrap_or(names));
             if !step.suppressed {
-                let saved = (fresh.doc.clone(), fresh.active_sketch);
                 // A sketch step on a face saved before it kept its plane (#112): take it from the sketch as it stands.
                 if let (Some(sk), Some(e)) = (step.sketch.and_then(|k| self.doc.sketch(k)), step.entries.first_mut())
                     && e.command == "sketch"
@@ -821,17 +825,8 @@ impl Session {
                     let v = |d: glam::DVec3| [d.x, d.y, d.z];
                     obj.insert("at".into(), serde_json::json!({"origin": v(sk.plane.origin), "x": v(sk.plane.x), "y": v(sk.plane.y)}));
                 }
-                for e in &mut step.entries {
-                    // Faces and edges are numbered afresh by every change upstream: point the step at the ones that
-                    // look like what it picked, and remember them as they are now.
-                    crate::refs::remap(&fresh, e);
-                    fresh.selection = e.selection.clone();
-                    fresh.active_sketch = e.active_sketch;
-                    if let Err(err) = fresh.execute(&e.command, &e.params) {
-                        step.error = Some(err.to_string());
-                        (fresh.doc, fresh.active_sketch) = saved;
-                        break;
-                    }
+                if let Err(err) = fresh.run_step(step) {
+                    step.error = Some(err.to_string());
                 }
             }
             if step.error.is_none() && !step.suppressed {
@@ -891,6 +886,11 @@ fn replay_root(doc: &shapecraft_doc::Document) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(&(doc.units, doc.legacy_face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
     h.finish()
+}
+
+/// Whether a step recorded sketch links to body edges, which a replay finds again and may let go.
+fn has_links(step: &HistoryStep) -> bool {
+    step.entries.iter().any(|e| e.params.get("holds").is_some())
 }
 
 /// `before` with one more step: its commands as they ran and whether it was suppressed.
@@ -957,10 +957,15 @@ impl Session {
             let before: std::collections::HashMap<ItemId, std::sync::Arc<shapecraft_kernel::Mesh>> =
                 fresh.doc.bodies.iter().map(|b| (b.id, b.mesh.clone())).collect();
             if !step.suppressed && step.error.is_none() {
-                for e in &step.entries {
-                    fresh.selection = e.selection.clone();
-                    fresh.active_sketch = e.active_sketch;
-                    fresh.execute(&e.command, &e.params).ok()?;
+                // The steps were remapped by the replay that recorded them: only sketch links need finding again.
+                if has_links(step) {
+                    fresh.run_step(&mut step.clone()).ok()?;
+                } else {
+                    for e in &step.entries {
+                        fresh.selection = e.selection.clone();
+                        fresh.active_sketch = e.active_sketch;
+                        fresh.execute(&e.command, &e.params).ok()?;
+                    }
                 }
             }
             fresh.doc.reserve_ids(step.ids);
@@ -1041,6 +1046,80 @@ impl Session {
             }
         }
         Some(self.replayed[index - 1].doc.clone())
+    }
+
+    /// Runs a replayed step's commands; a step that fails leaves the model as it was. A step with sketch links runs once
+    /// more without any before it counts as failed.
+    fn run_step(&mut self, step: &mut HistoryStep) -> Result<()> {
+        let saved = (self.doc.clone(), self.active_sketch);
+        let Err(first) = self.run_entries(step) else { return Ok(()) };
+        (self.doc, self.active_sketch) = saved.clone();
+        if has_links(step) {
+            self.links_off = true;
+            let again = self.run_entries(step);
+            self.links_off = false;
+            if again.is_ok() {
+                return Ok(());
+            }
+            (self.doc, self.active_sketch) = saved;
+        }
+        Err(first)
+    }
+
+    fn run_entries(&mut self, step: &mut HistoryStep) -> Result<()> {
+        // (What a feature uses a sketch for doesn't depend on the sketch's links.)
+        let in_sketch = step.sketch.is_some() || feature(&step.kind).is_none();
+        for e in &mut step.entries {
+            // Faces and edges are numbered afresh by every change upstream: point the step at the ones that
+            // look like what it picked, and remember them as they are now.
+            self.aim(e);
+            self.selection = e.selection.clone();
+            self.active_sketch = e.active_sketch;
+            if in_sketch {
+                self.run_letting_go(e)?;
+            } else {
+                self.execute(&e.command, &e.params)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs a replayed command; if it fails, lets go of one curve's links at a time until it works.
+    fn run_letting_go(&mut self, e: &LogEntry) -> Result<()> {
+        let Err(first) = self.execute(&e.command, &e.params) else { return Ok(()) };
+        // (A command that failed has left the document as it was.)
+        let sketch = e.params.get("sketch").and_then(Value::as_u64).map(ItemId).or(e.active_sketch);
+        let Some((id, held)) = sketch.and_then(|id| Some((id, self.doc.sketch(id)?.constraints.clone()))) else { return Err(first) };
+        let linked: BTreeSet<u32> = held.iter().filter(|c| c.on_body()).flat_map(|c| c.entities()).collect();
+        for curve in linked {
+            let free = held.iter().filter(|c| !(c.on_body() && c.entities().contains(&curve))).cloned().collect();
+            if let Some(sk) = self.doc.sketch_mut(id) {
+                sk.constraints = free;
+            }
+            if self.execute(&e.command, &e.params).is_ok() {
+                return Ok(());
+            }
+        }
+        if let Some(sk) = self.doc.sketch_mut(id) {
+            sk.constraints = held;
+        }
+        Err(first)
+    }
+
+    /// Points a command about to be replayed at its faces and edges as they are now, and takes note of its sketch links.
+    fn aim(&mut self, e: &mut LogEntry) {
+        self.lost_links = crate::refs::remap(self, e);
+        self.looped_links = crate::refs::looped(&e.refs);
+    }
+
+    /// The bodies as they are at the open sketch's own step: while it's edited in the past, `doc.bodies` are the ones
+    /// after every step. `None` when those models aren't kept.
+    pub(crate) fn bodies_at_sketch(&self) -> Option<Cow<'_, [Body]>> {
+        if !self.editing_past() {
+            return Some(Cow::Borrowed(&self.doc.bodies));
+        }
+        let sketch_step = self.doc.history.len().checked_sub(1)?;
+        Some(Cow::Owned(self.model_before(sketch_step)?.bodies))
     }
 
     /// The model just before the step at `index`, as [`Session::model_before`], made again from the steps before it

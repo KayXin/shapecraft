@@ -75,7 +75,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch, and a line level, upright or square to the one it continues)} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues), "entity", "holds", "joins" (what a replay uses)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -83,8 +83,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("line has zero length".into()));
                 }
-                let out = add_entity(s, p, SketchEntity::Line { a, b })?;
-                if p.bool_or("hold", false) { hold_ends(s, out).and_then(|out| hold_direction(s, out)) } else { Ok(out) }
+                draw_held(s, p, SketchEntity::Line { a, b })
             },
         },
         CommandSpec {
@@ -176,7 +175,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Arc",
             shortcut: Some("A"),
             help: "Click the start, the end, then a point the arc passes through",
-            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves they touch)}  (start, a point on the arc, end)"#,
+            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch), "entity", "holds", "joins" (what a replay uses)}  (start, a point on the arc, end)"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -184,8 +183,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 if shapecraft_doc::circle_through(a, mid, b).is_none() || a.distance(b) < 1e-9 {
                     return Err(EngineError::BadParams("the three points of an arc can't be in a line".into()));
                 }
-                let out = add_entity(s, p, SketchEntity::Arc { a, mid, b })?;
-                if p.bool_or("hold", false) { hold_ends(s, out) } else { Ok(out) }
+                draw_held(s, p, SketchEntity::Arc { a, mid, b })
             },
         },
         CommandSpec {
@@ -246,16 +244,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Free the selected elements from their constraints",
-            params: r#"{"sketch": id?, "entities": [n]? (default: the selected elements)}"#,
+            params: r#"{"sketch": id?, "entities": [n]? | "points": [[entity, index], …]? (default: the selected elements or points)}"#,
             modifies: true,
             enabled: in_sketch,
-            run: |s, p| {
-                let (id, ents) = picked_entities(s, p)?;
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                let before = sketch.constraints.len();
-                sketch.constraints.retain(|c| c.entities().iter().all(|e| !ents.contains(e)));
-                Ok(json!({ "removed": before - sketch.constraints.len() }))
-            },
+            run: disconnect,
         },
         CommandSpec {
             id: "make_construction",
@@ -447,76 +439,10 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Replace a sketch element, e.g. after editing one of its dimensions (several at once with \"entities\")",
-            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}"#,
+            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}; "hold": [n, 0|1]? (a line's or arc's end, dropped there: it links to the body edge or corner it's on)"#,
             modifies: true,
             enabled: |_| true,
-            run: |s, p| {
-                let id = p.id("sketch")?;
-                let edits: Vec<(f64, SketchEntity)> =
-                    if p.has("entities") { p.parse("entities")? } else { vec![(p.f64("entity")?, p.parse("value")?)] };
-                if edits.is_empty() || edits.len() > 10_000 {
-                    return Err(EngineError::BadParams("give 1–10000 elements".into()));
-                }
-                for (_, value) in &edits {
-                    let ok = match value {
-                        SketchEntity::Line { a, b } => a.distance(*b) > 1e-9,
-                        SketchEntity::Rectangle { min, max } => max.x - min.x > 1e-9 && max.y - min.y > 1e-9,
-                        SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => *radius > 1e-9,
-                        SketchEntity::Ellipse { rx, ry, .. } => *rx > 1e-9 && *ry > 1e-9,
-                        SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
-                        SketchEntity::Spline { points } | SketchEntity::ControlSpline { poles: points } => {
-                            (2..=1000).contains(&points.len())
-                        }
-                        SketchEntity::Text { text, size, .. } => {
-                            !text.is_empty() && text.chars().count() <= shapecraft_doc::text::MAX_CHARS && *size > 1e-6
-                        }
-                    };
-                    if !ok {
-                        return Err(EngineError::BadParams("that size isn't possible".into()));
-                    }
-                }
-                let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-                for (index, value) in &edits {
-                    if !index.is_finite() || *index < 0.0 {
-                        return Err(EngineError::BadParams("bad element index".into()));
-                    }
-                    let slot =
-                        sketch.entities.get_mut(*index as usize).ok_or_else(|| EngineError::BadParams(format!("no element {index}")))?;
-                    *slot = value.clone();
-                }
-                // An element edited outright keeps its driving dimension in step (its new length or radius).
-                let entities = sketch.entities.clone();
-                for c in &mut sketch.constraints {
-                    match c {
-                        Constraint::Distance { a, value, along, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
-                            if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
-                                *value = along.measure(*p, *q);
-                            }
-                        }
-                        Constraint::Radius { a, value, .. } if edits.iter().any(|(i, _)| *i as u32 == a.entity()) => {
-                            match entities.get(a.entity() as usize) {
-                                Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
-                                Some(SketchEntity::Arc { a: p, mid, b: q }) => {
-                                    if let Some((_, r)) = shapecraft_doc::circle_through(*p, *mid, *q) {
-                                        *value = r;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Constraint::Angle { a, b, value } if edits.iter().any(|(i, _)| [a.entity(), b.entity()].contains(&(*i as u32))) => {
-                            if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
-                                (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
-                            {
-                                let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
-                                *value = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(json!({ "sketch": id.0, "entity": edits[0].0 as u64 }))
-            },
+            run: set_entity,
         },
         CommandSpec {
             id: "circle",
@@ -539,12 +465,83 @@ pub(super) fn commands() -> Vec<CommandSpec> {
     ]
 }
 
+fn set_entity(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = p.id("sketch")?;
+    let edits: Vec<(f64, SketchEntity)> =
+        if p.has("entities") { p.parse("entities")? } else { vec![(p.f64("entity")?, p.parse("value")?)] };
+    if edits.is_empty() || edits.len() > 10_000 {
+        return Err(EngineError::BadParams("give 1–10000 elements".into()));
+    }
+    for (_, value) in &edits {
+        let ok = match value {
+            SketchEntity::Line { a, b } => a.distance(*b) > 1e-9,
+            SketchEntity::Rectangle { min, max } => max.x - min.x > 1e-9 && max.y - min.y > 1e-9,
+            SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => *radius > 1e-9,
+            SketchEntity::Ellipse { rx, ry, .. } => *rx > 1e-9 && *ry > 1e-9,
+            SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
+            SketchEntity::Spline { points } | SketchEntity::ControlSpline { poles: points } => (2..=1000).contains(&points.len()),
+            SketchEntity::Text { text, size, .. } => {
+                !text.is_empty() && text.chars().count() <= shapecraft_doc::text::MAX_CHARS && *size > 1e-6
+            }
+        };
+        if !ok {
+            return Err(EngineError::BadParams("that size isn't possible".into()));
+        }
+    }
+    let sketch = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let mut numbered = Vec::with_capacity(edits.len());
+    for (index, value) in edits {
+        if !index.is_finite() || index < 0.0 {
+            return Err(EngineError::BadParams("bad element index".into()));
+        }
+        if index as usize >= sketch.entities.len() {
+            return Err(EngineError::BadParams(format!("no element {index}")));
+        }
+        numbered.push((index as u32, value));
+    }
+    crate::links::edit(s, p, id, &numbered)?;
+    Ok(json!({ "sketch": id.0, "entity": numbered[0].0 }))
+}
+
+/// An element edited outright keeps its driving dimension in step (its new length or radius in `entities`).
+pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntity], edits: &[(u32, SketchEntity)]) {
+    let edited = |entity: u32| edits.iter().any(|(i, _)| *i == entity);
+    for c in constraints {
+        match c {
+            Constraint::Distance { a, value, along, .. } if edited(a.entity()) => {
+                if let Some(SketchEntity::Line { a: p, b: q }) = entities.get(a.entity() as usize) {
+                    *value = along.measure(*p, *q);
+                }
+            }
+            Constraint::Radius { a, value, .. } if edited(a.entity()) => match entities.get(a.entity() as usize) {
+                Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
+                Some(SketchEntity::Arc { a: p, mid, b: q }) => {
+                    if let Some((_, r)) = shapecraft_doc::circle_through(*p, *mid, *q) {
+                        *value = r;
+                    }
+                }
+                _ => {}
+            },
+            Constraint::Angle { a, b, value } if edited(a.entity()) || edited(b.entity()) => {
+                if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
+                    (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
+                {
+                    let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+                    *value = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A whole sketch copied in place (#37): its curves, constraints, construction marks and patterns, on its plane,
 /// named like a copied body ("Sketch 01 (1)"), right after it in its folder, and selected.
 fn duplicate_sketch(s: &mut Session, p: &Params) -> Result<Value> {
     let from = p.id("sketch")?;
     let mut copy = s.doc.sketch(from).cloned().ok_or_else(|| EngineError::BadParams(format!("no sketch {}", from.0)))?;
     let id = s.doc.alloc_id();
+    copy.constraints.retain(|c| !c.on_body());
     copy.id = id;
     copy.name = s.doc.copy_name(&copy.name);
     copy.visible = true;
@@ -650,6 +647,7 @@ fn change_sketch_plane(s: &mut Session, p: &Params) -> Result<Value> {
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     sketch.plane = plane;
     sketch.on_body = on_body;
+    sketch.constraints.retain(|c| !c.on_body());
     Ok(json!({ "sketch": id.0 }))
 }
 
@@ -757,7 +755,64 @@ fn picked_entities(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>)> {
     Ok((id, ents))
 }
 
+fn disconnect(s: &mut Session, p: &Params) -> Result<Value> {
+    use shapecraft_doc::constraints::{Element, holds_at, point_of};
+
+    let id = target_sketch(s, p)?;
+    let picked: Vec<[u32; 2]> = s
+        .selection
+        .iter()
+        .filter_map(|pick| match *pick {
+            Pick::SketchPoint { sketch, entity, index } if sketch == id => Some([entity, index]),
+            _ => None,
+        })
+        .collect();
+    let curves_picked = s.selection.iter().any(|pick| matches!(pick, Pick::SketchEntity { sketch, .. } if *sketch == id));
+    let (curves, points) = if p.has("points") {
+        (Vec::new(), p.parse("points")?)
+    } else if !p.has("entities") && !curves_picked && !picked.is_empty() {
+        (Vec::new(), picked)
+    } else {
+        (picked_entities(s, p)?.1, Vec::new())
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let mut held = BTreeSet::new();
+    if curves.is_empty() {
+        for [entity, index] in points {
+            if point_of(&sketch.entities, Element::Point { entity, index }).is_none() {
+                return Err(EngineError::BadParams("no such sketch point".into()));
+            }
+            held.extend(holds_at(&sketch.entities, &sketch.constraints, entity, index));
+        }
+        if held.is_empty() && !s.replaying {
+            return Err(EngineError::NotAvailable("that end isn't held on anything".into()));
+        }
+    }
+    let before = sketch.constraints.len();
+    let mut i = 0;
+    sketch.constraints.retain(|c| {
+        let keep = !held.contains(&i) && c.entities().iter().all(|e| !curves.contains(e));
+        i += 1;
+        keep
+    });
+    Ok(json!({ "removed": before - sketch.constraints.len() }))
+}
+
 fn constrain(s: &mut Session, p: &Params) -> Result<Value> {
+    let id = target_sketch(s, p)?;
+    let before = crate::links::start_where_left(s, p, id);
+    let added = add_constraint(s, p);
+    match before {
+        // It may not fit any more from where the curves were left, but from where they are now.
+        Some(entities) if added.is_err() => {
+            s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?.entities = entities;
+            add_constraint(s, p)
+        }
+        _ => added,
+    }
+}
+
+fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     let kind = p.str("kind")?;
     if kind == "point_distance" {
         return point_distance(s, p);
@@ -1025,6 +1080,8 @@ fn point_on(s: &mut Session, p: &Params, kind: &str) -> Result<Value> {
         }
         Element::Origin { .. } => true,
         Element::Center { .. } => shapecraft_doc::constraints::point_of(&sketch.entities, *e).is_some(),
+        // A body's edge is only ever linked by drawing onto it, never named by a caller.
+        Element::BodyEdge { .. } | Element::BodyCorner { .. } => false,
     };
     let is_point = |e: &Element| matches!(e, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. });
     let (a, b) = match els[..] {
@@ -1168,20 +1225,22 @@ fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     } else {
         None
     };
-    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let no_sketch = || EngineError::BadParams(format!("no sketch {}", id.0));
     let index = if let Some(dimension) = dimension {
-        match sketch.constraints.iter().position(|c| c.same_dimension(&dimension)) {
+        match s.doc.sketch(id).ok_or_else(no_sketch)?.constraints.iter().position(|c| c.same_dimension(&dimension)) {
             Some(index) => index,
             None if s.replaying => return Ok(json!({})),
             None => return Err(EngineError::BadParams("there's no such dimension".into())),
         }
     } else {
+        // By its place in the list; a link to a body is found again by its end on a rebuild.
         let index = p.f64("index")?;
-        if !(index >= 0.0 && (index as usize) < sketch.constraints.len()) {
-            return Err(EngineError::BadParams(format!("no constraint {index}")));
+        match crate::links::to_delete(s, p, id, index)? {
+            Some(index) => index,
+            None => return Ok(json!({"constraints": s.doc.sketch(id).ok_or_else(no_sketch)?.constraints.len()})),
         }
-        index as usize
     };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(no_sketch)?;
     sketch.constraints.remove(index);
     Ok(json!({"constraints": sketch.constraints.len()}))
 }
@@ -1273,27 +1332,75 @@ fn mark_start(s: &mut Session, p: &Params, out: Value, corner: Option<glam::DVec
     Ok(out)
 }
 
-/// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does. An end drawn onto
-/// another curve's point is joined there already.
+/// Draws a line or arc; "hold" keeps its ends on what they touch. A replay draws one from a sketch with links to body
+/// edges by what was recorded about it.
+fn draw_held(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
+    let (id, hold) = (target_sketch(s, p)?, p.bool_or("hold", false));
+    if let Some((holds, joins)) = crate::links::recorded(s, p, id, &e) {
+        return crate::links::redraw(s, id, e, &holds, &joins);
+    }
+    let (entity, before) = s.doc.sketch(id).map_or((0, 0), |k| (k.entities.len(), k.constraints.len()));
+    let out = add_entity(s, p, e)?;
+    if !hold {
+        return Ok(out);
+    }
+    let out = hold_ends(s, out).and_then(|out| hold_direction(s, out))?;
+    if let Ok(entity) = u32::try_from(entity) {
+        crate::links::record(s, p.all(), id, entity, before);
+    }
+    Ok(out)
+}
+
+/// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does, else on the body
+/// edge or corner there (the end then moves to the exact place). An end drawn onto another curve's point is joined
+/// there already.
 fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
     use shapecraft_doc::{Element as El, constraints::points, sketch_ops::lies_on};
     let (Some(id), Some(entity)) = (out["sketch"].as_u64(), out["entity"].as_u64().and_then(|n| u32::try_from(n).ok())) else {
         return Ok(out);
     };
-    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
-    let Some((drawn, before)) = sketch.entities.split_last() else { return Ok(out) };
+    let Some(sketch) = s.doc.sketch(ItemId(id)) else { return Ok(out) };
+    let (Some(drawn), Some(before)) = (sketch.entities.get(entity as usize), sketch.entities.get(..entity as usize)) else {
+        return Ok(out);
+    };
+    let (mut held_on_curves, mut linked) = (Vec::new(), Vec::new());
     for (end, index) in points(drawn).into_iter().zip(0..2) {
         let a = El::Point { entity, index };
-        if sketch.constraints.iter().any(|c| matches!(c, Constraint::Coincident { a: held, .. } if *held == a)) {
-            continue;
-        }
+        let held = sketch.constraints.iter().any(|c| matches!(c, Constraint::Coincident { a: held, .. } if *held == a));
         let touched: Vec<El> =
             (0..).zip(before).filter_map(|(k, e)| lies_on(std::slice::from_ref(e), usize::MAX, end).map(|on| on.with_entity(k))).collect();
-        if !touched.iter().any(|on| matches!(on, El::Point { .. })) {
+        if touched.is_empty() {
+            if !s.replaying
+                && let Some((link, to)) = crate::links::link_at(s, ItemId(id), a, end)
+                // The origin is a key point: along an edge the end stays on it.
+                && !(held && matches!(link, Constraint::Coincident { b: El::BodyEdge { .. }, .. }))
+            {
+                linked.push((index, link, to));
+            }
+        } else if !held && !touched.iter().any(|on| matches!(on, El::Point { .. })) {
             // Where curves cross, two of them fix the end.
-            sketch.constraints.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
+            held_on_curves.extend(touched.into_iter().take(2).map(|b| Constraint::Coincident { a, b }));
         }
     }
+    // The ends move together: a curve that would be left with no length, or an arc with no circle, keeps all its
+    // links to itself.
+    let mut moved = drawn.clone();
+    for (index, _, to) in &linked {
+        moved = shapecraft_doc::constraints::with_point(&moved, *index as usize, *to).unwrap_or(moved);
+    }
+    if !crate::links::sound(&moved) {
+        linked.clear();
+        moved = drawn.clone();
+    }
+    let Some(sketch) = s.doc.sketch_mut(ItemId(id)) else { return Ok(out) };
+    sketch.constraints.extend(held_on_curves);
+    for (index, link, _) in linked {
+        let a = El::Point { entity, index };
+        // A point drawn onto the origin was held there; the body's corner there holds it instead.
+        sketch.constraints.retain(|c| !matches!(c, Constraint::Coincident { a: held, b: El::Origin { .. } } if *held == a));
+        sketch.constraints.push(link);
+    }
+    sketch.entities[entity as usize] = moved;
     Ok(out)
 }
 
@@ -1464,6 +1571,13 @@ fn trim(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "sketch": id.0, "entities": count }))
 }
 
+/// Whether a corner cut off took the end that `c` links to a body off its edge.
+fn cut_off_body(c: &Constraint, before: &[SketchEntity], after: &[SketchEntity]) -> bool {
+    let off = |es: &[SketchEntity]| shapecraft_doc::constraints::error(es, std::slice::from_ref(c));
+    // (The solver leaves a link that holds off by a little.)
+    c.on_body() && off(after) > off(before) + 1e-6
+}
+
 fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let r = p.f64("radius")?;
@@ -1504,7 +1618,7 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
-    sketch.constraints.retain(|c| !broke(c));
+    sketch.constraints.retain(|c| !broke(c) && !cut_off_body(c, &sketch.entities, &list));
     sketch.entities = list;
     // As observed (#125): each arc's ends stay on its lines' ends and it's held tangent to both, and the arcs of one
     // Fillet are held equal, so one radius changes them all.
@@ -1574,7 +1688,7 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
             && residuals(&sketch.entities, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-9))
             && residuals(&list, c).is_some_and(|r| r.iter().any(|v| v.abs() > 1e-9))
     };
-    sketch.constraints.retain(|c| !broke(c));
+    sketch.constraints.retain(|c| !broke(c) && !cut_off_body(c, &sketch.entities, &list));
     sketch.entities = list;
     let mut held = Vec::new();
     for cut in first..sketch.entities.len() {
@@ -1933,7 +2047,7 @@ fn offset_body_edge(s: &mut Session, p: &Params) -> Result<Value> {
 }
 
 /// An edge flattened onto a sketch plane: exact when it lies in the plane, else a line or spline.
-pub(super) fn edge_entity(plane: &SketchPlane, curve: EdgeCurve) -> Option<SketchEntity> {
+pub(crate) fn edge_entity(plane: &SketchPlane, curve: EdgeCurve) -> Option<SketchEntity> {
     let n = plane.normal();
     let flat = |v: DVec3| v.cross(n).length() < 1e-6 * v.length().max(1e-12);
     let local = |q: DVec3| plane.to_local(q);
@@ -1972,21 +2086,24 @@ pub fn face_offset(s: &Session, body: ItemId, face: u32, distance: f64) -> Resul
     Ok((plane, on_body, out))
 }
 
+/// Whether an edge's polyline lies on the plane, to the tolerance single-precision meshes allow.
+pub(crate) fn edge_on_plane(plane: &SketchPlane, line: &[[f32; 3]]) -> bool {
+    let n = plane.normal();
+    line.iter().all(|p| {
+        let q = glam::DVec3::new(p[0].into(), p[1].into(), p[2].into());
+        (q - plane.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
+    })
+}
+
 /// Body edges lying on a sketch's plane, as curves of it (in its coordinates). An edge off the plane is refused.
 pub fn body_edge_entities(s: &Session, sketch: ItemId, edges: &[(ItemId, u32)]) -> Result<Vec<SketchEntity>> {
     let sk = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
-    let n = sk.plane.normal();
     edges
         .iter()
         .map(|&(body, edge)| {
             let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
             let k = b.mesh.edge_ids.iter().position(|e| *e == edge).ok_or_else(|| EngineError::BadParams(format!("no edge {edge}")))?;
-            let on = b.mesh.edges.get(k).is_some_and(|line| {
-                line.iter().all(|p| {
-                    let q = glam::DVec3::new(p[0].into(), p[1].into(), p[2].into());
-                    (q - sk.plane.origin).dot(n).abs() < 1e-3 + 1e-6 * q.length()
-                })
-            });
+            let on = b.mesh.edges.get(k).is_some_and(|line| edge_on_plane(&sk.plane, line));
             if !on {
                 return Err(EngineError::NotAvailable("pick edges that lie on the sketch's plane".into()));
             }

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
+use crate::ItemId;
 use crate::sketch::{SketchEntity, circle_through};
 use crate::sketch_ops::{arc_frame, arc_param};
 
@@ -26,9 +27,70 @@ pub enum Element {
     /// The middle of a rectangle of four lines (see [`crate::rectangle_loop`]), in ascending order: where their ends
     /// average, so it moves smoothly with them while the solver works. Moving it moves the rectangle.
     Center { lines: [u32; 4] },
+    /// A body's edge as it lies in the sketch: a point drawn onto it slides along it (`body` and `edge` name the edge in
+    /// the body, `shape` is where it lies now). Like the origin it belongs to no curve.
+    BodyEdge { body: ItemId, edge: u32, shape: EdgeShape },
+    /// The corner where two of a body's edges meet, in nanometres along the sketch's axes: a point drawn onto it is held there.
+    BodyCorner { body: ItemId, edges: [u32; 2], u: i64, v: i64 },
 }
 
-/// What [`Element::entity`] gives for the origin, which belongs to no curve.
+/// A body edge's curve in the sketch, in nanometres, numbers in the order of [`params`]. An arc's middle number pair is
+/// the point halfway along it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeShape {
+    Line([i64; 4]),
+    Circle([i64; 3]),
+    Arc([i64; 6]),
+}
+
+fn nm(x: f64) -> Option<i64> {
+    (x.is_finite() && x.abs() < 1e9).then(|| (x * 1e6).round() as i64)
+}
+
+fn mm(n: i64) -> f64 {
+    n as f64 * 1e-6
+}
+
+impl EdgeShape {
+    /// The shape of a line, circle or arc; `None` for any other curve or one out of range.
+    pub fn of(e: &SketchEntity) -> Option<Self> {
+        Some(match e {
+            SketchEntity::Line { a, b } => EdgeShape::Line([nm(a.x)?, nm(a.y)?, nm(b.x)?, nm(b.y)?]),
+            SketchEntity::Circle { center, radius } => EdgeShape::Circle([nm(center.x)?, nm(center.y)?, nm(*radius)?]),
+            SketchEntity::Arc { a, mid, b } => {
+                // The middle number pair is halfway along the arc, not wherever it was given through: the extreme of the
+                // circle on `mid`'s side of the chord.
+                let (c, r) = circle_through(*a, *mid, *b)?;
+                let n = (*b - *a).perp().normalize_or_zero();
+                let side = if (*mid - (*a + *b) / 2.0).dot(n) < 0.0 { -1.0 } else { 1.0 };
+                let half = c + n * (r * side);
+                EdgeShape::Arc([nm(a.x)?, nm(a.y)?, nm(half.x)?, nm(half.y)?, nm(b.x)?, nm(b.y)?])
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn entity(self) -> SketchEntity {
+        let p = |x: i64, y: i64| DVec2::new(mm(x), mm(y));
+        match self {
+            EdgeShape::Line([ax, ay, bx, by]) => SketchEntity::Line { a: p(ax, ay), b: p(bx, by) },
+            EdgeShape::Circle([x, y, r]) => SketchEntity::Circle { center: p(x, y), radius: mm(r) },
+            EdgeShape::Arc([ax, ay, mx, my, bx, by]) => SketchEntity::Arc { a: p(ax, ay), mid: p(mx, my), b: p(bx, by) },
+        }
+    }
+
+    /// A line's middle or the point halfway along an arc; a circle has none.
+    pub fn middle(self) -> Option<DVec2> {
+        match self.entity() {
+            SketchEntity::Line { a, b } => Some((a + b) / 2.0),
+            SketchEntity::Arc { mid, .. } => Some(mid),
+            _ => None,
+        }
+    }
+}
+
+/// What [`Element::entity`] gives for the origin and a body's edges and corners, which belong to no curve.
 pub const NO_ENTITY: u32 = u32::MAX;
 
 impl Element {
@@ -36,31 +98,40 @@ impl Element {
         match self {
             Element::Point { entity, .. } | Element::Segment { entity, .. } | Element::Curve { entity } => entity,
             Element::Center { lines } => lines[0],
-            Element::Origin { .. } => NO_ENTITY,
+            Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => NO_ENTITY,
         }
     }
 
     /// The origin at sketch point `p`, or `None` when it is out of range.
     pub fn origin_at(p: DVec2) -> Option<Self> {
-        let nm = |x: f64| (x.is_finite() && x.abs() < 1e9).then(|| (x * 1e6).round() as i64);
         Some(Element::Origin { u: nm(p.x)?, v: nm(p.y)? })
     }
 
-    /// The same point, side or curve of element `e`. The origin belongs to no element and stays as it is.
+    /// Whether it is a fixed place in the sketch that belongs to no curve: the origin, a body's edge or a corner of it.
+    pub fn is_fixed(self) -> bool {
+        matches!(self, Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. })
+    }
+
+    /// Whether it is a body's edge or a corner of one.
+    pub fn on_body(self) -> bool {
+        matches!(self, Element::BodyEdge { .. } | Element::BodyCorner { .. })
+    }
+
+    /// The same point, side or curve of element `e`. Fixed elements belong to no element and stay as they are.
     #[must_use]
     pub fn with_entity(self, e: u32) -> Self {
         match self {
             Element::Point { index, .. } => Element::Point { entity: e, index },
             Element::Segment { index, .. } => Element::Segment { entity: e, index },
             Element::Curve { .. } => Element::Curve { entity: e },
-            Element::Center { .. } | Element::Origin { .. } => self,
+            Element::Center { .. } | Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => self,
         }
     }
 
-    /// The curves it belongs to: its own, a rectangle's four for its middle, none for the origin.
+    /// The curves it belongs to: its own, a rectangle's four for its middle, none for the origin or a body's edge.
     pub fn curves(self) -> Vec<u32> {
         match self {
-            Element::Origin { .. } => Vec::new(),
+            Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => Vec::new(),
             Element::Center { lines } => lines.to_vec(),
             _ => vec![self.entity()],
         }
@@ -69,7 +140,7 @@ impl Element {
     /// The same element on renumbered curves, or `None` when its curve is gone.
     pub fn remapped(self, map: &dyn Fn(u32) -> Option<u32>) -> Option<Element> {
         match self {
-            Element::Origin { .. } => Some(self),
+            Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => Some(self),
             Element::Center { lines } => {
                 let mut l = [map(lines[0])?, map(lines[1])?, map(lines[2])?, map(lines[3])?];
                 l.sort_unstable();
@@ -287,6 +358,11 @@ impl Constraint {
             Constraint::Distance { a, .. } | Constraint::Radius { a, .. } => vec![a],
             Constraint::Offset { ref pairs, .. } => pairs.iter().flat_map(|p| [p.source, p.copy]).collect(),
         }
+    }
+
+    /// Whether it points at a body's edge or corner.
+    pub fn on_body(&self) -> bool {
+        self.elements().iter().any(|e| e.on_body())
     }
 
     pub fn entities(&self) -> BTreeSet<u32> {
@@ -812,7 +888,8 @@ pub fn point_of(es: &[SketchEntity], el: Element) -> Option<DVec2> {
         Element::Point { entity, index } => points(es.get(entity as usize)?).get(index as usize).copied(),
         Element::Curve { entity } => curve(es.get(entity as usize)?).map(|c| c.0),
         Element::Segment { entity, index } => segments(es.get(entity as usize)?).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
-        Element::Origin { u, v } => Some(DVec2::new(u as f64 * 1e-6, v as f64 * 1e-6)),
+        Element::Origin { u, v } | Element::BodyCorner { u, v, .. } => Some(DVec2::new(mm(u), mm(v))),
+        Element::BodyEdge { .. } => None,
         Element::Center { lines } => {
             let mut sum = DVec2::ZERO;
             for k in lines {
@@ -907,10 +984,17 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         Constraint::Coincident { a, b } => {
             let p = point_of(es, a)?;
             match b {
-                Element::Point { .. } | Element::Origin { .. } | Element::Center { .. } => {
+                Element::Point { .. } | Element::Origin { .. } | Element::Center { .. } | Element::BodyCorner { .. } => {
                     let q = point_of(es, b)?;
                     vec![p.x - q.x, p.y - q.y]
                 }
+                Element::BodyEdge { shape, .. } => match shape {
+                    EdgeShape::Line(_) => vec![line_distance(p, segments(&shape.entity()).first().copied()?)],
+                    _ => {
+                        let (c, r) = curve(&shape.entity())?;
+                        vec![p.distance(c) - r]
+                    }
+                },
                 Element::Segment { .. } => vec![line_distance(p, segment_of(es, b)?)],
                 Element::Curve { .. } => {
                     let (c, r) = curve_of(es, b)?;
@@ -920,8 +1004,13 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         }
         Constraint::Midpoint { a, b } => {
             let p = point_of(es, a)?;
-            let s = segment_of(es, b)?;
-            let m = (s.0 + s.1) / 2.0;
+            let m = match b {
+                Element::BodyEdge { shape, .. } => shape.middle()?,
+                _ => {
+                    let s = segment_of(es, b)?;
+                    (s.0 + s.1) / 2.0
+                }
+            };
             vec![p.x - m.x, p.y - m.y]
         }
         Constraint::Concentric { a, b } => {
@@ -1129,6 +1218,71 @@ pub fn fully_defined(es: &[SketchEntity], cs: &[Constraint]) -> Vec<bool> {
             let k = params(e).len();
             k > 0 && (offsets[i]..offsets[i] + k).all(|j| defined[j])
         })
+        .collect()
+}
+
+/// Where the end drawn at `p` and held by `c` goes now that what it's held on is `now`.
+pub fn placed(c: &Constraint, p: DVec2, now: Element) -> Option<DVec2> {
+    let old = match c {
+        Constraint::Coincident { b, .. } | Constraint::Midpoint { b, .. } => *b,
+        _ => return None,
+    };
+    match (c, old, now) {
+        (Constraint::Midpoint { .. }, _, Element::BodyEdge { shape, .. }) => shape.middle(),
+        (Constraint::Coincident { .. }, _, Element::BodyCorner { u, v, .. }) => Some(DVec2::new(mm(u), mm(v))),
+        (Constraint::Coincident { .. }, Element::BodyEdge { shape: was, .. }, Element::BodyEdge { shape: to, .. }) => {
+            match (was.entity(), to.entity()) {
+                (SketchEntity::Line { a, b }, SketchEntity::Line { a: na, b: nb }) => {
+                    let d = (b - a).normalize_or_zero();
+                    let mut nd = (nb - na).normalize_or_zero();
+                    if nd.dot(d) < 0.0 {
+                        nd = -nd;
+                    }
+                    let half = na.distance(nb) / 2.0;
+                    let along = (p - (a + b) / 2.0).dot(d).clamp(-half, half);
+                    Some((na + nb) / 2.0 + nd * along)
+                }
+                (was, to) => {
+                    let (oc, _) = curve(&was)?;
+                    let (nc, nr) = curve(&to)?;
+                    let dir = (p - oc).try_normalize()?;
+                    let at = nc + dir * nr;
+                    match to {
+                        SketchEntity::Arc { a, mid, b } if !on_arc(nc, a, mid, b, at) => {
+                            Some(if at.distance(a) <= at.distance(b) { a } else { b })
+                        }
+                        _ => Some(at),
+                    }
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `q`, on the circle about `c`, lies on the arc from `a` through `mid` to `b`.
+fn on_arc(c: DVec2, a: DVec2, mid: DVec2, b: DVec2, q: DVec2) -> bool {
+    let angle = |x: DVec2| (x.y - c.y).atan2(x.x - c.x);
+    let ccw = |from: f64, to: f64| (to - from).rem_euclid(std::f64::consts::TAU);
+    let (ta, tm, tb) = (angle(a), angle(mid), angle(b));
+    if ccw(ta, tm) <= ccw(ta, tb) { ccw(ta, angle(q)) <= ccw(ta, tb) } else { ccw(angle(q), ta) <= ccw(tb, ta) }
+}
+
+/// The constraints that hold the joint at this point (any end at the same spot) on a curve or on a body's edge or corner.
+/// Joins to other curves' points and the origin don't count.
+pub fn holds_at(es: &[SketchEntity], cs: &[Constraint], entity: u32, index: u32) -> Vec<usize> {
+    let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length())).max(1.0);
+    let Some(at) = point_of(es, Element::Point { entity, index }) else { return Vec::new() };
+    let at_joint = |end| matches!(end, Element::Point { .. }) && point_of(es, end).is_some_and(|p| p.distance(at) <= size * 1e-7);
+    cs.iter()
+        .enumerate()
+        .filter(|(_, c)| match c {
+            Constraint::Coincident { a: Element::Center { .. }, b } => at_joint(*b),
+            Constraint::Coincident { a, b } => !matches!(b, Element::Point { .. } | Element::Origin { .. }) && at_joint(*a),
+            Constraint::Midpoint { a, .. } => at_joint(*a),
+            _ => false,
+        })
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -1610,6 +1764,124 @@ mod tests {
 
     fn line(a: (f64, f64), b: (f64, f64)) -> SketchEntity {
         SketchEntity::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1) }
+    }
+
+    fn edge(a: [f64; 2], b: [f64; 2]) -> Element {
+        let e = SketchEntity::Line { a: a.into(), b: b.into() };
+        Element::BodyEdge { body: ItemId(1), edge: 3, shape: EdgeShape::of(&e).unwrap() }
+    }
+
+    #[test]
+    fn an_end_on_a_body_edge_slides_and_one_at_its_middle_stays() {
+        let es = vec![line((0.0, 4.0), (30.0, 40.0))]; // off the edge by 4
+        let end = Element::Point { entity: 0, index: 0 };
+        let on = Constraint::Coincident { a: end, b: edge([-50.0, 0.0], [50.0, 0.0]) };
+        let out = solve(&es, &[on.clone()], &BTreeSet::new()).unwrap();
+        assert!(points(&out[0])[0].distance(DVec2::ZERO) < 1e-6);
+        assert_eq!(fully_defined(&es, &[on]), vec![false]);
+        let mid = Constraint::Midpoint { a: end, b: edge([0.0, 0.0], [50.0, 0.0]) };
+        let corner = Constraint::Coincident {
+            a: Element::Point { entity: 0, index: 1 },
+            b: Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 50_000_000, v: 10_000_000 },
+        };
+        let out = solve(&es, &[mid.clone(), corner.clone()], &BTreeSet::new()).unwrap();
+        assert!(points(&out[0])[0].distance(DVec2::new(25.0, 0.0)) < 1e-6 && points(&out[0])[1].distance(DVec2::new(50.0, 10.0)) < 1e-6);
+        assert_eq!(fully_defined(&out, &[mid, corner]), vec![true]);
+    }
+
+    #[test]
+    fn a_linked_end_is_placed_on_the_changed_edge() {
+        let end = Element::Point { entity: 0, index: 0 };
+        let on = Constraint::Coincident { a: end, b: edge([-50.0, 0.0], [50.0, 0.0]) };
+        let at = |now| placed(&on, DVec2::new(20.0, 0.0), now).unwrap();
+        // As far from the edge's middle as before, whichever way round the edge runs now.
+        assert!(at(edge([-40.0, 5.0], [60.0, 5.0])).distance(DVec2::new(30.0, 5.0)) < 1e-6);
+        assert!(at(edge([60.0, 5.0], [-40.0, 5.0])).distance(DVec2::new(30.0, 5.0)) < 1e-6);
+        // Never past its end.
+        assert!(at(edge([-10.0, 0.0], [10.0, 0.0])).distance(DVec2::new(10.0, 0.0)) < 1e-6);
+        let rim = |c: DVec2, r| Element::BodyEdge {
+            body: ItemId(1),
+            edge: 3,
+            shape: EdgeShape::of(&SketchEntity::Circle { center: c, radius: r }).unwrap(),
+        };
+        let on = Constraint::Coincident { a: end, b: rim(DVec2::ZERO, 10.0) };
+        assert!(placed(&on, DVec2::new(0.0, 10.0), rim(DVec2::new(5.0, 0.0), 20.0)).unwrap().distance(DVec2::new(5.0, 20.0)) < 1e-6);
+    }
+
+    #[test]
+    fn an_arc_edge_is_halfway_and_a_linked_end_stays_on_it() {
+        let at = |deg: f64, r: f64| DVec2::new(r * deg.to_radians().cos(), r * deg.to_radians().sin());
+        let arc = |a: DVec2, mid: DVec2, b: DVec2| EdgeShape::of(&SketchEntity::Arc { a, mid, b }).unwrap();
+        // The middle is halfway along, whichever point the arc was given through: counter-clockwise and clockwise,
+        // under, at and over a half circle.
+        let halfway = |a, mid, b| arc(a, mid, b).middle().unwrap();
+        assert!(halfway(at(0.0, 10.0), at(30.0, 10.0), at(180.0, 10.0)).distance(at(90.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(-30.0, 10.0), at(180.0, 10.0)).distance(at(-90.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(10.0, 10.0), at(90.0, 10.0)).distance(at(45.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(45.0, 10.0), at(270.0, 10.0)).distance(at(135.0, 10.0)) < 1e-5);
+        assert!(halfway(at(0.0, 10.0), at(-45.0, 10.0), at(90.0, 10.0)).distance(at(-135.0, 10.0)) < 1e-5);
+        let straight = SketchEntity::Arc { a: DVec2::ZERO, mid: DVec2::new(5.0, 0.0), b: DVec2::new(10.0, 0.0) };
+        assert_eq!(EdgeShape::of(&straight), None);
+
+        // An end that stays inside the arc keeps its direction from the center; one that falls outside goes to the
+        // nearer end.
+        let end = Element::Point { entity: 0, index: 0 };
+        let rim = |shape| Element::BodyEdge { body: ItemId(1), edge: 3, shape };
+        let on =
+            Constraint::Coincident { a: end, b: rim(EdgeShape::of(&SketchEntity::Circle { center: DVec2::ZERO, radius: 10.0 }).unwrap()) };
+        let go = |now: EdgeShape, deg: f64| placed(&on, at(deg, 10.0), rim(now)).unwrap();
+        let (r, e0, e90, e180, e270) = (20.0, at(0.0, 20.0), at(90.0, 20.0), at(180.0, 20.0), at(270.0, 20.0));
+        let ccw_half = arc(e0, at(30.0, r), e180);
+        assert!(go(ccw_half, 90.0).distance(e90) < 1e-5);
+        assert!(go(ccw_half, 280.0).distance(e0) < 1e-5);
+        assert!(go(ccw_half, 260.0).distance(e180) < 1e-5);
+        let cw_half = arc(e0, at(-30.0, r), e180);
+        assert!(go(cw_half, 270.0).distance(e270) < 1e-5);
+        assert!(go(cw_half, 80.0).distance(e0) < 1e-5);
+        assert!(go(cw_half, 100.0).distance(e180) < 1e-5);
+        let ccw_big = arc(e0, at(45.0, r), e270);
+        assert!(go(ccw_big, 200.0).distance(at(200.0, r)) < 1e-5);
+        assert!(go(ccw_big, 300.0).distance(e270) < 1e-5);
+        assert!(go(ccw_big, 340.0).distance(e0) < 1e-5);
+        let cw_big = arc(e0, at(-45.0, r), e90);
+        assert!(go(cw_big, 200.0).distance(at(200.0, r)) < 1e-5);
+        assert!(go(cw_big, 60.0).distance(e90) < 1e-5);
+        assert!(go(cw_big, 20.0).distance(e0) < 1e-5);
+    }
+
+    #[test]
+    fn a_joint_is_held_for_every_end_at_it() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((10.0, 0.0), (10.0, 9.0))];
+        let cs = [
+            Constraint::Coincident { a: Element::Point { entity: 0, index: 1 }, b: edge([10.0, -5.0], [10.0, 50.0]) },
+            Constraint::Coincident { a: Element::Point { entity: 0, index: 1 }, b: Element::Point { entity: 1, index: 0 } },
+        ];
+        assert_eq!(holds_at(&es, &cs, 1, 0), vec![0], "the join itself isn't a hold");
+        assert_eq!(holds_at(&es, &cs, 1, 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_corner_holds_a_joint_and_the_origin_does_not() {
+        let es = [line((0.0, 0.0), (10.0, 0.0)), line((10.0, 0.0), (10.0, 5.0))];
+        let end = |entity, index| Element::Point { entity, index };
+        let corner = Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 10_000_000, v: 0 };
+        let cs = [
+            Constraint::Coincident { a: end(0, 0), b: Element::Origin { u: 0, v: 0 } },
+            Constraint::Coincident { a: end(0, 1), b: corner },
+        ];
+        assert_eq!(holds_at(&es, &cs, 0, 1), [1]);
+        assert_eq!(holds_at(&es, &cs, 1, 0), [1]);
+        assert!(holds_at(&es, &cs, 0, 0).is_empty() && holds_at(&es, &cs, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn a_body_link_survives_saving_and_renumbering() {
+        let c = Constraint::Midpoint { a: Element::Point { entity: 2, index: 0 }, b: edge([0.0, 0.0], [50.0, 0.0]) };
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!((&json["b"]["kind"], &json["b"]["body"], &json["b"]["edge"]), (&"body_edge".into(), &1.into(), &3.into()));
+        assert_eq!(serde_json::from_value::<Constraint>(json).unwrap(), c);
+        let moved = c.remapped(&|e| (e == 2).then_some(0)).unwrap();
+        assert!(moved.on_body() && moved.entities() == BTreeSet::from([0]));
     }
 
     #[test]

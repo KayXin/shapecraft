@@ -282,21 +282,21 @@ impl Trimmed {
 
     /// An element of the old curves as one of `whole`; `None` for what a taken-apart shape no longer has (its center).
     fn element_in_whole(&self, el: Element, old: &[SketchEntity]) -> Option<Element> {
-        let entity = match el {
-            Element::Origin { .. } => return Some(el),
-            // A rectangle's middle keeps its lines unless one of them is taken apart.
-            Element::Center { lines } => {
-                let mut l = lines;
-                for k in &mut l {
-                    if *k as usize == self.asked && self.sides != 1 {
-                        return None;
-                    }
-                    *k = self.to_whole(*k as usize) as u32;
+        if el.is_fixed() {
+            return Some(el);
+        }
+        // A rectangle's middle keeps its lines unless one of them is taken apart.
+        if let Element::Center { lines } = el {
+            let mut l = lines;
+            for k in &mut l {
+                if *k as usize == self.asked && self.sides != 1 {
+                    return None;
                 }
-                return Some(Element::Center { lines: l });
+                *k = self.to_whole(*k as usize) as u32;
             }
-            _ => el.entity() as usize,
-        };
+            return Some(Element::Center { lines: l });
+        }
+        let entity = el.entity() as usize;
         if entity != self.asked || self.sides == 1 {
             let e = self.to_whole(entity) as u32;
             return Some(match el {
@@ -320,7 +320,7 @@ impl Trimmed {
     /// What an element of `whole` can be on the new curves: itself under its new number, or any piece that still has it.
     /// The end that was cut away is nothing any more.
     fn elements_now(&self, el: Element) -> Vec<Element> {
-        if matches!(el, Element::Origin { .. }) {
+        if el.is_fixed() {
             return vec![el];
         }
         // A rectangle's middle is nothing once one of its lines is cut.

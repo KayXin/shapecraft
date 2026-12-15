@@ -61,6 +61,29 @@ impl Workspace {
         !picked.is_empty() && picked.iter().all(|(e, _)| sk.constraints.contains(&Constraint::Lock { entity: *e }))
     }
 
+    fn point_is_held(&self, pick: &Pick) -> bool {
+        let Pick::SketchPoint { sketch, entity, index } = *pick else { return false };
+        self.session
+            .active_sketch()
+            .filter(|sk| sk.id == sketch)
+            .is_some_and(|sk| !constraints::holds_at(&sk.entities, &sk.constraints, entity, index).is_empty())
+    }
+
+    /// The link button under the picked point, when a constraint holds it.
+    pub(super) fn link_button(&self) -> Option<(Rect, ItemId, u32, u32)> {
+        if !matches!(self.tool, super::tools::Tool::Idle) || self.dragging_handle() || self.sketch_drag.is_some() || self.area.is_some() {
+            return None;
+        }
+        let [pick @ Pick::SketchPoint { sketch, entity, index }] = self.session.selection.as_slice() else { return None };
+        if !self.point_is_held(pick) {
+            return None;
+        }
+        let sk = self.session.active_sketch()?;
+        let point = constraints::point_of(&sk.entities, Element::Point { entity: *entity, index: *index })?;
+        let at = self.to_screen(sk.plane.to_world(point))?;
+        Some((Rect::from_center_size(at + vec2(0.0, 34.0), vec2(22.0, 22.0)), *sketch, *entity, *index))
+    }
+
     /// Whether a chip applies to what's selected (the reference greys the rest out).
     pub(super) fn constraint_applies(&self, kind: &str) -> bool {
         let picked = self.picked_elements();
@@ -68,7 +91,8 @@ impl Workspace {
         let seg = |e: &SketchEntity| !constraints::segments(e).is_empty();
         let curve = |e: &SketchEntity| matches!(e, SketchEntity::Circle { .. } | SketchEntity::Arc { .. });
         match kind {
-            "disconnect" | "lock" | "make_construction" => n >= 1,
+            "disconnect" => n >= 1 || self.session.selection.iter().any(|p| self.point_is_held(p)),
+            "lock" | "make_construction" => n >= 1,
             "horizontal_vertical" => {
                 (n >= 1 && picked.iter().all(|(_, e)| matches!(e, SketchEntity::Line { .. })))
                     || (n == 0 && self.picked_sketch_points() == 2)
@@ -156,17 +180,25 @@ impl Workspace {
         let to_screen = |p: DVec2| self.to_screen(sk.plane.to_world(p));
         let mut used: HashMap<(i32, i32), u32> = HashMap::new();
         let mut out = Vec::new();
-        // Constraint Settings ▸ Always Show Constraints off (the default): only those of the selected elements.
+        // Body edge marks show as soon as a point links. Other marks follow Always Show Constraints.
         let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
         let all = self.settings.always_show_constraints;
         // Driving dimensions show as dimensions, not badges.
         for (i, c) in sk.constraints.iter().enumerate().filter(|(_, c)| {
             !matches!(
                 c,
-                Constraint::Distance { .. } | Constraint::Radius { .. } | Constraint::Angle { .. } | Constraint::PointDistance { .. }
+                Constraint::Distance { .. }
+                    | Constraint::Radius { .. }
+                    | Constraint::Angle { .. }
+                    | Constraint::PointDistance { .. }
+                    | Constraint::Coincident { b: Element::BodyCorner { .. }, .. }
             )
         }) {
-            if !all && self.selected_constraint != Some((sk.id, i)) && !c.elements().iter().any(|el| picked.contains(&el.entity())) {
+            if !all
+                && !c.on_body()
+                && self.selected_constraint != Some((sk.id, i))
+                && !c.elements().iter().any(|el| picked.contains(&el.entity()))
+            {
                 continue;
             }
             // The badge goes by the element that moved to meet the constraint (the last one; the origin never moves), a
@@ -177,13 +209,13 @@ impl Workspace {
                 els.reverse();
             }
             let count = if matches!(c, Constraint::Offset { .. }) { 2 } else { 1 };
-            for el in els.into_iter().filter(|el| !matches!(el, Element::Origin { .. })).take(count) {
+            for el in els.into_iter().filter(|el| !el.is_fixed()).take(count) {
                 let Some(e) = sk.entities.get(el.entity() as usize) else { continue };
                 let anchor = match el {
                     Element::Point { index, .. } => constraints::points(e).get(index as usize).copied(),
                     Element::Segment { index, .. } => constraints::segments(e).get(index as usize).map(|s| (s.0 + s.1) / 2.0),
                     Element::Curve { .. } => constraints::curve(e).map(|(c, r)| c + DVec2::new(0.0, r)),
-                    Element::Origin { .. } => None,
+                    Element::Origin { .. } | Element::BodyEdge { .. } | Element::BodyCorner { .. } => None,
                     Element::Center { .. } => constraints::point_of(&sk.entities, el),
                 };
                 let Some(at) = anchor.and_then(to_screen) else { continue };
@@ -223,6 +255,14 @@ impl Workspace {
             painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
             glyph(painter, r.shrink(4.0), &c);
         }
+        if let Some((r, ..)) = self.link_button()
+            && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
+        {
+            let fill = if hover.is_some_and(|p| r.contains(p)) { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) };
+            painter.rect_filled(r, radius(4), fill);
+            painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
+            crate::icons::paint(painter, r.shrink(3.0), crate::icons::Icon::Disconnect, Color32::WHITE);
+        }
     }
 }
 
@@ -253,6 +293,10 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
         Constraint::Offset { .. } => crate::icons::paint(p, r.expand(2.0), crate::icons::Icon::OffsetEdge, Color32::WHITE),
         Constraint::Coincident { .. } => {
             p.circle_filled(r.center(), 3.0, Color32::WHITE);
+        }
+        Constraint::Midpoint { b: Element::BodyEdge { .. }, .. } => {
+            p.line_segment([pos2(l, t), pos2(rt, b)], s);
+            p.line_segment([pos2(rt, t), pos2(l, b)], s);
         }
         Constraint::Midpoint { .. } => {
             p.line_segment([pos2(l, cy), pos2(rt, cy)], s);
