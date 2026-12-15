@@ -901,9 +901,14 @@ pub fn point_of(es: &[SketchEntity], el: Element) -> Option<DVec2> {
     }
 }
 
-fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
+/// The endpoints of a straight sketch segment or body edge.
+pub fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
     match el {
         Element::Segment { entity, index } => segments(es.get(entity as usize)?).get(index as usize).copied(),
+        Element::BodyEdge { shape: shape @ EdgeShape::Line(_), .. } => match shape.entity() {
+            SketchEntity::Line { a, b } => Some((a, b)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -1062,6 +1067,12 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         Constraint::PointDistance { a, b, value, .. } => {
             let p = point_of(es, a)?;
             match b {
+                Element::BodyEdge { .. } => {
+                    let (start, end) = segment_of(es, a)?;
+                    let edge = segment_of(es, b)?;
+                    let (d0, d1) = (line_distance(start, edge), line_distance(end, edge));
+                    vec![((d0 + d1) / 2.0).abs() - value, d1 - d0]
+                }
                 Element::Segment { .. } => vec![line_distance(p, segment_of(es, b)?).abs() - value],
                 _ => vec![p.distance(point_of(es, b)?) - value],
             }

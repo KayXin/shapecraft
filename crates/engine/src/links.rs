@@ -114,6 +114,37 @@ pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2) -> Opt
     })
 }
 
+/// The straight edge a new dimension can use at this sketch's step.
+pub(crate) fn dimension_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
+    let shape = EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)?;
+    if !matches!(shape, EdgeShape::Line(_)) {
+        return None;
+    }
+    let bodies = s.bodies_at_sketch()?;
+    let b = bodies.iter().find(|b| b.id == body)?;
+    let (edge, shape) = if s.editing_past() {
+        let plane = s.doc.sketch(sketch)?.plane;
+        let mut same = edges_of(s, b, &plane, None).into_iter().filter_map(|e| {
+            let past = EdgeShape::of(&e.curve)?;
+            same_place(&past, &shape).then_some((e.edge, past))
+        });
+        let found = same.next()?;
+        if same.next().is_some() {
+            return None;
+        }
+        found
+    } else {
+        (edge, shape)
+    };
+    refs::beside(b, edge)?;
+    Some(Element::BodyEdge { body, edge, shape })
+}
+
+/// Records which body edge a new dimension depends on.
+pub(crate) fn record_dimension(s: &mut Session, p: &Params, a: Element, b: Element) {
+    log(s, p, &CONSTRAINED, Map::from_iter([("holds".into(), json!([a, b]))]));
+}
+
 /// The link among the edges of body `body` that the point touches: a corner, else a middle, else anywhere along.
 fn link_on(body: ItemId, touching: &[(u32, EdgeShape, DVec2)], a: Element, at: DVec2, reach: f64) -> Option<(Constraint, DVec2)> {
     for (i, (first, shape, _)) in touching.iter().enumerate() {
@@ -544,7 +575,7 @@ fn can_hold(sk: &Sketch, entities: &[SketchEntity], constraints: &[Constraint], 
 const EDITED: [&str; 4] = ["was", "holds", "sizes", "joins"];
 
 /// The parameters of a constraint that only a replay uses: the curves it moved as they were before and after it.
-const CONSTRAINED: [&str; 2] = ["was", "to"];
+const CONSTRAINED: [&str; 3] = ["was", "to", "holds"];
 
 /// The sketch's curves and constraints after a command, not solved yet.
 type Edited = (Vec<SketchEntity>, Vec<Constraint>);
@@ -620,7 +651,7 @@ fn carried_on(entities: &[SketchEntity], was: Option<&Value>, to: &[(u32, Sketch
 /// Has a recorded constraint start from where it left the curves it moved (see [`record_solved`]): they stay there when
 /// their links let go. Gives the curves as they were until then. A live call ignores the keys, and they aren't logged.
 pub(crate) fn start_where_left(s: &mut Session, p: &Params, sketch: ItemId) -> Option<Vec<SketchEntity>> {
-    let [was, to] = CONSTRAINED.map(|k| p.raw(k));
+    let [was, to, _] = CONSTRAINED.map(|k| p.raw(k));
     if !s.replaying {
         log(s, p, &CONSTRAINED, Map::new());
         return None;
@@ -723,11 +754,15 @@ pub(crate) fn record_solved(s: &mut Session, command: &str, p: &Value, before: &
     if now.is_empty() || now.len() > 10_000 || !now.iter().all(|(_, e)| sound(e)) {
         return;
     }
+    let holds = s.log_params.as_ref().and_then(|p| p.get("holds")).filter(|_| !edit).cloned();
     let mut params = given.clone();
     params.retain(|k, _| !EDITED.contains(&k.as_str()) && !CONSTRAINED.contains(&k.as_str()));
     params.insert("was".into(), json!(was));
     if !edit {
         params.insert("to".into(), json!(now));
+        if let Some(holds) = holds {
+            params.insert("holds".into(), holds);
+        }
         s.log_params = Some(Value::Object(params));
         return;
     }
@@ -761,7 +796,7 @@ pub(crate) fn record_solved(s: &mut Session, command: &str, p: &Value, before: &
 
 /// The parameters of a deletion that only a replay uses: the point whose link was deleted, or the place of the deleted
 /// constraint among those that aren't links to a body, and that constraint.
-const DELETED: [&str; 3] = ["link", "plain", "was"];
+const DELETED: [&str; 4] = ["link", "plain", "was", "holds"];
 
 /// Whether two constraints are the same kind on the same elements, whatever their sizes and wherever the origin lies.
 fn alike(a: &Constraint, b: &Constraint) -> bool {
@@ -772,11 +807,15 @@ fn alike(a: &Constraint, b: &Constraint) -> bool {
 /// Which of the sketch's constraints to delete: the one at `index`, and in a replay the one that was there when the links
 /// before it may have let go meanwhile (`None` when it's gone itself).
 pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64) -> Result<Option<usize>> {
-    let [link, plain, was] = DELETED.map(|k| p.raw(k));
+    let [link, plain, was, holds] = DELETED.map(|k| p.raw(k));
     let no_sketch = || EngineError::BadParams(format!("no sketch {}", sketch.0));
     let constraints = &s.doc.sketch(sketch).ok_or_else(no_sketch)?.constraints;
     let mut plain_ones = constraints.iter().enumerate().filter(|(_, c)| !c.on_body());
     if s.replaying {
+        if let Some([a, b]) = parsed::<[Element; 2]>(holds) {
+            let Some(b) = now(s, sketch, b) else { return Ok(None) };
+            return Ok(constraints.iter().position(|c| matches!(*c, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b))));
+        }
         if let Some(end) = parsed::<[u32; 2]>(link) {
             return Ok(constraints.iter().position(|c| body_link(c).is_some_and(|(a, _)| a == end)));
         }
@@ -802,6 +841,8 @@ pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64)
         if has_links(s, sketch) {
             if let Some((end, _)) = body_link(deleted) {
                 new.insert("link".into(), json!(end));
+            } else if let Constraint::PointDistance { a, b: b @ Element::BodyEdge { .. }, .. } = *deleted {
+                new.insert("holds".into(), json!([a, b]));
             } else {
                 new.insert("plain".into(), json!(plain_ones.filter(|(i, _)| *i < at).count()));
                 new.insert("was".into(), json!(deleted));

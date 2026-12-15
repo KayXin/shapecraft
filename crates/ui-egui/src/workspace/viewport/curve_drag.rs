@@ -681,6 +681,37 @@ mod tests {
             });
         }
 
+        #[test]
+        fn a_rectangle_side_can_be_dimensioned_from_a_body_edge() {
+            for body_first in [false, true] {
+                let (mut ws, ctx) = on_board();
+                let a = uv(&ws, -100.0, -100.0);
+                let b = uv(&ws, -40.0, -20.0);
+                ws.session.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+                let sketch_side = screen(&ws, uv(&ws, -100.0, -63.0));
+                let body_edge = screen(&ws, uv(&ws, -200.0, 17.0));
+                let side = ws.pick_at(sketch_side).unwrap().0;
+                let edge = ws.pick_at(body_edge).unwrap().0;
+                assert!(matches!(side, shapecraft_doc::Pick::SketchEntity { .. }));
+                assert!(matches!(edge, shapecraft_doc::Pick::Edge { .. }));
+                ws.session.selection = if body_first { vec![edge, side] } else { vec![side, edge] };
+                frame(&ctx, &mut ws, Vec::new());
+                let dims = ws.point_dims();
+                let [dim] = dims.as_slice() else { panic!("expected one edge-to-edge dimension, got {}", dims.len()) };
+                assert!(dim.live && (dim.value - 100.0).abs() < 1e-6);
+                assert!(ws.entity_dims().is_empty());
+                use crate::workspace::viewport::dimensions::{DimEdit, DimKind};
+                ws.apply_dim(
+                    DimEdit { sketch: dim.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((dim.a, dim.b)) },
+                    85.0,
+                );
+                let dims = ws.point_dims();
+                let [dim] = dims.as_slice() else { panic!("expected one kept dimension, got {}", dims.len()) };
+                assert!(!dim.live && (dim.value - 85.0).abs() < 1e-5, "{}", dim.value);
+                assert!(ws.session.selection.is_empty());
+            }
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;

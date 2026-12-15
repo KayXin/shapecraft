@@ -2003,3 +2003,59 @@ fn moving_a_curve_drops_its_links() {
         }
     }
 }
+
+#[test]
+fn a_dimension_to_a_body_edge_follows_that_edge_through_history() {
+    let mut s = session();
+    board(&mut s);
+    let a = uv(&s, -100.0, -100.0);
+    let b = uv(&s, -40.0, -20.0);
+    s.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+    let edge = edges_where(&s, 0, |p| (p[0] + 200.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3)[0];
+    let sk = s.active_sketch().unwrap();
+    let line = sk.entities.iter().position(|e| points(e).iter().all(|p| (sk.plane.to_world(*p).x + 100.0).abs() < 1e-6)).unwrap();
+    let body = s.doc.bodies[0].id;
+    let shape = EdgeShape::Line([0, 0, 1, 1]);
+    let pick = Element::BodyEdge { body, edge, shape };
+    let side = Element::Segment { entity: line as u32, index: 0 };
+    let set = |s: &mut Session, value| {
+        s.execute("constrain", &json!({"kind": "point_distance", "elements": [side, pick], "value": value})).unwrap();
+    };
+    set(&mut s, 85);
+    set(&mut s, 75);
+    assert_eq!(links(&s), 1);
+    let world_x = |s: &Session| end(s, line, 0).x;
+    assert!((world_x(&s) + 125.0).abs() < 1e-5);
+    grow(&mut s);
+    assert_eq!(links(&s), 1);
+    assert!((world_x(&s) + 175.0).abs() < 1e-5);
+    let dimension = s.active_sketch().unwrap().constraints.iter().position(Constraint::on_body).unwrap();
+    s.execute("delete_constraint", &json!({"index": dimension})).unwrap();
+    rebuild_unchanged(&mut s);
+    assert_eq!(links(&s), 0);
+}
+
+#[test]
+fn a_dimension_to_a_removed_body_edge_lets_go() {
+    let mut s = suppressed(round_right_edge);
+    draw(&mut s, [130.0, -40.0], [130.0, 40.0]);
+    let edge = right_edge(&s)[0];
+    let body = s.doc.bodies[0].id;
+    s.execute(
+        "select",
+        &json!({"picks": [
+            shapecraft_doc::Pick::Edge { body, edge },
+            shapecraft_doc::Pick::SketchEntity { sketch: s.active_sketch.unwrap(), entity: 0 },
+        ]}),
+    )
+    .unwrap();
+    s.execute("constrain", &json!({"kind": "point_distance", "value": 60})).unwrap();
+    assert_eq!(links(&s), 1);
+    let was = s.active_sketch().unwrap().clone();
+
+    turn_step_1(&mut s, true);
+    assert_eq!(links(&s), 0);
+    assert_same_curves(&s, &was);
+    turn_step_1(&mut s, false);
+    assert_same(&s, &was);
+}

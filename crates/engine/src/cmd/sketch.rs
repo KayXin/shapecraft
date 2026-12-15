@@ -1128,32 +1128,60 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     if !(value.is_finite() && value > 1e-9 && value < 1e9) {
         return Err(EngineError::BadParams("a dimension must be a positive number".into()));
     }
-    let els: Vec<Element> = if p.has("elements") {
+    let recorded = s.replaying && p.has("holds");
+    let els: Vec<Element> = if recorded {
+        p.parse("holds")?
+    } else if p.has("elements") {
         p.parse("elements")?
     } else {
         let pts = picked_points(s, p)?.into_iter();
         let lines = s.selection.iter().filter_map(|pk| match *pk {
             Pick::SketchEntity { sketch, entity } if sketch == id => Some(Element::Segment { entity, index: 0 }),
+            Pick::Edge { body, edge } => crate::links::dimension_edge(s, id, body, edge),
             _ => None,
         });
         pts.chain(lines).collect()
+    };
+    let body_distance = match els[..] {
+        [a @ Element::Segment { .. }, b @ Element::BodyEdge { body, edge, .. }]
+        | [b @ Element::BodyEdge { body, edge, .. }, a @ Element::Segment { .. }] => {
+            let kept = || {
+                s.doc.sketch(id).is_some_and(|sk| {
+                    sk.constraints.iter().any(|c| matches!(*c, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b)))
+                })
+            };
+            let current = if recorded {
+                (!s.links_off).then(|| crate::links::now(s, id, b)).flatten()
+            } else if p.has("elements") && !kept() {
+                crate::links::dimension_edge(s, id, body, edge)
+            } else {
+                Some(b)
+            };
+            match current {
+                Some(b @ Element::BodyEdge { shape: shapecraft_doc::EdgeShape::Line(_), .. }) => Some((a, b)),
+                _ if recorded => return Ok(json!({ "kind": "Distance" })),
+                _ => return Err(EngineError::NotAvailable("pick a straight body edge on the sketch plane".into())),
+            }
+        }
+        _ => None,
     };
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     let ok_point = |e: &Element| is_point_of(&sketch.entities, e);
     let ok_line = |e: &Element| matches!(*e, Element::Segment { entity, index } if index == 0 && matches!(sketch.entities.get(entity as usize), Some(SketchEntity::Line { .. })));
     let same = |o: &Constraint, a, b| matches!(*o, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b) || (x, y) == (b, a));
     let is_kept = |a, b| sketch.constraints.iter().any(|o| same(o, a, b));
-    let (a, b) = match els[..] {
-        [a, b] if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
+    let (a, b) = match (body_distance, els.as_slice()) {
+        (Some((a, b)), _) if ok_line(&a) && (recorded || line_gap(&sketch.entities, a, b).is_some() || is_kept(a, b)) => (a, b),
+        (None, &[a, b]) if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
         // A distance kept between two lines can be typed again even if they have turned: it makes them parallel.
-        [a, b] if ok_line(&a) && ok_line(&b) && a != b && (line_gap(&sketch.entities, a, b).is_some() || is_kept(a, b)) => (a, b),
+        (None, &[a, b]) if ok_line(&a) && ok_line(&b) && a != b && (line_gap(&sketch.entities, a, b).is_some() || is_kept(a, b)) => (a, b),
         _ => return Err(EngineError::NotAvailable("pick two points, a point and a line, or two parallel lines".into())),
     };
-    let between_lines = ok_line(&a);
+    let between_sketch_lines = ok_line(&a) && ok_line(&b);
     let c = keep_place(sketch, Constraint::PointDistance { a, b, value, spot: None });
     sketch.constraints.retain(|o| !same(o, a, b));
     let mut all = sketch.constraints.clone();
-    if between_lines {
+    if between_sketch_lines {
         // One from an end of either line says the same.
         all.retain(|o| !keeps_gap(&sketch.entities, o, a, b));
         if !all.iter().any(|o| matches!(*o, Constraint::Parallel { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a))) {
@@ -1161,12 +1189,16 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     all.push(c);
-    let pinned = pinned_curves(&[a], &[b]);
+    let pinned = if b.on_body() { BTreeSet::new() } else { pinned_curves(&[a], &[b]) };
     let solved = solve_added(&sketch.entities, &all, &pinned)
         .ok_or_else(|| EngineError::NotAvailable("Distance can't be added: it conflicts with the sketch's other constraints".into()))?;
     sketch.entities = solved;
     sketch.constraints = all;
-    Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": "Distance" }))
+    let index = sketch.constraints.len() - 1;
+    if b.on_body() && !s.replaying {
+        crate::links::record_dimension(s, p, a, b);
+    }
+    Ok(json!({ "constraint": index, "kind": "Distance" }))
 }
 
 /// The Distance Type given as `key`, straight between the ends when there is none.
