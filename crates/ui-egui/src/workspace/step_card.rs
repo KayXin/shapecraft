@@ -2198,6 +2198,27 @@ mod cut_tests {
     }
 
     #[test]
+    fn return_keeps_a_pull_and_closes_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let t = ExtrudeTool { distance: 15.0, draft_active: false, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(pull_of(&ws, step), (15.0, 5.0));
+        assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none());
+    }
+
+    #[test]
+    fn return_on_a_typed_value_applies_it_and_keeps_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.numeric = Some("12".into());
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(pull_of(&ws, step).0, 12.0);
+        assert_eq!(ws.history.open, Some(step), "the first Return only takes the value");
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ws.history.open.is_none(), "the second closes the card");
+    }
+
+    #[test]
     fn a_draft_typed_as_an_expression_still_opens_the_step() {
         let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
         apply(&mut ws, Source::Step(step), "draft", json!("4 + 3"));

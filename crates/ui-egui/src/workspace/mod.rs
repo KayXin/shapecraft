@@ -767,6 +767,19 @@ impl Workspace {
         self.tool = tools::Tool::Idle;
     }
 
+    /// A History step's card open: keeps its edits (a valid typed value too) and closes the card, as Done does.
+    pub(crate) fn accept_open_step(&mut self) {
+        if self.tool.opened_step().is_some() {
+            if self.numeric.is_some() && self.typed_ok() {
+                self.commit_tool();
+            }
+            self.finish_live();
+        } else {
+            self.history.open = None;
+            self.history.editing = None;
+        }
+    }
+
     /// Done on a live result: the tool ends and, outside sketches, nothing stays picked (Offset Face, Fillet, Move on
     /// a face or a body, Extrude alike).
     pub(crate) fn finish_live(&mut self) {
