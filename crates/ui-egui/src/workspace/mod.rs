@@ -665,6 +665,8 @@ pub(crate) struct PullLimit {
     pub good: f64,
     pub bad: Option<f64>,
     doc: Option<shapecraft_doc::Document>,
+    /// A History step's look at the biggest size that worked.
+    look: Option<(usize, history::StepLook)>,
     key: String,
 }
 
@@ -688,11 +690,13 @@ impl PullLimit {
             Some(doc) if size >= self.good => {
                 self.good = size;
                 self.doc = Some(doc.clone());
+                self.look.clone_from(&preview.look);
             }
             Some(_) => {}
             None => {
                 self.bad = Some(self.bad.map_or(size, |b| b.min(size)));
                 preview.doc = self.doc.clone();
+                preview.look = self.look.clone();
             }
         }
     }
@@ -1618,6 +1622,21 @@ impl Workspace {
 #[cfg(test)]
 mod pull_limit {
     use super::*;
+
+    /// A History step pulled past the limit keeps the green of the biggest that worked, with its shape.
+    #[test]
+    fn a_pull_past_the_limit_keeps_its_green() {
+        let mut l = PullLimit::default();
+        let look = history::StepLook { made: vec![[glam::DVec3::splat(2.0); 3]], ..Default::default() };
+        let mut good = Preview::new("2".into(), 0.0, Ok(shapecraft_doc::Document::default()));
+        good.look = Some((3, look));
+        l.learn(2.0, &mut good);
+        let mut failed = Preview::new("3".into(), 0.0, Err(shapecraft_engine::EngineError::BadParams("no".into())));
+        l.learn(3.0, &mut failed);
+        assert!(failed.doc.is_some());
+        let kept = failed.look.as_ref().map(|(s, l)| (*s, l.made.len()));
+        assert_eq!(kept, Some((3, 1)), "the green at the limit stays with it");
+    }
 
     /// A fillet pulled past what the part can take finds the limit and stays there, showing the biggest that worked.
     #[test]
