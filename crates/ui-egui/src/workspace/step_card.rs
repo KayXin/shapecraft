@@ -2473,6 +2473,32 @@ mod cut_tests {
         assert!(shown > now + 1e-3, "a thicker shell shows: {shown} vs {now}");
     }
 
+    /// A release that rebuilds in the background keeps the pull on screen until it lands, and grabbing the handle
+    /// meanwhile starts no other rebuild.
+    #[test]
+    fn a_release_rebuilding_keeps_the_pull_shown() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        ws.heavy_wait = std::time::Duration::ZERO;
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert!(ws.apply_extrude(&t));
+        assert!(ws.working.is_some(), "the release rebuilds in the background");
+        ws.update_preview();
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "the pull stays shown: {}", top(&ws.shown_doc()));
+        ws.tool = hold(extrude_tool(&ws), 17.0);
+        ws.now += 1.0;
+        ws.update_preview();
+        assert!(!ws.preview_pending(), "no rebuild starts meanwhile");
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "{}", top(&ws.shown_doc()));
+        finish_working(&mut ws);
+        ws.tool = Tool::Extrude(ExtrudeTool { dragging: None, ..extrude_tool(&ws) });
+        ws.update_preview();
+        assert!(ws.preview.is_none());
+        assert!((top(&ws.session.doc) - 15.0).abs() < 1e-4, "{}", top(&ws.session.doc));
+    }
+
     #[test]
     fn cancel_mid_pull_shows_the_step_as_it_was() {
         let (mut ws, _) = extrude_opened();
