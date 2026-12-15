@@ -649,11 +649,14 @@ impl Workspace {
             }
             return;
         }
-        // A History step's card open: a click off the step keeps its edits and closes the card, then picks as usual.
+        // A History step's card open: a click on the step itself leaves it be; anywhere else keeps its edits and
+        // closes the card, then picks as usual.
         if self.open_step_alone()
             && let Some(step) = self.history.open
-            && !self.pick_at(c).is_some_and(|(_, at)| crate::workspace::history::on_step(&self.session, step, at))
         {
+            if self.pick_at(c).is_some_and(|(_, at)| crate::workspace::history::on_step(&self.session, step, at)) {
+                return;
+            }
             self.accept_open_step();
         }
         // A Fillet or Chamfer still being pulled: ⇧ on another edge of its body adds it to this step, and on
@@ -2705,10 +2708,46 @@ mod open_step_click_tests {
         assert!(matches!(ws.session.selection.as_slice(), [Pick::Face { body, .. }] if *body == b), "{:?}", ws.session.selection);
     }
 
+    /// A 40 × 20 × 20 block with a 20 × 10 hole cut through it; the cut's step opened.
+    fn cut_opened() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Open cut clicks");
+        for (corner, opposite, result) in [([0, 0], [40, 20], "new"), ([10, 5], [30, 15], "subtract")] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": corner, "opposite": opposite})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": result})).unwrap();
+            s.active_sketch = None;
+        }
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    #[test]
+    fn a_click_on_the_wall_a_cut_made_keeps_the_card() {
+        let (mut ws, step) = cut_opened();
+        click(&mut ws, DVec3::new(20.0, 15.0, 18.0));
+        assert_eq!(ws.history.open, Some(step));
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+
+    #[test]
+    fn a_click_on_the_face_a_cut_went_through_closes_the_card() {
+        let (mut ws, _) = cut_opened();
+        click(&mut ws, DVec3::new(35.0, 10.0, 20.0));
+        assert!(ws.history.open.is_none());
+    }
+
     #[test]
     fn a_click_on_the_steps_own_body_keeps_the_card() {
         let (mut ws, step) = opened();
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert_eq!(ws.history.open, Some(step));
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
     }
 }
