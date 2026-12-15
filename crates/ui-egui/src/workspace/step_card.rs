@@ -2218,6 +2218,29 @@ mod cut_tests {
         assert!(ws.history.open.is_none(), "the second closes the card");
     }
 
+    /// Return typed into a card field saves the field; the same Return doesn't also close the card.
+    #[test]
+    fn return_in_a_card_field_saves_it_and_keeps_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let ctx = egui::Context::default();
+        let frame = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        frame(&mut ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        frame(&mut ws, Vec::new());
+        frame(&mut ws, vec![egui::Event::Text("12".into())]);
+        let enter =
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut ws, vec![enter]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step).0, 12.0);
+        assert_eq!(ws.history.open, Some(step), "the card stays");
+        assert!(ws.search.is_none());
+    }
+
     #[test]
     fn a_draft_typed_as_an_expression_still_opens_the_step() {
         let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));

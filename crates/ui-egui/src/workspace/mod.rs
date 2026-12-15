@@ -610,6 +610,8 @@ pub struct Workspace {
     pub keys_blocked: bool,
     /// A popup that takes the keyboard was open when this frame began (its closing key isn't ours too).
     popup_had_keys: bool,
+    /// A text field had the keyboard when this frame began: its Return (or Escape) isn't ours too, even once it lets go.
+    field_had_keys: bool,
     pub(crate) now: f64,
     /// What the running tool would produce, shown in place while you drag or type (live geometry).
     pub(crate) preview: Option<Preview>,
@@ -1110,6 +1112,7 @@ impl Workspace {
             clip_out: None,
             keys_blocked: false,
             popup_had_keys: false,
+            field_had_keys: false,
             now: 0.0,
             preview: None,
         }
@@ -1353,6 +1356,7 @@ impl Workspace {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         self.popup_had_keys = self.popup_takes_keys();
+        self.field_had_keys = ui.ctx().text_edit_focused();
         self.poll_import(ui.ctx());
         self.poll_working(ui.ctx());
         if self.preview_pending() {

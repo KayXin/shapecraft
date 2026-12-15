@@ -41,7 +41,7 @@ impl Workspace {
         }
         // (A popup open when the frame began had this frame's keys, even if one of them just closed it: the Escape
         // that closes Search doesn't also leave the sketch.)
-        if self.popup_had_keys || self.popup_takes_keys() || ui.ctx().egui_wants_keyboard_input() {
+        if self.popup_had_keys || self.field_had_keys || self.popup_takes_keys() || ui.ctx().egui_wants_keyboard_input() {
             if let Some(t) = self.clip_out.take() {
                 ui.ctx().copy_text(t);
             }
