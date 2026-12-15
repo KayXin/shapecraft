@@ -633,3 +633,24 @@ fn a_dimension_deleted_in_an_older_sketch_stays_deleted() {
     assert!(!s.active_sketch().unwrap().constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::Distance { .. })));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A project just opened keeps no models after each step; made again in a fork and kept, what a step added is
+/// known again.
+#[test]
+fn models_made_again_show_what_a_step_added_after_reopening() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [15, 2], "opposite": [30, 8]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 6, "result": "union"})).unwrap();
+    let mut opened = Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+    let step = opened.all_steps().len() - 1;
+    assert!(opened.step_added(step).is_none(), "nothing kept yet");
+    let kept = opened.models_rebuilt().expect("replays");
+    opened.keep_models(kept);
+    let added = opened.step_added(step).expect("kept now");
+    let lo_x = added.iter().flat_map(|m| m.positions.iter()).fold(f32::MAX, |l, p| l.min(p[0]));
+    assert!((lo_x - 20.0).abs() < 1e-3, "only the part outside the box: {lo_x}");
+}

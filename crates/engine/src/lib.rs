@@ -27,6 +27,7 @@ pub mod progress;
 mod refs;
 pub mod thread;
 pub use cmd::{CommandSpec, body_edge_entities, face_offset, offset_body_edges, offset_entities, registry};
+pub use history::KeptModels;
 pub use params::Params;
 
 #[derive(Debug, thiserror::Error)]
