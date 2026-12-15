@@ -1899,14 +1899,19 @@ fn step_tool(ws: &mut Workspace) {
         ws.tool = Tool::Idle;
         return;
     }
-    // An opened Extrude's draft handle stays where its step is: after the card's edit, one that landed late or didn't
-    // work, or an undo.
+    // An opened Extrude's handles stay where its step is: after the card's edit, one that landed late or didn't work,
+    // or an undo. A handle being dragged keeps its own value until it's let go.
     if ws.working.is_none()
-        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), drafting: None, .. }) = ws.tool
+        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), .. }) = ws.tool
         && let Some(e) = step_extrude(ws, i)
         && let Tool::Extrude(t) = &mut ws.tool
     {
-        t.draft = e.draft;
+        if t.drafting.is_none() {
+            t.draft = e.draft;
+        }
+        if t.dragging.is_none() {
+            t.distance = e.distance;
+        }
     }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
@@ -2269,6 +2274,12 @@ mod cut_tests {
         apply(&mut ws, Source::Step(step), "draft", json!(12));
         land(&mut ws);
         assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (12.0, 12.0), "the card's too");
+        apply(&mut ws, Source::Step(step), "distance", json!(14));
+        land(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (14.0, 14.0), "and the card's distance");
+        ws.commit_tool();
+        land(&mut ws);
+        assert_eq!(pull_of(&ws, step).0, 14.0, "Return keeps it");
     }
 
     /// The running tool's card: a draft that can't be built leaves the handle, so the next pull works.
@@ -2300,6 +2311,25 @@ mod cut_tests {
         apply(&mut ws, Source::Step(step), "draft", json!(60));
         step_tool(&mut ws);
         assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (8.0, 8.0), "one that can't be built moves nothing");
+    }
+
+    #[test]
+    fn the_cards_distance_moves_the_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        apply(&mut ws, Source::Step(step), "distance", json!(15));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (15.0, 15.0));
+        apply(&mut ws, Source::Step(step), "distance", json!(0));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (15.0, 15.0), "one that can't be built moves nothing");
+    }
+
+    #[test]
+    fn a_dragged_arrow_keeps_its_distance() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        ws.tool = Tool::Extrude(ExtrudeTool { distance: 13.0, dragging: Some((egui::pos2(0.0, 0.0), 10.0)), ..extrude_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (13.0, 10.0), "the drag isn't pulled back");
     }
 
     /// #115 (follow-up): while an Extrude step is open, the view shows each pull as it lands, and after a Cancel the
