@@ -20,11 +20,6 @@ const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
 
 impl Workspace {
-    /// A History step is under the pointer or open and its look is up (the model then draws see-through, #118).
-    pub(in crate::workspace) fn step_shown(&self) -> bool {
-        !self.visualizing && self.shown_step().is_some()
-    }
-
     pub(super) fn overlays(&self) -> Vec<Overlay> {
         let mut out = Vec::new();
         if self.view_opts.combs {

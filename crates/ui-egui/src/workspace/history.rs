@@ -1628,7 +1628,6 @@ mod look_tests {
         ws.history.open = Some(3);
         refresh(&mut ws);
         assert_eq!(ws.shown_step(), Some(3));
-        assert!(ws.step_shown(), "see-through while open");
         let (lo, hi) = made_x_range(&ws);
         assert!(lo >= 20.0 - 1e-3 && hi <= 30.0 + 1e-3, "only the joined block: {lo}..{hi}");
     }
