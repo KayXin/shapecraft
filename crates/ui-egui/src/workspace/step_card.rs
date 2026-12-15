@@ -731,7 +731,10 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         if let Some(t) = held.filter(|t| t.dragging.is_some()) {
             d1 = t.radius;
         }
-        let d2 = e.params.get("distance2").and_then(Value::as_f64);
+        let mut d2 = e.params.get("distance2").and_then(Value::as_f64);
+        if let Some(two) = held.and_then(|t| t.two.as_ref()).filter(|w| w.dragging.is_some()) {
+            d2 = Some(two.d2);
+        }
         let tangent = e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
         return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance", tangent), String::new()));
     }
@@ -1951,17 +1954,24 @@ fn step_tool(ws: &mut Workspace) {
             t.distance = e.distance;
         }
     }
-    // The same for an opened Fillet's or Chamfer's arrow and a Fillet's profile slider.
+    // The same for an opened Fillet's or Chamfer's arrow, a Fillet's profile slider and Two-Distance's second arrow
+    // (which comes and goes with the card's Type).
     if ws.working.is_none()
         && let Tool::Fillet(FilletTool { step: Some((i, _)), chamfer, .. }) = ws.tool
     {
         let f = step_fillet(ws, i);
-        let size = if chamfer {
-            ws.session.all_steps().get(i).and_then(|h| h.entries.first()).and_then(|e| e.params.get("distance")).and_then(Value::as_f64)
-        } else {
-            f.as_ref().map(|f| f.radius)
-        };
+        let all = ws.session.all_steps();
+        let chamfer_param = |k: &str| all.get(i).and_then(|h| h.entries.first()).and_then(|e| e.params.get(k)).and_then(Value::as_f64);
+        let (size, d2) =
+            if chamfer { (chamfer_param("distance"), chamfer_param("distance2")) } else { (f.as_ref().map(|f| f.radius), None) };
         if let Tool::Fillet(t) = &mut ws.tool {
+            if chamfer && !t.two.as_ref().is_some_and(|w| w.dragging.is_some()) {
+                if let (Some(w), Some(d2)) = (t.two.as_mut(), d2) {
+                    w.d2 = d2;
+                } else {
+                    t.two = d2.and_then(|d2| t.two_distance(d2));
+                }
+            }
             if t.dragging.is_none()
                 && let Some(size) = size
             {
@@ -2914,5 +2924,40 @@ mod cut_tests {
         ws.tool = Tool::Fillet(FilletTool { radius: 4.0, dragging: Some((egui::pos2(0.0, 0.0), 2.0)), ..fillet_tool(&ws) });
         step_tool(&mut ws);
         assert_eq!((fillet_tool(&ws).radius, card_value(&ws, step, "distance")), (4.0, Some(4.0)));
+    }
+
+    #[test]
+    fn the_cards_second_distance_moves_the_second_arrow() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "type", json!("two"));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(2.0), "Two-Distance in the card brings the second arrow");
+        apply(&mut ws, Source::Step(step), "distance2", json!(3));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(3.0));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "distance2"), Some(3.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "distance2", json!(25));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "distance2"), Some(3.0), "the step can't take 25");
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(3.0), "one the step can't take moves nothing");
+        apply(&mut ws, Source::Step(step), "type", json!("equal"));
+        step_tool(&mut ws);
+        assert!(fillet_tool(&ws).two.is_none(), "Equal Distance takes the second arrow away");
+    }
+
+    #[test]
+    fn a_held_second_arrow_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "type", json!("two"));
+        step_tool(&mut ws);
+        let mut t = fillet_tool(&ws);
+        let two = t.two.as_mut().expect("Two-Distance's second arrow");
+        two.d2 = 4.0;
+        two.dragging = Some((egui::pos2(0.0, 0.0), 2.0));
+        ws.tool = Tool::Fillet(t);
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(4.0));
+        assert_eq!(card_value(&ws, step, "distance2"), Some(4.0));
     }
 }
