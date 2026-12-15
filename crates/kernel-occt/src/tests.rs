@@ -1838,3 +1838,29 @@ fn faces_of_a_turned_body_offset_both_ways() {
         }
     }
 }
+
+#[test]
+fn a_wedge_run_into_a_notched_block_leaves_no_loose_edge() {
+    // 100×60×20 block with a 20×20 notch through its height at x 40..60 on the front.
+    let block = k().make_box(DVec3::ZERO, DVec3::new(100.0, 60.0, 20.0)).unwrap();
+    let notch = k().make_box(DVec3::new(40.0, 0.0, 0.0), DVec3::new(20.0, 20.0, 20.0)).unwrap();
+    let notched = k().boolean(BoolOp::Subtract, &block, &notch).unwrap();
+    // A triangle on the notch's right wall pulled 30 mm across the notch and 10 mm into the block: its top edge
+    // lies in the block's top face for those 10 mm.
+    let tri = [DVec3::new(60.0, 20.0, 20.0), DVec3::new(60.0, 20.0, 0.0), DVec3::new(60.0, 0.0, 0.0)];
+    let wedge = k().extrude_polygon(&tri, DVec3::new(-30.0, 0.0, 0.0)).unwrap();
+    let joined = k().boolean(BoolOp::Union, &notched, &wedge).unwrap();
+    assert!((k().mass_props(&joined).unwrap().volume - 116_000.0).abs() < 1e-3);
+    assert_eq!(k().face_count(&joined).unwrap(), 10);
+    assert_eq!(k().edge_count(&joined).unwrap(), 22);
+}
+
+#[test]
+fn a_cylinder_on_a_box_keeps_its_seam() {
+    let body = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let cyl = k().extrude_circle(DVec3::new(10.0, 10.0, 10.0), 5.0, DVec3::new(0.0, 0.0, 10.0)).unwrap();
+    let joined = k().boolean(BoolOp::Union, &body, &cyl).unwrap();
+    // The box's 12 edges plus every edge of the cylinder (its base circle becomes the rim on the box's top).
+    assert_eq!(k().edge_count(&joined).unwrap(), 12 + k().edge_count(&cyl).unwrap());
+    assert_eq!(k().face_count(&joined).unwrap(), 8);
+}

@@ -68,6 +68,7 @@
 #include <gp_Ax3.hxx>
 #include <ElSLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -277,6 +278,43 @@ TopoDS_Shape merge_near_coplanar(const TopoDS_Shape& shape, double tol) {
   }
 }
 
+// `shape` without edges that lie inside a face with that face on both sides (an edge of the tool lying in a face is
+// cut into it), when there are such and the result stays valid. A seam and the open rim of a surface body stay.
+TopoDS_Shape drop_lone_edges(const TopoDS_Shape& shape) {
+  try {
+    TopTools_IndexedDataMapOfShapeListOfShape faces_of;
+    TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, faces_of);
+    BRepTools_ReShape reshape;
+    bool any = false;
+    for (int i = 1; i <= faces_of.Extent(); ++i) {
+      if (faces_of(i).Extent() != 1) continue;
+      const TopoDS_Edge& edge = TopoDS::Edge(faces_of.FindKey(i));
+      const TopoDS_Face& face = TopoDS::Face(faces_of(i).First());
+      if (BRep_Tool::IsClosed(edge, face)) continue;
+      int uses = 0;
+      bool internal = false;
+      for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        if (!e.Current().IsSame(edge)) continue;
+        ++uses;
+        internal = internal || e.Current().Orientation() == TopAbs_INTERNAL;
+      }
+      if (!internal && uses < 2) continue;
+      reshape.Remove(edge);
+      any = true;
+    }
+    if (!any) return shape;
+    TopoDS_Shape cleaned = reshape.Apply(shape);
+    if (cleaned.IsNull()) return shape;
+    ShapeFix_Shape fix(cleaned);
+    fix.Perform();
+    cleaned = fix.Shape();
+    BRepCheck_Analyzer check(cleaned);
+    return check.IsValid() ? cleaned : shape;
+  } catch (const Standard_Failure&) {
+    return shape;
+  }
+}
+
 template <class Op>
 TopoDS_Shape merged_result(Op& op) {
   const TopoDS_Shape plain = op.Shape();
@@ -285,7 +323,7 @@ TopoDS_Shape merged_result(Op& op) {
   } catch (const Standard_Failure&) {
     return plain;
   }
-  return merge_near_coplanar(op.Shape(), 1e-5);
+  return drop_lone_edges(merge_near_coplanar(op.Shape(), 1e-5));
 }
 
 // Two straight-walled free-form faces that run on into each other over a straight edge, as a thread's walls do once a
