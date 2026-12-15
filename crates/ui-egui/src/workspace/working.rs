@@ -49,6 +49,8 @@ pub struct Working {
 pub(crate) struct PreviewJob {
     key: String,
     rx: Receiver<Result<Document, EngineError>>,
+    /// When it started (the window's clock): a pulled History step's next rebuild counts its gap from here.
+    started: f64,
 }
 
 /// How long a failed step may go on looking for a value that works, and how many it tries.
@@ -198,9 +200,9 @@ impl Workspace {
         if let Some(job) = &self.preview_job {
             match job.rx.try_recv() {
                 Ok(doc) => {
-                    let key = job.key.clone();
+                    let (key, started) = (job.key.clone(), job.started);
                     self.preview_job = None;
-                    self.preview = Some(Preview::new(key, self.now, doc));
+                    self.preview = Some(Preview::new(key, started, doc));
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => self.preview_job = None,
@@ -209,10 +211,9 @@ impl Workspace {
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
             return;
         }
-        // A History step pulled: not while a release still rebuilds, and at most one rebuild every 80 ms.
-        if id == "edit_step"
-            && (self.working.is_some() || self.preview.as_ref().is_some_and(|p| self.now - p.computed_at < STEP_PREVIEW_GAP_S))
-        {
+        // A History step pulled: at most one rebuild every 80 ms (the caller starts none while a release rebuilds).
+        if id == "edit_step" && self.preview.as_ref().is_some_and(|p| self.now - p.computed_at < STEP_PREVIEW_GAP_S) {
+            self.step_preview_due = true;
             return;
         }
         let mut fork = self.session.fork_for_preview();
@@ -230,13 +231,13 @@ impl Workspace {
         }
         match rx.recv_timeout(PREVIEW_INLINE) {
             Ok(doc) => self.preview = Some(Preview::new(key, self.now, doc)),
-            Err(_) => self.preview_job = Some(PreviewJob { key, rx }),
+            Err(_) => self.preview_job = Some(PreviewJob { key, rx, started: self.now }),
         }
     }
 
     /// Whether a live preview is still being worked out (the view keeps drawing meanwhile).
     pub(crate) fn preview_pending(&self) -> bool {
-        self.preview_job.is_some()
+        self.preview_job.is_some() || self.step_preview_due
     }
 }
 
@@ -406,6 +407,19 @@ mod tests {
             let v = volume(&ws);
             assert!(v < solid - 0.5 && v > solid * 0.95, "{id}: {v}");
         }
+    }
+
+    /// A step preview that lands a while after it started counts as made when it started, so the next one's 80 ms
+    /// gap isn't added on top of a slow rebuild.
+    #[test]
+    fn a_late_step_preview_counts_from_when_it_started() {
+        let (mut ws, _, _) = block();
+        let (tx, rx) = channel();
+        ws.preview_job = Some(PreviewJob { key: "k".into(), rx, started: 1.0 });
+        tx.send(Ok(ws.session.doc.clone())).unwrap();
+        ws.now = 1.5;
+        ws.heavy_preview("edit_step", &json!({}), "k".into());
+        assert_eq!(ws.preview.as_ref().map(|p| p.computed_at), Some(1.0));
     }
 
     /// A History edit that takes a while goes on in the background like a heavy step, lands once it's back, is one

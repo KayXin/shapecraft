@@ -219,6 +219,8 @@ pub struct Workspace {
     /// How far the fillet or chamfer being pulled can go.
     pull_limit: PullLimit,
     pub(crate) preview_job: Option<working::PreviewJob>,
+    /// A pulled History step's next rebuild waits for its gap: frames keep coming until it starts.
+    pub(crate) step_preview_due: bool,
     /// How long a heavy step may hold the window before it goes on in the background (tests set it to zero).
     pub(crate) heavy_wait: std::time::Duration,
     /// Set when Export was pressed: the app asks where to save, then writes each format.
@@ -881,6 +883,7 @@ impl Workspace {
             importing: None,
             working: None,
             preview_job: None,
+            step_preview_due: false,
             pull_limit: PullLimit::default(),
             // SHAPECRAFT_HEAVY_WAIT_MS: how long a heavy step holds the window first (0 shows the card at once).
             heavy_wait: std::env::var("SHAPECRAFT_HEAVY_WAIT_MS")
