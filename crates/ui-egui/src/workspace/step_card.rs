@@ -702,6 +702,9 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
                 e.draft = t.draft;
                 e.exprs[1] = None;
             }
+            if t.two_dragging.is_some() {
+                e.two = t.two;
+            }
         }
         let (rows, sub) = extrude_rows(&e);
         return Some((step.label.clone(), rows, sub));
@@ -1957,6 +1960,10 @@ fn step_tool(ws: &mut Workspace) {
         if t.dragging.is_none() {
             t.distance = e.distance;
         }
+        // Two-Sided's second arrow comes and goes with the card's Sides.
+        if t.two_dragging.is_none() {
+            t.two = e.two;
+        }
     }
     // The same for an opened Fillet's or Chamfer's arrow, a Fillet's profile slider and Two-Distance's second arrow
     // (which comes and goes with the card's Type).
@@ -3026,5 +3033,46 @@ mod cut_tests {
         });
         step_tool(&mut ws);
         assert_eq!((shell_tool(&ws).thickness, card_value(&ws, step, "thickness")), (4.0, Some(4.0)));
+    }
+
+    /// A 20 × 20 profile pulled 10 one way and 4 the other (Two-Sided), its step opened.
+    fn opened_two_sided() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(shapecraft_kernels::make("rust").unwrap(), "Two-Sided step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 10, "sides": "two", "distance2": 4, "result": "new"}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    #[test]
+    fn the_cards_distance_2_moves_the_second_arrow() {
+        let (mut ws, step) = opened_two_sided();
+        assert_eq!(extrude_tool(&ws).two, Some(4.0));
+        apply(&mut ws, Source::Step(step), "distance2", json!(6));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).two, step_param(&ws, step, "distance2")), (Some(6.0), Some(6.0)));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "distance2"), Some(6.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "sides", json!("one"));
+        step_tool(&mut ws);
+        assert_eq!(extrude_tool(&ws).two, None, "One Side takes the second arrow away");
+        apply(&mut ws, Source::Step(step), "sides", json!("two"));
+        step_tool(&mut ws);
+        assert!(extrude_tool(&ws).two.is_some(), "Two-Sided brings it back");
+    }
+
+    #[test]
+    fn a_held_second_extrude_arrow_shows_in_the_card() {
+        let (mut ws, step) = opened_two_sided();
+        ws.tool = Tool::Extrude(ExtrudeTool { two: Some(7.0), two_dragging: Some((egui::pos2(0.0, 0.0), 4.0)), ..extrude_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).two, card_value(&ws, step, "distance2")), (Some(7.0), Some(7.0)));
     }
 }
