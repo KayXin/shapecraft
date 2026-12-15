@@ -1205,6 +1205,109 @@ mod tests {
             }
         }
 
+        /// The sides a picked rectangle's width and height are shown on. Drawn from two corners, sides 0 to 3 are the
+        /// bottom, the right, the top and the left.
+        fn sizes_on(ws: &Workspace) -> (u32, u32) {
+            use crate::workspace::viewport::dimensions::DimKind;
+            let on = |kind| ws.entity_dims().iter().find(|d| d.kind == kind).unwrap().entity;
+            (on(DimKind::Width), on(DimKind::Height))
+        }
+
+        fn pick_side(ws: &mut Workspace, entity: u32) {
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity }];
+        }
+
+        #[test]
+        fn a_picked_sides_sizes_know_the_side_they_are_on() {
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            for (side, on) in [(0, (0, 3)), (1, (2, 1)), (2, (2, 3)), (3, (2, 3))] {
+                pick_side(&mut ws, side);
+                assert_eq!(sizes_on(&ws), on, "side {side}");
+            }
+        }
+
+        #[test]
+        fn a_turned_rectangles_sizes_know_the_side_they_are_on() {
+            for points in
+                [json!([[5, 5], [21, 17], [15, 25]]), json!([[1.3, 2.7], [9.1, 4.9], [8.0, 9.0]]), json!([[0, 0], [7, 0.3], [6, 5]])]
+            {
+                let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", { "points": points }])]);
+                for side in 0..4 {
+                    pick_side(&mut ws, side);
+                    let (width, height) = sizes_on(&ws);
+                    assert!(width == side || height == side, "{points} {side}: its own size sits on it, not on {width} and {height}");
+                    assert_eq!((width + height) % 2, 1, "{points} {side}: the two sizes sit on sides that meet");
+                }
+            }
+        }
+
+        /// Seen at a slant, where the near half of a side looks longer than the far half.
+        #[test]
+        fn a_thin_rectangles_sizes_know_the_side_they_are_on_from_every_direction() {
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [100, 4]}])]);
+            (ws.camera.target, ws.camera.distance, ws.camera.ortho) = (glam::DVec3::new(50.0, 2.0, 0.0), 200.0, 0.0);
+            for (pitch, turn) in [0.3, 0.52].into_iter().flat_map(|pitch| (0..36).map(move |k| (pitch, k * 10))) {
+                (ws.camera.pitch, ws.camera.yaw) = (pitch, f64::from(turn).to_radians());
+                for side in [0, 2] {
+                    pick_side(&mut ws, side);
+                    assert_eq!(sizes_on(&ws).0, side, "the width, {turn}° around at {pitch}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_picked_corners_sizes_know_the_side_they_are_on() {
+            let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            for (corner, on) in [((4.0, 4.0), (0, 3)), ((16.0, 4.0), (0, 1)), ((16.0, 12.0), (2, 1)), ((4.0, 12.0), (2, 3))] {
+                ws.session.selection = vec![ws.line_end_at(screen(&ws, DVec2::from(corner))).unwrap()];
+                assert_eq!(sizes_on(&ws), on, "{corner:?}");
+            }
+        }
+
+        /// With the width kept as a dimension, a picked side still shows the height, and a click on it takes a value.
+        #[test]
+        fn a_kept_width_leaves_the_height_to_be_typed() {
+            use crate::workspace::viewport::dimensions::DimKind;
+            let (mut ws, ctx) = sketch_with(&[
+                json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}]),
+                json!(["constrain", {"kind": "distance", "value": 12, "entities": [2]}]),
+            ]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            pick_side(&mut ws, 2);
+            frame(&ctx, &mut ws, Vec::new());
+            let dims = ws.entity_dims();
+            let of = |kind| dims.iter().find(|d| d.kind == kind).unwrap();
+            let (width, height) = (of(DimKind::Width), of(DimKind::Height));
+            let counted = ws.driving_dims().1;
+            assert!(counted.contains(&(width.sketch, width.entity)), "the width shows once, as the kept dimension");
+            assert!(!counted.contains(&(height.sketch, height.entity)), "the height shows");
+            tap(&ctx, &mut ws, height.label);
+            assert!(ws.dim_edit.is_some_and(|e| e.kind == DimKind::Height && e.entity == 3), "{:?}", ws.dim_edit);
+        }
+
+        #[test]
+        fn a_rectangles_width_and_height_typed_one_after_the_other_both_stay() {
+            use crate::workspace::viewport::dimensions::DimKind;
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            for (kind, typed) in [(DimKind::Width, "14"), (DimKind::Height, "6")] {
+                pick_side(&mut ws, 2);
+                frame(&ctx, &mut ws, Vec::new());
+                let label = ws.entity_dims().iter().find(|d| d.kind == kind).unwrap().label;
+                tap(&ctx, &mut ws, label);
+                frame(&ctx, &mut ws, vec![Event::Text(typed.into())]);
+                ws.commit_dim_edit();
+            }
+            let (width, height, _) = rect_of(&ws);
+            assert!((width - 14.0).abs() < 1e-5 && (height - 6.0).abs() < 1e-5, "{width} by {height}");
+            assert_eq!(ws.driving_dims().0.len(), 2, "both stay drawn");
+        }
+
         /// Two corners picked: their distance shows, not the rectangle's sizes too.
         #[test]
         fn two_picked_points_show_no_rectangle_sizes() {

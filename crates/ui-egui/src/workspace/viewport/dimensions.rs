@@ -237,7 +237,7 @@ impl Workspace {
 
     /// The sketches' driving dimensions as drawn: (sketch, element, kind, value, ends, dimension-line ends) — a
     /// line's on its left of start→end 45 px out, a rectangle side's 70 px outside it, a circle's as a diameter
-    /// across (ends = the rim points). Also every element that has one (a rectangle counts all four sides).
+    /// across (ends = the rim points). Also every element that has one (with a rectangle's side, the one across from it).
     pub(super) fn driving_dims(&self) -> (Vec<DrivingDim>, Vec<(ItemId, u32)>) {
         let (mut dims, mut has) = (Vec::new(), Vec::new());
         for sk in self.session.doc.sketches.iter().filter(|s| {
@@ -252,7 +252,7 @@ impl Workspace {
                         let entity = a.entity();
                         has.push((sk.id, entity));
                         let rect = shapecraft_doc::rectangle_loop(&sk.entities, entity).and_then(|lp| {
-                            has.extend(lp.iter().map(|e| (sk.id, *e)));
+                            has.push((sk.id, lp[2]));
                             shapecraft_doc::rectangle_frame(&sk.entities, lp)
                         });
                         let Some(SketchEntity::Line { a: p, b: q }) = sk.entities.get(entity as usize) else { continue };
@@ -657,9 +657,17 @@ impl Workspace {
                 }
                 for (kind, value, (a, b, off)) in [(DimKind::Width, f.width, width), (DimKind::Height, f.height, height)] {
                     if let (Some(a), Some(b)) = (a, b) {
+                        // The side it's shown beside: the one whose ends' middle on screen is nearest.
+                        let middle = a + (b - a) * 0.5;
+                        let away = |k: &u32| match sk.entities.get(*k as usize) {
+                            Some(SketchEntity::Line { a, b }) => {
+                                world(*a).zip(world(*b)).map_or(f32::INFINITY, |(a, b)| (a + (b - a) * 0.5).distance(middle))
+                            }
+                            _ => f32::INFINITY,
+                        };
                         out.push(Dim {
                             sketch,
-                            entity: key,
+                            entity: lp.into_iter().min_by(|x, y| away(x).total_cmp(&away(y))).unwrap_or(key),
                             kind,
                             value,
                             label: dim_label_pos(a, b, off),
@@ -910,7 +918,24 @@ impl Workspace {
                 let _ = self.run("constrain", json!({ "kind": "point_distance", "value": v, "elements": [a, b], "sketch": edit.sketch.0 }));
                 return;
             }
-            let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits }));
+            // Kept on this side or the one across from it already: the resize updates it.
+            let kept = sk
+                .constraints
+                .iter()
+                .any(|c| matches!(c, shapecraft_doc::Constraint::Distance { a, .. } if [lp[0], lp[2]].contains(&a.entity())));
+            let before = self.session.revision;
+            if self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits })).is_none() || kept {
+                return;
+            }
+            // The size stays as a dimension on the side typed on, in one step with the resize; refused, neither stays.
+            let resized = self.session.revision != before;
+            let dimension = json!({ "kind": "distance", "value": v, "entities": [edit.entity], "sketch": edit.sketch.0 });
+            let kept_now = self.run("constrain", dimension).is_some();
+            if resized && kept_now {
+                self.session.join_last_step();
+            } else if resized {
+                self.session.drop_last_step();
+            }
             return;
         }
         let new = match (e, edit.kind) {
@@ -1152,5 +1177,185 @@ mod typed_length_tests {
         let (rect, ..) = badges.iter().find(|b| matches!(b.3, Constraint::Coincident { .. })).expect("a Coincident badge");
         let end = ws.to_screen(ws.session.active_sketch().unwrap().plane.to_world(DVec2::new(60.0, 20.0))).unwrap();
         assert!(rect.center().distance(end) < 25.0, "{rect:?} {end:?}");
+    }
+}
+
+#[cfg(test)]
+mod typed_side_tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use shapecraft_doc::{Constraint, Sketch};
+    use std::sync::Arc;
+
+    /// One rectangle in a sketch, nothing picked. Drawn from two corners, sides 0 to 3 are the bottom, the right, the top
+    /// and the left.
+    fn drawn(params: serde_json::Value) -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Side");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &params).unwrap();
+        s.selection.clear();
+        let sketch = s.active_sketch.unwrap();
+        (Workspace::new(s, crate::settings::Settings::default()), sketch)
+    }
+
+    fn square() -> (Workspace, ItemId) {
+        drawn(json!({"corner": [5, 5], "opposite": [15, 15]}))
+    }
+
+    fn size(sketch: ItemId, entity: u32, kind: DimKind) -> DimEdit {
+        DimEdit { sketch, entity, kind, other: None, pair: None }
+    }
+
+    fn sketch(ws: &Workspace) -> &Sketch {
+        ws.session.active_sketch().unwrap()
+    }
+
+    fn assert_corners(ws: &Workspace, want: [(f64, f64); 4], what: &str) {
+        for (k, want) in want.into_iter().enumerate() {
+            let SketchEntity::Line { a, .. } = sketch(ws).entities[k] else { panic!("{k}") };
+            assert!(a.distance(DVec2::from(want)) < 1e-5, "{what}: corner {k} is at {a}, not {want:?}");
+        }
+    }
+
+    /// The lengths kept as dimensions, each with its line.
+    fn kept(ws: &Workspace) -> Vec<(u32, f64)> {
+        let length = |c: &Constraint| if let Constraint::Distance { a, value, .. } = c { Some((a.entity(), *value)) } else { None };
+        sketch(ws).constraints.iter().filter_map(length).collect()
+    }
+
+    /// Types a width of 40 that can't hold, on `side`: it's refused and leaves the sketch as it was.
+    fn assert_refuses_40(ws: &mut Workspace, id: ItemId, side: u32) {
+        let before = sketch(ws).clone();
+        ws.toasts.clear();
+        ws.apply_dim(size(id, side, DimKind::Width), 40.0);
+        assert_eq!((&sketch(ws).entities, &sketch(ws).constraints), (&before.entities, &before.constraints), "side {side}");
+        assert!(ws.toasts.iter().any(|t| t.failure.is_some()), "side {side}: it says why");
+    }
+
+    /// Holds the top corners 5 from (0, 15) and (20, 15): a width of 40 has no solution.
+    fn hold_top_corners(ws: &mut Workspace) {
+        for (x, corner) in [(0.0, 3), (20.0, 2)] {
+            let spot = Element::origin_at(DVec2::new(x, 15.0)).unwrap();
+            let elements = json!([spot, Element::Point { entity: corner, index: 0 }]);
+            ws.session.execute("constrain", &json!({"kind": "point_distance", "value": 5, "elements": elements})).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_rectangle_keeps_its_typed_width_when_its_distance_changes() {
+        let (mut ws, id) = square();
+        ws.apply_dim(size(id, 2, DimKind::Width), 8.0);
+        ws.session.execute("line", &json!({"a": [-5, 5], "b": [-5, 15]})).unwrap();
+        ws.session.execute("constrain", &json!({"kind": "lock", "entities": [4]})).unwrap();
+        let pair = Some((Element::Point { entity: 4, index: 1 }, Element::Point { entity: 3, index: 0 }));
+        for (gap, left) in [(10.0, 5.0), (5.0, 0.0), (6.0, 1.0)] {
+            ws.apply_dim(DimEdit { sketch: id, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair }, gap);
+            assert_corners(&ws, [(left, 5.0), (left + 8.0, 5.0), (left + 8.0, 15.0), (left, 15.0)], &format!("{gap} away"));
+        }
+    }
+
+    #[test]
+    fn a_typed_size_stays_on_its_side_and_one_undo_takes_it_back() {
+        let wide = [(5.0, 5.0), (35.0, 5.0), (35.0, 15.0), (5.0, 15.0)];
+        let high = [(5.0, 5.0), (15.0, 5.0), (15.0, 35.0), (5.0, 35.0)];
+        for (side, kind, corners) in
+            [(0, DimKind::Width, wide), (1, DimKind::Height, high), (2, DimKind::Width, wide), (3, DimKind::Height, high)]
+        {
+            let (mut ws, id) = square();
+            let before = sketch(&ws).clone();
+            ws.apply_dim(size(id, side, kind), 30.0);
+            assert_corners(&ws, corners, &format!("side {side}"));
+            assert_eq!(kept(&ws), vec![(side, 30.0)]);
+            ws.session.execute("undo", &json!({})).unwrap();
+            assert_eq!((&sketch(&ws).entities, &sketch(&ws).constraints), (&before.entities, &before.constraints), "side {side}");
+        }
+    }
+
+    #[test]
+    fn turned_and_centered_rectangles_keep_a_typed_width_where_they_are() {
+        let turned = [(5.0, 5.0), (29.0, 23.0), (23.0, 31.0), (-1.0, 13.0)];
+        let centered = [(-15.0, -5.0), (15.0, -5.0), (15.0, 5.0), (-15.0, 5.0)];
+        for (params, corners) in
+            [(json!({"points": [[5, 5], [21, 17], [15, 25]]}), turned), (json!({"center": [0, 0], "size": [20, 10]}), centered)]
+        {
+            let (mut ws, id) = drawn(params.clone());
+            ws.apply_dim(size(id, 2, DimKind::Width), 30.0);
+            assert_corners(&ws, corners, &params.to_string());
+            assert_eq!(kept(&ws), vec![(2, 30.0)], "{params}");
+        }
+    }
+
+    /// Typed on the side across from it, or on the kept value itself (a length).
+    #[test]
+    fn typing_a_kept_width_again_changes_the_one_dimension() {
+        let (mut ws, id) = square();
+        for (side, kind, value) in [(2, DimKind::Width, 30.0), (0, DimKind::Width, 25.0), (2, DimKind::Length, 12.0)] {
+            ws.apply_dim(size(id, side, kind), value);
+            let [(on, is)] = kept(&ws)[..] else { panic!("{value}: {:?}", kept(&ws)) };
+            assert!(on == 2 && (is - value).abs() < 1e-9, "{value}: {is} on {on}");
+        }
+        ws.apply_dim(size(id, 1, DimKind::Height), 7.0);
+        assert_corners(&ws, [(5.0, 5.0), (17.0, 5.0), (17.0, 12.0), (5.0, 12.0)], "12 by 7");
+        assert_eq!(kept(&ws).len(), 2);
+    }
+
+    #[test]
+    fn typing_the_size_a_side_already_has_keeps_it() {
+        let (mut ws, id) = square();
+        ws.apply_dim(size(id, 2, DimKind::Width), 10.0);
+        assert_eq!(kept(&ws), vec![(2, 10.0)]);
+        ws.session.execute("undo", &json!({})).unwrap();
+        assert!(kept(&ws).is_empty());
+        assert_eq!(sketch(&ws).entities.len(), 4, "undo leaves the rectangle");
+    }
+
+    #[test]
+    fn a_width_that_cant_hold_is_refused() {
+        let (mut ws, id) = square();
+        hold_top_corners(&mut ws);
+        let depth = ws.session.undo_depth();
+        assert_refuses_40(&mut ws, id, 2);
+        assert_eq!(ws.session.undo_depth(), depth, "no step is left to undo");
+    }
+
+    /// The same once the undo list is as long as it gets, when a new step no longer makes it longer. The next undo
+    /// takes back the step before it.
+    #[test]
+    fn a_width_that_cant_hold_is_refused_after_many_steps() {
+        let (mut ws, id) = square();
+        hold_top_corners(&mut ws);
+        ws.session.execute("circle", &json!({"center": [60, 60], "radius": 1})).unwrap();
+        for k in 1..=250 {
+            ws.apply_dim(size(id, 4, DimKind::Radius), 1.0 + f64::from(k));
+        }
+        assert!(ws.session.undo_depth() < 250, "the list is full");
+        assert_refuses_40(&mut ws, id, 2);
+        ws.session.execute("undo", &json!({})).unwrap();
+        let SketchEntity::Circle { radius, .. } = sketch(&ws).entities[4] else { panic!() };
+        assert!((radius - 250.0).abs() < 1e-9, "{radius}");
+    }
+
+    #[test]
+    fn a_kept_width_refuses_a_value_that_cant_hold() {
+        let (mut ws, id) = square();
+        ws.apply_dim(size(id, 2, DimKind::Width), 10.0);
+        hold_top_corners(&mut ws);
+        let depth = ws.session.undo_depth();
+        for side in [2, 0] {
+            assert_refuses_40(&mut ws, id, side);
+        }
+        assert_eq!(ws.session.undo_depth(), depth, "no step is left to undo");
+        assert_eq!(kept(&ws), vec![(2, 10.0)]);
+    }
+
+    #[test]
+    fn a_square_held_equal_takes_a_typed_width_on_both_sides() {
+        let (mut ws, id) = square();
+        ws.session.execute("constrain", &json!({"kind": "equal", "entities": [0, 1]})).unwrap();
+        ws.apply_dim(size(id, 2, DimKind::Width), 30.0);
+        for e in &sketch(&ws).entities {
+            let SketchEntity::Line { a, b } = e else { panic!("{e:?}") };
+            assert!((a.distance(*b) - 30.0).abs() < 1e-5, "{e:?}");
+        }
     }
 }
