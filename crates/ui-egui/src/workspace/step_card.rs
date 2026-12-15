@@ -1236,6 +1236,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             if esc {
                                 ws.card.editing = None;
                             } else if enter || resp.lost_focus() {
+                                // Return here finishes the field only, not the tool on the canvas.
+                                if enter {
+                                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                                }
                                 if let Some(v) = super::history::parse_value(*kind, text, units, &ws.session.doc.variables) {
                                     change = Some((key, v));
                                 }
@@ -2322,6 +2326,48 @@ mod cut_tests {
         apply(&mut ws, Source::Step(step), "distance", json!(0));
         step_tool(&mut ws);
         assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (15.0, 15.0), "one that can't be built moves nothing");
+    }
+
+    /// A distance typed into the card and finished with Return stays: Return doesn't also finish the canvas tool with
+    /// the value it had.
+    #[test]
+    fn a_distance_typed_in_the_card_stays_after_return() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+            let ctx = egui::Context::default();
+            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            };
+            run(&mut ws, Vec::new());
+            ws.card.editing = Some(("distance", "15".into(), true));
+            run(&mut ws, Vec::new());
+            let enter = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            run(&mut ws, enter);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while ws.poll_working(&ctx) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            run(&mut ws, Vec::new());
+            let _ = tx.send((pull_of(&ws, step).0, extrude_tool(&ws).distance));
+        });
+        let (pulled, handle) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("frames kept running");
+        assert_eq!(pulled, 15.0, "the step keeps the typed distance");
+        assert_eq!(handle, 15.0, "and the handle shows it");
     }
 
     #[test]
