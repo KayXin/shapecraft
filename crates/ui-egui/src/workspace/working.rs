@@ -28,6 +28,8 @@ pub(super) const WAIT_INLINE: Duration = Duration::from_millis(150);
 const PREVIEW_INLINE: Duration = Duration::from_millis(60);
 /// A preview that takes longer than this is given up (the value can still be applied, with Cancel at hand).
 const PREVIEW_LIMIT_S: f64 = 20.0;
+/// The least time between two rebuilds of a History step while its handle is pulled.
+const STEP_PREVIEW_GAP_S: f64 = 0.08;
 
 type Done = (Session, Result<Outcome, EngineError>);
 
@@ -205,6 +207,12 @@ impl Workspace {
             }
         }
         if self.preview.as_ref().is_some_and(|p| p.key == key) {
+            return;
+        }
+        // A History step pulled: not while a release still rebuilds, and at most one rebuild every 80 ms.
+        if id == "edit_step"
+            && (self.working.is_some() || self.preview.as_ref().is_some_and(|p| self.now - p.computed_at < STEP_PREVIEW_GAP_S))
+        {
             return;
         }
         let mut fork = self.session.fork_for_preview();

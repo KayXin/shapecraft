@@ -1739,6 +1739,19 @@ impl Tool {
         }
     }
 
+    /// The History step this tool has open and the parameters a pull changes it with (its distance or draft, a
+    /// fillet's size, a shell's thickness).
+    pub fn step_edit(&self) -> Option<(usize, serde_json::Value)> {
+        let (step, _) = self.opened_step()?;
+        let params = match self {
+            Tool::Extrude(t) => t.step_params(),
+            Tool::Fillet(t) => fillet_request(t, t.radius).1,
+            Tool::Shell(t) => t.request(t.thickness).1,
+            _ => return None,
+        };
+        Some((step, params))
+    }
+
     pub fn for_sketch_kind(kind: ToolKind) -> Tool {
         match kind {
             ToolKind::Line => Tool::Line { first: None, last: None },

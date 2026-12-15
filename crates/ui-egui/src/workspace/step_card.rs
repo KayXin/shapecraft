@@ -2332,6 +2332,158 @@ mod cut_tests {
         assert!(matches!(&ws.tool, Tool::Fillet(f) if f.step.map(|s| s.0) == Some(fillet)), "the fillet opens: {:?}", ws.tool);
     }
 
+    /// A 20×20 box extruded 10 with a fillet after it; the Extrude opened from History. Returns its step.
+    fn extrude_opened() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pull");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("fillet", &json!({"body": body.0, "edges": [0], "radius": 2})).unwrap();
+        s.selection.clear();
+        let extrude = s.all_steps().len() - 2;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(extrude);
+        step_tool(&mut ws);
+        (ws, extrude)
+    }
+
+    fn top(d: &shapecraft_doc::Document) -> f32 {
+        d.bodies[0].mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max)
+    }
+
+    fn body_volume(ws: &Workspace, d: &shapecraft_doc::Document) -> f64 {
+        ws.session.kernel.mass_props(&d.bodies[0].shape).unwrap().volume
+    }
+
+    /// Frames go by until no step preview is still being worked out.
+    fn settle(ws: &mut Workspace) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            ws.now += 0.1;
+            ws.update_preview();
+            if !ws.preview_pending() || std::time::Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn finish_working(ws: &mut Workspace) {
+        let ctx = egui::Context::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while ws.poll_working(&ctx) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn hold(t: ExtrudeTool, distance: f64) -> Tool {
+        Tool::Extrude(ExtrudeTool { distance, dragging: Some((pos2(0.0, 0.0), 10.0)), ..t })
+    }
+
+    #[test]
+    fn step_edit_sends_what_release_sends() {
+        let (mut ws, extrude) = extrude_opened();
+        let t = ExtrudeTool { distance: 15.0, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert_eq!(ws.tool.step_edit(), Some((extrude, json!({"distance": 15.0}))));
+        ws.tool = Tool::Extrude(ExtrudeTool { draft_active: true, draft: 5.0, ..t });
+        assert_eq!(ws.tool.step_edit(), Some((extrude, json!({"draft": 5.0}))));
+        ws.tool = Tool::Idle;
+        assert_eq!(ws.tool.step_edit(), None);
+    }
+
+    /// Pulling an Extrude opened from History shows the pull before release; release is one undo step.
+    #[test]
+    fn a_held_history_extrude_shows_the_pull_before_release() {
+        let (mut ws, _) = extrude_opened();
+        let undo = ws.session.undo_depth();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "the pull shows: {}", top(&ws.shown_doc()));
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4, "nothing committed while held");
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        settle(&mut ws);
+        assert!((top(&ws.shown_doc()) - 16.0).abs() < 1e-4, "the next pull shows: {}", top(&ws.shown_doc()));
+        assert_eq!(ws.session.undo_depth(), undo);
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert!(ws.apply_extrude(&t));
+        finish_working(&mut ws);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "the whole pull is one undo step");
+        assert!((top(&ws.session.doc) - 16.0).abs() < 1e-4);
+        ws.session.execute("undo", &json!({})).unwrap();
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4);
+    }
+
+    /// A new step preview waits 80 ms after the last one landed.
+    #[test]
+    fn step_previews_wait_80_ms() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        let landed = ws.now;
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        ws.now = landed + 0.05;
+        ws.update_preview();
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "too soon: {}", top(&ws.shown_doc()));
+        ws.now = landed + 0.09;
+        ws.update_preview();
+        while ws.preview_pending() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ws.update_preview();
+        }
+        assert!((top(&ws.shown_doc()) - 16.0).abs() < 1e-4, "after 80 ms: {}", top(&ws.shown_doc()));
+    }
+
+    #[test]
+    fn a_held_history_fillet_and_shell_show_the_pull() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pull");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("fillet", &json!({"body": body.0, "edges": [0], "radius": 2})).unwrap();
+        let top_face = (0..s.kernel.face_count(&s.doc.bodies[0].shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&s.doc.bodies[0].shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        s.execute("shell", &json!({"body": body.0, "faces": [top_face], "thickness": 1})).unwrap();
+        s.selection.clear();
+        let steps = s.all_steps().len();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+
+        ws.open_history_step(steps - 2);
+        step_tool(&mut ws);
+        let Tool::Fillet(f) = ws.tool.clone() else { panic!("no fillet tool: {:?}", ws.tool) };
+        ws.tool = Tool::Fillet(FilletTool { radius: 3.0, dragging: Some((pos2(0.0, 0.0), 2.0)), ..f.clone() });
+        settle(&mut ws);
+        let (shown, now) = (body_volume(&ws, &ws.shown_doc()), body_volume(&ws, &ws.session.doc));
+        assert!(shown < now - 1e-3, "a bigger fillet shows: {shown} vs {now}");
+        ws.tool = Tool::Fillet(FilletTool { radius: 50.0, dragging: Some((pos2(0.0, 0.0), 2.0)), ..f });
+        settle(&mut ws);
+        assert!(ws.has_live_preview(), "past the limit, the biggest that worked shows");
+        ws.escape();
+
+        ws.open_history_step(steps - 1);
+        step_tool(&mut ws);
+        let Tool::Shell(sh) = ws.tool.clone() else { panic!("no shell tool: {:?}", ws.tool) };
+        ws.tool = Tool::Shell(crate::workspace::tools::ShellTool { thickness: 2.0, dragging: Some((pos2(0.0, 0.0), 1.0)), ..sh });
+        settle(&mut ws);
+        let (shown, now) = (body_volume(&ws, &ws.shown_doc()), body_volume(&ws, &ws.session.doc));
+        assert!(shown > now + 1e-3, "a thicker shell shows: {shown} vs {now}");
+    }
+
+    #[test]
+    fn cancel_mid_pull_shows_the_step_as_it_was() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        ws.update_preview();
+        ws.escape();
+        settle(&mut ws);
+        assert!(ws.preview.is_none() && ws.preview_job.is_none());
+        assert!((top(&ws.shown_doc()) - 10.0).abs() < 1e-4, "{}", top(&ws.shown_doc()));
+    }
+
     /// #115: in a project just opened (nothing rebuilt yet this session), Fillet and Shell steps still come up on
     /// the canvas with their arrows.
     #[test]

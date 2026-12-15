@@ -173,6 +173,12 @@ impl ExtrudeTool {
         })
     }
 
+    /// What a pull changes in the History step it has open: its draft while the draft handle is active, else its
+    /// distance.
+    pub fn step_params(&self) -> serde_json::Value {
+        if self.draft_active { json!({ "draft": self.draft }) } else { json!({ "distance": self.distance }) }
+    }
+
     pub fn request(&self, distance: f64) -> (&'static str, serde_json::Value) {
         let mut v = match self.target {
             Target::Region { sketch, region } if !self.more.is_empty() => {
