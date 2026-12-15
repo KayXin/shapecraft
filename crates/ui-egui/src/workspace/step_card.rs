@@ -706,13 +706,31 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let (rows, sub) = extrude_rows(&e);
         return Some((step.label.clone(), rows, sub));
     }
+    // Its arrow or profile slider held on the canvas: the card shows that value, as the handle's label does.
+    let held = match &ws.tool {
+        Tool::Fillet(t) if t.step.is_some_and(|(s, _)| s == i) => Some(t),
+        _ => None,
+    };
     if step.kind == "fillet" {
-        return Some((step.label.clone(), fillet_rows(&step_fillet(ws, i)?), String::new()));
+        let mut f = step_fillet(ws, i)?;
+        if let Some(t) = held {
+            if t.dragging.is_some() {
+                f.radius = t.radius;
+                f.expr = None;
+            }
+            if t.slider.is_some() {
+                f.curvature = t.curvature;
+            }
+        }
+        return Some((step.label.clone(), fillet_rows(&f), String::new()));
     }
     if step.kind == "chamfer" {
         let e = step.entries.first()?;
         let edges = e.params.get("edges").and_then(Value::as_array).map_or(1, Vec::len);
-        let d1 = e.params.get("distance").and_then(Value::as_f64)?;
+        let mut d1 = e.params.get("distance").and_then(Value::as_f64)?;
+        if let Some(t) = held.filter(|t| t.dragging.is_some()) {
+            d1 = t.radius;
+        }
         let d2 = e.params.get("distance2").and_then(Value::as_f64);
         let tangent = e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
         return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance", tangent), String::new()));
@@ -1933,6 +1951,30 @@ fn step_tool(ws: &mut Workspace) {
             t.distance = e.distance;
         }
     }
+    // The same for an opened Fillet's or Chamfer's arrow and a Fillet's profile slider.
+    if ws.working.is_none()
+        && let Tool::Fillet(FilletTool { step: Some((i, _)), chamfer, .. }) = ws.tool
+    {
+        let f = step_fillet(ws, i);
+        let size = if chamfer {
+            ws.session.all_steps().get(i).and_then(|h| h.entries.first()).and_then(|e| e.params.get("distance")).and_then(Value::as_f64)
+        } else {
+            f.as_ref().map(|f| f.radius)
+        };
+        if let Tool::Fillet(t) = &mut ws.tool {
+            if t.dragging.is_none()
+                && let Some(size) = size
+            {
+                t.radius = size;
+            }
+            if t.slider.is_none()
+                && !chamfer
+                && let Some(f) = f
+            {
+                t.curvature = f.curvature;
+            }
+        }
+    }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
         return;
@@ -2777,5 +2819,100 @@ mod cut_tests {
         step_picks::end(&mut ws, true);
         assert!(no_offset_row(&step_rows(&ws, step).unwrap().1));
         assert!(ws.session.all_steps()[step].entries[0].params.get("start_offset").is_none_or(Value::is_null));
+    }
+
+    /// A 20 mm box with a `kind` ("fillet" at radius 2 or "chamfer" at distance 2) on edge 0, its step opened.
+    fn opened_edge_step(kind: &str) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Edge step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let size = if kind == "chamfer" { "distance" } else { "radius" };
+        s.execute(kind, &json!({"body": body.0, "edges": [0], size: 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    fn fillet_tool(ws: &Workspace) -> FilletTool {
+        let Tool::Fillet(t) = &ws.tool else { panic!("no fillet tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    fn step_param(ws: &Workspace, step: usize, key: &str) -> Option<f64> {
+        ws.session.all_steps()[step].entries[0].params.get(key).and_then(Value::as_f64)
+    }
+
+    #[test]
+    fn the_cards_radius_moves_the_fillet_handle() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "radius", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, step_param(&ws, step, "radius")), (3.0, Some(3.0)));
+        apply(&mut ws, Source::Step(step), "radius", json!(50));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "radius"), Some(3.0), "the step can't take 50");
+        assert_eq!(fillet_tool(&ws).radius, 3.0, "one the step can't take moves nothing");
+        let _ = ws.run("undo", json!({}));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).radius, 2.0, "undo takes the handle back");
+    }
+
+    #[test]
+    fn the_cards_chamfer_distance_moves_the_handle() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "distance", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, step_param(&ws, step, "distance")), (3.0, Some(3.0)));
+        apply(&mut ws, Source::Step(step), "distance", json!(25));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "distance"), Some(3.0), "the step can't take 25");
+        assert_eq!(fillet_tool(&ws).radius, 3.0, "one the step can't take moves nothing");
+    }
+
+    #[test]
+    fn return_on_the_canvas_keeps_the_cards_radius() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "radius", json!(3));
+        step_tool(&mut ws);
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "radius"), Some(3.0));
+    }
+
+    #[test]
+    fn the_cards_curvature_moves_the_profile_slider() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "curvature", json!(0.5));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).curvature, 0.5);
+    }
+
+    #[test]
+    fn a_held_fillet_handle_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        let held = egui::pos2(0.0, 0.0);
+        ws.tool = Tool::Fillet(FilletTool {
+            radius: 4.0,
+            dragging: Some((held, 2.0)),
+            curvature: 0.3,
+            slider: Some((held, 0.0)),
+            ..fillet_tool(&ws)
+        });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, fillet_tool(&ws).curvature), (4.0, 0.3), "the drags aren't pulled back");
+        assert_eq!((card_value(&ws, step, "radius"), card_value(&ws, step, "curvature")), (Some(4.0), Some(0.3)));
+        assert_eq!(step_param(&ws, step, "radius"), Some(2.0), "nothing committed while held");
+    }
+
+    #[test]
+    fn a_held_chamfer_handle_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        ws.tool = Tool::Fillet(FilletTool { radius: 4.0, dragging: Some((egui::pos2(0.0, 0.0), 2.0)), ..fillet_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, card_value(&ws, step, "distance")), (4.0, Some(4.0)));
     }
 }
