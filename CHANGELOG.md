@@ -2,6 +2,22 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.9-alpha
+**Big and copy-heavy .shapr projects open the way they were saved (thanks jgjd691995 on Discord for the test projects).**
+### Fixed
+- **Copies of an imported part land where they belong.** A project that imports a part once and uses it in
+  several places, or merges history that does, used to open with copies stacked or missing and parts out of place.
+  Each copy now takes its own placement, name, folder and colour.
+- **Projects over 4 GB open.** A workspace that big is stored with the ZIP64 extension, which stopped the import
+  with "truncated entry" or "bad deflate data". It now opens, and saving it back writes a valid ZIP64 file.
+  Unzipped project files up to 16 GB open too.
+- **Swept faces from a closed spline** come in whole instead of being left out as unreadable.
+- **Imports no longer freeze for good on some parts.** When the geometry kernel stumbled on a damaged part while
+  repairing it, its error bookkeeping was left half undone, and a later step of the import could wait for ever.
+  The stumble is now handled the kernel's own way, and the part usually still comes in.
+- **After Align, Done opens Move/Rotate** with its arrows in the aligned face's plane (or along the aligned edge), so
+  the piece can still slide or turn along what it was aligned to.
+
 ## 0.14.8-alpha
 **The Move, Scale and Pattern handles get a cleaner look, and the iPhone and iPad icon follows the dark and tinted home screens (thanks kryptoniite on Discord).**
 ### New

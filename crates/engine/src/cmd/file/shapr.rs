@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use shapecraft_doc::{Pick, Sketch, SketchEntity, SketchPlane};
 
 use super::export::write_file;
-use super::import::{add_bodies, add_meshed_body, read_capped};
+use super::import::{MAX_SHAPR_BYTES, add_bodies, add_meshed_body, read_up_to};
 use super::path_param;
 use crate::{EngineError, Params, Result, Session};
 
@@ -13,7 +13,7 @@ use crate::{EngineError, Params, Result, Session};
 pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Value> {
     let bad = |e: String| EngineError::BadParams(e);
     s.stage("Reading the project file…", 0);
-    let bytes = read_capped(path)?;
+    let bytes = read_up_to(path, MAX_SHAPR_BYTES)?;
     let file = shapecraft_shapr::ShaprFile::parse(&bytes).map_err(|e| bad(e.to_string()))?;
     s.stage("Reading its bodies, names and history…", 0);
     let project = shapecraft_shapr::Project::read(&file).map_err(|e| bad(e.to_string()))?;

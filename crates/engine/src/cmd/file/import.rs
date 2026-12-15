@@ -110,10 +110,16 @@ pub(super) fn commands() -> Vec<CommandSpec> {
 /// Most bytes an imported mesh or drawing file may have.
 // Real Shapr3D projects reach several hundred MB (a keyboard case with its PCB: 338 MB).
 const MAX_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Shapr3D projects go further: workspaces past 4 GB are real, and some are kept unzipped.
+pub(super) const MAX_SHAPR_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 pub(super) fn read_capped(path: &std::path::Path) -> Result<Vec<u8>> {
+    read_up_to(path, MAX_IMPORT_BYTES)
+}
+
+pub(super) fn read_up_to(path: &std::path::Path, cap: u64) -> Result<Vec<u8>> {
     let len = std::fs::metadata(path).map_err(|e| EngineError::BadParams(format!("{}: {e}", path.display())))?.len();
-    if len > MAX_IMPORT_BYTES {
+    if len > cap {
         return Err(EngineError::BadParams("the file is too large to import".into()));
     }
     std::fs::read(path).map_err(|e| EngineError::BadParams(format!("{}: {e}", path.display())))

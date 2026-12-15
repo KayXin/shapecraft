@@ -763,6 +763,12 @@ impl Workspace {
             return;
         }
         let live = self.is_live();
+        // An applied Align (Done or Return) keeps its step and hands over to Move/Rotate, its arrows in the aligned
+        // face's plane (or along the aligned edge), so the piece can still slide along what it was aligned to.
+        let aligned = match &self.tool {
+            tools::Tool::Align { items, from: Some((fb, ff)), to: Some(_), edge, .. } if live => Some((items.clone(), *fb, *ff, *edge)),
+            _ => None,
+        };
         // Sketch curves moved with the gizmo let go too.
         let sketch_move = matches!(&self.tool, tools::Tool::Move(t) if t.items.is_empty() && t.faces.is_none() && t.edge.is_none());
         self.live_step = None;
@@ -773,6 +779,46 @@ impl Workspace {
         if live && (self.session.active_sketch.is_none() || sketch_move) {
             self.session.selection.clear();
         }
+        if let Some((items, body, sub, edge)) = aligned {
+            self.slide_after_align(&items, body, sub, edge);
+        }
+    }
+
+    /// After Align: Move/Rotate on the aligned bodies, its frame the aligned face's plane (two arrows in it, a turn
+    /// about its normal) or the aligned edge (an arrow along it, a turn about it), centred on that face or edge.
+    pub(crate) fn slide_after_align(&mut self, items: &[shapecraft_doc::ItemId], body: shapecraft_doc::ItemId, sub: u32, edge: bool) {
+        use glam::DVec3;
+        let Some(b) = self.session.doc.body(body) else { return };
+        let k = &self.session.kernel;
+        let (axis, at) = if edge {
+            let Some(i) = b.mesh.edge_ids.iter().position(|e| *e == sub) else { return };
+            let Some(line) = b.mesh.edges.get(i) else { return };
+            let (Some(a), Some(z)) = (line.first(), line.last()) else { return };
+            let (a, z) = (DVec3::new(a[0] as f64, a[1] as f64, a[2] as f64), DVec3::new(z[0] as f64, z[1] as f64, z[2] as f64));
+            ((z - a).normalize_or_zero(), (a + z) / 2.0)
+        } else {
+            let Some(fp) = k.face_plane(&b.shape, sub).ok().flatten() else { return };
+            let at = k.measure(&b.shape, shapecraft_kernel::SubShape::Face(sub)).ok().map_or(fp.origin, |m| m.1);
+            (fp.normal.normalize_or_zero(), at)
+        };
+        if axis.length() < 0.5 {
+            return;
+        }
+        // The other two axes: the world axis least along `axis`, made square to it.
+        let seed =
+            [DVec3::X, DVec3::Y, DVec3::Z].into_iter().min_by(|p, q| p.dot(axis).abs().total_cmp(&q.dot(axis).abs())).unwrap_or(DVec3::X);
+        let u = (seed - axis * seed.dot(axis)).normalize_or_zero();
+        let v = axis.cross(u);
+        self.session.selection = items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
+        let Some(mut t) = tools::MoveTool::from_selection(&self.session) else { return };
+        t.frame = if edge {
+            tools::GizmoFrame { axes: [axis, u, v], planar: false, turns: true, flips: None }
+        } else {
+            tools::GizmoFrame { axes: [u, v, axis], planar: true, turns: true, flips: None }
+        };
+        t.pivot = at;
+        t.handle = tools::Handle::Arrow(0);
+        self.tool = tools::Tool::Move(t);
     }
 
     /// A body made of a single face (a sphere, a closed free-form shape).

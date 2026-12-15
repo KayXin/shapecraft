@@ -2873,7 +2873,7 @@ msgid "Flip Start Side"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
 msgstr ""
 
 msgid "Folder Tree"

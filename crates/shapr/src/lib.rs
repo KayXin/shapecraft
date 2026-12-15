@@ -1777,6 +1777,10 @@ struct Instance {
     motion: glam::DMat4,
     /// The step that copied it, for a body that shows another's partition.
     copied_by: Option<i64>,
+    /// The imported body it is, for one an import step made.
+    import: Option<i64>,
+    /// That import's own placement, the start of `motion`: a body read from the import's prototype is put there already.
+    base: glam::DMat4,
 }
 
 /// Every step's cached calls in order: (step, call).
@@ -1810,9 +1814,21 @@ const MAKES_BODIES: &[&str] = &["MaterializeImportedBodies", "Extrude", "Revolve
 
 /// The bodies by tag, followed through the steps (#45). A step that rebuilds a body's partition bakes its placement in.
 /// `known` are the partitions there is a body for: where the file names no tag for one, the tag is the partition.
-fn instances(calls: &[(&Step, Value)], known: &std::collections::HashSet<i64>) -> BTreeMap<i64, Instance> {
-    let mut all: BTreeMap<i64, Instance> =
-        known.iter().map(|p| (*p, Instance { partition: *p, motion: glam::DMat4::IDENTITY, copied_by: None })).collect();
+///
+/// `placements` are the imports' own placements that aren't the identity (`HistoryImportedBodies.Transform`). An import
+/// step's partition holds its body unplaced, in the prototype's frame, and one partition can serve several imported
+/// bodies (copies of one part, in a project whose history was merged): each is that shape put by its own placement.
+fn instances(
+    calls: &[(&Step, Value)],
+    known: &std::collections::HashSet<i64>,
+    placements: &BTreeMap<i64, glam::DMat4>,
+) -> BTreeMap<i64, Instance> {
+    let mut all: BTreeMap<i64, Instance> = known
+        .iter()
+        .map(|p| {
+            (*p, Instance { partition: *p, motion: glam::DMat4::IDENTITY, copied_by: None, import: None, base: glam::DMat4::IDENTITY })
+        })
+        .collect();
     let mut seen = std::collections::HashSet::new();
     for (step, call) in calls {
         let Some(a) = call.as_array() else { continue };
@@ -1830,7 +1846,10 @@ fn instances(calls: &[(&Step, Value)], known: &std::collections::HashSet<i64>) -
                 all.remove(&pid);
             }
             seen.insert(pid);
-            all.insert(tag, Instance { partition: pid, motion: glam::DMat4::IDENTITY, copied_by: None });
+            // An import step's entry starts with the imported body.
+            let import = (step.op == "MaterializeImportedBodies").then(|| e.first().and_then(Value::as_i64)).flatten();
+            let motion = import.and_then(|i| placements.get(&i)).copied().unwrap_or(glam::DMat4::IDENTITY);
+            all.insert(tag, Instance { partition: pid, motion, copied_by: None, import, base: motion });
         }
         for e in list(2).and_then(|l| l.get(1)).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_array) {
             let Some(pid) = e.first().and_then(Value::as_i64) else { continue };
@@ -1876,7 +1895,7 @@ pub(crate) fn changed_imports(c: &rusqlite::Connection) -> Result<std::collectio
     let steps = history_steps(c)?;
     let slots = import_slots(c, &steps)?;
     let calls = ordered_calls(c, &steps)?;
-    let placed = instances(&calls, &slots.iter().filter_map(|(_, pid)| *pid).collect());
+    let placed = instances(&calls, &slots.iter().filter_map(|(_, pid)| *pid).collect(), &import_placements(c)?);
     let mut rebuilt = std::collections::HashSet::new();
     for (_, call) in calls.iter().filter(|(s, _)| s.op != "MaterializeImportedBodies") {
         let changed = call.as_array().and_then(|a| a.get(2)?.as_array()?.get(1)?.as_array()?.get(1)?.as_array());
@@ -1940,7 +1959,7 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
     let slots = import_slots(c, steps)?;
     let slot_of = |b: &Body| b.partition.or_else(|| slots.iter().find(|(id, _)| Some(*id) == b.import).and_then(|(_, pid)| *pid));
     let known: std::collections::HashSet<i64> = bodies.iter().filter_map(slot_of).collect();
-    let placed = instances(&calls, &known);
+    let placed = instances(&calls, &known, &import_placements(c)?);
     // Tags the file doesn't explain: those moves go by the step that made the body.
     let explained: std::collections::HashSet<i64> = placed.keys().copied().collect();
     let mut unexplained = Vec::new();
@@ -1976,13 +1995,73 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
     let own = |p: i64| placed.values().any(|i| i.partition == p && i.copied_by.is_none());
     let copied = |p: i64| placed.values().any(|i| i.partition == p && i.copied_by.is_some());
     bodies.retain(|b| slot_of(b).is_none_or(|p| own(p) || !copied(p)));
-    for i in placed.values().filter(|i| i.copied_by.is_none() && !i.motion.abs_diff_eq(glam::DMat4::IDENTITY, 1e-12)) {
-        for b in bodies.iter_mut().filter(|b| slot_of(b) == Some(i.partition)) {
-            put(b, i.motion);
+    // Each body's own placement. Imported bodies that share a partition (copies of one part) are a body each, from
+    // the partition's shape before any of them is put, and named by their own import's item.
+    let mut by_partition: BTreeMap<i64, Vec<&Instance>> = BTreeMap::new();
+    for i in placed.values().filter(|i| i.copied_by.is_none()) {
+        by_partition.entry(i.partition).or_default().push(i);
+    }
+    let moved = |i: &Instance| !i.motion.abs_diff_eq(glam::DMat4::IDENTITY, 1e-12);
+    let mut shared = Vec::new();
+    // An import step's call names the imported body of each partition it made, so its item (name, folder, visibility,
+    // colour) is that import's: the file's own link, where the list orders alone can pair a shape with another's item.
+    let by_import = if placed.values().any(|i| i.import.is_some()) { imported_items(c, items)? } else { BTreeMap::new() };
+    let named_as = |b: &mut Body, i: &Instance, color: Option<[f32; 3]>| {
+        if let Some(item) = i.import.and_then(|imp| by_import.get(&imp)) {
+            b.name = Some(item.name.clone());
+            b.item_name_id = Some(item.name_id);
+            b.folder = item.folder.clone();
+            b.hidden = item.hidden;
+            b.color = item.color.or(color);
+        }
+    };
+    for (pid, group) in &by_partition {
+        // Bodies read from their imports' prototypes (no cached partition) are one per import and already placed: only
+        // what the steps did after the import is left to do.
+        if !bodies.iter().any(|b| b.partition == Some(*pid)) {
+            for i in group {
+                let after = i.motion * i.base.inverse();
+                if after.abs_diff_eq(glam::DMat4::IDENTITY, 1e-12) {
+                    continue;
+                }
+                for b in bodies.iter_mut().filter(|b| slot_of(b) == Some(*pid)) {
+                    put(b, after);
+                }
+            }
+            continue;
+        }
+        // One body of its own: every solid of the partition goes with it (a partition can hold several).
+        if let [i] = group.as_slice() {
+            let mine: Vec<usize> = (0..bodies.len()).filter(|&k| slot_of(&bodies[k]) == Some(*pid)).collect();
+            for &k in &mine {
+                if moved(i) {
+                    put(&mut bodies[k], i.motion);
+                }
+            }
+            if let [k] = mine.as_slice() {
+                let color = bodies[*k].color;
+                named_as(&mut bodies[*k], i, color);
+            }
+            continue;
+        }
+        let Some(at) = bodies.iter().position(|b| b.partition == Some(*pid)) else { continue };
+        let source = bodies[at].clone();
+        for (n, i) in group.iter().enumerate() {
+            let mut b = if n == 0 { source.clone() } else { Body { partition: None, import: i.import, ..source.clone() } };
+            if moved(i) {
+                put(&mut b, i.motion);
+            }
+            named_as(&mut b, i, source.color);
+            if n == 0 {
+                bodies[at] = b;
+            } else {
+                shared.push(b);
+            }
         }
     }
     apply_moves(c, steps, bodies, &unexplained)?;
-    let any = !copies.is_empty();
+    let any = !copies.is_empty() || !shared.is_empty();
+    bodies.extend(shared);
     // The copy's item hangs off a name its step made.
     let mut named = names_made_by(c)?;
     for (step, mut b, m) in copies {
@@ -2002,6 +2081,21 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
         bodies.push(b);
     }
     Ok(any)
+}
+
+/// Each imported body's placement, where it isn't the identity.
+fn import_placements(c: &rusqlite::Connection) -> Result<BTreeMap<i64, glam::DMat4>> {
+    let mut out = BTreeMap::new();
+    // Releases before about 2025 keep no placement there.
+    if has_table(c, "HistoryImportedBodies") && has_column(c, "HistoryImportedBodies", "Transform") {
+        let mut q = c.prepare("SELECT ImportedBodyID, Transform FROM HistoryImportedBodies")?;
+        for (id, t) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, blob(r.get(1)?))))?.flatten().take(1_000_000) {
+            if let Some((rot, shift)) = rigid(&t) {
+                out.insert(id, glam::DMat4::from_mat3_translation(rot, shift));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn put(b: &mut Body, m: glam::DMat4) {
@@ -3792,7 +3886,7 @@ mod older_layout_tests {
         }
         let gone = drop_removed(&c, &steps, &mut Vec::new())?;
         assert_eq!(gone.into_iter().collect::<Vec<_>>(), [12], "only the deleted one, not the moved ones");
-        let placed = instances(&ordered_calls(&c, &steps)?, &[10, 11, 12].into_iter().collect());
+        let placed = instances(&ordered_calls(&c, &steps)?, &[10, 11, 12].into_iter().collect(), &BTreeMap::new());
         let z = |tag: i64| placed.get(&tag).map(|i| (i.partition, (i.motion.w_axis.z * 1000.0).round() / 1000.0, i.copied_by));
         assert_eq!(z(0), Some((10, 20.0, None)));
         assert_eq!(z(1), Some((11, 1.0, None)), "the moves before it was rebuilt are in its shape already");
@@ -3817,8 +3911,8 @@ mod older_layout_tests {
         let step = |node: i64, op: &str| Step { node, name: String::new(), op: op.into(), params: vec![] };
         let (pattern, join) = (step(1, "LinearPattern"), step(2, "Union"));
         let known = [1].into_iter().collect();
-        assert_eq!(instances(&[(&pattern, copy.clone())], &known).len(), 2);
-        assert_eq!(instances(&[(&pattern, copy), (&join, union)], &known).len(), 1);
+        assert_eq!(instances(&[(&pattern, copy.clone())], &known, &BTreeMap::new()).len(), 2);
+        assert_eq!(instances(&[(&pattern, copy), (&join, union)], &known, &BTreeMap::new()).len(), 1);
     }
 
     /// Where a file names no tags, the tag is the partition; junk is passed over.
@@ -3835,7 +3929,7 @@ mod older_layout_tests {
         ]));
         let call = Value::Array(vec![Value::from(0), Value::Nil, no(), placed, no(), no()]);
         let step = Step { node: 1, name: String::new(), op: "Transform".into(), params: vec![] };
-        let all = instances(&[(&step, call)], &[6199].into_iter().collect());
+        let all = instances(&[(&step, call)], &[6199].into_iter().collect(), &BTreeMap::new());
         assert_eq!(all.len(), 1);
         assert!((all[&6199].motion.w_axis.z - 7.0).abs() < 1e-9);
     }

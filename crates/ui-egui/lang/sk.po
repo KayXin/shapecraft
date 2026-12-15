@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "Vymeniť začiatočnú stranu"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "Otočte ho odznakom a potom Hotovo"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "Otočte ho odznakom a potom Hotovo, aby ste ho posúvali alebo otáčali pozdĺž zarovnania"
 
 msgid "Folder Tree"
 msgstr "Strom priečinkov"

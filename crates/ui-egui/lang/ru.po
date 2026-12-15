@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "Сменить начало"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "Переверните значком, затем «Готово»"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "Переверните значком, затем «Готово», чтобы сдвигать или поворачивать вдоль того, к чему выровнено"
 
 msgid "Folder Tree"
 msgstr "Дерево папок"

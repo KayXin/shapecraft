@@ -142,6 +142,8 @@ unsafe extern "C" {
     pub fn sk_face_level(s: *const SkShape, face: u32, normal: *mut f64, level: *mut f64, found: *mut i32) -> i32;
     #[cfg(test)]
     pub fn sk_fault_test(at: u64) -> i32;
+    #[cfg(all(test, not(windows)))]
+    pub fn sk_fault_in_occt_try(at: u64) -> i32;
     pub fn sk_remove_faces(s: *const SkShape, ids: *const u32, n: usize, out: *mut *mut SkShape) -> i32;
     pub fn sk_reshape_faces(s: *const SkShape, ids: *const u32, n: usize, dx: f64, dy: f64, dz: f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_split_plane(

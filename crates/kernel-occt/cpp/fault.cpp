@@ -6,6 +6,14 @@
 // fault in any other code or thread) still stops the app and still leaves a crash report.
 //
 // What a jump costs: the memory the operation was using is not freed, and its C++ destructors don't run.
+//
+// On macOS and Linux OCCT keeps every open `try` of its own (OCC_CATCH_SIGNALS, all through its repair and meshing
+// code) in one list shared by all threads, under one lock. Jumping straight out of OCCT left those entries in the
+// list, pointing at stack that was reused; the next walk of the list read garbage, and when that faulted with the
+// lock held, the lock was never given back and every thread that needed it waited for ever (a .shapr import that
+// froze for good). So a fault is handed to OCCT's own mechanism instead: it jumps to the innermost of its `try`s
+// (sk_protect opens one around every call, so there always is one), unlinking properly, and carries on as an
+// ordinary OCCT exception, with C++ unwinding from there.
 
 #include "fault.hpp"
 
@@ -55,7 +63,17 @@ int sk_protect(int (*run)(void*), void* arg, int* faulted) {
 
 #include <mutex>
 
+// OCC_CATCH_SIGNALS is only a `try` of OCCT's when this is set (OCCT itself is built with it here).
+#ifndef OCC_CONVERT_SIGNALS
+#define OCC_CONVERT_SIGNALS
+#endif
+#include <OSD_SIGSEGV.hxx>
+#include <Standard_ErrorHandler.hxx>
+
 namespace {
+
+// The exception a fault becomes, made ahead of time on each thread: a signal handler mustn't allocate.
+thread_local Handle(Standard_Failure) t_fault;
 
 // A pthread key and not thread_local: reading one in a signal handler never allocates.
 pthread_key_t g_jump;
@@ -108,7 +126,10 @@ void on_fault(int sig, siginfo_t* info, void* context) {
     // x86 reports a non-canonical (wild) address as 0, with a code of its own.
     if (info->si_code != SEGV_MAPERR && info->si_code != SEGV_ACCERR) near_null = false;
 #endif
-    if (near_null || was_read(context)) siglongjmp(*jump, 1);
+    if (near_null || was_read(context)) {
+      if (!t_fault.IsNull()) t_fault->Jump();  // to OCCT's innermost try (never returns)
+      siglongjmp(*jump, 1);
+    }
   }
 
   const struct sigaction& before = sig == SIGBUS ? g_before_bus : g_before_segv;
@@ -151,10 +172,40 @@ int sk_protect(int (*run)(void*), void* arg, int* faulted) {
     *faulted = 1;
     return 1;
   }
+  if (t_fault.IsNull()) t_fault = new OSD_SIGSEGV("the geometry kernel read memory that isn't there");
   if (pthread_setspecific(g_jump, &here) != 0) return run(arg);
-  const int code = run(arg);
+  int code = 1;
+  try {
+    OCC_CATCH_SIGNALS
+    code = run(arg);
+  } catch (const Standard_Failure&) {
+    // Only a fault gets here (run lets no exception out).
+    *faulted = 1;
+    code = 1;
+  }
   pthread_setspecific(g_jump, outer);
   return code;
+}
+
+// For the test: a bad read inside a `try` of OCCT's own, the way its repair code meets one. 0: OCCT's try caught it.
+extern "C" int sk_fault_in_occt_try(uint64_t where) {
+  struct Arg {
+    uint64_t where;
+  } arg{where};
+  int faulted = 0;
+  const int code = sk_protect(
+      [](void* p) {
+        int caught = 0;
+        try {
+          OCC_CATCH_SIGNALS
+          sk_bad_read(reinterpret_cast<void*>(uintptr_t(static_cast<Arg*>(p)->where)));
+        } catch (const Standard_Failure&) {
+          caught = 1;
+        }
+        return caught ? 0 : 2;
+      },
+      &arg, &faulted);
+  return faulted ? 1 : code;
 }
 
 #endif

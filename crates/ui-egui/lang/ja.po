@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "開始側を反転"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "バッジで反転し、「完了」"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "バッジで反転し、「完了」で揃えた面や辺に沿ってスライド・回転できます"
 
 msgid "Folder Tree"
 msgstr "フォルダツリー"

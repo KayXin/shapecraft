@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "翻轉起始側"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "用標記翻轉，再點“完成”"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "用標記翻轉，再點“完成”即可沿對齊處滑動或旋轉"
 
 msgid "Folder Tree"
 msgstr "資料夾樹"

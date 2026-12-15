@@ -856,3 +856,43 @@ mod view_switches {
         assert_eq!(ws.settings, on);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod align_then_slide {
+    use super::*;
+    use shapecraft_doc::Pick;
+
+    /// K23: after Align, Done keeps the alignment and opens Move/Rotate with its arrows in the aligned face's
+    /// plane, so the piece can still slide along what it was aligned to.
+    #[test]
+    fn done_after_align_opens_move_in_the_aligned_plane() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Align"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        let body = s.doc.bodies.last().unwrap().id;
+        let shape = s.doc.body(body).unwrap().shape.clone();
+        let n = s.kernel.face_count(&shape).unwrap() as u32;
+        // A side face (its normal along X): aligned to the world XY plane it lies flat.
+        let face = (0..n).find(|&f| s.kernel.face_plane(&shape, f).ok().flatten().is_some_and(|p| p.normal.x.abs() > 0.99)).unwrap();
+        let undo = s.undo_depth();
+        let params = json!({ "from": { "body": body.0, "face": face }, "to": { "world": "xy" }, "items": [body.0], "flip": false });
+        assert!(ws.run_live("align", params, false));
+        ws.tool = Tool::Align { items: vec![body], from: Some((body, face)), to: Some(json!({ "world": "xy" })), flip: false, edge: false };
+        // Return goes straight to finish_live; the Done button through ToolDone. Both hand over.
+        let before = (ws.tool.clone(), ws.live_step);
+        ws.finish_live();
+        assert!(matches!(ws.tool, Tool::Move(_)), "Return after Align opens Move/Rotate, not {:?}", ws.tool.hint());
+        (ws.tool, ws.live_step) = before;
+        ws.ui_action(UiAction::ToolDone);
+        let Tool::Move(t) = &ws.tool else { panic!("Move/Rotate after Align's Done, not {:?}", ws.tool.hint()) };
+        assert!(t.frame.planar && t.frame.axes[2].z.abs() > 0.99, "arrows in the aligned (now flat) face's plane: {:?}", t.frame.axes);
+        assert_eq!(t.items, vec![body]);
+        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "the alignment is kept as its step");
+    }
+}

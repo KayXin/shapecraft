@@ -1932,7 +1932,7 @@ impl Tool {
             Tool::Align { from: None, .. } => ("Align", "Select a face or an edge to align, then its target"),
             Tool::Align { to: None, edge: true, .. } => ("Align", "Select the edge or world axis to align it with"),
             Tool::Align { to: None, .. } => ("Align", "Select a target face, plane or world plane to align to"),
-            Tool::Align { .. } => ("Align", "Flip it with the badge, then Done"),
+            Tool::Align { .. } => ("Align", "Flip it with the badge, then Done to slide or turn it along what it's aligned to"),
             Tool::Onto(t) if t.sketch => {
                 ("Project as Sketch", "Pick edges or faces to project, then the face or plane to project them onto.")
             }

@@ -1456,6 +1456,26 @@ fn a_bad_read_inside_the_kernel_is_an_error() {
     assert!(threads.into_iter().all(|t| t.join().unwrap()));
 }
 
+/// A bad read inside one of OCCT's own `try`s (its repair code is full of them) is caught by that `try`, and OCCT's
+/// list of open `try`s, shared by all threads under one lock, stays whole: another thread can still mesh. Jumping
+/// past that `try` left a stale entry, and a later import froze for good on the list's lock.
+#[cfg(not(windows))]
+#[test]
+fn a_bad_read_inside_an_occt_try_leaves_other_threads_working() {
+    for _ in 0..20 {
+        // SAFETY: reads one byte from an unmapped address; the fault it raises is what's being tested.
+        assert_eq!(unsafe { ffi::sk_fault_in_occt_try(0x60) }, 0, "OCCT's own try catches the fault");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let k = k();
+        let ball = k.make_box(DVec3::ZERO, DVec3::splat(10.0)).unwrap();
+        let _ = tx.send(k.tessellate(&ball, 0.01).map(|m| m.indices.len() / 3));
+    });
+    let meshed = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("meshing on another thread finishes");
+    assert!(meshed.unwrap() >= 12);
+}
+
 /// #122: a wall thicker than the body's fillets. Inside, a rounding smaller than the wall leaves a sharp corner, so the
 /// cavity is the plain box's: 34 × 24 × 17 open at the top (14 tall when closed).
 #[test]

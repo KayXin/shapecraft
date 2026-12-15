@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "시작 쪽 뒤집기"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "배지로 뒤집은 다음 완료를 누르세요"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "배지로 뒤집은 다음 완료를 누르면 정렬한 곳을 따라 밀거나 돌릴 수 있습니다"
 
 msgid "Folder Tree"
 msgstr "폴더 트리"

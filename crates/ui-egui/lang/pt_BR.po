@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "Inverter lado inicial"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "Inverta com o selo e depois Concluído"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "Inverta com o selo e depois Concluído para deslizar ou girar ao longo do que foi alinhado"
 
 msgid "Folder Tree"
 msgstr "Árvore de pastas"

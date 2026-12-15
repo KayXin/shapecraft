@@ -2874,8 +2874,8 @@ msgid "Flip Start Side"
 msgstr "Startseite wechseln"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Flip it with the badge, then Done"
-msgstr "Dreh es mit dem Symbol um, dann Fertig"
+msgid "Flip it with the badge, then Done to slide or turn it along what it's aligned to"
+msgstr "Dreh es mit dem Symbol um, dann Fertig, um es entlang der Ausrichtung zu schieben oder zu drehen"
 
 msgid "Folder Tree"
 msgstr "Ordnerbaum"

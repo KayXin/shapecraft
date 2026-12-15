@@ -1075,7 +1075,19 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
     } else {
       gp_Vec d(v[2], v[3], v[4]);
       if (d.Magnitude() < 1e-300) throw Bad{"extrusion direction"};
-      surfaces[l.first] = new Geom_SurfaceOfLinearExtrusion(curves[ci].c3, gp_Dir(d));
+      // A closed section kept clamped (Parasolid flags it periodic): swept from a periodic copy, the surface closes up
+      // round, so a face that goes all the way round gets its seam from the repair instead of a trim past the curve's
+      // ends ("U parameters out of range").
+      Handle(Geom_Curve) section = curves[ci].c3;
+      if (Handle(Geom_BSplineCurve) bc = Handle(Geom_BSplineCurve)::DownCast(section); !bc.IsNull() && !bc->IsPeriodic() && bc->IsClosed()) {
+        try {
+          Handle(Geom_BSplineCurve) p = Handle(Geom_BSplineCurve)::DownCast(bc->Copy());
+          p->SetPeriodic();
+          section = p;
+        } catch (Standard_Failure&) {
+        }
+      }
+      surfaces[l.first] = new Geom_SurfaceOfLinearExtrusion(section, gp_Dir(d));
     }
   }
   // Offsets may stack; resolve until nothing changes.
