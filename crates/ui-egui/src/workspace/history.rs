@@ -16,6 +16,8 @@ use crate::theme::{self, Tokens, radius};
 #[derive(Default)]
 pub struct HistoryUi {
     pub open: Option<usize>,
+    /// The step whose card opened and the undo depth then: Escape takes it back to that.
+    pub open_depth: Option<(usize, usize)>,
     /// The step whose ⋯ menu is open, and where.
     pub menu: Option<(usize, egui::Pos2)>,
     pub editing: Option<(usize, &'static str, String, bool)>,
@@ -986,6 +988,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                 edit_sketch = Some(i);
             } else {
                 ws.history.open = if open { None } else { Some(i) };
+                ws.history.open_depth = Some((i, ws.session.undo_depth()));
                 ws.history.editing = None;
             }
         }

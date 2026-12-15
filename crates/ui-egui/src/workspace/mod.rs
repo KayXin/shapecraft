@@ -1295,6 +1295,7 @@ impl Workspace {
     pub(crate) fn open_history_step(&mut self, step: usize) {
         self.show_history = true;
         self.history.open = Some(step);
+        self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
     }
 

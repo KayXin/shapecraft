@@ -1770,6 +1770,7 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 /// stay picked; Done in its card applies), anything else says what to do.
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
     ws.history.open = Some(step);
+    ws.history.open_depth = Some((step, ws.session.undo_depth()));
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);
@@ -1862,6 +1863,9 @@ pub(super) fn edge_begin(ws: &mut Workspace, step: usize) {
     }
     let rolled = plain + 1;
     ws.history.open = Some(rolled);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = rolled;
+    }
     ws.history.editing = None;
     ws.profile_edit = None;
     ws.cut_edit = None;
@@ -1884,6 +1888,9 @@ pub(super) fn edge_end(ws: &mut Workspace, apply: bool) {
     }
     ws.session.selection.clear();
     ws.history.open = Some(ed.orig);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = ed.orig;
+    }
     if apply {
         let _ = ws.run("edit_step", json!({ "step": ed.orig, "params": { "body": ed.body.0, "edges": ed.edges } }));
     }
@@ -2239,6 +2246,58 @@ mod cut_tests {
         assert_eq!(pull_of(&ws, step).0, 12.0);
         assert_eq!(ws.history.open, Some(step), "the card stays");
         assert!(ws.search.is_none());
+    }
+
+    /// A value typed in the card and saved with Return, then Escape: the step goes back to how it was opened.
+    #[test]
+    fn escape_after_return_in_a_card_field_takes_the_value_back() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let ctx = egui::Context::default();
+        let frame = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        frame(&mut ws, Vec::new());
+        frame(&mut ws, vec![egui::Event::Text("12".into())]);
+        frame(&mut ws, vec![key(egui::Key::Enter)]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step).0, 12.0, "Return saved it");
+        frame(&mut ws, vec![key(egui::Key::Escape)]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None, "the card closes");
+    }
+
+    /// A step that opens as a card only (no tool on the canvas): Escape takes its card edits back too.
+    #[test]
+    fn escape_takes_back_a_card_only_steps_edits() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.tool = Tool::Idle;
+        ws.card.step_tool_for = Some((step, u64::MAX));
+        apply(&mut ws, Source::Step(step), "distance", json!(12));
+        apply(&mut ws, Source::Step(step), "draft", json!(2));
+        assert_eq!(pull_of(&ws, step), (12.0, 2.0));
+        ws.escape();
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None);
+    }
+
+    /// The canvas tool lets go and comes back while the card is open (picking the profile again takes over from it):
+    /// Escape still goes back to how the step was opened.
+    #[test]
+    fn escape_takes_back_edits_from_before_the_tool_came_back() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        apply(&mut ws, Source::Step(step), "distance", json!(12));
+        ws.tool = Tool::Idle;
+        step_tool(&mut ws);
+        assert!(ws.tool.opened_step().is_some(), "the tool is back");
+        ws.escape();
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None);
     }
 
     #[test]
