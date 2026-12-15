@@ -669,8 +669,14 @@ fn step_extrude(ws: &Workspace, i: usize) -> Option<Extrude> {
         if let Some(ed) = ws.pick_edit.as_ref().filter(|ed| ed.step == i) {
             let noun = target_noun(ed.picks.first().map(step_picks::pick_json).as_ref());
             match ed.slot.key {
-                "to" => (x.to_object, x.to_picks, x.to_noun) = (true, Some(ed.picks.len()), noun),
-                "start_plane" => (x.from_plane, x.start_picks, x.start_noun) = (true, Some(ed.picks.len()), noun),
+                "to" => {
+                    (x.to_object, x.to_picks, x.to_noun) = (true, Some(ed.picks.len()), noun);
+                    x.through_all = false;
+                }
+                "start_plane" => {
+                    (x.from_plane, x.start_picks, x.start_noun) = (true, Some(ed.picks.len()), noun);
+                    x.offset = None;
+                }
                 _ => {}
             }
         }
@@ -1437,9 +1443,11 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
 }
 
 fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
-    // Extent or Start changed while a step's target is being picked: the pick ends unapplied, the change goes on.
+    // An Extrude step's Extent or Start changed while its target is being picked: the pick ends unapplied, the
+    // change goes on.
     if let Source::Step(i) = source
         && matches!(key, "extent" | "start")
+        && ws.session.all_steps().get(i).is_some_and(|h| h.kind == "extrude")
         && let Some(orig) = ws.pick_edit.as_ref().filter(|ed| ed.step == i).map(|ed| ed.orig)
     {
         step_picks::end(ws, false);
@@ -1650,6 +1658,9 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
             let mut extra = serde_json::Map::new();
             if want == "to" {
                 extra.insert("extent".into(), value);
+            } else {
+                // From Plane takes the place of an Offset start.
+                extra.insert("start_offset".into(), Value::Null);
             }
             if let Some(slot) = step_picks::slots("extrude").iter().find(|s| s.key == want) {
                 step_picks::begin(ws, i, *slot, extra);
@@ -2570,5 +2581,32 @@ mod cut_tests {
         assert!(rows.iter().any(|r| matches!(r, Row::Picks("Start Plane", "face", 1))));
         step_picks::end(&mut ws, true);
         assert_eq!(ws.session.all_steps()[step].entries[0].params["start_plane"], json!({"body": boxb.0, "face": top}));
+    }
+
+    /// A Through All step switched to To Object reads To Object while its target is picked.
+    #[test]
+    fn a_through_all_step_reads_to_object_while_picking() {
+        let (mut ws, step, _, _) = to_object_scene();
+        apply(&mut ws, Source::Step(step), "extent", json!("through_all"));
+        apply(&mut ws, Source::Step(step), "extent", json!("to_object"));
+        let at = ws.pick_edit.as_ref().unwrap().step;
+        let (_, rows, _) = step_rows(&ws, at).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Choice("Extent", _, "To Object", _))));
+    }
+
+    /// An Offset start switched to From Plane drops Start Offset, while picking and after Done.
+    #[test]
+    fn a_start_offset_goes_when_from_plane_is_picked() {
+        let (mut ws, step, boxb, top) = to_object_scene();
+        apply(&mut ws, Source::Step(step), "start", json!("offset"));
+        apply(&mut ws, Source::Step(step), "start_offset", json!(2.0));
+        let no_offset_row = |rows: &[Row]| !rows.iter().any(|r| matches!(r, Row::Number("Start Offset", ..)));
+        apply(&mut ws, Source::Step(step), "start", json!("plane"));
+        let at = ws.pick_edit.as_ref().unwrap().step;
+        assert!(no_offset_row(&step_rows(&ws, at).unwrap().1));
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body: boxb, face: top }));
+        step_picks::end(&mut ws, true);
+        assert!(no_offset_row(&step_rows(&ws, step).unwrap().1));
+        assert!(ws.session.all_steps()[step].entries[0].params.get("start_offset").is_none_or(Value::is_null));
     }
 }

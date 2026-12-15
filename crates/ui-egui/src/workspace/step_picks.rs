@@ -308,7 +308,7 @@ pub(crate) struct PickEdit {
     pub(super) slot: Slot,
     pub(crate) picks: Vec<Pick>,
     /// Set along with the picks (Extent becoming To Object).
-    pub(super) extra: Map<String, Value>,
+    extra: Map<String, Value>,
 }
 
 /// Starts picking one of a step's settings: the model rolls back to just before the step, its picks lit.
