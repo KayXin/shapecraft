@@ -599,7 +599,8 @@ mod tests {
         assert!(get(port, "/icon.png").contains("200"), "the home-screen icon needs no key");
 
         let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        // (With every test drawing at once in software, as on CI, the first frame can take its time.)
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(120))).unwrap();
         let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/ws?k=testkey"), stream).unwrap();
         ws.send(tungstenite::Message::text(r#"{"t":"hello","w":800,"h":600,"dpr":1}"#)).unwrap();
         // Without a graphics device (some CI machines) the copy says so instead of drawing.

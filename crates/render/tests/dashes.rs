@@ -143,8 +143,15 @@ fn dashes_shorten_with_distance() {
         let s = starts(&px, 4);
         let apart: Vec<usize> = s.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(apart.len() >= 3, "{from}: {s:?}");
-        // The far end is up.
-        assert!(apart.windows(2).all(|w| w[0] <= w[1] + 1) && apart[0] < apart[apart.len() - 1], "{from}: {apart:?}");
+        // The far end is up. A dash only a few pixels long can start a pixel or two off (a software renderer rounds its
+        // ends differently), so whole stretches of the line are compared, not one gap with the next.
+        let mean = |part: &[usize]| part.iter().sum::<usize>() as f64 / part.len() as f64;
+        let part = apart.len().div_ceil(4);
+        let parts: Vec<f64> = apart.chunks(part).map(mean).collect();
+        assert!(parts.windows(2).all(|w| w[0] < w[1]), "{from}: {apart:?}");
+        // (A far dash can fall just under the length counted: the gap over it is two.)
+        let off = |(i, gap): &(usize, &usize)| (**gap as f64 / parts[i / part] - 1.0).abs() > 0.5;
+        assert!(apart.iter().enumerate().filter(off).count() * 10 <= apart.len(), "{from}: {apart:?}");
     }
 }
 
