@@ -86,6 +86,15 @@ pub fn occt() -> Result<()> {
             }
         }
     }
+    // The one header the configure step writes itself (the version's numbers, no paths in it); the source tree has only
+    // its template.
+    let version = find(&build.join("inc"), "Standard_Version.hxx")
+        .or_else(|| find(&build, "Standard_Version.hxx"))
+        .context("Standard_Version.hxx wasn't written by the configure step")?;
+    if !std::fs::read_to_string(&version)?.contains("OCC_VERSION_COMPLETE") {
+        bail!("{} isn't OCCT's version header", version.display());
+    }
+    copy(&version, &into.join("Standard_Version.hxx"))?;
     let standard = into.join("Standard.hxx");
     if !standard.exists() {
         bail!("no OCCT headers found ({copied} files copied)");

@@ -175,7 +175,47 @@ jobs:
         if: steps.key.outputs.present
         with: { name: android, path: dist/*.apk, if-no-files-found: error }
 
+  ios-staged:
+    # The .ipa staged from a Mac (`cargo xtask ios-stage`, a private draft release "ipa-<version>"), when there is one.
+    # Taken on a Linux runner: Mac runners can run out, and that job was then cancelled without one.
+    runs-on: ubuntu-24.04
+    outputs: { found: '${{ steps.take.outputs.found }}' }
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Take and check it (version, SDK 27.1 or newer, arm64)
+        id: take
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          ipa="dist/shapecraft-$version-iphone-ipad-arm64.ipa"
+          if ! gh release download "ipa-$version" -p "$(basename "$ipa")" -D dist; then
+            echo "::notice::no .ipa staged for $version: building it on a Mac runner"
+            exit 0
+          fi
+          python3 - "$ipa" "$version" <<'PY'
+          import plistlib, struct, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          app = "Payload/ShapeCraft.app/"
+          info = plistlib.loads(z.read(app + "Info.plist"))
+          v, sdk = info["CFBundleShortVersionString"], info["DTPlatformVersion"]
+          magic, cpu = struct.unpack("<II", z.open(app + "ShapeCraft").read(8))
+          print(f"version {v}, iOS SDK {sdk}, cpu {cpu:#x}")
+          if v != sys.argv[2]:
+              sys.exit(f"::error::the .ipa is {v}, not {sys.argv[2]}")
+          if [int(n) for n in sdk.split(".")[:2]] < [27, 1]:
+              sys.exit(f"::error::the .ipa was built with iOS SDK {sdk} (older than 27.1)")
+          if (magic, cpu) != (0xFEEDFACF, 0x0100000C):
+              sys.exit("::error::the app isn't arm64 alone")
+          PY
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.take.outputs.found == 'true'
+        with: { name: ios, path: dist/*.ipa, if-no-files-found: error }
+
   ios:
+    needs: ios-staged
+    if: always() && needs.ios-staged.outputs.found != 'true'
     # An .ipa for sideloading (docs/ios.md): ad-hoc signed, so AltStore, Sideloadly and the like sign it with the
     # user's own Apple account. It needs the iOS 27.1 SDK or newer: iOS runs an app built with an older SDK
     # letterboxed on the iPhone Duo. While the runners' newest Xcode is older than that, the .ipa is built on a Mac
@@ -251,54 +291,16 @@ jobs:
 
   windows-arm64:
     # Windows on Arm (Surface and other Snapdragon machines, #61). conda-forge has no OpenCASCADE for Arm, so it's
-    # built here from source (only our toolkits, as DLLs) and cached. Never holds the release back.
+    # built from source (only our toolkits, as DLLs) and cached (windows-arm.yml). Never holds the release back.
     runs-on: windows-11-arm
     timeout-minutes: 150
-    env:
-      OCCT_TAG: V7_9_3
-      OCCT_SHA256: 5ecf094ec6b12d5413dfb851d8c3590c354058aee556e32e408bdfbf8c357d57
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: ilammy/msvc-dev-cmd@v1
-        with: { arch: arm64 }
-      - uses: actions/cache/restore@v4
-        id: occt-cache
-        with:
-          path: target/windows-occt-arm64
-          key: occt-windows-arm64-V7_9_3-${{ hashFiles('crates/kernel-occt/build.rs', 'xtask/src/windows.rs') }}
-      - name: OCCT for Windows on Arm
-        shell: pwsh
-        run: |
-          if (-not (Test-Path target\windows-occt-arm64\bin\TKernel.dll)) {
-            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\occt" | Out-Null
-            $tgz = "$env:RUNNER_TEMP\occt\occt.tar.gz"
-            Invoke-WebRequest -Uri "https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/$env:OCCT_TAG.tar.gz" -OutFile $tgz
-            if ((Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower() -ne $env:OCCT_SHA256) { throw "OCCT source checksum mismatch" }
-            tar -xzf $tgz -C "$env:RUNNER_TEMP\occt"
-            $env:OCCT_SRC = "$env:RUNNER_TEMP\occt\OCCT-$($env:OCCT_TAG.Substring(1))"
-            cargo xtask windows-occt
-            if ($LASTEXITCODE -ne 0) { throw "windows-occt failed" }
-          }
-      # Saved as soon as it's built (OCCT takes ~40 min here), even if a later step fails.
-      - uses: actions/cache/save@v4
-        if: steps.occt-cache.outputs.cache-hit != 'true'
-        with:
-          path: target/windows-occt-arm64
-          key: occt-windows-arm64-V7_9_3-${{ hashFiles('crates/kernel-occt/build.rs', 'xtask/src/windows.rs') }}
-      - name: Point the build at OCCT
-        shell: pwsh
-        run: |
-          $root = "$env:GITHUB_WORKSPACE\target\windows-occt-arm64"
-          "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          "OCCT_BIN=$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "OCCT_INCLUDE_DIR=$root\include\opencascade" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "OCCT_LIB_DIR=$root\lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: ./.github/actions/windows-arm-occt
       - name: Build
         shell: pwsh
         run: |
-          $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostarm64\arm64\link.exe'
-          if (-not (Test-Path $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER)) { throw "MSVC link.exe not found" }
           cargo build --release --locked -p shapecraft -p shapecraft-cli
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
       - name: Smoke test (the kernel on Arm)
@@ -315,7 +317,6 @@ jobs:
       - name: Bundle
         shell: pwsh
         run: |
-          $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostarm64\arm64\link.exe'
           cargo xtask bundle-windows
           if ($LASTEXITCODE -ne 0) { throw "bundle failed" }
       - uses: actions/upload-artifact@v4
@@ -324,7 +325,7 @@ jobs:
   publish:
     # The desktop downloads must all be there; the APK, the .ipa and the Windows on Arm files join them when they
     # built (none of them holds the release back).
-    needs: [macos, windows, windows-arm64, linux, android, ios]
+    needs: [macos, windows, windows-arm64, linux, android, ios-staged, ios]
     if: always() && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
