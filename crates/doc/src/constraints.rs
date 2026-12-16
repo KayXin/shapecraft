@@ -223,7 +223,7 @@ pub struct RoundSpot {
 /// Where an angle's value was put.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AngleSpot {
-    /// The arc's radius in mm from the corner; negative puts it in the opposite angle.
+    /// The value's distance in mm from the corner (its arc runs just inside); negative puts it in the opposite angle.
     pub out: f64,
     /// 0 on the first side, 1 on the second, less or more past them.
     pub along: f64,

@@ -890,7 +890,23 @@ pub(super) fn angle_dim(ws: &Workspace, painter: &egui::Painter, angle: AngleDim
     for lead in angle.leads.into_iter().flatten() {
         painter.line_segment(lead, Stroke::new(1.0, Color32::WHITE));
     }
-    paint_plane_arc(painter, &projection, angle.arc, angle.path);
+    let white = Stroke::new(1.0, Color32::WHITE);
+    // In the opposite angle the sides are carried on past the corner to reach its arc.
+    if angle.opposite {
+        let reach = angle.arc.radius + 6.0 * projection.mm_per_point;
+        for side in angle.sides {
+            if let (Some(c), Some(end)) = (projection.project(angle.arc.center), projection.project(angle.arc.center + DVec2::from_angle(side) * reach)) {
+                painter.line_segment([c, end], white);
+            }
+        }
+    }
+    painter.add(egui::Shape::line(angle.path, white));
+    // The arrows stay on the sides, wherever the value went, pointing in towards each other.
+    let turn = (angle.sides[1] - angle.sides[0]).signum();
+    for (side, sign) in [(angle.sides[0], 1.0), (angle.sides[1], -1.0)] {
+        let ray = DVec2::from_angle(side);
+        paint_plane_arrow(painter, &projection, angle.arc.center + ray * angle.arc.radius, ray.perp() * (turn * sign));
+    }
     if let Some(t) = typed {
         value_field(painter, angle.label, t);
     } else {

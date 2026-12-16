@@ -109,6 +109,10 @@ pub(in crate::workspace) struct AngleDim {
     pub label: Pos2,
     /// From the end of each side that stops short of the corner, to the corner.
     pub(super) leads: [Option<[Pos2; 2]>; 2],
+    /// Where the arrows sit: the directions of the two sides (carried on past the corner in the opposite angle).
+    pub(super) sides: [f64; 2],
+    /// In the angle opposite: between the sides' continuations past the corner.
+    pub opposite: bool,
 }
 
 fn model_arc(a: DVec2, mid: DVec2, b: DVec2) -> Option<PlaneArc> {
@@ -243,6 +247,19 @@ impl Workspace {
         dimension.placed(&sk.entities).or_else(|| {
             let spot = self.label_spots.iter().find(|(id, c)| *id == sk.id && c.same_dimension(dimension))?;
             spot.1.placed(&sk.entities)
+        })
+    }
+
+    /// Where a moved angle is drawn: while dragged, as it was moved, or as one shown for picked lines was left.
+    pub(super) fn moved_arc(&self, sk: &Sketch, dimension: &Constraint) -> Option<shapecraft_doc::constraints::PlacedArc> {
+        if let Some(drag) = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.dimension.same_dimension(dimension))
+            && let Some(at) = drag.dimension.placed_arc(&sk.entities)
+        {
+            return Some(at);
+        }
+        dimension.placed_arc(&sk.entities).or_else(|| {
+            let spot = self.label_spots.iter().find(|(id, c)| *id == sk.id && c.same_dimension(dimension))?;
+            spot.1.placed_arc(&sk.entities)
         })
     }
 
@@ -549,8 +566,20 @@ impl Workspace {
                 }
                 let degrees = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
                 let arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
-                let text = arc.label(14.0 * projection.mm_per_point);
-                if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
+                let mut text = arc.label(14.0 * projection.mm_per_point);
+                let (mut arc, mut sides, mut opposite) = (arc, [arc.start, arc.start + arc.sweep], false);
+                let side = |entity| Element::Segment { entity, index: 0 };
+                let bare = Constraint::Angle { a: side(a), b: side(b), value: degrees, spot: None };
+                let kept_angle = sk.constraints.iter().find(|c| c.same_dimension(&bare)).unwrap_or(&bare);
+                if let Some(at) = self.moved_arc(sk, kept_angle) {
+                    // The value sits just outside its arc, as it does unmoved.
+                    let radius = (at.radius - 14.0 * projection.mm_per_point).max(6.0 * projection.mm_per_point);
+                    arc = PlaneArc { center: at.center, start: at.start, sweep: at.sweep, radius };
+                    let ray = (at.label - at.center).normalize_or_zero();
+                    text = PlaneLabel { anchor: at.label, along: ray.perp() };
+                    (sides, opposite) = (at.sides, at.opposite);
+                }
+                                if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
                     // Thin lines from sides that stop short of the corner to it.
                     let lead = |p: DVec2, q: DVec2, d: DVec2| {
                         let near = if (q - p).dot(d) >= 0.0 { p } else { q };
@@ -558,7 +587,7 @@ impl Workspace {
                         short.then(|| Some([projection.project(near)?, projection.project(c)?])).flatten()
                     };
                     let leads = [lead(*p, *q, d1), lead(*r, *t, d2)];
-                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label, leads });
+                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label, leads, sides, opposite });
                 }
             }
         }

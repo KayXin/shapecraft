@@ -7,8 +7,8 @@ use egui::{Pos2, Ui, Vec2, vec2};
 use serde_json::json;
 use shapecraft_doc::{Along, Constraint, ItemId, format_length};
 
-use super::dimensions::{DimEdit, DimKind, DimLine};
-use super::paint::quad_box;
+use super::dimensions::{DimEdit, DimKind, DimLine, format_degrees};
+use super::paint::{angle_quad, quad_box};
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
 
@@ -23,8 +23,8 @@ pub(super) struct MovableLabel {
     pub opens: DimEdit,
     /// Its place on the dimension line.
     pub at: Pos2,
-    /// The dimension line it is drawn on.
-    pub line: DimLine,
+    /// The dimension line it is drawn on; an angle's value sits on an arc instead.
+    pub line: Option<DimLine>,
     /// The middle of its text.
     pub center: Pos2,
     /// Which way its text runs.
@@ -81,7 +81,7 @@ impl Workspace {
             // turned and foreshortened with the sketch's plane.
             let chars = format_length(value, self.session.doc.units).chars().count() + if round { 2 } else { 0 };
             let (center, along, half) = quad_box(self.value_quad(&line, vec2(chars as f32 * 7.2, 16.0))?);
-            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, line, center, along, half })
+            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, line: Some(line), center, along, half })
         };
         let opens = |entity, kind, pair| DimEdit { sketch: sk.id, entity, kind, other: None, pair };
         let mut out = Vec::new();
@@ -100,6 +100,17 @@ impl Workspace {
             if let Some(dimension) = d.dimension {
                 out.extend(label(dimension, false, opens(d.entity, d.kind, None), d.line, d.value));
             }
+        }
+        for a in self.angle_dims().into_iter().filter(|a| a.sketch == sk.id) {
+            let side = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
+            let bare = Constraint::Angle { a: side(a.first), b: side(a.second), value: a.degrees, spot: None };
+            let kept = sk.constraints.iter().find(|c| c.same_dimension(&bare));
+            let opens = DimEdit { sketch: sk.id, entity: a.first, kind: DimKind::Angle, other: Some(a.second), pair: None };
+            let chars = format_degrees(a.degrees).chars().count();
+            let Some(quad) = angle_quad(self, &a, vec2(chars as f32 * 7.2, 16.0)) else { continue };
+            let (center, along, half) = quad_box(quad);
+            let dimension = kept.cloned().unwrap_or(bare);
+            out.push(MovableLabel { sketch: sk.id, dimension, kept: kept.is_some(), opens, at: a.label, line: None, center, along, half });
         }
         out
     }
@@ -188,8 +199,13 @@ impl Workspace {
             // Not `movable_labels`: zoomed out or seen end-on, a value is too small to draw but still there.
             let mut shown: Vec<Constraint> = self.shown_entity_dims().into_iter().filter_map(|d| d.dimension).collect();
             shown.extend(self.picked_distance().map(|(_, a, b)| Constraint::PointDistance { a, b, value: 0.0, spot: None }));
+            let side = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
+            shown.extend(self.picked_corner().map(|(_, a, b)| Constraint::Angle { a: side(a), b: side(b), value: 0.0, spot: None }));
             // Behind the eye nothing can be told, so it waits.
-            let unseen = |c: &Constraint| self.moved_line(sk, c).is_none() && self.moved_span(sk, c).is_none();
+            let unseen = |c: &Constraint| match c {
+                Constraint::Angle { .. } => self.moved_arc(sk, c).and_then(|at| self.to_screen(sk.plane.to_world(at.label))).is_none(),
+                _ => self.moved_line(sk, c).is_none() && self.moved_span(sk, c).is_none(),
+            };
             spots.retain(|(id, c)| *id == sk.id && (shown.iter().any(|s| s.same_dimension(c)) || unseen(c)));
         } else {
             spots.clear();
@@ -201,7 +217,11 @@ impl Workspace {
     pub(super) fn keep_moved(&mut self, sketch: ItemId) {
         let Some(sk) = self.session.doc.sketch(sketch) else { return };
         let now_kept = |(id, spot): &&(ItemId, Constraint)| {
-            *id == sketch && sk.constraints.iter().any(|c| c.same_dimension(spot) && c.placed(&sk.entities).is_none())
+            *id == sketch
+                && sk
+                    .constraints
+                    .iter()
+                    .any(|c| c.same_dimension(spot) && c.placed(&sk.entities).is_none() && c.placed_arc(&sk.entities).is_none())
         };
         let Some((_, spot)) = self.label_spots.iter().find(now_kept).cloned() else { return };
         let depth = self.session.undo_depth();
@@ -227,6 +247,9 @@ impl Workspace {
             }
             Constraint::Radius { a, spot: Some(s), .. } => {
                 json!({"kind": "radius", "sketch": sketch.0, "elements": [a], "along": s.along, "angle": s.angle.to_degrees()})
+            }
+            Constraint::Angle { a, b, spot: Some(s), .. } => {
+                json!({"kind": "angle", "sketch": sketch.0, "elements": [a, b], "out": s.out, "along": s.along})
             }
             _ => return,
         };
@@ -288,6 +311,7 @@ mod tests {
             match c {
                 Constraint::Distance { spot, .. } | Constraint::PointDistance { spot, .. } => *spot = None,
                 Constraint::Radius { spot, .. } => *spot = None,
+                Constraint::Angle { spot, .. } => *spot = None,
                 _ => {}
             }
         }

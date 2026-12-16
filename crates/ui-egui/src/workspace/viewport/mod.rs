@@ -33,6 +33,8 @@ mod handles;
 mod in_app;
 mod in_place;
 mod label_drag;
+#[cfg(test)]
+mod moving_more_labels;
 mod navigate;
 pub(in crate::workspace) mod paint;
 mod picking;
