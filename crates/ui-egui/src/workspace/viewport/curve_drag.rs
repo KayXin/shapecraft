@@ -337,7 +337,7 @@ impl Workspace {
                 edits = self.about_held_center(&drag.base, drag.entity, edits);
             }
             let nothing = edits.is_empty();
-            let mut params = json!({ "sketch": drag.sketch.0, "entities": edits });
+            let mut params = json!({ "sketch": drag.sketch.0, "entities": edits, "keep_sizes": true });
             let picked = drag.pick();
             if resp.drag_stopped()
                 && self.settings.auto_constrain
@@ -1739,6 +1739,52 @@ mod tests {
             assert!(rim.curve.is_some() && (r - 4.0).abs() < 1e-9, "on the circle: {:?}", rim.p);
             let mid = at(DVec2::new(10.1, 0.05));
             assert!(mid.curve.is_none() && mid.p.distance(DVec2::new(10.0, 0.0)) < 1e-9, "the midpoint wins: {:?}", mid.p);
+        }
+
+        /// The value of the distance kept on line `k` of the open sketch.
+        fn kept(ws: &Workspace, k: u32) -> f64 {
+            ws.session
+                .active_sketch()
+                .unwrap()
+                .constraints
+                .iter()
+                .find_map(|c| match c {
+                    shapecraft_doc::Constraint::Distance { a, value, .. } if a.entity() == k => Some(*value),
+                    _ => None,
+                })
+                .unwrap()
+        }
+
+        /// A line from the origin kept 10 long: its far end pulled out 5 leaves it 10 long, still on the origin.
+        #[test]
+        fn a_line_held_on_the_origin_keeps_its_length_when_its_end_is_dragged() {
+            let (mut ws, ctx) = sketch_with(&[json!(["line", {"a": [0, 0], "b": [10, 0]}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            ws.session.execute("constrain", &json!({"kind": "distance", "value": 10, "entities": [0]})).unwrap();
+            ws.session.selection.clear();
+            let (from, to) = (screen(&ws, DVec2::new(10.0, 0.0)), screen(&ws, DVec2::new(15.0, 0.0)));
+            drag(&ctx, &mut ws, from, to);
+            let [a, b] = ends(&ws, 0);
+            assert!((a.distance(b) - 10.0).abs() < 1e-6, "{a} {b}");
+            assert!(a.length() < 1e-6, "still on the origin: {a}");
+            assert_eq!(kept(&ws, 0), 10.0);
+        }
+
+        /// A held drag is one step: Undo puts the rectangle back, and the dimension keeps its value.
+        #[test]
+        fn undo_after_a_held_drag_puts_the_rectangle_back() {
+            let (mut ws, ctx) = rectangle_and_line();
+            ws.session.execute("constrain", &json!({"kind": "distance", "value": 20, "entities": [0]})).unwrap();
+            ws.session.selection.clear();
+            let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(21.0, 8.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert_ne!(rect_of(&ws).2, DVec2::new(6.0, 8.0), "the drag did something");
+            ws.run("undo", json!({})).unwrap();
+            let (w, h, mid) = rect_of(&ws);
+            assert!((w - 20.0).abs() < 1e-9 && (h - 8.0).abs() < 1e-9 && mid.distance(DVec2::new(6.0, 8.0)) < 1e-9, "{w} {h} {mid}");
+            assert_eq!(kept(&ws, 0), 20.0);
         }
     }
 }

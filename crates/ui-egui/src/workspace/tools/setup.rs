@@ -696,7 +696,7 @@ impl MoveTool {
                 Handle::Plane(_) => self.planar,
                 Handle::Ring(_) => DVec3::ZERO,
             };
-            return ("set_entity", json!({ "sketch": pm.sketch.0, "entities": pm.edits(by) }));
+            return ("set_entity", json!({ "sketch": pm.sketch.0, "entities": pm.edits(by), "keep_sizes": true }));
         }
         if let Some((body, faces)) = &self.faces {
             v["body"] = json!(body.0);

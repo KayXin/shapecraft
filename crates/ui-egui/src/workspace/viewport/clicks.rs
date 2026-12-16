@@ -421,7 +421,7 @@ impl Workspace {
             let d = (p - start).dot(ns) as f64 / px;
             let edits = self.about_held_center(&base, entity, moved_side(&base, entity, n * d));
             let nothing = d.abs() < 1e-9 || edits.is_empty();
-            self.run_live("set_entity", json!({ "sketch": sketch.0, "entities": edits }), nothing);
+            self.run_live("set_entity", json!({ "sketch": sketch.0, "entities": edits, "keep_sizes": true }), nothing);
             self.session.selection = vec![Pick::SketchEntity { sketch, entity }];
         }
         if resp.drag_stopped() {
