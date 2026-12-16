@@ -169,6 +169,10 @@ impl Workspace {
             "horizontal_vertical" if self.picked_elements().is_empty() => {
                 let _ = self.run("constrain", json!({ "kind": kind }));
             }
+            // With a body edge picked, the command reads the picks itself: the edge isn't a sketch element.
+            _ if self.picked_body_edge().is_some() => {
+                let _ = self.run("constrain", json!({ "kind": kind }));
+            }
             "coincident" | "midpoint" if self.picked_sketch_points() > 0 => {
                 let _ = self.run("constrain", json!({ "kind": kind }));
             }
