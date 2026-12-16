@@ -177,13 +177,22 @@ fn corner_point(base: &[SketchEntity], mut lines: [u32; 4], k: usize) -> Option<
     })
 }
 
-/// Whether no curve of the sketch moved from `before` (the solve may nudge a free size by a hair).
+/// Whether no curve of the sketch moved or changed size from `before` (the solve may nudge a free size by a hair).
 pub(super) fn unmoved(before: &[SketchEntity], after: &[SketchEntity]) -> bool {
     use shapecraft_doc::constraints::points;
+    let near = |p: f64, q: f64| (p - q).abs() < 1e-3;
+    let sizes = |e: &SketchEntity| match e {
+        SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => vec![*radius],
+        SketchEntity::Ellipse { rx, ry, angle, .. } => vec![*rx, *ry, *angle],
+        _ => Vec::new(),
+    };
     before.len() == after.len()
         && before.iter().zip(after).all(|(b, a)| {
-            let (pb, pa) = (points(b), points(a));
-            pb.len() == pa.len() && pb.iter().zip(&pa).all(|(p, q)| p.distance(*q) < 1e-3)
+            let (pb, pa, sb, sa) = (points(b), points(a), sizes(b), sizes(a));
+            pb.len() == pa.len()
+                && sb.len() == sa.len()
+                && pb.iter().zip(&pa).all(|(p, q)| p.distance(*q) < 1e-3)
+                && sb.iter().zip(&sa).all(|(p, q)| near(*p, *q))
         })
 }
 
@@ -416,7 +425,7 @@ impl Workspace {
             self.dim_edit = None;
             self.numeric = None;
             self.session.selection = vec![drag.pick()];
-            self.held_note = false;
+            self.held_note = None;
             self.curve_drag = Some(drag);
         }
         let Some(drag) = self.curve_drag.clone() else { return false };
@@ -440,7 +449,8 @@ impl Workspace {
                 params["hold"] = json!([entity, index]);
             }
             self.run_live("set_entity", params, nothing);
-            self.held_note = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
+            let held = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
+            self.held_note = held.then_some(self.session.revision);
             self.session.selection = vec![picked];
         }
         if resp.drag_stopped() {
@@ -2048,7 +2058,7 @@ mod tests {
             let (w, h, mid) = rect_of(&ws);
             // (The solve may nudge its free height by a hair.)
             assert!((w - 20.0).abs() < 1e-6 && (h - 8.0).abs() < 1e-3 && mid.distance(DVec2::new(6.0, 8.0)) < 1e-3, "{w} {h} {mid}");
-            assert!(ws.held_note);
+            assert!(says_held(&ws));
             let hint = crate::workspace::panels::sketch_hint(&ws, &ws.tool);
             assert_eq!(hint.map(|h| h.0), Some("Held by its dimensions"));
         }
@@ -2063,7 +2073,45 @@ mod tests {
             let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(21.0, 8.0)));
             drag(&ctx, &mut ws, from, to);
             assert!(rect_of(&ws).2.distance(DVec2::new(6.0, 8.0)) > 1.0, "moved: {:?}", rect_of(&ws));
-            assert!(!ws.held_note);
+            assert!(!says_held(&ws));
+        }
+
+        /// Whether the banner is saying the last drag was held.
+        fn says_held(ws: &Workspace) -> bool {
+            crate::workspace::panels::sketch_hint(ws, &ws.tool).is_some_and(|h| h.0 == "Held by its dimensions")
+        }
+
+        /// A circle with no dimensions pulled from 4 to 8 across: it grows, and nothing says it was held.
+        #[test]
+        fn a_free_rim_drag_does_not_say_held() {
+            let (mut ws, ctx) = sketch_with(&[json!(["circle", {"center": [10, 10], "radius": 4}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            let (from, to) = (screen(&ws, DVec2::new(14.0, 10.0)), screen(&ws, DVec2::new(18.0, 10.0)));
+            drag(&ctx, &mut ws, from, to);
+            let SketchEntity::Circle { radius, .. } = ws.session.active_sketch().unwrap().entities[0] else { panic!("no circle") };
+            assert!((radius - 8.0).abs() < 1e-6, "{radius}");
+            assert!(!says_held(&ws));
+        }
+
+        /// The banner goes once the dimension that held the drag is deleted, and once the sketch is left.
+        #[test]
+        fn the_held_note_goes_when_the_sketch_changes_or_closes() {
+            let (mut ws, _) = pinned();
+            assert!(says_held(&ws));
+            let k = ws
+                .session
+                .active_sketch()
+                .unwrap()
+                .constraints
+                .iter()
+                .position(|c| matches!(c, shapecraft_doc::Constraint::Distance { .. }));
+            ws.run("delete_constraint", json!({"index": k.unwrap()})).unwrap();
+            assert!(!says_held(&ws), "after deleting the dimension");
+            let (mut ws, _) = pinned();
+            ws.run("exit_sketching", json!({})).unwrap();
+            assert!(!says_held(&ws), "after leaving the sketch");
         }
     }
 }

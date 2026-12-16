@@ -22,7 +22,7 @@ type QuickTarget = (Rect, crate::workspace::measure::Measured, Option<(glam::DVe
 /// A tool's banner words. Center and Diagonal rectangles are the same tool, so the picked type tells them apart.
 pub(in crate::workspace) fn sketch_hint(ws: &Workspace, tool: &Tool) -> Option<(&'static str, &'static str)> {
     match tool {
-        Tool::Idle if ws.held_note => {
+        Tool::Idle if ws.held_note == Some(ws.session.revision) && ws.session.active_sketch.is_some() => {
             Some(("Held by its dimensions", "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"))
         }
         Tool::Rectangle { .. } if ws.variant("Rectangle") == 0 => {
