@@ -665,10 +665,8 @@ impl Workspace {
             self.session.drop_last_step();
             self.live_step = None;
             let mut at = None;
-            if let Some((Pick::Edge { body, edge }, hit)) = self.pick_at(c)
-                && body == f.body
-            {
-                match f.edges.iter().position(|e| *e == edge) {
+            match self.pick_at(c) {
+                Some((Pick::Edge { body, edge }, hit)) if body == f.body => match f.edges.iter().position(|e| *e == edge) {
                     Some(k) => {
                         f.edges.remove(k);
                     }
@@ -676,7 +674,20 @@ impl Workspace {
                         f.edges.push(edge);
                         at = Some(hit);
                     }
+                },
+                // A face brings all its edges; when they are all in already, it takes them out.
+                Some((Pick::Face { body, face }, hit)) if body == f.body => {
+                    // An unreadable face changes nothing.
+                    let edges =
+                        self.session.doc.body(body).and_then(|b| self.session.kernel.face_edges(&b.shape, face).ok()).unwrap_or_default();
+                    if edges.iter().all(|e| f.edges.contains(e)) {
+                        f.edges.retain(|e| !edges.contains(e));
+                    } else {
+                        f.edges.extend(edges.iter().filter(|e| !f.edges.contains(e)).collect::<Vec<_>>());
+                        at = Some(hit);
+                    }
                 }
+                _ => {}
             }
             if f.edges.is_empty() {
                 self.tool = Tool::Idle;
@@ -2636,6 +2647,38 @@ mod touch_pick_tests {
             ws.click_at(front, false);
             assert!(matches!(ws.tool, Tool::Idle), "chamfer {chamfer}: {:?}", ws.tool);
             assert!(ws.session.selection.is_empty(), "chamfer {chamfer}");
+            assert_eq!(ws.session.undo_depth(), depth - 1, "the step went, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_face_click_adds_its_edges_to_a_pulled_fillet_or_chamfer() {
+        for chamfer in [false, true] {
+            let (mut ws, _, _) = pulled(chamfer, 1.0);
+            let Tool::Fillet(f) = &ws.tool else { panic!("{:?}", ws.tool) };
+            let first = f.edges[0];
+            let depth = ws.session.undo_depth();
+            let top = ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+            ws.click_at(top, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            let mut edges = f.edges.clone();
+            edges.sort_unstable();
+            edges.dedup();
+            assert_eq!((edges.len(), f.chamfer), (4, chamfer), "chamfer {chamfer}: {edges:?}");
+            assert!(edges.contains(&first), "chamfer {chamfer}");
+            assert!(ws.is_live() && ws.session.undo_depth() == depth, "one step, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_face_click_with_all_its_edges_in_takes_them_out() {
+        for chamfer in [false, true] {
+            let (mut ws, _, _) = pulled(chamfer, 1.0);
+            let depth = ws.session.undo_depth();
+            let top = ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+            ws.click_at(top, false);
+            ws.click_at(top, false);
+            assert!(matches!(ws.tool, Tool::Idle), "chamfer {chamfer}: {:?}", ws.tool);
             assert_eq!(ws.session.undo_depth(), depth - 1, "the step went, chamfer {chamfer}");
         }
     }
