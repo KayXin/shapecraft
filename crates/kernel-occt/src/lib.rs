@@ -11,8 +11,8 @@ use std::path::Path;
 use std::ptr;
 
 use shapecraft_kernel::{
-    Aabb, Axis, BoolOp, DVec3, Distance, EdgeCurve, FacePlane, Kernel, KernelError, MassProps, Mesh, PartInfo, PlanarCurve, PlaneFrame,
-    Result, Shape, ShapeData, SubShape, SweepOptions, ViewFrame, ViewLine,
+    Aabb, Axis, BoolOp, DVec3, Distance, EdgeCurve, FacePlane, Kernel, KernelError, MassProps, Mesh, PartInfo, Place, PlanarCurve,
+    PlaneFrame, Result, Shape, ShapeData, SubShape, SweepOptions, ViewFrame, ViewLine,
 };
 
 struct OcctShape(*mut ffi::SkShape);
@@ -437,6 +437,21 @@ impl Kernel for OcctKernel {
         shape_out("move", |out| unsafe { ffi::sk_translate(s, by.x, by.y, by.z, out) })
     }
 
+    fn placed(&self, shape: &Shape, at: &Place) -> Result<Option<Shape>> {
+        let m = at.rows();
+        finite("place", &m)?;
+        let s = raw(shape)?;
+        // SAFETY: shape alive for the call; `m` holds the 12 values the shim reads.
+        shape_out("place", |out| unsafe { ffi::sk_placed(s, m.as_ptr(), out) }).map(Some)
+    }
+
+    fn place_of(&self, shape: &Shape) -> Option<(u64, Place)> {
+        let (mut which, mut m) = (0, [0.0; 12]);
+        // SAFETY: shape alive; `m` has the 12 slots the shim fills.
+        check("place", unsafe { ffi::sk_place_of(raw(shape).ok()?, &mut which, m.as_mut_ptr()) }).ok()?;
+        Some((which, Place::from_rows(&m)?))
+    }
+
     fn planar_regions(&self, frame: PlaneFrame, curves: &[PlanarCurve]) -> Result<Vec<Shape>> {
         if curves.len() > 100_000 {
             return Err(KernelError::InvalidInput("too many sketch curves".into()));
@@ -698,10 +713,22 @@ impl Kernel for OcctKernel {
         // past where they'd shrink to nothing. The first believable result wins.
         let levels: Vec<Option<(DVec3, f64)>> = faces.iter().map(|f| self.face_level(shape, *f)).collect::<Result<_>>()?;
         let before = (self.volume_of(shape)?, self.bounds(shape)?);
+        let reach = |s: &Shape, n: DVec3| {
+            let turn = Place {
+                rot: shapecraft_kernel::DMat3::from_quat(shapecraft_kernel::DQuat::from_rotation_arc(n, DVec3::Z)),
+                shift: DVec3::ZERO,
+            };
+            let b = self.bounds(&self.placed(s, &turn).ok()??).ok()?;
+            Some((b.min.z, b.max.z))
+        };
+        let believable = |r: &Shape| -> Result<bool> {
+            let after = (self.volume_of(r)?, self.bounds(r)?);
+            Ok(offset_check::plausible(before, &levels, distance, after, |n| Some([reach(shape, n)?, reach(r, n)?])))
+        };
         // Flat faces between walls along their normal: a prism added or taken away, nothing else touched (#141).
         // SAFETY: `faces` outlives the call.
         match shape_out("offset", |out| unsafe { ffi::sk_offset_planar_walls(s, faces.as_ptr(), faces.len(), distance, out) }) {
-            Ok(r) if offset_check::plausible(before, &levels, distance, (self.volume_of(&r)?, self.bounds(&r)?)) => return Ok(r),
+            Ok(r) if believable(&r)? => return Ok(r),
             Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
             _ => {}
         }
@@ -714,7 +741,7 @@ impl Kernel for OcctKernel {
                 Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
                 Err(_) => continue,
             };
-            if offset_check::plausible(before, &levels, distance, (self.volume_of(&r)?, self.bounds(&r)?)) {
+            if believable(&r)? {
                 return Ok(r);
             }
         }

@@ -172,6 +172,96 @@ pub struct Brep {
 }
 
 impl Brep {
+    /// A number two bodies share when they are built up the same way (the same faces, edges and curves, whatever their
+    /// place and size): only those can be [`Brep::motion_to`] each other.
+    pub fn plan(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.surfaces.len().hash(&mut h);
+        for s in &self.surfaces {
+            std::mem::discriminant(s).hash(&mut h);
+        }
+        for c in &self.curves {
+            std::mem::discriminant(c).hash(&mut h);
+        }
+        self.vertices.len().hash(&mut h);
+        for e in &self.edges {
+            (e.curve, e.reversed, e.start, e.end).hash(&mut h);
+        }
+        for f in &self.faces {
+            (f.surface, f.flip, f.loops.len()).hash(&mut h);
+            f.loops.iter().flatten().for_each(|x| (x.edge, x.forward).hash(&mut h));
+        }
+        h.finish()
+    }
+
+    /// The rigid motion (a turn, then a shift) that takes this body to `other`, when `other` is this very body somewhere
+    /// else: every point, direction and size agrees to a hundred-thousandth of a millimeter. A mirrored copy isn't one.
+    pub fn motion_to(&self, other: &Brep) -> Option<crate::Place> {
+        if self.plan() != other.plan() {
+            return None;
+        }
+        // The same three points of each, as far apart as they come, say where it went.
+        let (a, b) = (self.marks(), other.marks());
+        let first = *a.first()?;
+        let far = |f: &dyn Fn(DVec3) -> f64| {
+            let (i, d) = a.iter().map(|p| f(*p)).enumerate().max_by(|x, y| x.1.total_cmp(&y.1))?;
+            (d.is_finite() && d > 1e-6).then_some(i)
+        };
+        let i = far(&|p| p.distance_squared(first))?;
+        let along = (*a.get(i)? - first).normalize();
+        let j = far(&|p| (p - first).reject_from_normalized(along).length_squared())?;
+        let frame = |m: &[DVec3]| {
+            let o = *m.first()?;
+            let x = (*m.get(i)? - o).try_normalize()?;
+            let z = x.cross(*m.get(j)? - o).try_normalize()?;
+            Some(glam::DMat3::from_cols(x, z.cross(x), z))
+        };
+        let rot = frame(&b)? * frame(&a)?.transpose();
+        // Only moved: no turn at all, rather than one in the last digits.
+        let rot = if rot.abs_diff_eq(glam::DMat3::IDENTITY, 1e-9) { glam::DMat3::IDENTITY } else { rot };
+        let shift = *b.first()? - rot * first;
+        let mut here = self.clone();
+        here.transform_rigid(rot, shift);
+        let (x, y) = (flat::encode(&here), flat::encode(other));
+        (x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| (x - y).abs() <= 1e-5)).then_some(crate::Place { rot, shift })
+    }
+
+    /// Points that move with the body: its corners, and for each round thing (which may have none) its middle and points
+    /// along its axis and across it, and the poles of free-form ones.
+    fn marks(&self) -> Vec<DVec3> {
+        let mut out = self.vertices.clone();
+        for s in &self.surfaces {
+            if let Surface::BSpline(n) = s {
+                out.extend(&n.poles);
+            }
+        }
+        for c in &self.curves {
+            match c {
+                Curve::BSpline(n) => out.extend(&n.poles),
+                Curve::Through(points) => out.extend(points),
+                _ => {}
+            }
+        }
+        let mut frame = |o: DVec3, z: DVec3, x: DVec3| out.extend([o, o + z, o + x]);
+        for s in &self.surfaces {
+            match s {
+                Surface::Plane { origin: o, normal: z, x }
+                | Surface::Cylinder { origin: o, axis: z, x, .. }
+                | Surface::Cone { origin: o, axis: z, x, .. }
+                | Surface::Sphere { center: o, axis: z, x, .. }
+                | Surface::Torus { center: o, axis: z, x, .. } => frame(*o, *z, *x),
+                _ => {}
+            }
+        }
+        for c in &self.curves {
+            if let Curve::Circle { center, normal, x, .. } | Curve::Ellipse { center, normal, x, .. } = c {
+                frame(*center, *normal, *x);
+            }
+        }
+        out
+    }
+
     /// Moves the body rigidly: `rot` (a rotation, no scale or mirror) then `shift` (millimeters).
     pub fn transform_rigid(&mut self, rot: glam::DMat3, shift: DVec3) {
         let p = |v: &mut DVec3| *v = rot * *v + shift;

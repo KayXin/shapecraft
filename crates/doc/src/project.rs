@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use shapecraft_kernel::Kernel;
+use shapecraft_kernel::{Kernel, Place};
 
 use crate::{
     Appearance, Body, ConstructionAxis, ConstructionPlane, Document, DrawingSheet, Facets, HistoryStep, ItemId, Sketch, SketchEntity,
@@ -92,6 +92,9 @@ struct ProjectFile {
     /// A large project's bodies files, instead of the one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<PartRecord>,
+    /// Bodies that are another one in a different place: not in any file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<CopyRecord>,
     bodies: Vec<BodyRecord>,
     sketches: Vec<SketchRecord>,
     #[serde(default)]
@@ -138,6 +141,14 @@ fn no_poses(p: &crate::PrintSettings) -> bool {
 
 /// The Shapr3D file a project came from.
 pub const SHAPR_SOURCE: &str = "source.shapr";
+
+/// `body` is `of`, moved by `at` ([`Place::rows`]).
+#[derive(Clone, Serialize, Deserialize)]
+struct CopyRecord {
+    body: ItemId,
+    of: ItemId,
+    at: [f64; 12],
+}
 
 /// One file in [`PARTS_DIR`]: its name, size and hash, and the bodies it holds, in order.
 #[derive(Clone, Serialize, Deserialize)]
@@ -240,6 +251,7 @@ fn file_of(doc: &Document) -> ProjectFile {
         bodies_file: default_bodies_file(),
         bodies_check: None,
         parts: Vec::new(),
+        copies: Vec::new(),
         bodies: doc
             .bodies
             .iter()
@@ -371,8 +383,9 @@ fn in_parts(doc: &Document, kernel: &dyn Kernel, from: u64) -> bool {
     })
 }
 
-/// Writes the bodies to [`PARTS_DIR`], a file at a time; files whose bodies are all as they were stay.
-fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<Vec<PartRecord>, ProjectError> {
+/// Writes the bodies to [`PARTS_DIR`], a file at a time; files whose bodies are all as they were stay. A body that is
+/// another one in a different place is only noted as that.
+fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<(Vec<PartRecord>, Vec<CopyRecord>), ProjectError> {
     let folder = dir.join(PARTS_DIR);
     fs::create_dir_all(&folder)?;
     let bodies: std::collections::HashMap<ItemId, &Body> = doc.bodies.iter().filter(|b| !b.is_mesh()).map(|b| (b.id, b)).collect();
@@ -383,9 +396,27 @@ fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<Vec<Pa
             && fs::metadata(folder.join(&part.file)).is_ok_and(|m| m.len() == part.check.0)
     });
     let done: std::collections::HashSet<ItemId> = kept.iter().flat_map(|(p, _)| p.bodies.iter().copied()).collect();
+    let mut originals: std::collections::HashMap<u64, (ItemId, Place)> = std::collections::HashMap::new();
+    for b in doc.bodies.iter().filter(|b| done.contains(&b.id)) {
+        if let Some((which, at)) = kernel.place_of(&b.shape) {
+            originals.entry(which).or_insert((b.id, at));
+        }
+    }
+    let mut copies = Vec::new();
+    let mut todo: Vec<&Body> = Vec::new();
+    for b in doc.bodies.iter().filter(|b| !b.is_mesh() && !done.contains(&b.id)) {
+        if let Some((which, at)) = kernel.place_of(&b.shape) {
+            if let Some((of, from)) = originals.get(&which) {
+                copies.push(CopyRecord { body: b.id, of: *of, at: from.to(&at).rows() });
+                continue;
+            }
+            originals.insert(which, (b.id, at));
+        }
+        todo.push(b);
+    }
     let mut batch: Vec<&Body> = Vec::new();
     let mut faces = 0;
-    let mut left = doc.bodies.iter().filter(|b| !b.is_mesh() && !done.contains(&b.id)).peekable();
+    let mut left = todo.into_iter().peekable();
     while let Some(body) = left.next() {
         faces += u64::from(kernel.face_count(&body.shape).unwrap_or(0));
         batch.push(body);
@@ -407,7 +438,7 @@ fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<Vec<Pa
     }
     let parts = kept.iter().map(|(p, _)| p.clone()).collect();
     known_parts(|k| k.insert(dir.to_path_buf(), kept));
-    Ok(parts)
+    Ok((parts, copies))
 }
 
 /// The shapes a project's [`PARTS_DIR`] holds, in the order of `want`, read a file at a time.
@@ -415,9 +446,10 @@ fn read_parts(
     kernel: &dyn Kernel,
     dir: &Path,
     parts: &[PartRecord],
+    copies: &[CopyRecord],
     want: &[ItemId],
 ) -> Result<Vec<shapecraft_kernel::Shape>, ProjectError> {
-    let mut shapes = std::collections::HashMap::new();
+    let mut shapes: std::collections::HashMap<ItemId, shapecraft_kernel::Shape> = std::collections::HashMap::new();
     let mut known = Vec::with_capacity(parts.len());
     for part in parts {
         // The name comes from a file and picks a path to read: only ever one of ours.
@@ -430,6 +462,13 @@ fn read_parts(
         let read = read_bodies(kernel, &dir.join(PARTS_DIR).join(&part.file), part.bodies.len())?;
         known.push((part.clone(), read.iter().map(|s| s.mark()).collect()));
         shapes.extend(part.bodies.iter().copied().zip(read));
+    }
+    for copy in copies {
+        if let (Some(of), Some(at)) = (shapes.get(&copy.of), Place::from_rows(&copy.at))
+            && let Some(shape) = kernel.placed(of, &at)?
+        {
+            shapes.insert(copy.body, shape);
+        }
     }
     let out: Vec<_> = want.iter().filter_map(|id| shapes.get(id).cloned()).collect();
     if out.len() != want.len() {
@@ -460,7 +499,7 @@ fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &P
     let exact = doc.bodies.iter().any(|b| !b.is_mesh());
     let split = exact && in_parts(doc, kernel, parts_from);
     if split {
-        file.parts = write_parts(doc, kernel, dir)?;
+        (file.parts, file.copies) = write_parts(doc, kernel, dir)?;
         file.version = FILE_VERSION;
     } else if exact {
         let step_path = dir.join(&file.bodies_file);
@@ -570,7 +609,7 @@ pub fn load(kernel: &dyn Kernel, dir: &Path) -> Result<Document, ProjectError> {
         if file.parts.iter().any(|p| !here(p) && still_coming(dir, &dir.join(PARTS_DIR).join(&p.file), p.check)) {
             return Err(ProjectError::StillSyncing);
         }
-        let shapes = read_parts(kernel, dir, &file.parts, &exact)?;
+        let shapes = read_parts(kernel, dir, &file.parts, &file.copies, &exact)?;
         return build(file, shapes, kernel, Some(dir));
     }
     if let Some(want) = file.bodies_check
@@ -625,36 +664,41 @@ pub fn load_without_bodies(kernel: &dyn Kernel, dir: &Path) -> Result<Document, 
 /// Where `load_without_bodies` keeps a bodies file it couldn't read.
 pub const UNREADABLE_BODIES_FILE: &str = "bodies-unreadable.step";
 
-/// Each shape with its display mesh, made on up to eight cores.
+/// Each shape with its display mesh, made on up to eight cores: once for shapes that are the same one in different
+/// places.
 fn meshed(
     kernel: &dyn Kernel,
     shapes: Vec<shapecraft_kernel::Shape>,
 ) -> Vec<(shapecraft_kernel::Shape, shapecraft_kernel::Result<shapecraft_kernel::Mesh>)> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8).min(shapes.len());
-    let one = |s: &shapecraft_kernel::Shape| kernel.tessellate(s, deflection());
-    let mut made: Vec<Option<shapecraft_kernel::Result<shapecraft_kernel::Mesh>>> = shapes.iter().map(|_| None).collect();
-    if workers > 1 {
-        let next = AtomicUsize::new(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let (tx, next, one, shapes) = (tx.clone(), &next, &one, &shapes);
-                scope.spawn(move || {
-                    while let Some((i, s)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, shapes.get(i)?))) {
-                        if tx.send((i, one(s))).is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-            drop(tx);
-            for (i, mesh) in rx {
-                if let Some(slot) = made.get_mut(i) {
-                    *slot = Some(mesh);
+    // Each shape's original, by number, and the way there from it.
+    let mut originals: std::collections::HashMap<u64, (usize, Place)> = std::collections::HashMap::new();
+    let copy_of: Vec<Option<(usize, Place)>> = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let (which, at) = kernel.place_of(s)?;
+            match originals.get(&which) {
+                Some((of, from)) => Some((*of, from.to(&at))),
+                None => {
+                    originals.insert(which, (i, at));
+                    None
                 }
             }
-        });
+        })
+        .collect();
+    let one = |s: &shapecraft_kernel::Shape| kernel.tessellate(s, deflection());
+    let mut made = in_parallel(shapes.len(), |i| copy_of.get(i).is_none_or(Option::is_none).then(|| shapes.get(i).map(one)).flatten());
+    let copies = in_parallel(shapes.len(), |i| {
+        let (of, at) = copy_of.get(i)?.as_ref()?;
+        match made.get(*of) {
+            Some(Some(Ok(mesh))) => Some(Ok(mesh.placed(at))),
+            _ => shapes.get(i).map(one),
+        }
+    });
+    for (slot, copy) in made.iter_mut().zip(copies) {
+        if copy.is_some() {
+            *slot = copy;
+        }
     }
     shapes
         .into_iter()
@@ -664,6 +708,38 @@ fn meshed(
             (s, mesh)
         })
         .collect()
+}
+
+/// `work` for each of 0 to `n`, on up to eight cores; the results in order.
+pub fn in_parallel<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<Option<T>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8).min(n);
+    if workers < 2 {
+        return (0..n).map(work).collect();
+    }
+    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (tx, next, work) = (tx.clone(), &next, &work);
+            scope.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n || tx.send((i, work(i))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (i, made) in rx {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = made;
+            }
+        }
+    });
+    out
 }
 
 /// A document from its `project.json` contents and its bodies' shapes; pictures are read from `dir` when given.

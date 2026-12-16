@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use glam::{DMat3, DVec2, DVec3};
+pub use glam::{DMat3, DQuat, DVec2, DVec3};
 
 pub mod brep;
 pub mod helix;
@@ -103,6 +103,38 @@ impl ShapeMark {
     /// Whether it is this very shape (one that went is none: its place in memory isn't given out again while marked).
     pub fn is(&self, shape: &Shape) -> bool {
         std::ptr::addr_eq(self.0.as_ptr(), Arc::as_ptr(&shape.0))
+    }
+}
+
+/// Where a copy is: turned by `rot` (a rotation), then shifted (millimeters).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub rot: DMat3,
+    pub shift: DVec3,
+}
+
+impl Place {
+    /// The motion from this place to `to`.
+    pub fn to(&self, to: &Place) -> Place {
+        let rot = to.rot * self.rot.transpose();
+        Place { rot, shift: to.shift - rot * self.shift }
+    }
+
+    /// Row by row, the shift last in each.
+    pub fn rows(&self) -> [f64; 12] {
+        let (r, s) = (self.rot.transpose().to_cols_array(), self.shift);
+        [r[0], r[1], r[2], s.x, r[3], r[4], r[5], s.y, r[6], r[7], r[8], s.z]
+    }
+
+    /// From [`Place::rows`]; `None` when they aren't a rotation and a shift.
+    pub fn from_rows(m: &[f64; 12]) -> Option<Place> {
+        let rot = DMat3::from_cols_array(&[m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]).transpose();
+        let shift = DVec3::new(m[3], m[7], m[11]);
+        let turn = m.iter().all(|v| v.is_finite())
+            && (rot * rot.transpose()).abs_diff_eq(DMat3::IDENTITY, 1e-6)
+            && rot.determinant() > 0.0
+            && shift.abs().max_element() < 1e9;
+        turn.then_some(Place { rot, shift })
     }
 }
 
@@ -528,6 +560,18 @@ pub trait Kernel: Send + Sync {
     fn fillet_edges_variable(&self, shape: &Shape, edges: &[u32], r1: f64, r2: f64) -> Result<Shape>;
 
     fn translate(&self, shape: &Shape, by: DVec3) -> Result<Shape>;
+
+    /// The shape turned and then shifted, sharing its geometry: however many copies there are, it's in memory once.
+    /// `None` from a kernel that can't.
+    fn placed(&self, _shape: &Shape, _at: &Place) -> Result<Option<Shape>> {
+        Ok(None)
+    }
+
+    /// Which geometry the shape is and where: shapes with the same number are the same one in different places
+    /// ([`Kernel::placed`]). Good while the shape is around. `None` from a kernel without such shapes.
+    fn place_of(&self, _shape: &Shape) -> Option<(u64, Place)> {
+        None
+    }
 
     /// The closed cells a set of curves in one plane encloses, as faces (holes included).
     fn planar_regions(&self, frame: PlaneFrame, curves: &[PlanarCurve]) -> Result<Vec<Shape>>;

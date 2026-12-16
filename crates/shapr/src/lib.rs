@@ -37,6 +37,10 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How a SQLite database starts.
+const DATABASE: &[u8] = b"SQLite format 3\0";
+const WEB_PAGE: &str = "this is a web page, not a project (the download may have needed a sign-in)";
+
 /// The two parts of a `.shapr` file.
 #[derive(Clone, Debug)]
 pub struct ShaprFile {
@@ -47,11 +51,11 @@ pub struct ShaprFile {
 impl ShaprFile {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         // Projects from the first releases (to about 2020) are the workspace database itself, not zipped.
-        if bytes.starts_with(b"SQLite format 3\0") {
+        if bytes.starts_with(DATABASE) {
             return Ok(Self { metadata: serde_json::Value::Null, workspace: bytes.to_vec() });
         }
         if bytes.starts_with(b"<") {
-            return Err(Error::Format("this is a web page, not a project (the download may have needed a sign-in)".into()));
+            return Err(Error::Format(WEB_PAGE.into()));
         }
         let entries = zip::read(bytes)?;
         let mut metadata = serde_json::Value::Null;
@@ -64,7 +68,7 @@ impl ShaprFile {
             }
         }
         let workspace = workspace.ok_or_else(|| Error::Format("no workspace database".into()))?;
-        if !workspace.starts_with(b"SQLite format 3\0") {
+        if !workspace.starts_with(DATABASE) {
             return Err(Error::Format("workspace is not a SQLite database".into()));
         }
         Ok(Self { metadata, workspace })
@@ -95,11 +99,57 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl Db {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("shapecraft-shapr-{}-{n}.db", std::process::id()));
+        let path = Self::fresh_path();
         std::fs::write(&path, bytes)?;
         let conn = rusqlite::Connection::open(&path)?;
         Ok(Self { conn, path })
+    }
+
+    /// A project file's database, unpacked straight to disk: large ones are gigabytes, more than fits in memory twice.
+    pub fn open_project(project: &Path) -> Result<Self> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let mut file = std::fs::File::open(project)?;
+        let mut head = [0u8; 16];
+        let n = file.read(&mut head)?;
+        let head = head.get(..n).unwrap_or_default();
+        if head.starts_with(b"<") {
+            return Err(Error::Format(WEB_PAGE.into()));
+        }
+        // Removed on every way out from here.
+        let mut db = Self { conn: rusqlite::Connection::open_in_memory()?, path: Self::fresh_path() };
+        // Projects from the first releases are the database itself, not zipped.
+        if head.starts_with(DATABASE) {
+            std::fs::copy(project, &db.path)?;
+        } else {
+            let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&db.path)?);
+            file.seek(SeekFrom::Start(0))?;
+            if !zip::extract(&mut file, "workspace", &mut to)? {
+                return Err(Error::Format("no workspace database".into()));
+            }
+            to.flush()?;
+            drop(to);
+            let mut head = Vec::new();
+            std::fs::File::open(&db.path)?.take(16).read_to_end(&mut head)?;
+            if !head.starts_with(DATABASE) {
+                return Err(Error::Format("workspace is not a SQLite database".into()));
+            }
+        }
+        // A copy of a write-protected file is one too.
+        if let Ok(m) = std::fs::metadata(&db.path)
+            && m.permissions().readonly()
+        {
+            let mut p = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)] // our own temporary copy
+            p.set_readonly(false);
+            let _ = std::fs::set_permissions(&db.path, p);
+        }
+        db.conn = rusqlite::Connection::open(&db.path)?;
+        Ok(db)
+    }
+
+    fn fresh_path() -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("shapecraft-shapr-{}-{n}.db", std::process::id()))
     }
 
     /// The database file as it is now.
@@ -597,7 +647,15 @@ fn history_steps(c: &rusqlite::Connection) -> Result<Vec<Step>> {
 
 impl Project {
     pub fn read(file: &ShaprFile) -> Result<Self> {
-        let db = file.db()?;
+        Self::of(&file.db()?)
+    }
+
+    /// [`Project::read`] from the file itself, without holding it in memory.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::of(&Db::open_project(path)?)
+    }
+
+    fn of(db: &Db) -> Result<Self> {
         let c = &db.conn;
         let mut p = Project::default();
         {
@@ -878,9 +936,36 @@ fn name_refs(v: &Value, out: &mut Vec<i64>) {
     }
 }
 
+/// `HistoryNames` rows (type, data), each read when it's first asked for: a large project has millions of them, most
+/// of a gigabyte of text, and few are ever looked at.
+struct Names<'c> {
+    row: std::cell::RefCell<rusqlite::Statement<'c>>,
+    seen: std::cell::RefCell<std::collections::HashMap<i64, Option<std::rc::Rc<(i64, serde_json::Value)>>>>,
+}
+
+impl<'c> Names<'c> {
+    fn new(c: &'c rusqlite::Connection) -> Result<Self> {
+        Ok(Self { row: c.prepare("SELECT Type, Data FROM HistoryNames WHERE NameID = ?1")?.into(), seen: Default::default() })
+    }
+
+    fn get(&self, id: i64) -> Option<std::rc::Rc<(i64, serde_json::Value)>> {
+        if let Some(known) = self.seen.borrow().get(&id) {
+            return known.clone();
+        }
+        let found = self
+            .row
+            .borrow_mut()
+            .query_row([id], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))
+            .ok()
+            .map(|(ty, d)| std::rc::Rc::new((ty, serde_json::from_str(&d).unwrap_or_default())));
+        self.seen.borrow_mut().insert(id, found.clone());
+        found
+    }
+}
+
 /// Whether name `id` stands for something step `node` made: its call key names the step, or a name it wraps or
 /// is built from does (followed a few levels deep).
-fn made_by(names: &BTreeMap<i64, serde_json::Value>, id: i64, node: i64, depth: u32) -> bool {
+fn made_by(names: &Names, id: i64, node: i64, depth: u32) -> bool {
     // An edge is named by the faces on either side (neighborFaceOriginals0/1).
     const KEYS: &[&str] = &[
         "wrappedName",
@@ -893,7 +978,8 @@ fn made_by(names: &BTreeMap<i64, serde_json::Value>, id: i64, node: i64, depth: 
         "neighborFaceOriginals0",
         "neighborFaceOriginals1",
     ];
-    let Some(n) = names.get(&id) else { return false };
+    let Some(n) = names.get(id) else { return false };
+    let n = &n.1;
     if n["callKey"]["nodeID"].as_i64() == Some(node) || n["callKeyPrefix"]["nodeID"].as_i64() == Some(node) {
         return true;
     }
@@ -925,16 +1011,12 @@ fn made_by(names: &BTreeMap<i64, serde_json::Value>, id: i64, node: i64, depth: 
 
 /// Extrude steps of one sketch profile whose other settings are the defaults observed (sample n4).
 fn extrudes(c: &rusqlite::Connection, steps: &[Step], items: &[Item]) -> Result<Vec<ExtrudeStep>> {
-    let names: BTreeMap<i64, serde_json::Value> = {
-        let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames WHERE Type IN (2, 3, 19)")?;
-        let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))?;
-        rows.flatten().take(1_000_000).map(|(id, d)| (id, serde_json::from_str(&d).unwrap_or_default())).collect()
-    };
-    let all_names: BTreeMap<i64, serde_json::Value> = {
-        let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames")?;
-        let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))?;
-        rows.flatten().take(1_000_000).map(|(id, d)| (id, serde_json::from_str(&d).unwrap_or_default())).collect()
-    };
+    if !steps.iter().any(|s| s.op == "Extrude") {
+        return Ok(Vec::new());
+    }
+    let all_names = Names::new(c)?;
+    // Wrappers, and what they wrap.
+    let names = |id: i64| all_names.get(id).filter(|n| matches!(n.0, 2 | 3 | 19));
     let curve_sketch: BTreeMap<i64, i64> = {
         let mut q = c.prepare("SELECT CurveID, SketchID FROM SketchCurves")?;
         q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.flatten().collect()
@@ -983,14 +1065,15 @@ fn extrudes(c: &rusqlite::Connection, steps: &[Step], items: &[Item]) -> Result<
         else {
             continue;
         };
-        let Some(face) = names.get(&wrapper).and_then(|w| w["wrappedName"].as_i64()).and_then(|f| names.get(&f)) else { continue };
+        let Some(face) = names(wrapper).and_then(|w| w.1["wrappedName"].as_i64()).and_then(names) else { continue };
+        let face = &face.1;
         let loop_curves = |fins: &serde_json::Value| -> Vec<i64> {
             fins.as_array()
                 .into_iter()
                 .flatten()
                 .flat_map(|fin| fin["originalEdgesWithSense"].as_array().cloned().unwrap_or_default())
                 .filter_map(|e| e["originalEdgeOrCurve"].as_i64())
-                .filter_map(|n| names.get(&n)?["curveID"].as_i64())
+                .filter_map(|n| names(n)?.1["curveID"].as_i64())
                 .collect()
         };
         let outline = loop_curves(&face["fins"]);
@@ -2618,14 +2701,23 @@ fn name_by_topology(
     // A step's own names by (step, qualifier), with their entropy: what a call-prefix name stands for.
     type Entropies = Vec<(Vec<i64>, i64)>;
     let mut by_call: HashMap<(i64, i64), Entropies> = HashMap::new();
-    {
+    // Only those an item hangs off: there are millions.
+    for name_id in set_on.keys() {
+        let Some((18, anchor)) = json(*name_id) else { continue };
+        let Some((1, target)) = anchor["nameToAnchor"].as_i64().and_then(&mut json) else { continue };
+        if let (Some(node), Some(qualifier)) = (target["callKeyPrefix"]["nodeID"].as_i64(), target["qualifier"].as_i64()) {
+            by_call.entry((node, qualifier)).or_default();
+        }
+    }
+    if !by_call.is_empty() {
         let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames WHERE Type = 0")?;
         for (id, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))?.flatten().take(10_000_000) {
             let Ok(d) = serde_json::from_str::<serde_json::Value>(&data) else { continue };
             let (Some(node), Some(qualifier)) = (d["callKey"]["nodeID"].as_i64(), d["qualifier"].as_i64()) else { continue };
+            let Some(known) = by_call.get_mut(&(node, qualifier)) else { continue };
             let entropy =
                 d["callKey"]["entropy"].as_array().map(|e| e.iter().filter_map(serde_json::Value::as_i64).collect()).unwrap_or_default();
-            by_call.entry((node, qualifier)).or_default().push((entropy, id));
+            known.push((entropy, id));
         }
     }
     // partition → (newest name's metadata id, the name it hangs off), (newest visibility's metadata id, hidden)

@@ -13,10 +13,10 @@ use crate::{EngineError, Params, Result, Session};
 pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Value> {
     let bad = |e: String| EngineError::BadParams(e);
     s.stage("Reading the project file…", 0);
-    let bytes = read_up_to(path, MAX_SHAPR_BYTES)?;
-    let file = shapecraft_shapr::ShaprFile::parse(&bytes).map_err(|e| bad(e.to_string()))?;
-    s.stage("Reading its bodies, names and history…", 0);
-    let project = shapecraft_shapr::Project::read(&file).map_err(|e| bad(e.to_string()))?;
+    if std::fs::metadata(path).map_err(|e| bad(format!("{}: {e}", path.display())))?.len() > MAX_SHAPR_BYTES {
+        return Err(bad("the file is too large to import".into()));
+    }
+    let project = shapecraft_shapr::Project::open(path).map_err(|e| bad(e.to_string()))?;
     if project.bodies.len() > 10_000 {
         return Err(bad("that project has too many bodies to import".into()));
     }
@@ -237,7 +237,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
             });
         }
         s.doc.shapr = Some(shapecraft_doc::ShaprLink {
-            file: std::sync::Arc::new(bytes),
+            file: std::sync::Arc::new(read_up_to(path, MAX_SHAPR_BYTES)?),
             bodies: refs,
             sketches: sketch_links,
             construction: construction_ids.iter().map(|&i| shapecraft_doc::ItemId(i)).collect(),
@@ -419,54 +419,102 @@ fn build_shape(
 }
 
 /// Each exact body rebuilt, triangulated and (with `prints`, those a step made) measured, on up to eight cores: one
-/// slot per body, empty for a mesh body.
+/// slot per body, empty for a mesh body. A body that is an earlier one in a different place is that one's shape placed:
+/// large projects are mostly copies (1661 of one's 3017 bodies, with seven tenths of its faces).
 fn prepare(s: &Session, bodies: &[shapecraft_shapr::Body], prints: bool) -> Vec<Option<shapecraft_kernel::Result<Ready>>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use shapecraft_doc::project::in_parallel;
     let kernel: &dyn shapecraft_kernel::Kernel = s.kernel.as_ref();
     let deflection = shapecraft_doc::project::deflection();
     let progress = s.progress.clone();
+    if bodies.len() < 2 || std::thread::available_parallelism().map_or(1, std::num::NonZero::get) < 2 {
+        return bodies.iter().map(|_| None).collect();
+    }
     let build_body = |body: &shapecraft_shapr::Body| -> shapecraft_kernel::Result<Ready> {
         let (shape, faces) = build_shape(kernel, &body.brep)?;
         let mesh = kernel.tessellate(&shape, deflection)?;
         let print = (prints && body.step.is_some()).then(|| print_within(kernel, &shape).ok()).flatten();
         Ok(Ready { shape, mesh, print, faces })
     };
-    let build = |body: &shapecraft_shapr::Body| {
-        let built = build_body(body);
+    let step = || {
         if let Some(p) = &progress {
             p.step();
         }
-        built
     };
     let wanted = |body: &shapecraft_shapr::Body| !(body.mesh.is_some() && body.brep.faces.is_empty());
-    let mut out: Vec<Option<shapecraft_kernel::Result<Ready>>> = bodies.iter().map(|_| None).collect();
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8).min(bodies.len());
-    if workers < 2 {
-        return out;
-    }
-    let next = AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let (tx, next, build) = (tx.clone(), &next, &build);
-            scope.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(body) = bodies.get(i) else { break };
-                    if wanted(body) && tx.send((i, build(body))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-        for (i, built) in rx {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = Some(built);
+    let painted = |body: &shapecraft_shapr::Body| body.brep.faces.iter().any(|f| f.color.is_some());
+    let mut by_plan: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
+    let copy_of: Vec<Option<(usize, shapecraft_kernel::Place)>> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            if !wanted(body) {
+                return None;
             }
-        }
+            let alike = by_plan.entry((body.brep.plan(), painted(body), body.step.is_some())).or_default();
+            let found = alike.iter().find_map(|&of| Some((of, bodies.get(of)?.brep.motion_to(&body.brep)?)));
+            // (Many of one plan that are all different, like a font's letters, would have each compared with every other.)
+            if found.is_none() && alike.len() < 200 {
+                alike.push(i);
+            }
+            found
+        })
+        .collect();
+    let mut out = in_parallel(bodies.len(), |i| {
+        let body = bodies.get(i).filter(|b| wanted(b) && copy_of.get(i).is_some_and(Option::is_none))?;
+        let built = build_body(body);
+        step();
+        Some(built)
     });
+    let place = |of: &Ready, at: &shapecraft_kernel::Place| -> Option<Ready> {
+        let shape = kernel.placed(&of.shape, at).ok()??;
+        let print = match &of.print {
+            Some(print) => Some(moved_print(kernel, &shape, print, at)?),
+            None => None,
+        };
+        Some(Ready { shape, mesh: of.mesh.placed(at), print, faces: of.faces.clone() })
+    };
+    let copies = in_parallel(bodies.len(), |i| {
+        let (of, at) = copy_of.get(i)?.as_ref()?;
+        let built = match out.get(*of) {
+            Some(Some(Ok(of))) => place(of, at).map(Ok),
+            _ => None,
+        };
+        let built = built.or_else(|| bodies.get(i).map(build_body));
+        step();
+        built
+    });
+    for (slot, copy) in out.iter_mut().zip(copies) {
+        if copy.is_some() {
+            *slot = copy;
+        }
+    }
     out
+}
+
+/// The fingerprint ([`print_within`]) of a copy, from the one it's a copy of; only its bounds are measured, when it's
+/// turned.
+fn moved_print(
+    kernel: &dyn shapecraft_kernel::Kernel,
+    shape: &shapecraft_kernel::Shape,
+    (of, rough): &(Vec<f64>, bool),
+    at: &shapecraft_kernel::Place,
+) -> Option<(Vec<f64>, bool)> {
+    let [volume, area, faces, cx, cy, cz, x0, y0, z0, x1, y1, z1] = <[f64; 12]>::try_from(of.as_slice()).ok()?;
+    let v = glam::DVec3::new;
+    let (min, max) = if at.rot == glam::DMat3::IDENTITY {
+        (v(x0, y0, z0) + at.shift, v(x1, y1, z1) + at.shift)
+    } else if *rough {
+        let b = kernel.bounds_mesh(shape).ok()?;
+        (b.min, b.max)
+    } else {
+        match kernel.bounds_within(shape, EXACT_SECONDS).ok()? {
+            (b, false) => (b.min, b.max),
+            (_, true) => return print_within(kernel, shape).ok(),
+        }
+    };
+    let c = at.rot * v(cx, cy, cz) + at.shift;
+    let print = [volume, area, faces].into_iter().chain(c.to_array()).chain(min.to_array()).chain(max.to_array()).collect();
+    Some((print, *rough))
 }
 
 /// Construction partitions share the file's B-rep storage, but are planes/axes in Items, never solid bodies.

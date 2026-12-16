@@ -1321,6 +1321,11 @@ fn dense_bspline_body_mass_props_stay_quick() {
     let expected = std::f64::consts::PI * 10.2f64.powi(2) * 58.5;
     assert!((v - expected).abs() < 0.03 * expected, "{v} vs {expected}");
     assert!(took.as_secs_f64() < 30.0, "{took:?}");
+    // On screen it's whole too.
+    let started = std::time::Instant::now();
+    let shown = k().tessellate(&body, 0.02).unwrap();
+    eprintln!("shown {:?} {} triangles, volume {}", started.elapsed(), shown.indices.len() / 3, shown.mass_props().volume);
+    assert!((shown.mass_props().volume - expected).abs() < 0.03 * expected);
 }
 
 /// #26: measuring with a time budget gives the exact value when there's time, and the triangles' value (close to
@@ -1675,4 +1680,161 @@ fn bounds_within_a_budget_are_exact_when_quick() {
     kernel.tessellate(&b, 0.02).unwrap();
     let m = kernel.bounds_mesh(&b).unwrap();
     assert!((m.min - bb.min).length() < 1e-3 && (m.max - bb.max).length() < 1e-3, "{m:?}");
+}
+
+/// A copy that shares another body's geometry, turned and shifted, gives what a copy with geometry of its own does,
+/// whatever is done to it, and leaves the one it shares with alone.
+#[test]
+fn placed_copies_work_like_any_body() {
+    use shapecraft_kernel::{Axis, BoolOp, Place, ViewFrame};
+    let kernel = k();
+    let v = DVec3::new;
+    let block = kernel.make_box(DVec3::ZERO, v(40.0, 30.0, 20.0)).unwrap();
+    let hole = kernel.extrude_circle(v(15.0, 12.0, -1.0), 5.0, v(0.0, 0.0, 30.0)).unwrap();
+    let body = kernel.boolean(BoolOp::Subtract, &block, &hole).unwrap();
+    let (angle, shift) = (0.7, v(100.0, -50.0, 12.0));
+    let own = kernel.translate(&kernel.rotate(&body, Axis { origin: DVec3::ZERO, dir: DVec3::Z }, angle).unwrap(), shift).unwrap();
+    // In two moves: they add up to one.
+    let at = |shift: DVec3, angle: f64| Place { rot: shapecraft_kernel::DMat3::from_rotation_z(angle), shift };
+    let half = kernel.placed(&body, &at(v(3.0, 4.0, 5.0), 0.0)).unwrap().unwrap();
+    let first = at(v(3.0, 4.0, 5.0), 0.0);
+    let copy = kernel.placed(&half, &first.to(&at(shift, angle))).unwrap().unwrap();
+    let ((a, pa), (b, pb)) = (kernel.place_of(&body).unwrap(), kernel.place_of(&copy).unwrap());
+    assert_eq!(a, b);
+    let moved = pa.to(&pb);
+    assert!((moved.shift - shift).length() < 1e-9 && moved.rot.abs_diff_eq(at(shift, angle).rot, 1e-12), "{moved:?}");
+    assert_ne!(kernel.place_of(&own).unwrap().0, a);
+    assert!(Place::from_rows(&moved.rows()).is_some_and(|p| p.to(&moved).shift.length() < 1e-9));
+    assert!(Place::from_rows(&[-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]).is_none(), "a mirror isn't a place");
+
+    let tool = kernel.make_box(v(100.0, -50.0, 20.0), v(25.0, 60.0, 30.0)).unwrap();
+    let origin = v(110.0, -30.0, 20.0);
+    type Op<'a> = (&'a str, Box<dyn Fn(&Shape) -> Result<Shape> + 'a>);
+    let ops: Vec<Op> = vec![
+        ("as it is", Box::new(|s| Ok(s.clone()))),
+        ("cut", Box::new(|s| kernel.boolean(BoolOp::Subtract, s, &tool))),
+        ("cut with it", Box::new(|s| kernel.boolean(BoolOp::Subtract, &tool, s))),
+        ("join with the first", Box::new(|s| kernel.boolean(BoolOp::Union, s, &body))),
+        ("fillet", Box::new(|s| kernel.fillet_edges(s, &[0, 3], 2.0))),
+        ("chamfer", Box::new(|s| kernel.chamfer_edges(s, &[1], 2.0))),
+        ("shell", Box::new(|s| kernel.shell(s, &[0], 1.5))),
+        ("offset", Box::new(|s| kernel.offset_faces(s, &[1], 3.0))),
+        ("extrude a face", Box::new(|s| kernel.extrude_face(s, 2, 4.0))),
+        ("mirror", Box::new(|s| kernel.mirror(s, origin, DVec3::X))),
+        ("scale", Box::new(|s| kernel.scale(s, origin, v(1.0, 2.0, 1.5)))),
+        ("translate", Box::new(|s| kernel.translate(s, v(1.0, 2.0, 3.0)))),
+        ("rotate", Box::new(|s| kernel.rotate(s, Axis { origin, dir: DVec3::X }, 0.4))),
+        ("split", Box::new(|s| Ok(kernel.split_by_plane(s, origin, DVec3::X)?.remove(0)))),
+        ("one face", Box::new(|s| kernel.face(s, 3))),
+        ("neutral", Box::new(|s| kernel.from_brep(&kernel.to_brep(s)?[0]))),
+        ("text", Box::new(|s| kernel.shape_from_text(&kernel.shape_to_text(s)?))),
+        ("heal", Box::new(|s| kernel.heal(s, Default::default()))),
+        (
+            "STEP",
+            Box::new(|s| {
+                let path = std::env::temp_dir().join(format!("sk-placed-{}.step", std::process::id()));
+                kernel.write_step(std::slice::from_ref(s), &path)?;
+                let back = kernel.read_step(&path)?.remove(0);
+                let _ = std::fs::remove_file(&path);
+                Ok(back)
+            }),
+        ),
+    ];
+    for (name, op) in &ops {
+        let (x, y) = (op(&own).unwrap(), op(&copy).unwrap());
+        let (p, q) = (kernel.mass_props(&x).unwrap(), kernel.mass_props(&y).unwrap());
+        assert!(
+            (p.volume - q.volume).abs() < 1e-6 * p.volume.abs().max(1.0) && (p.area - q.area).abs() < 1e-6 * p.area,
+            "{name}: {p:?} {q:?}"
+        );
+        assert!((p.centroid - q.centroid).length() < 1e-6, "{name}: {p:?} {q:?}");
+        assert_eq!(kernel.face_count(&x).unwrap(), kernel.face_count(&y).unwrap(), "{name}");
+        assert_eq!(kernel.edge_count(&x).unwrap(), kernel.edge_count(&y).unwrap(), "{name}");
+        let (m, n) = (kernel.tessellate(&x, 0.02).unwrap().mass_props(), kernel.tessellate(&y, 0.02).unwrap().mass_props());
+        assert!((m.centroid - n.centroid).length() < 1e-2 && (m.area - n.area).abs() < 1e-2 * m.area, "{name}: {m:?} {n:?}");
+    }
+    for f in 0..kernel.face_count(&own).unwrap() {
+        let (x, y) = (kernel.face_plane(&own, f).unwrap(), kernel.face_plane(&copy, f).unwrap());
+        assert!(x.is_some() == y.is_some() && x.zip(y).is_none_or(|(x, y)| (x.normal - y.normal).length() < 1e-9), "face {f}");
+    }
+    let view = ViewFrame { origin, toward: DVec3::Z, x: DVec3::X };
+    let lines = |s: &Shape| kernel.hidden_lines(std::slice::from_ref(s), view, 0.02).unwrap().len();
+    assert_eq!(lines(&own), lines(&copy));
+    // Meshes are placed as the shapes are.
+    let mesh = kernel.tessellate(&body, 0.02).unwrap().placed(&at(shift, angle));
+    let (lo, hi) = mesh.bounds().unwrap();
+    let b = kernel.bounds(&own).unwrap();
+    let f = |p: [f32; 3]| v(p[0].into(), p[1].into(), p[2].into());
+    assert!((f(lo) - b.min).length() < 1e-3 && (f(hi) - b.max).length() < 1e-3);
+    // The first is as it was.
+    let b = kernel.bounds(&body).unwrap();
+    assert!(b.min.length() < 1e-9 && (b.max - v(40.0, 30.0, 20.0)).length() < 1e-9);
+    assert!((kernel.mass_props(&body).unwrap().volume - (24000.0 - std::f64::consts::PI * 25.0 * 20.0)).abs() < 1e-6);
+}
+
+/// Bodies that are one body in different places are told from ones that only look alike.
+#[test]
+fn copies_are_recognized() {
+    let kernel = k();
+    let v = DVec3::new;
+    let brep = |s: &Shape| kernel.to_brep(s).unwrap().remove(0);
+    let wedge = |h: f64| {
+        let corners = [v(0.0, 0.0, 0.0), v(30.0, 0.0, 0.0), v(20.0, 11.0, 0.0), v(0.0, 17.0, 0.0)];
+        kernel.extrude_polygon(&corners, v(0.0, 0.0, h)).unwrap()
+    };
+    let a = wedge(5.0);
+    let rot = shapecraft_kernel::DMat3::from_axis_angle(v(1.0, 2.0, 3.0).normalize(), 1.1);
+    let shift = v(40_000.0, -3_000.0, 12.0);
+    let mut there = brep(&a);
+    there.transform_rigid(rot, shift);
+    let found = brep(&a).motion_to(&there).unwrap();
+    assert!(found.rot.abs_diff_eq(rot, 1e-9) && (found.shift - shift).length() < 1e-6, "{found:?}");
+    assert!(brep(&a).motion_to(&brep(&wedge(5.001))).is_none(), "a little taller");
+    assert!(brep(&a).motion_to(&brep(&kernel.mirror(&a, DVec3::ZERO, DVec3::X).unwrap())).is_none(), "mirrored");
+    // Free-form all over, with no corner and nothing round: found by its poles.
+    let mut blob = shapecraft_kernel::brep::Brep::default();
+    blob.surfaces.push(shapecraft_kernel::brep::Surface::BSpline(shapecraft_kernel::brep::NurbsSurface {
+        u_degree: 1,
+        v_degree: 1,
+        nu: 2,
+        nv: 2,
+        poles: vec![v(0.0, 0.0, 0.0), v(9.0, 0.0, 1.0), v(0.0, 7.0, 2.0), v(8.0, 6.0, 5.0)],
+        weights: None,
+        u_knots: vec![0.0, 1.0],
+        u_mults: vec![2, 2],
+        v_knots: vec![0.0, 1.0],
+        v_mults: vec![2, 2],
+        u_periodic: false,
+        v_periodic: false,
+    }));
+    let mut there = blob.clone();
+    there.transform_rigid(rot, shift);
+    assert!(blob.motion_to(&there).is_some_and(|p| p.rot.abs_diff_eq(rot, 1e-9)));
+    // Only shifted: no turn at all. Round, with no corner anywhere: found by its middle and axis.
+    let axis = shapecraft_kernel::Axis { origin: DVec3::ZERO, dir: DVec3::Z };
+    for s in [a, kernel.revolve_circle(v(20.0, 0.0, 0.0), DVec3::Y, 5.0, axis, std::f64::consts::TAU).unwrap()] {
+        let mut there = brep(&s);
+        there.transform_rigid(shapecraft_kernel::DMat3::IDENTITY, shift);
+        let found = brep(&s).motion_to(&there).unwrap();
+        assert!(found.rot == shapecraft_kernel::DMat3::IDENTITY && (found.shift - shift).length() < 1e-6, "{found:?}");
+    }
+}
+
+/// Offset Face on a body that isn't square to the axes: every face moves, out and in, as it does on the upright one.
+#[test]
+fn faces_of_a_turned_body_offset_both_ways() {
+    let kernel = k();
+    let v = DVec3::new;
+    let block = kernel.make_box(DVec3::ZERO, v(40.0, 30.0, 20.0)).unwrap();
+    let hole = kernel.extrude_circle(v(15.0, 12.0, -1.0), 5.0, v(0.0, 0.0, 30.0)).unwrap();
+    let body = kernel.boolean(BoolOp::Subtract, &block, &hole).unwrap();
+    let axis = Axis { origin: v(3.0, 5.0, 7.0), dir: v(1.0, 2.0, 3.0).normalize() };
+    let turned = kernel.rotate(&body, axis, 0.7).unwrap();
+    for face in 0..kernel.face_count(&body).unwrap() {
+        for d in [3.0, 0.01, -1.0] {
+            let volume = |s: &Shape| kernel.mass_props(&kernel.offset_faces(s, &[face], d).unwrap()).unwrap().volume;
+            let (a, b) = (volume(&body), volume(&turned));
+            assert!((a - b).abs() < 1e-6 * a, "face {face} by {d}: {a} {b}");
+        }
+    }
 }

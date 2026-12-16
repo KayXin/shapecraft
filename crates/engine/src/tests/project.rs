@@ -610,6 +610,23 @@ fn a_large_projects_bodies_are_saved_in_parts() {
     assert_eq!(project::load(kernel.as_ref(), &copy).unwrap().bodies.len(), 69);
     std::fs::remove_dir_all(&copy).unwrap();
 
+    // A body that is another one somewhere else is noted as that, and comes back sharing its geometry.
+    let (which, _) = kernel.place_of(&s2.doc.bodies[2].shape).unwrap();
+    let at = shapecraft_kernel::Place { rot: glam::DMat3::from_rotation_z(0.5), shift: glam::DVec3::new(7.0, 300.0, 9.0) };
+    s2.doc.bodies[68].shape = kernel.placed(&s2.doc.bodies[2].shape, &at).unwrap().unwrap();
+    let there = kernel.bounds(&s2.doc.bodies[68].shape).unwrap();
+    assert_eq!(kernel.place_of(&s2.doc.bodies[68].shape).unwrap().0, which);
+    project::save_split(&s2.doc, kernel.as_ref(), &dir, 100).unwrap();
+    let doc = project::load(kernel.as_ref(), &dir).unwrap();
+    let shape = |i: usize| kernel.place_of(&doc.bodies[i].shape).unwrap().0;
+    assert_eq!(shape(68), shape(2));
+    assert_ne!(shape(67), shape(2));
+    let back = kernel.bounds(&doc.bodies[68].shape).unwrap();
+    assert!((back.min - there.min).length() < 1e-6 && (back.max - there.max).length() < 1e-6, "{back:?} {there:?}");
+    let (lo, hi) = doc.bodies[68].mesh.bounds().unwrap();
+    assert!((glam::Vec3::from(lo).as_dvec3() - there.min).length() < 1e-3 && (glam::Vec3::from(hi).as_dvec3() - there.max).length() < 1e-3);
+    let second = files();
+
     // One file still on its way.
     let part = dir.join("bodies").join(&second[0].0);
     let bytes = std::fs::read(&part).unwrap();
