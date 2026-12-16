@@ -1051,8 +1051,8 @@ impl Workspace {
                 }
             }
             if matches!(self.tool, Tool::Fillet(_)) {
-                // As observed (280): a bold blue ↔ starting at the edge and pointing out of the part.
-                double_arrow(&painter, s0 - sdir * 20.0, sdir, 16.0, blue, theme::c(0x5a5d66));
+                let center = Self::chamfer_side_handle_center(s0, sdir);
+                double_arrow(&painter, center, sdir, FILLET_ARROW_HALF, blue, theme::c(0x5a5d66));
             } else if let Tool::OffsetFace(t) = &self.tool {
                 face_arrow(&painter, s0, sdir, t.dragging.is_some());
             } else {
@@ -1203,27 +1203,20 @@ impl Workspace {
                 }
             }
             if let Tool::Fillet(t) = &self.tool {
+                let half = super::paint::axis_pill_half_width(&painter, &shown);
+                let past_handle = Self::chamfer_side_handle_center(s0, sdir) + sdir * (FILLET_ARROW_REACH + 6.0 + half);
                 if t.radius.abs() < 1e-9 && typed.is_none() {
-                    label_at = s0 + sdir * (26.0 + shown.chars().count() as f32 * 3.3 + 6.0);
+                    label_at = past_handle;
                 } else if let Some(e) = self.to_screen(t.anchor) {
-                    let ink = Color32::from_white_alpha(235);
-                    painter.add(egui::Shape::dashed_line(&[s0, e], Stroke::new(1.3, ink), 5.0, 4.0));
-                    if (e - s0).length() > 2.0 {
-                        let ldir = (e - s0).normalized();
-                        let lp = vec2(-ldir.y, ldir.x);
-                        for (tip, d) in [(s0, -ldir), (e, ldir)] {
-                            painter.add(egui::Shape::convex_polygon(
-                                vec![tip, tip - d * 11.0 + lp * 4.0, tip - d * 11.0 - lp * 4.0],
-                                ink,
-                                Stroke::NONE,
-                            ));
-                        }
-                    }
-                    label_at = s0 + (e - s0) * 0.5 - vec2(-sdir.y, sdir.x) * 14.0;
-                    // A lead too short to carry it (the fillet seen end-on): the value goes on past the handle's
-                    // arrow along the lead, glyph then pill, rather than over the arrow (as observed).
-                    if (e - s0).length() < 60.0 {
-                        label_at = s0 + sdir * (26.0 + shown.chars().count() as f32 * 3.3 + 6.0);
+                    draw_chamfer_measurement(&painter, e, s0);
+                    label_at = if e.distance(s0) >= 60.0 { s0.lerp(e, 0.5) - sdir.rot90() * 14.0 } else { past_handle };
+                }
+                if typed.is_some() {
+                    let center = Self::chamfer_side_handle_center(s0, sdir);
+                    let panel = super::paint::value_field_rect(painter.ctx(), label_at - vec2(13.0, 0.0));
+                    if panel.expand(FILLET_ARROW_HALF).contains(center) {
+                        let reach = sdir.abs().dot(panel.size() / 2.0) + FILLET_ARROW_REACH + 4.0;
+                        label_at += center + sdir * reach - panel.center();
                     }
                 }
             }
@@ -1252,11 +1245,12 @@ impl Workspace {
             && let Tool::Fillet(t) = &self.tool
             && let Some(two) = &t.two
         {
-            double_arrow(&painter, s1 - sdir1 * 20.0, sdir1, 16.0, Tokens::accent(), theme::c(0x5a5d66));
+            let center = Self::chamfer_side_handle_center(s1, sdir1);
+            double_arrow(&painter, center, sdir1, FILLET_ARROW_HALF, Tokens::accent(), theme::c(0x5a5d66));
             let label = format_length(if two.d2 > 1e-9 { two.d2 } else { t.radius }, units);
             match self.to_screen(t.anchor) {
                 Some(e) if (e - s1).length() > 2.0 && two.d2 > 1e-9 => {
-                    painter.add(egui::Shape::dashed_line(&[s1, e], Stroke::new(1.3, Color32::from_white_alpha(235)), 5.0, 4.0));
+                    draw_chamfer_measurement(&painter, e, s1);
                     axis_pill(&painter, s1 + (e - s1) * 0.5 + vec2(-sdir1.y, sdir1.x) * 14.0, sdir1, &label, true);
                 }
                 _ => {
@@ -1363,10 +1357,7 @@ impl Workspace {
             painter.add(egui::Shape::dashed_line(&[edge, end], stroke, 5.0, 4.0));
         }
         if let Some([start, end]) = dimension {
-            painter.add(egui::Shape::dashed_line(&[start, end], stroke, 5.0, 4.0));
-            let head = vec2((start.distance(end) / 2.0).min(10.0), 7.0);
-            line_tip(painter, start, -label_axis, head, ink);
-            line_tip(painter, end, label_axis, head, ink);
+            draw_chamfer_measurement(painter, start, end);
         }
         let direction_chosen = t.pulled || t.chamfer || has_value || !self.predicted;
         let arrow = if direction_chosen { super::paint::single_arrow } else { double_arrow };
@@ -1648,6 +1639,20 @@ fn row_inward(line: f32, row: f32, handle: f32) -> bool {
 fn line_tip(painter: &egui::Painter, at: Pos2, way: egui::Vec2, size: egui::Vec2, ink: Color32) {
     let (back, side) = (at - way * size.x, way.rot90() * (size.y / 2.0));
     painter.add(egui::Shape::convex_polygon(vec![at, back + side, back - side], ink, Stroke::NONE));
+}
+
+fn draw_chamfer_measurement(painter: &egui::Painter, edge: Pos2, end: Pos2) {
+    let span = end - edge;
+    let length = span.length();
+    if length <= 2.0 {
+        return;
+    }
+    let ink = Color32::from_white_alpha(235);
+    let axis = span / length;
+    let head = vec2((length / 2.0).min(10.0), 7.0);
+    painter.add(egui::Shape::dashed_line(&[edge, end], Stroke::new(1.3, ink), 5.0, 4.0));
+    line_tip(painter, edge, -axis, head, ink);
+    line_tip(painter, end, axis, head, ink);
 }
 
 fn chamfer_label_center([start, end]: [Pos2; 2], axis: egui::Vec2, glyph: Pos2, left: f32, right: f32, across: f32) -> Pos2 {

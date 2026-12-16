@@ -320,7 +320,7 @@ impl Workspace {
         let (base, dir, _, gain) = self.arrow_handle()?;
         let (s0, sdir, per_mm) = self.handle_frame(base, dir)?;
         let from = match self.tool {
-            Tool::Fillet(_) => self.fillet_handle_frame().map_or(s0 - sdir * 20.0, |(center, _)| center),
+            Tool::Fillet(_) => self.fillet_handle_frame().map_or_else(|| Self::chamfer_side_handle_center(s0, sdir), |(center, _)| center),
             _ => s0,
         };
         let by = (mm * per_mm / gain.max(1e-9)) as f32;

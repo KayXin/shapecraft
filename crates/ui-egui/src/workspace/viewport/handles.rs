@@ -511,12 +511,22 @@ impl Workspace {
         true
     }
 
-    /// Two-Distance chamfer's second arrow: where it sits on screen and the screen direction it pulls along.
+    /// Screen center of a Two-Distance handle, beyond the measured endpoint.
+    pub(in crate::workspace) fn chamfer_side_handle_center(end: Pos2, axis: egui::Vec2) -> Pos2 {
+        end + axis * (FILLET_ARROW_HALF + 6.0)
+    }
+
+    fn chamfer_side_handle_hit(p: Pos2, end: Pos2, axis: egui::Vec2) -> bool {
+        let center = Self::chamfer_side_handle_center(end, axis);
+        let half = axis * FILLET_ARROW_HALF;
+        (p - end).dot(axis) > 0.0 && seg_dist(to_d(p), to_d(center - half), to_d(center + half)).0 < f64::from(FILLET_ARROW_HIT_SLOP)
+    }
+
+    /// Two-Distance chamfer's second endpoint, the direction it pulls along, and points per millimeter.
     pub(super) fn chamfer2_handle(&self) -> Option<(Pos2, egui::Vec2, f64)> {
         let Tool::Fillet(t) = &self.tool else { return None };
         let two = t.two.as_ref()?;
-        let (s0, sdir, px_per_mm) = self.handle_frame(t.anchor + two.dirs[1] * two.d2, two.dirs[1])?;
-        Some((s0, sdir, px_per_mm))
+        self.handle_frame(t.anchor + two.dirs[1] * two.d2, two.dirs[1])
     }
 
     /// Pulling Two-Distance's second arrow sets the other face's distance; released, the chamfer is applied.
@@ -524,7 +534,11 @@ impl Workspace {
         let Some((s0, sdir, px_per_mm)) = self.chamfer2_handle() else { return false };
         if pressed
             && let Some(p) = pointer
-            && seg_dist(to_d(p), to_d(s0 - sdir * 40.0), to_d(s0)).0 < 14.0
+            && Self::chamfer_side_handle_hit(p, s0, sdir)
+            && (!self.single_arrow_hit(p)
+                || self.arrow_handle().and_then(|(base, dir, ..)| self.handle_frame(base, dir)).is_none_or(|(end, axis, _)| {
+                    p.distance(Self::chamfer_side_handle_center(s0, sdir)) < p.distance(Self::chamfer_side_handle_center(end, axis))
+                }))
             && let Tool::Fillet(t) = &mut self.tool
             && let Some(two) = &mut t.two
         {
@@ -762,8 +776,7 @@ impl Workspace {
             return matches!(self.tool, Tool::Revolve(_)) && self.to_screen(base).is_some_and(|s| s.distance(p) < 14.0);
         };
         let (from, tip) = match self.tool {
-            // The first arrow of a two-distance chamfer keeps its own position.
-            Tool::Fillet(_) => (s0 - sdir * 40.0, s0),
+            Tool::Fillet(_) => return Self::chamfer_side_handle_hit(p, s0, sdir),
             // Revolve's ↔ is centred on its spot.
             Tool::Revolve(_) => (s0 - sdir * 16.0, s0 + sdir * 16.0),
             _ => (s0, s0 + sdir * 46.0),
@@ -1475,6 +1488,37 @@ mod drag_tests {
             drag(&ctx, &mut ws, &[glyph, glyph + axis * sign * 36.0]);
             assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius > 0.0 && t.chamfer == chamfer));
         }
+    }
+
+    #[test]
+    fn two_distance_chamfer_handles_drag_independently_beyond_their_measurements() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+        ws.start_tool(ToolKind::Chamfer);
+        let Tool::Fillet(t) = &mut ws.tool else { panic!("expected Chamfer") };
+        t.radius = 2.0;
+        t.two = t.two_distance(3.0);
+        settle(&ctx, &mut ws);
+
+        let (base, dir, ..) = ws.arrow_handle().unwrap();
+        let (end, axis, _) = ws.handle_frame(base, dir).unwrap();
+        let first = Workspace::chamfer_side_handle_center(end, axis);
+        assert!((first - end).dot(axis) > super::FILLET_ARROW_HALF);
+        assert!(!ws.single_arrow_hit(end));
+        assert!(!drag(&ctx, &mut ws, &[first, first + axis * 25.0]));
+        let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+        assert!(t.radius > 2.0);
+        assert_eq!(t.two.as_ref().unwrap().d2, 3.0);
+        let first_distance = t.radius;
+
+        let (end, axis, _) = ws.chamfer2_handle().unwrap();
+        let second = Workspace::chamfer_side_handle_center(end, axis);
+        assert!((second - end).dot(axis) > super::FILLET_ARROW_HALF);
+        assert!(!drag(&ctx, &mut ws, &[second, second + axis * 25.0]));
+        let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+        assert_eq!(t.radius, first_distance);
+        assert!(t.two.as_ref().unwrap().d2 > 3.0);
     }
 
     #[test]
