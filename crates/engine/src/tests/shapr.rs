@@ -934,7 +934,7 @@ fn shapr_plain_extrudes_go_out_as_extrudes() {
 /// closed, what's in it keeping its own.
 #[test]
 fn shapr_folders_keep_their_sketches_pictures_and_eyes() {
-    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-folders-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-folder-eyes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let pic = dir.join("pic.png");
