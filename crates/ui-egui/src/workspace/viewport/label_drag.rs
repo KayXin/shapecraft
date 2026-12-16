@@ -4,8 +4,9 @@
 //! for what is picked remembers it in `Workspace::label_spots`.
 
 use egui::{Pos2, Ui, Vec2, vec2};
+use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::{Along, Constraint, ItemId, format_length};
+use shapecraft_doc::{Along, Constraint, Element, ItemId, Pick, RoundSpot, Sketch, SketchEntity, format_length};
 
 use super::dimensions::{DimEdit, DimKind, DimLine, format_degrees};
 use super::paint::{angle_quad, quad_box};
@@ -31,6 +32,15 @@ pub(super) struct MovableLabel {
     pub along: Vec2,
     /// Half its text's size.
     pub half: Vec2,
+    /// A value with no dimension of its own (`dimension` only names it): its element and which value it is.
+    pub shape: Option<(u32, DimKind)>,
+}
+
+/// Where a value with no dimension of its own was moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ShapeSpot {
+    /// A circle's radius, on a leader round its center.
+    Round(RoundSpot),
 }
 
 impl MovableLabel {
@@ -42,7 +52,7 @@ impl MovableLabel {
     }
 
     fn is(&self, drag: &LabelDrag) -> bool {
-        self.kept == drag.kept && self.sketch == drag.sketch && self.dimension.same_dimension(&drag.dimension)
+        self.kept == drag.kept && self.sketch == drag.sketch && self.shape == drag.shape && self.dimension.same_dimension(&drag.dimension)
     }
 }
 
@@ -61,13 +71,23 @@ pub(crate) struct LabelDrag {
     moved: bool,
     /// Moves nothing until it is let go: its value is being typed, or its dimension went away.
     pub(super) idle: bool,
+    /// A value with no dimension of its own: its element and which value it is, and where the drag has it.
+    shape: Option<(u32, DimKind)>,
+    spot: Option<ShapeSpot>,
+}
+
+/// The place that puts a circle's radius at `p`.
+fn shape_spot_at(e: &SketchEntity, p: DVec2) -> Option<ShapeSpot> {
+    let SketchEntity::Circle { center, radius } = *e else { return None };
+    let d = p - center;
+    (radius > 1e-9 && d.length() > 1e-12).then(|| ShapeSpot::Round(RoundSpot { angle: d.to_angle(), along: d.length() / radius }))
 }
 
 impl Workspace {
     /// The open sketch's drawn values that can be dragged, in the order a click tries them.
     pub(super) fn movable_labels(&self) -> Vec<MovableLabel> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
-        let label = |dimension: Constraint, kept, opens: DimEdit, line: DimLine, value: f64| {
+        let label = |dimension: Constraint, kept, opens: DimEdit, line: DimLine, value: f64, shape| {
             let round = matches!(dimension, Constraint::Radius { .. });
             let (dim, at) = match line {
                 DimLine::Linear(l) => (l.dim, l.label),
@@ -81,24 +101,31 @@ impl Workspace {
             // turned and foreshortened with the sketch's plane.
             let chars = format_length(value, self.session.doc.units).chars().count() + if round { 2 } else { 0 };
             let (center, along, half) = quad_box(self.value_quad(&line, vec2(chars as f32 * 7.2, 16.0))?);
-            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, line: Some(line), center, along, half })
+            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, line: Some(line), center, along, half, shape })
         };
         let opens = |entity, kind, pair| DimEdit { sketch: sk.id, entity, kind, other: None, pair };
         let mut out = Vec::new();
-        // An arc's radius stays on its leader.
-        for d in self.driving_dims().0.into_iter().filter(|d| d.kind != DimKind::Radius) {
+        // Of kept radii only an arc's moves, round its leader.
+        let arc = |entity| matches!(sk.entities.get(entity as usize), Some(SketchEntity::Arc { .. }));
+        for d in self.driving_dims().0.into_iter().filter(|d| d.kind != DimKind::Radius || arc(d.entity)) {
             if let Some(dimension) = d.dimension {
-                out.extend(label(dimension, true, opens(d.entity, d.kind, None), d.line, d.value));
+                out.extend(label(dimension, true, opens(d.entity, d.kind, None), d.line, d.value, None));
             }
         }
         for d in self.point_dims() {
             let dimension = Constraint::PointDistance { a: d.a, b: d.b, value: d.value, spot: None };
             let opens = opens(u32::MAX, DimKind::PointDistance, Some((d.a, d.b)));
-            out.extend(label(dimension, !d.live, opens, DimLine::Linear(d.linear), d.value));
+            out.extend(label(dimension, !d.live, opens, DimLine::Linear(d.linear), d.value, None));
         }
         for d in self.shown_entity_dims() {
+            let circle = matches!(sk.entities.get(d.entity as usize), Some(SketchEntity::Circle { .. }));
             if let Some(dimension) = d.dimension {
-                out.extend(label(dimension, false, opens(d.entity, d.kind, None), d.line, d.value));
+                out.extend(label(dimension, false, opens(d.entity, d.kind, None), d.line, d.value, None));
+            } else if d.kind == DimKind::Radius && circle {
+                let names = Constraint::Radius { a: Element::Curve { entity: d.entity }, value: 0.0, spot: None };
+                // Unmoved it is drawn beside its line, moved in a gap in it: held by its middle, it doesn't jump.
+                let shape = Some((d.entity, d.kind));
+                out.extend(label(names, false, opens(d.entity, d.kind, None), d.line, d.value, shape).map(|l| MovableLabel { at: l.center, ..l }));
             }
         }
         for a in self.angle_dims().into_iter().filter(|a| a.sketch == sk.id) {
@@ -110,7 +137,18 @@ impl Workspace {
             let Some(quad) = angle_quad(self, &a, vec2(chars as f32 * 7.2, 16.0)) else { continue };
             let (center, along, half) = quad_box(quad);
             let dimension = kept.cloned().unwrap_or(bare);
-            out.push(MovableLabel { sketch: sk.id, dimension, kept: kept.is_some(), opens, at: a.label, line: None, center, along, half });
+            out.push(MovableLabel {
+                sketch: sk.id,
+                dimension,
+                kept: kept.is_some(),
+                opens,
+                at: a.label,
+                line: None,
+                center,
+                along,
+                half,
+                shape: None,
+            });
         }
         out
     }
@@ -136,14 +174,22 @@ impl Workspace {
             && drag.moved
             && let Some(to) = pointer.and_then(|p| self.on_sketch(p + drag.hold))
             && let Some(sk) = self.session.active_sketch()
-            && let Some(moved) = drag.dimension.placed_at(&sk.entities, to)
         {
-            drag.dimension = moved;
+            if let Some((entity, _)) = drag.shape {
+                drag.spot = sk.entities.get(entity as usize).and_then(|e| shape_spot_at(e, to)).or(drag.spot);
+            } else if let Some(moved) = drag.dimension.placed_at(&sk.entities, to) {
+                drag.dimension = moved;
+            }
         }
         if !resp.drag_stopped() {
             self.label_drag = Some(drag);
         } else if !drag.idle && drag.moved {
-            if drag.kept {
+            if let Some((entity, kind)) = drag.shape {
+                if let Some(spot) = drag.spot {
+                    self.shape_spots.retain(|(id, e, k, _)| (*id, *e, *k) != (drag.sketch, entity, kind));
+                    self.shape_spots.push((drag.sketch, entity, kind, spot));
+                }
+            } else if drag.kept {
                 self.place_kept(drag.sketch, &drag.dimension);
             } else {
                 self.label_spots.retain(|(id, c)| *id != drag.sketch || !c.same_dimension(&drag.dimension));
@@ -175,6 +221,8 @@ impl Workspace {
             hold: label.at - p,
             moved: false,
             idle: false,
+            shape: label.shape,
+            spot: None,
         };
         if self.dim_edit == Some(label.opens) {
             drag.idle = true;
@@ -191,6 +239,9 @@ impl Workspace {
 
     /// Forgets where values were moved once they don't show any more (or show along another side).
     pub(in crate::workspace) fn forget_label_spots(&mut self) {
+        let picks = if self.session.selection.is_empty() { &self.just_drawn } else { &self.session.selection };
+        let open = self.session.active_sketch;
+        self.shape_spots.retain(|&(sketch, entity, ..)| open == Some(sketch) && picks.contains(&Pick::SketchEntity { sketch, entity }));
         if self.label_spots.is_empty() {
             return;
         }
@@ -204,13 +255,23 @@ impl Workspace {
             // Behind the eye nothing can be told, so it waits.
             let unseen = |c: &Constraint| match c {
                 Constraint::Angle { .. } => self.moved_arc(sk, c).and_then(|at| self.to_screen(sk.plane.to_world(at.label))).is_none(),
-                _ => self.moved_line(sk, c).is_none() && self.moved_span(sk, c).is_none(),
+                _ => self.moved_line(sk, c).is_none() && self.moved_span(sk, c).is_none() && self.moved_leader(sk, c).is_none(),
             };
             spots.retain(|(id, c)| *id == sk.id && (shown.iter().any(|s| s.same_dimension(c)) || unseen(c)));
         } else {
             spots.clear();
         }
         self.label_spots = spots;
+    }
+
+    /// Where a circle's radius is drawn if its value was moved: by the drag under way, or as it was left.
+    pub(super) fn shape_leader(&self, sk: &Sketch, entity: u32, kind: DimKind) -> Option<super::dimension_plane::PlaneSpan> {
+        let dragged = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.shape == Some((entity, kind)));
+        let stored = || self.shape_spots.iter().find(|s| (s.0, s.1, s.2) == (sk.id, entity, kind)).map(|s| s.3);
+        let ShapeSpot::Round(spot) = dragged.and_then(|d| d.spot).or_else(stored)?;
+        let Some(&SketchEntity::Circle { center, radius }) = sk.entities.get(entity as usize) else { return None };
+        let at = shapecraft_doc::constraints::radius_leader(center, radius, None, spot)?;
+        self.leader_span(sk.plane, center, &at)
     }
 
     /// A moved value whose dimension was just kept: its place is kept with it, in the same undo step.

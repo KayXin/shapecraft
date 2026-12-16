@@ -42,6 +42,9 @@ pub(super) enum SpanStyle {
     Bare,
     /// A polygon's radius: an arrow in from outside with "Type" and the value along it, and the circle it measures.
     Polygon,
+    /// A radius whose value was moved: from the center, or from the value outside, to the arrow on the rim, broken for
+    /// the value; its `arc` carries an arc's curve on to the arrow.
+    Moved,
 }
 
 /// What a polygon's radius shows before its value.
@@ -68,6 +71,8 @@ pub(super) struct PlaneSpan {
     pub(super) badge: Option<PlaneLabel>,
     /// Points kept clear beyond a diameter's value, for its lock.
     pub(super) room: f32,
+    /// A moved radius's thin continuation of its arc, from the arrow to the arc's nearer end.
+    pub(super) arc: Option<PlaneArc>,
 }
 
 impl PlaneSpan {
@@ -97,7 +102,7 @@ impl PlaneSpan {
             }
             SpanStyle::Polygon => (beside(lead + value / 2.0)?.anchor, along),
             SpanStyle::Bare => (proj.lifted_label(PlaneLabel { anchor: mid, along }, 15.0)?.anchor, along),
-            SpanStyle::Radius => (mid, along),
+            SpanStyle::Radius | SpanStyle::Moved => (mid, along),
         };
         let text = PlaneLabel { anchor, along };
         Some(Self {
@@ -110,6 +115,7 @@ impl PlaneSpan {
             tail,
             badge,
             room: 0.0,
+            arc: None,
         })
     }
 

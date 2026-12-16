@@ -69,7 +69,7 @@ impl Workspace {
         for l in self.movable_labels().into_iter().filter(|l| l.kept) {
             let text = match l.dimension {
                 Constraint::Distance { value, .. } | Constraint::PointDistance { value, .. } => format_length(value, units),
-                Constraint::Radius { value, .. } => format!("Ø {}", format_length(value * 2.0, units)),
+                Constraint::Radius { value, .. } if l.opens.kind == DimKind::Diameter => format!("Ø {}", format_length(value * 2.0, units)),
                 _ => continue,
             };
             let small_unit = matches!(l.dimension, Constraint::Radius { .. });

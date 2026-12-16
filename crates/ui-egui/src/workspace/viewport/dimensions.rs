@@ -309,8 +309,34 @@ impl Workspace {
         match line {
             DimLine::Linear(l) => *l = self.moved_line(sk, dimension).unwrap_or(*l),
             DimLine::Span(s) if s.style == SpanStyle::Diameter => *s = self.moved_span(sk, dimension).unwrap_or(*s),
+            DimLine::Span(s) if s.style == SpanStyle::Leader || s.style == SpanStyle::ArcLeader => {
+                *s = self.moved_leader(sk, dimension).unwrap_or(*s);
+            }
             DimLine::Span(_) => {}
         }
+    }
+
+    /// An arc's radius where its value was moved (see [`Self::moved`]).
+    pub(super) fn moved_leader(&self, sk: &Sketch, dimension: &Constraint) -> Option<PlaneSpan> {
+        let Constraint::Radius { a, .. } = dimension else { return None };
+        let Some(SketchEntity::Arc { a: p, mid, b }) = sk.entities.get(a.entity() as usize) else { return None };
+        let (center, _) = shapecraft_doc::circle_through(*p, *mid, *b)?;
+        self.leader_span(sk.plane, center, &self.moved(sk, dimension)?)
+    }
+
+    /// A radius on the leader `at` round `center`, with the thin arc from its rim point to the end of the curve.
+    pub(super) fn leader_span(&self, plane: SketchPlane, center: DVec2, at: &PlacedDimension) -> Option<PlaneSpan> {
+        let mut span = PlaneSpan::new(self, plane, at.line, SpanStyle::Moved, 0)?;
+        let projection = PlaneProjection::new(self, plane, at.label)?;
+        (span.text.anchor, span.label) = (at.label, projection.project(at.label)?);
+        let [rim, end] = at.ends;
+        if rim.distance(end) > 1e-9 {
+            let start = (rim - center).to_angle();
+            // The nearer end is never more than half a turn round the gap.
+            let turn = ((end - center).to_angle() - start + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            span.arc = Some(PlaneArc { center, start, sweep: turn, radius: rim.distance(center) });
+        }
+        Some(span)
     }
 
     /// Makes room for a kept dimension's lock while it shows: a length's value steps back along its line, a
@@ -420,6 +446,7 @@ impl Workspace {
                                 if let Some(geometry) = model_arc(*a, *mid, *b) {
                                     let chars = format!("R {}", format_length(value, self.session.doc.units)).chars().count();
                                     if let Some(span) = PlaneSpan::new(self, sk.plane, [geometry.center, *a], SpanStyle::Leader, chars) {
+                                        let span = self.moved_leader(sk, c).unwrap_or(span);
                                         dims.push(Dim {
                                             sketch: sk.id,
                                             entity,
@@ -915,7 +942,7 @@ impl Workspace {
                                 label: span.label,
                                 line: DimLine::Span(span),
                                 prefix: "R ",
-                                dimension: None,
+                                dimension: Some(Constraint::Radius { a: Element::Curve { entity }, value: 0.0, spot: None }),
                             });
                         }
                     }
@@ -924,6 +951,13 @@ impl Workspace {
             }
         }
         for d in &mut out {
+            // A circle shown as R has no dimension of its own to keep where its value went.
+            if d.dimension.is_none()
+                && d.kind == DimKind::Radius
+                && let Some(span) = self.shape_leader(sk, d.entity, d.kind)
+            {
+                (d.line, d.label) = (DimLine::Span(span), span.label);
+            }
             if let Some(c) = d.dimension.clone() {
                 self.moved_to(sk, &c, &mut d.line);
                 d.label = match d.line {

@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use shapecraft_doc::{AngleSpot, Constraint, Pick};
 use shapecraft_render::StandardView;
 
-use super::in_app::{drag, frame, look_from, pass, screen, sketch_with, tap};
+use super::dimension_plane::{PlaneProjection, SpanStyle};
+use super::dimensions::DimLine;
+use super::in_app::{drag, frame, look_from, middle, painted_values, pass, screen, sketch_with, tap};
 use super::label_drag::MovableLabel;
 use crate::workspace::Workspace;
 use crate::workspace::viewport::dimensions::DimKind;
@@ -149,7 +151,7 @@ fn typing_a_moved_picked_angle_keeps_it_there() {
     let (mut ws, ctx) = sketch(&corner());
     ws.session.selection = vec![curve(&ws, 0), curve(&ws, 1)];
     frame(&ctx, &mut ws, Vec::new());
-    // Near the corner: 14 mm out the value lies under controls drawn over the view, which take the click.
+    // Near the corner: 14 mm out the value lies under the constraint column's chips, which take the click.
     let to = DVec2::from_angle(30f64.to_radians()) * 6.0;
     drag_angle(&ctx, &mut ws, to);
     let at = movable(&ws, DimKind::Angle).center;
@@ -194,4 +196,171 @@ fn a_moved_angle_follows_the_pointer_from_behind_the_sketch() {
     drag_angle(&ctx, &mut ws, to);
     assert!(kept_angle(&ws).unwrap().out < 0.0, "the opposite angle, seen mirrored");
     near(ws.angle_dims()[0].label, screen(&ws, to), "under the pointer");
+}
+
+/// The upper half of a circle of radius 10 round the origin, from (10, 0) over (0, 10) to (-10, 0).
+fn upper_arc() -> Value {
+    json!(["arc", {"a": [10, 0], "mid": [0, 10], "b": [-10, 0]}])
+}
+
+fn circle() -> Value {
+    json!(["circle", {"center": [0, 0], "radius": 10}])
+}
+
+/// An open sketch holding `shape`, picked, with circles shown by their radius.
+fn picked(shape: Value) -> (Workspace, Context) {
+    let (mut ws, ctx) = sketch(&[shape]);
+    ws.settings.circular_annotations = "Always Radius".into();
+    ws.session.selection = vec![curve(&ws, 0)];
+    frame(&ctx, &mut ws, Vec::new());
+    (ws, ctx)
+}
+
+/// Drags the radius's value to `to` (a point of the sketch).
+fn drag_radius(ctx: &Context, ws: &mut Workspace, to: DVec2) {
+    let from = movable(ws, DimKind::Radius).center;
+    let to = screen(ws, to);
+    drag(ctx, ws, from, to);
+}
+
+/// A moved radius on screen: from the center or the value to the arrow on the rim, the thin arc carrying an arc's curve
+/// on to the arrow, and its value.
+struct Leader {
+    line: [Pos2; 2],
+    arc: Vec<Pos2>,
+    label: Pos2,
+}
+
+/// The radius's leader as drawn, once its value was moved.
+fn leader(ws: &Workspace) -> Leader {
+    let moved = |d: super::dimensions::Dim| match d.line {
+        DimLine::Span(s) if d.kind == DimKind::Radius && s.style == SpanStyle::Moved => Some(s),
+        _ => None,
+    };
+    let span = ws.entity_dims().into_iter().find_map(moved).or_else(|| ws.driving_dims().0.into_iter().find_map(moved));
+    let span = span.expect("a moved radius");
+    let projection = PlaneProjection::new(ws, span.plane, span.text.anchor).unwrap();
+    let arc = span.arc.map(|a| a.project(&projection, 24).unwrap()).unwrap_or_default();
+    Leader { line: span.ends, arc, label: span.label }
+}
+
+/// Whether a value is painted where `at` is on screen.
+fn painted_at(ctx: &Context, ws: &mut Workspace, at: Pos2) -> bool {
+    painted_values(ctx, ws).iter().any(|glyphs| middle(glyphs).distance(at) < 3.0)
+}
+
+#[test]
+fn a_radius_leader_turns_all_the_way_round() {
+    for shape in [upper_arc(), circle()] {
+        let (mut ws, ctx) = picked(shape.clone());
+        let (was, depth) = (entities(&ws), ws.session.undo_depth());
+        for to in [DVec2::new(15.0, 4.0), DVec2::new(-3.0, 14.0), DVec2::new(-14.0, -6.0), DVec2::new(2.0, -15.0)] {
+            drag_radius(&ctx, &mut ws, to);
+            near(movable(&ws, DimKind::Radius).at, screen(&ws, to), &format!("{shape} to {to}"));
+            let l = leader(&ws);
+            let u = (l.line[1] - l.line[0]).normalized();
+            let toward = (screen(&ws, to) - screen(&ws, DVec2::ZERO)).normalized();
+            assert!(u.dot(-toward) > 0.99, "{shape} to {to}: points in at the rim on the value's side");
+        }
+        assert_eq!((entities(&ws), ws.session.undo_depth()), (was, depth), "{shape}: nothing kept");
+    }
+}
+
+#[test]
+fn a_radius_dragged_past_the_rim_becomes_a_leader_from_outside() {
+    let (mut ws, ctx) = picked(circle());
+    drag_radius(&ctx, &mut ws, DVec2::new(0.0, 18.0));
+    let l = leader(&ws);
+    near(l.line[0], screen(&ws, DVec2::new(0.0, 18.0)), "from the value");
+    near(l.line[1], screen(&ws, DVec2::new(0.0, 10.0)), "to the rim");
+    drag_radius(&ctx, &mut ws, DVec2::new(0.0, -5.0));
+    let l = leader(&ws);
+    near(l.line[0], screen(&ws, DVec2::ZERO), "inside: from the center");
+    near(l.line[1], screen(&ws, DVec2::new(0.0, -10.0)), "to the rim");
+}
+
+#[test]
+fn an_arcs_radius_outside_its_sweep_draws_the_continuation() {
+    let (mut ws, ctx) = picked(upper_arc());
+    drag_radius(&ctx, &mut ws, DVec2::new(-12.0, -9.0));
+    let l = leader(&ws);
+    let rim = DVec2::new(-12.0, -9.0).normalize() * 10.0;
+    near(l.line[1], screen(&ws, rim), "the arrow on the curve carried on");
+    near(l.arc[0], screen(&ws, rim), "the continuation starts at the arrow");
+    near(*l.arc.last().unwrap(), screen(&ws, DVec2::new(-10.0, 0.0)), "and reaches the nearer end");
+    drag_radius(&ctx, &mut ws, DVec2::new(5.0, 14.0));
+    assert!(leader(&ws).arc.is_empty(), "over the arc nothing carries on");
+}
+
+#[test]
+fn an_arcs_radius_dragged_past_the_center_runs_through_it() {
+    let (mut ws, ctx) = picked(upper_arc());
+    drag_radius(&ctx, &mut ws, DVec2::new(0.0, -5.0));
+    let l = leader(&ws);
+    near(l.line[0], screen(&ws, DVec2::new(0.0, -5.0)), "from the value");
+    near(l.line[1], screen(&ws, DVec2::new(0.0, 10.0)), "through the center to the rim");
+    assert!(l.arc.is_empty());
+}
+
+#[test]
+fn a_picked_arcs_radius_is_painted_where_it_takes_clicks() {
+    // Picked, and just drawn (nothing picked); moved, and not. From the top round to the right: its value shows above,
+    // clear of the chips on either side.
+    let arc = json!(["arc", {"a": [0, 10], "mid": [7.071068, 7.071068], "b": [10, 0]}]);
+    for (just_drawn, moved) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut ws, ctx) = picked(arc.clone());
+        if just_drawn {
+            ws.just_drawn = std::mem::take(&mut ws.session.selection);
+        }
+        if moved {
+            drag_radius(&ctx, &mut ws, DVec2::new(14.0, 12.0));
+        }
+        let at = movable(&ws, DimKind::Radius).center;
+        assert!(painted_at(&ctx, &mut ws, at), "{just_drawn} {moved}: not painted at {at:?}");
+        pass(&ctx, &mut ws, 1.0);
+        tap(&ctx, &mut ws, at);
+        assert_eq!(ws.dim_edit.map(|e| e.kind), Some(DimKind::Radius), "{just_drawn} {moved}");
+    }
+}
+
+#[test]
+fn the_lock_follows_a_moved_arc_radius() {
+    let (mut ws, ctx) = sketch(&[upper_arc(), json!(["constrain", {"kind": "radius", "entities": [0], "value": 10}])]);
+    let depth = ws.session.undo_depth();
+    drag_radius(&ctx, &mut ws, DVec2::new(-12.0, -9.0));
+    assert_eq!(ws.session.undo_depth(), depth + 1, "one undo step");
+    let at = leader(&ws).label;
+    frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+    pass(&ctx, &mut ws, 0.25);
+    let lock = ws.kept_labels(&ctx).into_iter().find_map(|l| matches!(l.dimension, Constraint::Radius { .. }).then_some(l.lock)).flatten();
+    let lock = lock.expect("its lock shows");
+    assert!(lock.distance(at) < 60.0, "beside the moved value: {lock:?} {at:?}");
+}
+
+#[test]
+fn a_stale_arc_radius_spot_from_a_trim_draws_sanely() {
+    let view = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    for along in [-1.0, f64::NAN, 1e300] {
+        let (mut ws, ctx) = sketch(&[upper_arc(), json!(["constrain", {"kind": "radius", "entities": [0], "value": 10}])]);
+        let unmoved = movable(&ws, DimKind::Radius).at;
+        let id = ws.session.active_sketch.unwrap();
+        for c in &mut ws.session.doc.sketch_mut(id).unwrap().constraints {
+            if let Constraint::Radius { spot, .. } = c {
+                *spot = Some(shapecraft_doc::RoundSpot { angle: 0.3, along });
+            }
+        }
+        frame(&ctx, &mut ws, Vec::new());
+        let at = movable(&ws, DimKind::Radius).at;
+        assert!(view.contains(at) || at.distance(unmoved) < 1.0, "{along}: {at:?}");
+        assert_eq!(entities(&ws).len(), 1);
+    }
+}
+
+#[test]
+fn unmoved_radius_labels_look_as_before() {
+    for shape in [circle(), upper_arc()] {
+        let (ws, _ctx) = picked(shape.clone());
+        let moved = |d: &super::dimensions::Dim| matches!(d.line, DimLine::Span(s) if s.style == SpanStyle::Moved);
+        assert!(!ws.entity_dims().iter().any(moved), "{shape}");
+    }
 }

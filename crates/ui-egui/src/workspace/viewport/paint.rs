@@ -89,6 +89,22 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
                 paint_plane_arrow(painter, &proj, q, q - p);
             }
         }
+        SpanStyle::Moved => {
+            // Broken for the value, unless it is being typed.
+            let (at, along) = (span.text.anchor, span.text.along);
+            let gap = if typed.is_none() { f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point } else { 0.0 };
+            for (from, to) in [(p, at - along * gap), (at + along * gap, q)] {
+                if (to - from).dot(along) > proj.mm_per_point
+                    && let (Some(from), Some(to)) = (proj.project(from), proj.project(to))
+                {
+                    painter.line_segment([from, to], stroke);
+                }
+            }
+            paint_plane_arrow(painter, &proj, q, p - q);
+            if let Some(points) = span.arc.and_then(|arc| arc.project(&proj, 24)) {
+                painter.add(egui::Shape::line(points, Stroke::new(0.6, Color32::WHITE.gamma_multiply(0.7))));
+            }
+        }
     }
     if let Some(t) = typed {
         value_field(painter, span.label, t);
@@ -196,7 +212,7 @@ pub(super) fn plain_dimension_galley(painter: &egui::Painter, text: &str) -> std
 }
 
 fn span_min_length(style: SpanStyle) -> f32 {
-    if matches!(style, SpanStyle::Diameter | SpanStyle::Polygon) { 4.0 } else { 2.0 }
+    if matches!(style, SpanStyle::Diameter | SpanStyle::Polygon | SpanStyle::Moved) { 4.0 } else { 2.0 }
 }
 
 fn span_shows_label(span: PlaneSpan) -> bool {
