@@ -21,7 +21,7 @@ enum Prim {
 }
 
 /// Center, radius, start angle and signed sweep of the arc a → mid → b.
-pub(crate) fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
+pub fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
     let (c, r) = circle_through(a, mid, b)?;
     let ang = |p: DVec2| (p - c).to_angle();
     let (t0, tm, t1) = (ang(a), ang(mid), ang(b));

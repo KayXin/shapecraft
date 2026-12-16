@@ -6,7 +6,9 @@
 use egui::{Pos2, Ui, Vec2, vec2};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::{Along, Constraint, Element, ItemId, Pick, RoundSpot, Sketch, SketchEntity, format_length};
+use shapecraft_doc::constraints::{PlacedArc, angle_arc, angle_spot, radius_leader};
+use shapecraft_doc::sketch_ops::arc_frame;
+use shapecraft_doc::{Along, AngleSpot, Constraint, Element, ItemId, Pick, RoundSpot, Sketch, SketchEntity, format_length};
 
 use super::dimensions::{DimEdit, DimKind, DimLine, format_degrees};
 use super::paint::{angle_quad, quad_box};
@@ -41,6 +43,11 @@ pub(super) struct MovableLabel {
 pub(crate) enum ShapeSpot {
     /// A circle's radius, on a leader round its center.
     Round(RoundSpot),
+    /// An ellipse's half-axis: its value's distance from the center over the half-axis, 1 at the rim, negative on the
+    /// other half.
+    Axis(f64),
+    /// An arc's sweep, on a dimension arc round its center (never in the angle opposite).
+    Angle(AngleSpot),
 }
 
 impl MovableLabel {
@@ -76,11 +83,34 @@ pub(crate) struct LabelDrag {
     spot: Option<ShapeSpot>,
 }
 
-/// The place that puts a circle's radius at `p`.
-fn shape_spot_at(e: &SketchEntity, p: DVec2) -> Option<ShapeSpot> {
-    let SketchEntity::Circle { center, radius } = *e else { return None };
-    let d = p - center;
-    (radius > 1e-9 && d.length() > 1e-12).then(|| ShapeSpot::Round(RoundSpot { angle: d.to_angle(), along: d.length() / radius }))
+/// An ellipse's center, the direction of the half-axis `kind` names, and its length.
+fn ellipse_axis(e: &SketchEntity, kind: DimKind) -> Option<(DVec2, DVec2, f64)> {
+    let SketchEntity::Ellipse { center, rx, ry, angle } = *e else { return None };
+    let u = DVec2::from_angle(angle);
+    match kind {
+        DimKind::EllipseX => Some((center, u, rx)),
+        DimKind::EllipseY => Some((center, u.perp(), ry)),
+        _ => None,
+    }
+}
+
+/// The place that puts the value `kind` of `e` (a circle's radius, an ellipse's half-axis or an arc's sweep) at `p`.
+fn shape_spot_at(e: &SketchEntity, kind: DimKind, p: DVec2) -> Option<ShapeSpot> {
+    match (kind, e) {
+        (DimKind::EllipseX | DimKind::EllipseY, _) => {
+            let (center, dir, len) = ellipse_axis(e, kind)?;
+            (len > 1e-9).then(|| ShapeSpot::Axis((p - center).dot(dir) / len))
+        }
+        (DimKind::Sweep, &SketchEntity::Arc { a, mid, b }) => {
+            let (center, _, start, sweep) = arc_frame(a, mid, b)?;
+            angle_spot(center, start, sweep, p, false).map(ShapeSpot::Angle)
+        }
+        (_, &SketchEntity::Circle { center, radius }) => {
+            let d = p - center;
+            (radius > 1e-9 && d.length() > 1e-12).then(|| ShapeSpot::Round(RoundSpot { angle: d.to_angle(), along: d.length() / radius }))
+        }
+        _ => None,
+    }
 }
 
 impl Workspace {
@@ -131,12 +161,37 @@ impl Workspace {
             let circle = matches!(sk.entities.get(d.entity as usize), Some(SketchEntity::Circle { .. }));
             if let Some(dimension) = d.dimension {
                 out.extend(label(dimension, false, opens(d.entity, d.kind, None), d.line, d.value, None));
-            } else if d.kind == DimKind::Radius && circle {
+            } else if d.kind == DimKind::Radius && circle || matches!(d.kind, DimKind::EllipseX | DimKind::EllipseY) {
                 let names = Constraint::Radius { a: Element::Curve { entity: d.entity }, value: 0.0, spot: None };
                 // Unmoved it is drawn beside its line, moved in a gap in it: held by its middle, it doesn't jump.
                 let shape = Some((d.entity, d.kind));
                 out.extend(label(names, false, opens(d.entity, d.kind, None), d.line, d.value, shape).map(|l| MovableLabel { at: l.center, ..l }));
             }
+        }
+        // A picked arc's sweep: it only moves, a click opens nothing.
+        for &pick in &self.session.selection {
+            let Pick::SketchEntity { sketch, entity } = pick else { continue };
+            let Some(&SketchEntity::Arc { a, mid, b }) = sk.entities.get(entity as usize).filter(|_| sketch == sk.id) else { continue };
+            let moved = self.sweep_at(sk, entity);
+            let (Some(label), Some((.., sweep))) = (self.sweep_label(&sk.plane, (a, mid, b), moved.as_ref()), arc_frame(a, mid, b)) else {
+                continue;
+            };
+            let chars = super::dimensions::sweep_text(moved.map_or(sweep, |pa| pa.sides[1] - pa.sides[0])).chars().count();
+            let Some(projection) = super::dimension_plane::PlaneProjection::new(self, sk.plane, label.anchor) else { continue };
+            let Some(quad) = projection.label_quad(label, vec2(chars as f32 * 7.2, 16.0)) else { continue };
+            let (center, along, half) = quad_box(quad);
+            out.push(MovableLabel {
+                sketch: sk.id,
+                dimension: Constraint::Radius { a: Element::Curve { entity }, value: 0.0, spot: None },
+                kept: false,
+                opens: opens(entity, DimKind::Sweep, None),
+                at: center,
+                line: None,
+                center,
+                along,
+                half,
+                shape: Some((entity, DimKind::Sweep)),
+            });
         }
         for a in self.angle_dims().into_iter().filter(|a| a.sketch == sk.id) {
             let side = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
@@ -185,8 +240,8 @@ impl Workspace {
             && let Some(to) = pointer.and_then(|p| self.on_sketch(p + drag.hold))
             && let Some(sk) = self.session.active_sketch()
         {
-            if let Some((entity, _)) = drag.shape {
-                drag.spot = sk.entities.get(entity as usize).and_then(|e| shape_spot_at(e, to)).or(drag.spot);
+            if let Some((entity, kind)) = drag.shape {
+                drag.spot = sk.entities.get(entity as usize).and_then(|e| shape_spot_at(e, kind, to)).or(drag.spot);
             } else if let Some(moved) = drag.dimension.placed_at(&sk.entities, to) {
                 drag.dimension = moved;
             }
@@ -276,12 +331,36 @@ impl Workspace {
 
     /// Where a circle's radius is drawn if its value was moved: by the drag under way, or as it was left.
     pub(super) fn shape_leader(&self, sk: &Sketch, entity: u32, kind: DimKind) -> Option<super::dimension_plane::PlaneSpan> {
+        let e = sk.entities.get(entity as usize)?;
+        match self.shape_spot(sk, entity, kind)? {
+            ShapeSpot::Round(spot) => {
+                let SketchEntity::Circle { center, radius } = *e else { return None };
+                self.leader_span(sk.plane, center, &radius_leader(center, radius, None, spot)?)
+            }
+            // Along its own axis: from the center to the rim on the value's half, on to the value past it.
+            ShapeSpot::Axis(t) if t.is_finite() && t.abs() <= 1e9 => {
+                let (center, dir, len) = ellipse_axis(e, kind)?;
+                let rim = center + dir * len * t.signum();
+                let at = shapecraft_doc::PlacedDimension { label: center + dir * len * t, line: [center, rim], ends: [rim, rim] };
+                self.leader_span(sk.plane, center, &at)
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the value `kind` of element `entity` was moved: by the drag under way, or as it was left.
+    fn shape_spot(&self, sk: &Sketch, entity: u32, kind: DimKind) -> Option<ShapeSpot> {
         let dragged = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.shape == Some((entity, kind)));
         let stored = || self.shape_spots.iter().find(|s| (s.0, s.1, s.2) == (sk.id, entity, kind)).map(|s| s.3);
-        let ShapeSpot::Round(spot) = dragged.and_then(|d| d.spot).or_else(stored)?;
-        let Some(&SketchEntity::Circle { center, radius }) = sk.entities.get(entity as usize) else { return None };
-        let at = shapecraft_doc::constraints::radius_leader(center, radius, None, spot)?;
-        self.leader_span(sk.plane, center, &at)
+        dragged.and_then(|d| d.spot).or_else(stored)
+    }
+
+    /// Where a picked arc's sweep is drawn once its value was moved.
+    pub(super) fn sweep_at(&self, sk: &Sketch, entity: u32) -> Option<PlacedArc> {
+        let ShapeSpot::Angle(spot) = self.shape_spot(sk, entity, DimKind::Sweep)? else { return None };
+        let Some(&SketchEntity::Arc { a, mid, b }) = sk.entities.get(entity as usize) else { return None };
+        let (center, _, start, sweep) = arc_frame(a, mid, b)?;
+        angle_arc(center, start, sweep, spot)
     }
 
     /// A moved value whose dimension was just kept: its place is kept with it, in the same undo step.

@@ -4,7 +4,7 @@
 use egui::{Color32, Pos2, Stroke};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::constraints::{Element, keeps_gap, residuals};
+use shapecraft_doc::constraints::{Element, PlacedArc, keeps_gap, residuals};
 use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
@@ -32,6 +32,8 @@ pub enum DimKind {
     PointDistance,
     /// A whole offset, from a curve to its copy (`DimEdit::pair`).
     Offset,
+    /// A picked arc's sweep. It only names the value, to move it: a click opens nothing.
+    Sweep,
 }
 
 impl DimKind {
@@ -103,6 +105,16 @@ pub(in crate::workspace) struct OffsetDim {
 pub(super) enum OffsetLead {
     Round(PlaneArc),
     Straight([DVec2; 2]),
+}
+
+/// A sweep's value: its degrees, without trailing zeros.
+pub(super) fn sweep_text(sweep: f64) -> String {
+    let mut text = format!("{:.4}", sweep.abs().to_degrees());
+    while text.contains('.') && (text.ends_with('0') || text.ends_with('.')) {
+        text.pop();
+    }
+    text.push('°');
+    text
 }
 
 /// The short way round `center` from `from` to `to`, at `from`'s distance: never more than half a turn.
@@ -178,12 +190,7 @@ impl Workspace {
                 value_field(painter, at, t);
             }
         } else {
-            let mut text = format!("{:.4}", geometry.sweep.abs().to_degrees());
-            while text.contains('.') && (text.ends_with('0') || text.ends_with('.')) {
-                text.pop();
-            }
-            text.push('°');
-            plane_label(painter, &projection, label, plain_dimension_galley(painter, &text), live, false);
+            plane_label(painter, &projection, label, plain_dimension_galley(painter, &sweep_text(geometry.sweep)), live, false);
         }
 
         let rtext = format!("R {}", format_length(geometry.radius, self.session.doc.units));
@@ -205,6 +212,48 @@ impl Workspace {
         {
             paint_span(self, painter, span, &rtext, field, false);
         }
+    }
+
+    /// A picked arc's sweep, where its value was moved or else where it shows unmoved.
+    pub(super) fn paint_picked_sweep(&self, painter: &egui::Painter, pl: &SketchPlane, (a, mid, b): (DVec2, DVec2, DVec2), moved: Option<&PlacedArc>) {
+        let Some(pa) = moved else {
+            self.paint_arc_dims(painter, pl, a, mid, b, false, None, false, None);
+            return;
+        };
+        let (Some(geometry), Some(projection)) = (model_arc(a, mid, b), PlaneProjection::new(self, *pl, pa.center)) else { return };
+        // The dimension arc runs just inside the value, on past a side to it; extension lines lead out (or in) to it
+        // from the arc's ends, and its arrows stay on them.
+        let mm = projection.mm_per_point;
+        let rr = (pa.radius - 9.0 * mm).max(6.0 * mm);
+        let beyond = if rr >= geometry.radius { rr + 5.0 * mm } else { rr - 5.0 * mm };
+        let white = Stroke::new(1.0, Color32::WHITE);
+        let at = |t: f64, r: f64| pa.center + DVec2::from_angle(t) * r;
+        for side in pa.sides {
+            if let (Some(p), Some(q)) = (projection.project(at(side, geometry.radius)), projection.project(at(side, beyond))) {
+                painter.line_segment([p, q], white);
+            }
+        }
+        if let Some(path) = (PlaneArc { center: pa.center, start: pa.start, sweep: pa.sweep, radius: rr }).project(&projection, 48) {
+            painter.add(egui::Shape::line(path, white));
+        }
+        let turn = (pa.sides[1] - pa.sides[0]).signum();
+        for (side, sign) in [(pa.sides[0], 1.0), (pa.sides[1], -1.0)] {
+            paint_plane_arrow(painter, &projection, at(side, rr), DVec2::from_angle(side).perp() * (turn * sign));
+        }
+        if let Some(label) = self.sweep_label(pl, (a, mid, b), Some(pa)) {
+            plane_label(painter, &projection, label, plain_dimension_galley(painter, &sweep_text(pa.sides[1] - pa.sides[0])), false, false);
+        }
+    }
+
+    /// A picked arc's sweep value as drawn: unmoved, just outside the middle of its dimension arc 45 points out; moved,
+    /// where it was put.
+    pub(super) fn sweep_label(&self, pl: &SketchPlane, (a, mid, b): (DVec2, DVec2, DVec2), moved: Option<&PlacedArc>) -> Option<PlaneLabel> {
+        if let Some(pa) = moved {
+            return Some(PlaneLabel { anchor: pa.label, along: (pa.label - pa.center).normalize_or_zero().perp() });
+        }
+        let geometry = model_arc(a, mid, b)?;
+        let mm = PlaneProjection::new(self, *pl, geometry.center)?.mm_per_point;
+        Some(PlaneArc { radius: geometry.radius + mm * 45.0, ..geometry }.label(mm * 9.0))
     }
 
     fn arc_leader(&self, plane: SketchPlane, geometry: PlaneArc, chars: usize) -> Option<PlaneSpan> {
@@ -1009,9 +1058,9 @@ impl Workspace {
             }
         }
         for d in &mut out {
-            // A circle shown as R has no dimension of its own to keep where its value went.
+            // A circle shown as R and an ellipse's half-axes have no dimension of their own to keep where their value went.
             if d.dimension.is_none()
-                && d.kind == DimKind::Radius
+                && matches!(d.kind, DimKind::Radius | DimKind::EllipseX | DimKind::EllipseY)
                 && let Some(span) = self.shape_leader(sk, d.entity, d.kind)
             {
                 (d.line, d.label) = (DimLine::Span(span), span.label);

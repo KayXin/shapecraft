@@ -238,7 +238,10 @@ fn leader(ws: &Workspace) -> Leader {
         _ => None,
     };
     let span = ws.entity_dims().into_iter().find_map(moved).or_else(|| ws.driving_dims().0.into_iter().find_map(moved));
-    let span = span.expect("a moved radius");
+    on_screen(ws, span.expect("a moved radius"))
+}
+
+fn on_screen(ws: &Workspace, span: super::dimension_plane::PlaneSpan) -> Leader {
     let projection = PlaneProjection::new(ws, span.plane, span.text.anchor).unwrap();
     let arc = span.arc.map(|a| a.project(&projection, 24).unwrap()).unwrap_or_default();
     Leader { line: span.ends, arc, label: span.label }
@@ -477,4 +480,126 @@ fn a_click_on_a_moved_offset_still_opens_it() {
     pass(&ctx, &mut ws, 1.0);
     tap(&ctx, &mut ws, l.center);
     assert_eq!(ws.dim_edit, Some(l.opens));
+}
+
+/// An ellipse round the origin, 12 mm along X and 6 mm along Y.
+fn ellipse() -> Value {
+    json!(["ellipse", {"center": [0, 0], "rx": 12, "ry": 6, "angle": 0}])
+}
+
+/// Drags the value `kind` so its place lands on `to` (a point of the sketch).
+fn drag_to(ctx: &Context, ws: &mut Workspace, kind: DimKind, to: DVec2) {
+    let l = movable(ws, kind);
+    let target = screen(ws, to) + (l.center - l.at);
+    drag(ctx, ws, l.center, target);
+}
+
+/// The leader the value `kind` is drawn on, once moved.
+fn leader_of(ws: &Workspace, kind: DimKind) -> Leader {
+    let span = ws.entity_dims().into_iter().find_map(|d| match d.line {
+        DimLine::Span(s) if d.kind == kind && s.style == SpanStyle::Moved => Some(s),
+        _ => None,
+    });
+    on_screen(ws, span.expect("moved"))
+}
+
+#[test]
+fn an_ellipse_radius_slides_on_its_axis_and_past_the_rim() {
+    let (mut ws, ctx) = picked(ellipse());
+    let was = entities(&ws);
+    drag_to(&ctx, &mut ws, DimKind::EllipseX, DVec2::new(4.0, 0.0));
+    assert!(
+        matches!(ws.shape_spots[..], [(_, 0, DimKind::EllipseX, super::label_drag::ShapeSpot::Axis(t))] if (t - 1.0 / 3.0).abs() < 0.02)
+    );
+    near(movable(&ws, DimKind::EllipseX).at, screen(&ws, DVec2::new(4.0, 0.0)), "between center and rim");
+    drag_to(&ctx, &mut ws, DimKind::EllipseX, DVec2::new(18.0, 0.0));
+    let l = leader_of(&ws, DimKind::EllipseX);
+    near(l.label, screen(&ws, DVec2::new(18.0, 0.0)), "past the rim");
+    near(l.line[0], screen(&ws, DVec2::ZERO), "from the center");
+    near(l.line[1], screen(&ws, DVec2::new(12.0, 0.0)), "the arrow on the rim");
+    assert_eq!(entities(&ws), was);
+}
+
+#[test]
+fn an_ellipse_radius_dragged_across_the_center_flips_and_never_leaves_its_axis() {
+    let (mut ws, ctx) = picked(ellipse());
+    drag_to(&ctx, &mut ws, DimKind::EllipseX, DVec2::new(-8.0, 8.0));
+    let l = leader_of(&ws, DimKind::EllipseX);
+    near(l.label, screen(&ws, DVec2::new(-8.0, 0.0)), "on its axis, the other half");
+    near(l.line[1], screen(&ws, DVec2::new(-12.0, 0.0)), "the arrow on that half's rim");
+    drag_to(&ctx, &mut ws, DimKind::EllipseY, DVec2::new(5.0, -3.0));
+    near(leader_of(&ws, DimKind::EllipseY).label, screen(&ws, DVec2::new(0.0, -3.0)), "the other axis keeps to its own");
+}
+
+fn sweep(ws: &Workspace) -> Option<AngleSpot> {
+    ws.shape_spots.iter().find_map(|s| match s.3 {
+        super::label_drag::ShapeSpot::Angle(a) if s.2 == DimKind::Sweep => Some(a),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_arcs_sweep_moves_out_and_past_an_end() {
+    let (mut ws, ctx) = picked(upper_arc());
+    let (was, depth) = (entities(&ws), ws.session.undo_depth());
+    drag_to(&ctx, &mut ws, DimKind::Sweep, DVec2::new(0.0, 18.0));
+    let spot = sweep(&ws).unwrap();
+    assert!((spot.out - 18.0).abs() < 0.5 && (spot.along - 0.5).abs() < 0.02, "{spot:?}");
+    near(movable(&ws, DimKind::Sweep).at, screen(&ws, DVec2::new(0.0, 18.0)), "out");
+    drag_to(&ctx, &mut ws, DimKind::Sweep, DVec2::new(11.0, -4.0));
+    let spot = sweep(&ws).unwrap();
+    assert!(spot.along < 0.0 && spot.out > 0.0, "past the start: {spot:?}");
+    near(movable(&ws, DimKind::Sweep).at, screen(&ws, DVec2::new(11.0, -4.0)), "past the start");
+    assert_eq!((entities(&ws), ws.session.undo_depth()), (was, depth), "nothing kept");
+}
+
+#[test]
+fn a_press_on_an_arcs_sweep_opens_nothing() {
+    let (mut ws, ctx) = picked(upper_arc());
+    let at = movable(&ws, DimKind::Sweep).center;
+    pass(&ctx, &mut ws, 1.0);
+    tap(&ctx, &mut ws, at);
+    assert_eq!(ws.dim_edit, None);
+}
+
+#[test]
+fn a_just_drawn_ellipses_moved_radius_stays_until_its_sizes_hide() {
+    let (mut ws, ctx) = picked(ellipse());
+    ws.just_drawn = std::mem::take(&mut ws.session.selection);
+    frame(&ctx, &mut ws, Vec::new());
+    drag_to(&ctx, &mut ws, DimKind::EllipseY, DVec2::new(0.0, 9.0));
+    assert_eq!(ws.shape_spots.len(), 1);
+    assert_eq!(ws.just_drawn.len(), 1, "moving it keeps its sizes up");
+    pass(&ctx, &mut ws, 1.0);
+    let away = screen(&ws, DVec2::new(-20.0, 15.0));
+    tap(&ctx, &mut ws, away);
+    assert!(ws.just_drawn.is_empty() && ws.shape_spots.is_empty(), "{:?}", ws.shape_spots);
+}
+
+#[test]
+fn every_new_label_keeps_its_place_however_the_view_turns() {
+    type Setup = fn() -> (Workspace, Context);
+    let cases: [(&str, Setup, DimKind, DVec2); 5] = [
+        ("angle", kept_corner, DimKind::Angle, DVec2::new(-10.0, -8.0)),
+        ("arc radius", || picked(upper_arc()), DimKind::Radius, DVec2::new(-12.0, -9.0)),
+        ("offset", offset_square, DimKind::Offset, DVec2::new(16.0, -11.5)),
+        ("ellipse", || picked(ellipse()), DimKind::EllipseX, DVec2::new(-16.0, 0.0)),
+        ("sweep", || picked(upper_arc()), DimKind::Sweep, DVec2::new(-3.0, 16.0)),
+    ];
+    for (name, setup, kind, to) in cases {
+        let (mut ws, ctx) = setup();
+        drag_to(&ctx, &mut ws, kind, to);
+        let state =
+            |ws: &Workspace| (ws.label_spots.clone(), ws.shape_spots.clone(), ws.session.active_sketch().unwrap().constraints.clone());
+        let was = state(&ws);
+        let at = movable(&ws, kind).at;
+        for view in [StandardView::Front, StandardView::Right, StandardView::Bottom, StandardView::Top] {
+            look_from(&ctx, &mut ws, view);
+            if matches!(view, StandardView::Bottom | StandardView::Top) {
+                near(movable(&ws, kind).at, screen(&ws, to), &format!("{name} {view:?}"));
+            }
+        }
+        assert_eq!(state(&ws), was, "{name}");
+        near(movable(&ws, kind).at, at, name);
+    }
 }
