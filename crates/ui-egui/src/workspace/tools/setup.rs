@@ -402,6 +402,7 @@ impl FilletTool {
             dir,
             dragging: None,
             chamfer: false,
+            pulled: false,
             two: None,
             sides: None,
             g2: false,

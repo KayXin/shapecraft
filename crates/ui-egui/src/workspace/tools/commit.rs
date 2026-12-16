@@ -659,6 +659,11 @@ impl Workspace {
 
     pub(in crate::workspace) fn apply_fillet(&mut self, t: &FilletTool) {
         if t.radius <= 1e-9 {
+            if t.two.is_none() && t.step.is_none() && self.is_live() {
+                let (id, params) = fillet_request(t, 0.0);
+                self.run_live(id, params, true);
+                self.session.selection = t.edges.iter().map(|&edge| Pick::Edge { body: t.body, edge }).collect();
+            }
             return;
         }
         // A History step opened on the canvas: the pull changes that step.

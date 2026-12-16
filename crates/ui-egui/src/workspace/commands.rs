@@ -358,7 +358,10 @@ impl Workspace {
             }
             return std::borrow::Cow::Owned(d);
         }
-        let base = self.preview.as_ref().and_then(|p| p.doc.as_ref()).unwrap_or(&self.session.doc);
+        let at_unmodified_edge =
+            self.is_live() && matches!(&self.tool, Tool::Fillet(t) if t.two.is_none() && t.step.is_none() && t.radius <= 1e-9);
+        let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
+        let base = preview.unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
         let base: std::borrow::Cow<'_, shapecraft_doc::Document> = match &self.cut_base {
             Some(before)

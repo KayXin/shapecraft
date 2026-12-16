@@ -1695,6 +1695,8 @@ pub struct FilletTool {
     pub dragging: Option<(egui::Pos2, f64)>,
     /// Bevel instead of round (the tool's Fillet / Chamfer switch).
     pub chamfer: bool,
+    /// The pull has chosen a direction, even if it is back at zero.
+    pub pulled: bool,
     /// A Two-Distance chamfer (its Type badge): `radius` runs along the first face, this along the other.
     pub two: Option<TwoDistance>,
     /// The first edge's two faces and the way along each from the anchor, for Two-Distance.

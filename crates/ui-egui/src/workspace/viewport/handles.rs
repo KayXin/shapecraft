@@ -381,7 +381,10 @@ impl Workspace {
                         (true, false) => v.max(0.0),
                         _ => v,
                     };
-                    t.chamfer = v < 0.0;
+                    t.pulled |= v != 0.0 || v0 != 0.0;
+                    if v != 0.0 {
+                        t.chamfer = v < 0.0;
+                    }
                     if self.pull_limit.chamfer != t.chamfer {
                         self.pull_limit = crate::workspace::PullLimit { chamfer: t.chamfer, ..Default::default() };
                     }
@@ -1427,6 +1430,46 @@ mod drag_tests {
             radius = t.radius;
         }
         assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn returning_a_live_fillet_or_chamfer_to_zero_restores_the_edge() {
+        for kind in [ToolKind::Fillet, ToolKind::Chamfer] {
+            let (mut ws, ctx) = block();
+            let body = ws.session.doc.bodies[0].id;
+            let faces = ws.session.doc.bodies[0].mesh.triangle_faces.len();
+            let chamfer = matches!(kind, ToolKind::Chamfer);
+            let sign = if chamfer { -1.0 } else { 1.0 };
+            ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+            ws.start_tool(kind);
+            settle(&ctx, &mut ws);
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            drag(&ctx, &mut ws, &[glyph, glyph + axis * sign * 45.0]);
+            assert!(ws.is_live());
+            assert_ne!(ws.session.doc.body(body).unwrap().mesh.triangle_faces.len(), faces);
+
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            let past_zero = glyph - axis * sign * 65.0;
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(glyph)]);
+            frame(&ctx, &mut ws, vec![button(glyph, true)]);
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(past_zero)]);
+            frame(&ctx, &mut ws, Vec::new());
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius == 0.0 && t.chamfer == chamfer && t.dragging.is_some()));
+            assert_eq!(ws.shown_doc().body(body).unwrap().mesh.triangle_faces.len(), faces);
+            let (_, text) = super::super::paint::value_pills(&ctx).into_iter().next().unwrap();
+            assert_eq!(text, "0 mm");
+
+            frame(&ctx, &mut ws, vec![button(past_zero, false)]);
+            settle(&ctx, &mut ws);
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius == 0.0 && t.chamfer == chamfer && t.dragging.is_none()));
+            assert!(!ws.is_live());
+            assert_eq!(ws.session.doc.body(body).unwrap().mesh.triangle_faces.len(), faces);
+            assert_eq!(ws.session.selection, vec![Pick::Edge { body, edge: 0 }]);
+
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            drag(&ctx, &mut ws, &[glyph, glyph + axis * sign * 36.0]);
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius > 0.0 && t.chamfer == chamfer));
+        }
     }
 
     #[test]

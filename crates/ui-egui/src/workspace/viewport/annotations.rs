@@ -1367,7 +1367,10 @@ impl Workspace {
                 painter.add(egui::Shape::dashed_line(&[start, end], ink, 5.0, 4.0));
             }
         }
-        double_arrow(painter, glyph, pull_axis, FILLET_ARROW_HALF, Tokens::accent(), theme::c(0x5a5d66));
+        let direction_chosen = t.pulled || t.chamfer || has_value || !self.predicted;
+        let arrow = if direction_chosen { super::paint::single_arrow } else { double_arrow };
+        let arrow_axis = if t.chamfer { -pull_axis } else { pull_axis };
+        arrow(painter, glyph, arrow_axis, FILLET_ARROW_HALF, Tokens::accent(), theme::c(0x5a5d66));
         if let Some((_, _, knob)) = self.fillet_slider() {
             painter.circle_filled(knob, 5.0, theme::c(0x101010));
             painter.circle_stroke(knob, 5.0, Stroke::new(1.2, Color32::WHITE));
@@ -1382,7 +1385,7 @@ impl Workspace {
             let half = super::paint::axis_pill_half_width(painter, &shown);
             let at = glyph + label_axis * (gap + half + 1.8);
             axis_pill(painter, at, label_axis, &shown, true);
-            if t.dragging.is_none() && (t.chamfer || has_value || !self.predicted) {
+            if direction_chosen && (t.dragging.is_none() || !has_value) {
                 crate::workspace::badges::paint_row(self, ui, painter, at + label_axis * (half + 17.0), label_axis);
             }
         }

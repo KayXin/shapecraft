@@ -641,6 +641,17 @@ pub(super) fn double_arrow(painter: &egui::Painter, c: Pos2, dir: egui::Vec2, ha
     paint_arrow(painter, arrow_outline(half).map(|v| c + dir * v.x + perp * v.y), fill, outline);
 }
 
+/// A single-headed arrow with the same extent and shaft as the double-headed handle.
+pub(super) fn single_arrow(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, half: f32, fill: Color32, outline: Color32) {
+    let perp = vec2(-dir.y, dir.x);
+    let [tip, wing, shoulder, _, _, _, _, _, other_shoulder, other_wing] = arrow_outline(half);
+    let tail = [vec2(-half, shoulder.y), vec2(-half, other_shoulder.y)];
+    let pts = [tip, wing, shoulder, tail[0], tail[1], other_shoulder, other_wing].map(|p| center + dir * p.x + perp * p.y);
+    painter.add(egui::Shape::closed_line(pts.to_vec(), Stroke::new(2.0, outline)));
+    painter.add(egui::Shape::convex_polygon(vec![pts[2], pts[3], pts[4], pts[5]], fill, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![pts[0], pts[1], pts[6]], fill, Stroke::NONE));
+}
+
 /// The double arrow's outline around its center, x along it and y across: a tip, its wing and round to the other tip.
 pub(super) fn arrow_outline(half: f32) -> [egui::Vec2; 10] {
     let head = 7.0;
