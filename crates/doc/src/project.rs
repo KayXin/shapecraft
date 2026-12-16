@@ -441,6 +441,20 @@ fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<(Vec<P
     Ok((parts, copies))
 }
 
+/// Keeps what opening these files again would have to work out ([`crate::part_cache`]).
+fn keep_parts(doc: &Document, kernel: &dyn Kernel, parts: &[PartRecord]) {
+    let bodies: std::collections::HashMap<ItemId, &Body> = doc.bodies.iter().map(|b| (b.id, b)).collect();
+    in_parallel(parts.len(), |i| {
+        let part = parts.get(i)?;
+        let of: Vec<_> = part.bodies.iter().filter_map(|id| bodies.get(id).map(|b| (b.shape.clone(), b.mesh.clone()))).collect();
+        if of.len() == part.bodies.len() {
+            crate::part_cache::keep(kernel, part.check, &of, deflection());
+        }
+        Some(())
+    });
+    crate::part_cache::tidy();
+}
+
 /// The shapes a project's [`PARTS_DIR`] holds, in the order of `want`, read a file at a time.
 fn read_parts(
     kernel: &dyn Kernel,
@@ -448,10 +462,16 @@ fn read_parts(
     parts: &[PartRecord],
     copies: &[CopyRecord],
     want: &[ItemId],
-) -> Result<Vec<shapecraft_kernel::Shape>, ProjectError> {
+) -> Result<Vec<(shapecraft_kernel::Shape, Option<shapecraft_kernel::Mesh>)>, ProjectError> {
     let mut shapes: std::collections::HashMap<ItemId, shapecraft_kernel::Shape> = std::collections::HashMap::new();
+    let mut meshes: std::collections::HashMap<ItemId, shapecraft_kernel::Mesh> = std::collections::HashMap::new();
     let mut known = Vec::with_capacity(parts.len());
-    for part in parts {
+    // Those kept on this computer, on every core; the rest from the project's files.
+    let kept = in_parallel(parts.len(), |i| {
+        let part = parts.get(i)?;
+        crate::part_cache::find(kernel, part.check, part.bodies.len(), deflection())
+    });
+    for (part, kept) in parts.iter().zip(kept) {
         // The name comes from a file and picks a path to read: only ever one of ours.
         if !part.file.ends_with(".step")
             || !part.file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
@@ -459,7 +479,14 @@ fn read_parts(
         {
             return Err(ProjectError::Invalid(format!("unknown bodies file {:?}", part.file)));
         }
-        let read = read_bodies(kernel, &dir.join(PARTS_DIR).join(&part.file), part.bodies.len())?;
+        let read: Vec<_> = match kept {
+            Some(kept) => {
+                let (read, made): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+                meshes.extend(part.bodies.iter().zip(made).filter_map(|(id, m)| Some((*id, m?))));
+                read
+            }
+            None => read_bodies(kernel, &dir.join(PARTS_DIR).join(&part.file), part.bodies.len())?,
+        };
         known.push((part.clone(), read.iter().map(|s| s.mark()).collect()));
         shapes.extend(part.bodies.iter().copied().zip(read));
     }
@@ -470,7 +497,7 @@ fn read_parts(
             shapes.insert(copy.body, shape);
         }
     }
-    let out: Vec<_> = want.iter().filter_map(|id| shapes.get(id).cloned()).collect();
+    let out: Vec<_> = want.iter().filter_map(|id| Some((shapes.get(id)?.clone(), meshes.remove(id)))).collect();
     if out.len() != want.len() {
         return Err(ProjectError::Bodies(format!("the bodies files have {} bodies, project.json lists {}", out.len(), want.len())));
     }
@@ -500,6 +527,7 @@ fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &P
     let split = exact && in_parts(doc, kernel, parts_from);
     if split {
         (file.parts, file.copies) = write_parts(doc, kernel, dir)?;
+        keep_parts(doc, kernel, &file.parts);
         file.version = FILE_VERSION;
     } else if exact {
         let step_path = dir.join(&file.bodies_file);
@@ -610,7 +638,10 @@ pub fn load(kernel: &dyn Kernel, dir: &Path) -> Result<Document, ProjectError> {
             return Err(ProjectError::StillSyncing);
         }
         let shapes = read_parts(kernel, dir, &file.parts, &file.copies, &exact)?;
-        return build(file, shapes, kernel, Some(dir));
+        let parts = file.parts.clone();
+        let doc = build(file, shapes, kernel, Some(dir))?;
+        keep_parts(&doc, kernel, &parts);
+        return Ok(doc);
     }
     if let Some(want) = file.bodies_check
         && !exact.is_empty()
@@ -619,6 +650,7 @@ pub fn load(kernel: &dyn Kernel, dir: &Path) -> Result<Document, ProjectError> {
         return Err(ProjectError::StillSyncing);
     }
     let shapes = if exact.is_empty() { Vec::new() } else { read_bodies(kernel, &dir.join(&file.bodies_file), exact.len())? };
+    let shapes = shapes.into_iter().map(|s| (s, None)).collect();
     build(file, shapes, kernel, Some(dir))
 }
 
@@ -668,8 +700,9 @@ pub const UNREADABLE_BODIES_FILE: &str = "bodies-unreadable.step";
 /// places.
 fn meshed(
     kernel: &dyn Kernel,
-    shapes: Vec<shapecraft_kernel::Shape>,
+    shapes: Vec<(shapecraft_kernel::Shape, Option<shapecraft_kernel::Mesh>)>,
 ) -> Vec<(shapecraft_kernel::Shape, shapecraft_kernel::Result<shapecraft_kernel::Mesh>)> {
+    let (shapes, known): (Vec<_>, Vec<_>) = shapes.into_iter().unzip();
     // Each shape's original, by number, and the way there from it.
     let mut originals: std::collections::HashMap<u64, (usize, Place)> = std::collections::HashMap::new();
     let copy_of: Vec<Option<(usize, Place)>> = shapes
@@ -687,7 +720,15 @@ fn meshed(
         })
         .collect();
     let one = |s: &shapecraft_kernel::Shape| kernel.tessellate(s, deflection());
-    let mut made = in_parallel(shapes.len(), |i| copy_of.get(i).is_none_or(Option::is_none).then(|| shapes.get(i).map(one)).flatten());
+    let mut made = in_parallel(shapes.len(), |i| {
+        let wanted = copy_of.get(i).is_none_or(Option::is_none) && known.get(i).is_none_or(Option::is_none);
+        wanted.then(|| shapes.get(i).map(one)).flatten()
+    });
+    for (slot, mesh) in made.iter_mut().zip(known) {
+        if let Some(mesh) = mesh {
+            *slot = Some(Ok(mesh));
+        }
+    }
     let copies = in_parallel(shapes.len(), |i| {
         let (of, at) = copy_of.get(i)?.as_ref()?;
         match made.get(*of) {
@@ -745,7 +786,7 @@ pub fn in_parallel<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) 
 /// A document from its `project.json` contents and its bodies' shapes; pictures are read from `dir` when given.
 fn build(
     file: ProjectFile,
-    shapes: Vec<shapecraft_kernel::Shape>,
+    shapes: Vec<(shapecraft_kernel::Shape, Option<shapecraft_kernel::Mesh>)>,
     kernel: &dyn Kernel,
     dir: Option<&Path>,
 ) -> Result<Document, ProjectError> {
@@ -961,7 +1002,7 @@ pub fn from_snapshot(value: &serde_json::Value, kernel: &dyn Kernel) -> Result<D
         let _ = fs::remove_file(&tmp);
         read?
     };
-    build(file, shapes, kernel, None)
+    build(file, shapes.into_iter().map(|s| (s, None)).collect(), kernel, None)
 }
 
 /// A temporary STEP file name of our own (the kernel reads and writes STEP through files).

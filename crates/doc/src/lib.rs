@@ -23,6 +23,7 @@ pub use sketch::{
 };
 
 mod facets;
+pub mod part_cache;
 pub mod print;
 pub use print::PrintSettings;
 pub mod project;

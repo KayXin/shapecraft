@@ -204,6 +204,9 @@ pub struct ShapeCraftApp {
 
 impl ShapeCraftApp {
     pub fn new(kernel: Arc<dyn Kernel>, opts: Options, ctx: &egui::Context) -> Self {
+        if let Some(d) = dirs::cache_dir() {
+            shapecraft_doc::part_cache::set_dir(d.join("ShapeCraft").join("bodies"));
+        }
         let _ = crate::settings::RUNNING_KERNEL.set(kernel.name());
         let tablet_opts = (opts.native_menu && !opts.hosted).then(|| opts.clone());
         // Android goes through the system's file picker the same way (#7): a pick asked for now, the file later; a

@@ -627,6 +627,36 @@ fn a_large_projects_bodies_are_saved_in_parts() {
     assert!((glam::Vec3::from(lo).as_dvec3() - there.min).length() < 1e-3 && (glam::Vec3::from(hi).as_dvec3() - there.max).length() < 1e-3);
     let second = files();
 
+    // Kept on this computer too, the same bodies and meshes come back without reading the project's files (which have to
+    // be there); a damaged one is made again.
+    let cache = dir.with_extension("cache");
+    shapecraft_doc::part_cache::set_dir(cache.clone());
+    let first_time = project::load(kernel.as_ref(), &dir).unwrap();
+    let kept = || std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    assert_eq!(kept().len(), 2);
+    for damaged in [false, true] {
+        if damaged {
+            for f in kept() {
+                let mut bytes = std::fs::read(&f).unwrap();
+                let middle = bytes.len() / 2;
+                bytes[middle] ^= 1;
+                std::fs::write(&f, bytes).unwrap();
+            }
+        }
+        let again = project::load(kernel.as_ref(), &dir).unwrap();
+        assert_eq!(heights(&again), heights(&first_time));
+        for (a, b) in first_time.bodies.iter().zip(&again.bodies) {
+            assert!(
+                a.id == b.id
+                    && a.mesh.positions == b.mesh.positions
+                    && a.mesh.edge_faces == b.mesh.edge_faces
+                    && a.mesh.edges == b.mesh.edges
+            );
+        }
+        assert_eq!(kept().len(), 2);
+    }
+    std::fs::remove_dir_all(&cache).unwrap();
+
     // One file still on its way.
     let part = dir.join("bodies").join(&second[0].0);
     let bytes = std::fs::read(&part).unwrap();

@@ -970,6 +970,17 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Operation { op: "shape_from_text", message: "not supported by this kernel".into() })
     }
 
+    /// Shapes in the kernel's own binary form, for keeping on this computer: exact, and quick to read back on any thread
+    /// ([`Kernel::unpack`]). `None` from a kernel without one.
+    fn pack(&self, _shapes: &[Shape]) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Reads [`Kernel::pack`]'s bytes back; an error for another kernel's or version's.
+    fn unpack(&self, _bytes: &[u8]) -> Result<Vec<Shape>> {
+        Err(KernelError::Operation { op: "unpack", message: "not supported by this kernel".into() })
+    }
+
     /// Describes a shape's solids (or shells) as exact boundary representations (Parasolid XT export).
     fn to_brep(&self, _shape: &Shape) -> Result<Vec<brep::Brep>> {
         Err(KernelError::Operation { op: "to_brep", message: "not supported by this kernel".into() })

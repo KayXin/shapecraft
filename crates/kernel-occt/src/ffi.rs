@@ -78,6 +78,13 @@ unsafe extern "C" {
     pub fn sk_write_brep_text(s: *const SkShape) -> i32;
     pub fn sk_read_brep_text(text: *const c_char, out: *mut *mut SkShape) -> i32;
     pub fn sk_empty(out: *mut *mut SkShape) -> i32;
+    pub fn sk_pack(
+        shapes: *const *const SkShape,
+        n: usize,
+        sink: extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
+        to: *mut std::ffi::c_void,
+    ) -> i32;
+    pub fn sk_unpack(data: *const u8, len: usize, out: *mut *mut *mut SkShape, n: *mut usize) -> i32;
     pub fn sk_placed(s: *const SkShape, m: *const f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_place_of(s: *const SkShape, which: *mut u64, m: *mut f64) -> i32;
     pub fn sk_translate(s: *const SkShape, dx: f64, dy: f64, dz: f64, out: *mut *mut SkShape) -> i32;

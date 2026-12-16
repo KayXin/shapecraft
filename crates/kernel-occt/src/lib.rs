@@ -445,6 +445,33 @@ impl Kernel for OcctKernel {
         shape_out("place", |out| unsafe { ffi::sk_placed(s, m.as_ptr(), out) }).map(Some)
     }
 
+    fn pack(&self, shapes: &[Shape]) -> Result<Option<Vec<u8>>> {
+        extern "C" fn sink(to: *mut std::ffi::c_void, data: *const u8, len: usize) {
+            // SAFETY: `to` is the Vec below, alive for the call; the shim passes `len` readable bytes.
+            unsafe { (*to.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len)) };
+        }
+        let ptrs = shapes.iter().map(raw).collect::<Result<Vec<_>>>()?;
+        let mut out: Vec<u8> = Vec::new();
+        // SAFETY: `ptrs` and `out` outlive the call.
+        check("pack", unsafe { ffi::sk_pack(ptrs.as_ptr(), ptrs.len(), sink, (&raw mut out).cast()) })?;
+        Ok(Some(out))
+    }
+
+    fn unpack(&self, bytes: &[u8]) -> Result<Vec<Shape>> {
+        let (mut arr, mut n) = (ptr::null_mut(), 0usize);
+        // SAFETY: `bytes` outlives the call; out-pointers valid.
+        check("unpack", unsafe { ffi::sk_unpack(bytes.as_ptr(), bytes.len(), &mut arr, &mut n) })?;
+        if arr.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the shim returned `n` owned shapes in `arr`; each is taken once and the array freed.
+        Ok(unsafe {
+            let v = (0..n).map(|i| Shape::new(OcctShape(*arr.add(i)))).collect();
+            ffi::sk_shape_array_free(arr);
+            v
+        })
+    }
+
     fn place_of(&self, shape: &Shape) -> Option<(u64, Place)> {
         let (mut which, mut m) = (0, [0.0; 12]);
         // SAFETY: shape alive; `m` has the 12 slots the shim fills.

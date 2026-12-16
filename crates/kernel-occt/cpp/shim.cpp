@@ -33,6 +33,10 @@
 #include <ShapeAnalysis_Surface.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepTools.hxx>
+#include <BinTools.hxx>
+#include <Standard_Version.hxx>
+#include <cstring>
+#include <memory>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -1417,6 +1421,45 @@ int sk_fillet_edges_var(const SkShape* s, const uint32_t* ids, size_t n, double 
     mk.Build();
     if (!mk.IsDone()) return fail("variable fillet failed (radius too large?)");
     return put_checked(out, mk.Shape(), s->shape, "variable fillet failed (radius too large?)", true);
+  });
+}
+
+// The shapes in OCCT's binary form, after a line saying which OCCT: another one's isn't read.
+static std::string pack_header() { return std::string("OCCT ") + OCC_VERSION_COMPLETE + "\n"; }
+
+int sk_pack(const SkShape* const* shapes, size_t n, void (*sink)(void*, const uint8_t*, size_t), void* to) {
+  return guard([&] {
+    TopoDS_Compound all;
+    BRep_Builder b;
+    b.MakeCompound(all);
+    for (size_t i = 0; i < n; ++i) b.Add(all, shapes[i]->shape);
+    std::ostringstream os(std::ios::binary);
+    os << pack_header();
+    BinTools::Write(all, os, Standard_False, Standard_False, BinTools_FormatVersion_CURRENT);
+    if (!os) return fail("the shapes couldn't be written");
+    const std::string s = os.str();
+    sink(to, reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    return 0;
+  });
+}
+
+int sk_unpack(const uint8_t* data, size_t len, SkShape*** out, size_t* count) {
+  return guard([&] {
+    *out = nullptr;
+    *count = 0;
+    const std::string header = pack_header();
+    if (len < header.size() || std::memcmp(data, header.data(), header.size()) != 0) return fail("written by another version");
+    std::istringstream is(std::string(reinterpret_cast<const char*>(data) + header.size(), len - header.size()), std::ios::binary);
+    TopoDS_Shape all;
+    BinTools::Read(all, is);
+    if (all.IsNull() || all.ShapeType() != TopAbs_COMPOUND) return fail("no shapes in it");
+    std::vector<TopoDS_Shape> found;
+    for (TopoDS_Iterator it(all); it.More(); it.Next()) found.push_back(it.Value());
+    auto arr = std::make_unique<SkShape*[]>(found.size());
+    for (size_t i = 0; i < found.size(); ++i) arr[i] = new SkShape{found[i]};
+    *count = found.size();
+    *out = arr.release();
+    return 0;
   });
 }
 
@@ -3106,12 +3149,20 @@ bool planar_wedge(const TopoDS_Face& f, const gp_Dir& n, double distance,
   const size_t m = walls.size();
   if (m < 3 || corners.size() != m) return false;
   BRepBuilderAPI_MakePolygon low, high;
+  std::vector<gp_Pnt> there;
   for (size_t i = 0; i < m; ++i) {
     // CurrentVertex is where edge i starts: walls i-1 and i meet there.
     gp_Pnt p;
     if (!three_planes(walls[(i + m - 1) % m], walls[i], moved, p)) return false;
     low.Add(corners[i]);
     high.Add(p);
+    there.push_back(p);
+  }
+  // A side that shrank to nothing or came out the other way round: the face is past where its walls meet, and the wedge
+  // would cross over itself.
+  for (size_t i = 0; i < m; ++i) {
+    const size_t j = (i + 1) % m;
+    if (gp_Vec(corners[i], corners[j]).Dot(gp_Vec(there[i], there[j])) <= 1e-12) return false;
   }
   low.Close();
   high.Close();
