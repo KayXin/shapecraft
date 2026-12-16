@@ -590,12 +590,29 @@ impl Workspace {
         }
     }
 
-    /// Whether nothing is under `c`: no model, origin square, world axis or plane square.
+    /// Whether nothing is under `c`: no model, origin square, world axis, plane square or Subtract role badge.
     pub(super) fn empty_canvas_at(&self, c: Pos2) -> bool {
         self.pick_at(c).is_none()
             && self.tile_under(c).is_none()
             && self.world_axis_under(c).is_none()
             && self.mirror_tile_under(c).is_none()
+            && self.subtract_badge_at(c).is_none()
+    }
+
+    /// The body whose Subtract role badge (at the middle of its box) is under `c`.
+    fn subtract_badge_at(&self, c: Pos2) -> Option<shapecraft_doc::ItemId> {
+        let Tool::Boolean(t) = &self.tool else { return None };
+        if t.op != "subtract" {
+            return None;
+        }
+        t.targets.iter().chain(&t.tools).copied().find(|id| {
+            self.session
+                .doc
+                .body(*id)
+                .and_then(|b| shapecraft_engine::cmd::body_box(&self.session, b).ok())
+                .and_then(|bb| self.to_screen((bb.min + bb.max) / 2.0))
+                .is_some_and(|m| (m.x - c.x).abs() < 16.0 && (m.y - c.y).abs() < 12.0)
+        })
     }
 
     /// Outside a sketch, a click on empty canvas does what Done does, when Done would make something. Returns whether
@@ -1009,19 +1026,7 @@ impl Workspace {
             }
             Tool::Boolean(mut t) => {
                 // Subtract's role badges sit at each body's middle: a click swaps the role.
-                let badge = (t.op == "subtract")
-                    .then(|| {
-                        t.targets.iter().chain(&t.tools).copied().find(|id| {
-                            self.session
-                                .doc
-                                .body(*id)
-                                .and_then(|b| shapecraft_engine::cmd::body_box(&self.session, b).ok())
-                                .and_then(|bb| self.to_screen((bb.min + bb.max) / 2.0))
-                                .is_some_and(|m| (m.x - c.x).abs() < 16.0 && (m.y - c.y).abs() < 12.0)
-                        })
-                    })
-                    .flatten();
-                if let Some(body) = badge {
+                if let Some(body) = self.subtract_badge_at(c) {
                     t.swap_role(body);
                     self.session.selection = t.targets.iter().chain(&t.tools).map(|&body| Pick::Body { body }).collect();
                 } else if let Some(body) = self.pick_at(c).and_then(|(p, _)| p.body()) {
@@ -2482,6 +2487,35 @@ mod world_axis_tests {
         ws.click_at(p, false);
         assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_some()), "{:?}", ws.tool);
         assert_eq!(ws.session.undo_depth(), steps);
+    }
+
+    /// Subtract's role badge sits at its body's middle, which for an L is empty canvas: a click there still swaps the
+    /// role, it doesn't make the cut.
+    #[test]
+    fn a_subtract_badge_on_empty_canvas_still_swaps_the_role() {
+        let l = [[0, 0], [20, 0], [20, 5], [5, 5], [5, 20], [0, 20]];
+        let mut setup = vec![("sketch", json!({ "plane": "xy" }))];
+        for k in 0..l.len() {
+            setup.push(("line", json!({ "a": l[k], "b": l[(k + 1) % l.len()] })));
+        }
+        setup.extend([
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [30, 0], "opposite": [40, 10] })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 10, "result": "new" })),
+        ]);
+        let mut ws = ready(&setup);
+        // Looking straight down, the L's inside corner is open.
+        ws.camera.pitch = 1.55;
+        let (bracket, block) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        ws.session.selection = vec![Pick::Body { body: bracket }, Pick::Body { body: block }];
+        ws.start_tool(ToolKind::Subtract);
+        assert!(matches!(&ws.tool, Tool::Boolean(t) if t.ready() && t.targets == [bracket]), "{:?}", ws.tool);
+        let badge = ws.to_screen(DVec3::new(10.0, 10.0, 5.0)).unwrap();
+        assert!(ws.pick_at(badge).is_none(), "no model under the L's middle: {:?}", ws.pick_at(badge));
+        ws.click_at(badge, false);
+        assert!(matches!(&ws.tool, Tool::Boolean(t) if t.tools.contains(&bracket)), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 2);
     }
 
     #[test]
