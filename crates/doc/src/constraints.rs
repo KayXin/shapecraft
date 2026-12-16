@@ -916,6 +916,7 @@ pub fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
 fn curve_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
     match el {
         Element::Curve { entity } => curve(es.get(entity as usize)?),
+        Element::BodyEdge { shape: shape @ (EdgeShape::Circle(_) | EdgeShape::Arc(_)), .. } => curve(&shape.entity()),
         _ => None,
     }
 }
@@ -2518,5 +2519,34 @@ mod placing_tests {
         assert_ne!(plain, placed);
         assert_eq!(residuals(&es, &plain), residuals(&es, &placed));
         assert_eq!(solve(&es, &[plain], &BTreeSet::new()), solve(&es, &[placed], &BTreeSet::new()));
+    }
+
+    #[test]
+    fn round_and_straight_body_edges_meet_the_constraints() {
+        let rim = Element::BodyEdge {
+            body: ItemId(1),
+            edge: 3,
+            shape: EdgeShape::of(&SketchEntity::Circle { center: DVec2::new(50.0, 0.0), radius: 5.0 }).unwrap(),
+        };
+        let side = Element::BodyEdge {
+            body: ItemId(1),
+            edge: 4,
+            shape: EdgeShape::of(&SketchEntity::Line { a: DVec2::new(-200.0, -100.0), b: DVec2::new(200.0, -100.0) }).unwrap(),
+        };
+        let es = vec![
+            SketchEntity::Circle { center: DVec2::new(60.0, 10.0), radius: 20.0 },
+            SketchEntity::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(10.0, 30.0) },
+        ];
+        let circle = Element::Curve { entity: 0 };
+        let line = Element::Segment { entity: 1, index: 0 };
+        for c in [Constraint::Concentric { a: circle, b: rim }, Constraint::Equal { a: circle, b: rim }, Constraint::Parallel { a: line, b: side }] {
+            let all = vec![c.clone()];
+            let solved = solve(&es, &all, &BTreeSet::new()).unwrap_or_else(|| panic!("{c:?}"));
+            assert!(residuals(&solved, &c).unwrap().iter().all(|r| r.abs() < 1e-6), "{c:?}");
+        }
+        let concentric = solve(&es, &[Constraint::Concentric { a: circle, b: rim }], &BTreeSet::new()).unwrap();
+        assert!(
+            matches!(concentric[0], SketchEntity::Circle { center, radius } if center.distance(DVec2::new(50.0, 0.0)) < 1e-6 && (radius - 20.0).abs() < 1e-6)
+        );
     }
 }
