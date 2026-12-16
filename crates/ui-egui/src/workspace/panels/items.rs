@@ -269,6 +269,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             up = parents.get(&f).copied();
         }
     }
+    let partly = partly_hidden(&ws.session.doc, &parents);
     let mut dragged_row: Option<(String, Icon)> = None;
     // The rows paint through a clip on the list area; a row takes clicks only where it shows.
     let lp = p.clone().with_clip_rect(view);
@@ -442,7 +443,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         } else {
             // Long names end in "…" before the eye, as in the reference (s36), instead of running into the viewport.
             let x = r.left() + 66.0 + indent;
-            let eye_room = if touch { 52.0 } else { 32.0 };
+            let eye_room = if touch { 52.0 } else { 42.0 };
             let shown = theme::elide(&p, &name, theme::body(name_px), row.right() - eye_room - x);
             lp.text(pos2(x, row.center().y), Align2::LEFT_CENTER, shown, theme::body(name_px), color);
         }
@@ -455,17 +456,24 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             let e = Rect::from_center_size(pos2(row.right() - 30.0, row.center().y), vec2(24.0, 24.0));
             (e, e.expand(10.0))
         } else {
-            let e = Rect::from_center_size(pos2(row.right() - 17.0, row.center().y), vec2(20.0, 20.0));
+            let e = Rect::from_center_size(pos2(row.right() - 27.0, row.center().y), vec2(20.0, 20.0));
             (e, e)
         };
         let eye_resp = ui.interact(eye_hit, ui.scope_id().with(("eye", id.0)), Sense::click());
         // The eye is the row's own flag — a folder's too, never what its children decide. Hidden rows always
         // carry it; a visible row shows it on hover, to hide.
         let own_visible = if kind == ItemKind::Folder { ws.session.doc.folder(id).is_some_and(|f| f.visible) } else { visible };
-        if touch || !own_visible || resp.hovered() || eye_resp.hovered() {
+        // A shown folder with anything hidden inside it, at any depth, always carries a half-open eye (observed); a click
+        // still hides or shows the folder alone.
+        let half = own_visible && partly.contains(&id);
+        if touch || !own_visible || half || resp.hovered() || eye_resp.hovered() {
             // The eye pairs with the name's grey when the row is hidden, so it reads at a glance (s20-030, dimmed).
-            let tint = if own_visible { color } else { theme::c(0x818181) };
-            icons::paint_on(&lp, eye, if own_visible { Icon::Eye } else { Icon::EyeOff }, tint, row_bg);
+            let (icon, tint) = match (own_visible, half) {
+                (true, true) => (Icon::EyeHalf, theme::c(0x8b8b8b)),
+                (true, false) => (Icon::Eye, color),
+                (false, _) => (Icon::EyeOff, theme::c(0x818181)),
+            };
+            icons::paint_on(&lp, eye, icon, tint, row_bg);
         }
         let on_chevron = kind == ItemKind::Folder && resp.interact_pointer_pos().is_some_and(|q| q.x < r.left() + 36.0 + indent);
         if eye_resp.clicked() {
@@ -704,6 +712,31 @@ fn items_menus(ws: &mut Workspace, ui: &mut Ui, filter: Rect, filter_clicked: bo
 
 /// A listed row: id, name, shown, kind, depth (folder levels in).
 type Row = (shapecraft_doc::ItemId, String, bool, ItemKind, usize);
+
+/// The folders above anything that's hidden itself (a body, a sketch, a folder, …), at any depth.
+fn partly_hidden(
+    doc: &shapecraft_doc::Document,
+    parents: &std::collections::BTreeMap<shapecraft_doc::ItemId, shapecraft_doc::ItemId>,
+) -> std::collections::BTreeSet<shapecraft_doc::ItemId> {
+    let hidden = (doc.bodies.iter().map(|b| (b.id, b.visible)))
+        .chain(doc.sketches.iter().map(|k| (k.id, k.visible)))
+        .chain(doc.planes.iter().map(|p| (p.id, p.visible)))
+        .chain(doc.axes.iter().map(|a| (a.id, a.visible)))
+        .chain(doc.images.iter().map(|i| (i.id, i.visible)))
+        .chain(doc.folders.iter().map(|f| (f.id, f.visible)))
+        .filter(|(_, visible)| !visible);
+    let mut out = std::collections::BTreeSet::new();
+    for (id, _) in hidden {
+        let mut up = parents.get(&id).copied();
+        while let Some(f) = up {
+            if !out.insert(f) {
+                break;
+            }
+            up = parents.get(&f).copied();
+        }
+    }
+    out
+}
 
 /// The rows of one folder (or the top level), each open folder followed by its own.
 fn tree(
@@ -1117,6 +1150,24 @@ mod rename_tests {
     }
 
     /// #109: with rows picked, ⌘G (Item ▸ New Folder with Selection) puts them in a new folder, where they were.
+    #[test]
+    fn folders_above_a_hidden_item_count_as_partly_hidden() {
+        let (_, mut ws, _) = setup();
+        let body = ws.session.doc.bodies[0].id;
+        let (inner, outer, empty) = (ws.session.doc.alloc_id(), ws.session.doc.alloc_id(), ws.session.doc.alloc_id());
+        for (id, items) in [(inner, vec![body]), (outer, vec![inner]), (empty, vec![])] {
+            ws.session.doc.folders.push(shapecraft_doc::Folder { id, name: "F".into(), items, visible: true });
+        }
+        let parents = std::collections::BTreeMap::from([(body, inner), (inner, outer)]);
+        assert!(partly_hidden(&ws.session.doc, &parents).is_empty());
+        ws.session.doc.bodies[0].visible = false;
+        assert_eq!(partly_hidden(&ws.session.doc, &parents), [inner, outer].into());
+        // A hidden folder marks those above it, not itself.
+        ws.session.doc.bodies[0].visible = true;
+        ws.session.doc.folders.iter_mut().find(|f| f.id == inner).unwrap().visible = false;
+        assert_eq!(partly_hidden(&ws.session.doc, &parents), [outer].into());
+    }
+
     #[test]
     fn new_folder_with_selection_takes_the_picked_rows() {
         let (ctx, mut ws, _) = setup();

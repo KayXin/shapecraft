@@ -299,14 +299,26 @@ fn nudge(p: vec3<f32>, amount: f32) -> vec3<f32> {
     return p + to_eye * amount;
 }
 
+// How far a line goes towards the eye, as a part of the way: 0.2%, or for a body's edges no farther than `lift` says (in
+// millimetres, a power of two in quarters) while that's still a pixel or so, more than the faces they lie on ever go.
+fn lift_of(p: vec3<f32>, lift: f32) -> f32 {
+    if (lift < 0.5) {
+        return 0.002;
+    }
+    let most = exp2(lift * 0.25 - 16.0) / max(length(g.eye.xyz - p * g.eye.w), 1e-6);
+    return min(0.002, max(most, max(0.0007, 1.0 / max(g.viewport.y, 1.0))));
+}
+
 @vertex
 fn vs_line(v: LineIn, @builtin(vertex_index) corner: u32) -> ColorOut {
     // Two triangles per line: x is 0 at a, 1 at b; y the side (-1/1).
     let x = select(0.0, 1.0, corner == 1u || corner == 2u || corner == 4u);
     let y = select(-1.0, 1.0, corner == 2u || corner == 4u || corner == 5u);
-    let params = vec4<f32>(x, y, v.style.x, v.style.y);
-    var ca = g.view_proj * vec4<f32>(nudge(v.a, 0.002), 1.0);
-    var cb = g.view_proj * vec4<f32>(nudge(v.b, 0.002), 1.0);
+    // Above its 16s the width carries how far a body's edges may go towards the eye (gpu.rs, lines_of).
+    let lift = floor(v.style.x / 16.0);
+    let params = vec4<f32>(x, y, v.style.x - lift * 16.0, v.style.y);
+    var ca = g.view_proj * vec4<f32>(nudge(v.a, lift_of(v.a, lift)), 1.0);
+    var cb = g.view_proj * vec4<f32>(nudge(v.b, lift_of(v.b, lift)), 1.0);
     // Clip against the near plane (z = 0 in clip space; w there is the near distance) so lines through the
     // camera don't flip. Clipping at a tiny w instead put the cut end ~1e9 px off screen, which some drivers drop:
     // the long origin axes flickered away as the view moved (#104).

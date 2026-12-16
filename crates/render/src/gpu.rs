@@ -204,8 +204,16 @@ fn pixel_at(camera: &Camera, (lo, hi): ([f32; 3], [f32; 3]), height: f64) -> f64
     2.0 * depth.max(0.0) * (camera.fov_y / 2.0).tan() / height.max(1.0)
 }
 
-/// The segments as (the depth-tested ones, the ones on top).
-fn lines_of(segments: &[Segment]) -> (Vec<Line>, Vec<Line>) {
+/// How far lines of a body are drawn towards the eye at most: this part of its diagonal. Seen from far off, the 0.2% of
+/// the way that lines go otherwise is more than a wall is thick, and the edges behind it came through.
+const LIFT: f64 = 0.02;
+
+/// The segments as (the depth-tested ones, the ones on top). `lift` is how far they may be drawn towards the eye, in
+/// millimetres, when that's limited.
+fn lines_of(segments: &[Segment], lift: Option<f64>) -> (Vec<Line>, Vec<Line>) {
+    // Carried in the width, above its 16s, as a power of two in quarters (shader.wgsl, vs_line): body edges are millions,
+    // and stay as small as they are.
+    let lift = lift.filter(|l| *l > 0.0).map_or(0.0, |l| (4.0 * (l.log2() + 16.0)).round().clamp(1.0, 250.0) as f32 * 16.0);
     let on_top = segments.iter().filter(|s| s.overlay).count();
     let mut lines = Vec::with_capacity(segments.len() - on_top);
     let mut overlays = Vec::with_capacity(on_top);
@@ -220,14 +228,34 @@ fn lines_of(segments: &[Segment]) -> (Vec<Line>, Vec<Line>) {
             None if s.clip => 1.0,
             None => 0.0,
         };
-        let line = Line { a: s.a.as_vec3().to_array(), b: s.b.as_vec3().to_array(), color, params: [s.width * scale, style] };
+        let line =
+            Line { a: s.a.as_vec3().to_array(), b: s.b.as_vec3().to_array(), color, params: [(s.width * scale).min(15.9) + lift, style] };
         if s.overlay { &mut overlays } else { &mut lines }.push(line);
     }
     (lines, overlays)
 }
 
 /// One body's edges (those drawn, and those on top), with the key they were made for.
-type BodyLines = (u64, Vec<Line>, Vec<Line>);
+struct BodyLines {
+    key: u64,
+    drawn: Vec<Line>,
+    on_top: Vec<Line>,
+}
+
+impl BodyLines {
+    fn of(key: u64, scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &Mesh, chosen: &Chosen, segments: &mut Vec<Segment>) -> Self {
+        segments.clear();
+        edges_of(scene, body, mesh, chosen, segments);
+        let lift = mesh.bounds().map(|b| diagonal(b) * LIFT);
+        let (drawn, on_top) = lines_of(segments, lift);
+        Self { key, drawn, on_top }
+    }
+}
+
+fn diagonal((lo, hi): ([f32; 3], [f32; 3])) -> f64 {
+    (0..3).map(|k| f64::from(hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+}
+
 /// A body and how many lines its edges have in the two edge streams.
 type BodySpan = (shapecraft_doc::ItemId, usize, usize);
 
@@ -1300,16 +1328,13 @@ impl Renderer {
             for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
                 let key = edges_of_key(scene, body, &body.mesh, &chosen);
                 let made = match kept.remove(&body.id) {
-                    Some(made) if made.0 == key => made,
+                    Some(made) if made.key == key => made,
                     _ => {
-                        segments.clear();
-                        edges_of(scene, body, &body.mesh, &chosen, &mut segments);
-                        let (drawn, on_top) = lines_of(&segments);
                         remade.push(spans.len());
-                        (key, drawn, on_top)
+                        BodyLines::of(key, scene, body, &body.mesh, &chosen, &mut segments)
                     }
                 };
-                spans.push((body.id, made.1.len(), made.2.len()));
+                spans.push((body.id, made.drawn.len(), made.on_top.len()));
                 self.body_lines.insert(body.id, made);
             }
             // With every body where it was and as long as it was, only the remade ones go to the graphics card: the
@@ -1326,7 +1351,7 @@ impl Renderer {
                         if next.peek() == Some(&i) {
                             next.next();
                             if let Some(made) = self.body_lines.get(&span.0) {
-                                stream.patch(&self.queue, at, if on_top { &made.2 } else { &made.1 });
+                                stream.patch(&self.queue, at, if on_top { &made.on_top } else { &made.drawn });
                             }
                         }
                         at += len(span);
@@ -1335,7 +1360,7 @@ impl Renderer {
                     let mut all: Vec<Line> = Vec::new();
                     for span in &spans {
                         if let Some(made) = self.body_lines.get(&span.0) {
-                            all.extend_from_slice(if on_top { &made.2 } else { &made.1 });
+                            all.extend_from_slice(if on_top { &made.on_top } else { &made.drawn });
                         }
                     }
                     stream.upload(&self.device, &self.queue, &all);
@@ -1658,11 +1683,9 @@ impl Renderer {
         for (body, levels) in copies {
             for (i, l) in levels.iter().enumerate().take(KEYS - 1) {
                 let key = edges_of_key(scene, body, &l.mesh, &chosen);
-                if self.coarse_lines.get(&(body.id, i + 1)).is_none_or(|made| made.0 != key) {
-                    segments.clear();
-                    edges_of(scene, body, &l.mesh, &chosen, &mut segments);
-                    let (drawn, on_top) = lines_of(&segments);
-                    self.coarse_lines.insert((body.id, i + 1), (key, drawn, on_top));
+                if self.coarse_lines.get(&(body.id, i + 1)).is_none_or(|made| made.key != key) {
+                    let made = BodyLines::of(key, scene, body, &l.mesh, &chosen, &mut segments);
+                    self.coarse_lines.insert((body.id, i + 1), made);
                 }
             }
         }
@@ -1670,7 +1693,7 @@ impl Renderer {
         self.coarse_spans.clear();
         for (id, made) in &self.coarse_lines {
             let mut spans = [0..0, 0..0];
-            for ((all, lines), span) in all.iter_mut().zip([&made.1, &made.2]).zip(&mut spans) {
+            for ((all, lines), span) in all.iter_mut().zip([&made.drawn, &made.on_top]).zip(&mut spans) {
                 let from = all.len() as u32;
                 all.extend_from_slice(lines);
                 *span = from..all.len() as u32;
@@ -1780,8 +1803,8 @@ impl Renderer {
 
     fn upload(&mut self, built: &Built) {
         let (under, rest) = built.segments.split_at(built.under_edges.min(built.segments.len()));
-        let (under, under_overlays) = lines_of(under);
-        let (lines, line_overlays) = lines_of(rest);
+        let (under, under_overlays) = lines_of(under, None);
+        let (lines, line_overlays) = lines_of(rest, None);
         self.under.upload(&self.device, &self.queue, &under);
         self.under_overlays.upload(&self.device, &self.queue, &under_overlays);
         let mut dots = Vec::new();
@@ -1878,7 +1901,7 @@ fn mesh_vertices(mesh: &Mesh, face_colors: &[(u32, [f32; 3])], curved: bool) -> 
     let mut latest = vec![(0u32, 0u32, u32::MAX); mesh.positions.len()];
     let mut verts = Vec::with_capacity(if curved { mesh.indices.len() } else { mesh.positions.len() });
     let mut indices = Vec::with_capacity(mesh.indices.len());
-    for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         if tri.iter().any(|&i| i as usize >= mesh.positions.len()) {
             continue;
         }

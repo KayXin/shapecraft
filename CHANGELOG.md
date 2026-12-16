@@ -2,6 +2,33 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.13-alpha
+**Very large projects use a fraction of the memory and reopen in seconds (thanks jgjd691995 on Discord for the test
+projects).**
+### New
+- **Folders show when something inside them is hidden.** A half-open eye stays on the folder's row in Items, so
+  hidden parts are easy to find. Clicking it still hides or shows the folder itself.
+### Changed
+- **Large projects need far less memory.** The biggest test project (3,017 bodies) settled at 28 GB or more and now
+  settles under 5 GB. Repeated parts share one shape, the import reads its file from disk piece by piece, and curved
+  parts send less to the graphics card. Every project gains from this, small ones too.
+- **Importing them is quicker.** That project is on screen in about a minute and a half and finished in under three,
+  down from eight and a half.
+- **They reopen quickly.** Bodies and their display are kept in a local cache (3 GB at most, cleared oldest first),
+  so the same project opens in about 30 seconds instead of minutes.
+- **Saving only writes what changed.** Projects with a great many faces keep their bodies in several smaller files,
+  and take up about a quarter of the space. Versions before this one can't open a project saved that way; smaller
+  projects save as they always did.
+### Fixed
+- **Imported bodies stay in their folder.** Some renamed or copied bodies landed loose at the bottom of Items.
+- **Imported materials keep their own colour.** Wood, fabric and the like came in pale green when the project didn't
+  set a colour of its own.
+- **Colours painted on single faces land on the right part** in imported projects.
+- **Outlines no longer show through thin walls** when a large model is seen from far off.
+- **Offset Face works on turned parts.** Pulling a face outward failed on many bodies that don't stand upright.
+- **Duplicating a project keeps its mesh bodies.**
+- **Very detailed bodies no longer draw with holes** when their display takes too long to work out.
+
 ## 0.14.12-alpha
 **Large imported projects come in much truer: rolled edges, thin shells, rings and stitched parts (thanks jgjd691995 on
 Discord for the test projects).**

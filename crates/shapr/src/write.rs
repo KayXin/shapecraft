@@ -171,6 +171,8 @@ fn verified_cached_targets(c: &rusqlite::Connection) -> Result<HashMap<(i64, i64
             color: None,
             hidden: false,
             mesh: None,
+            face_ids: Vec::new(),
+            painted_as: None,
         })
         .collect();
     crate::name_bodies(c, &steps, &items, &[], &gone, &mut bodies)?;

@@ -387,13 +387,13 @@ impl<'a> TreeWalk<'a> {
             }
             // An item: the imported body whose Items-list name the child points at, placed in order.
             6 => {
-                let Some(name_id) = project.item_by_meta.get(id) else { return };
-                let Some(item) = self.by_name.get(name_id) else { return };
-                if self.placed.insert(*item)
-                    && let Some(parent) = parent
-                    && let Some(pf) = s.doc.folders.iter_mut().find(|f| f.id == parent)
-                {
-                    pf.items.push(*item);
+                for item in project.item_by_meta.get(id).into_iter().flatten().filter_map(|n| self.by_name.get(n)) {
+                    if self.placed.insert(*item)
+                        && let Some(parent) = parent
+                        && let Some(pf) = s.doc.folders.iter_mut().find(|f| f.id == parent)
+                    {
+                        pf.items.push(*item);
+                    }
                 }
             }
             _ => {}
@@ -2229,7 +2229,7 @@ mod tree_tests {
             folder("b", "B", &[("a", 0), ("b", 0), ("m1", 6)]),
         ];
         let body = s.doc.alloc_id();
-        project.item_by_meta.insert("m1".into(), 77);
+        project.item_by_meta.insert("m1".into(), vec![77]);
         let by_name = std::collections::HashMap::from([(77, body)]);
         let made = import_named_folders(&mut s, &project, &by_name);
         assert_eq!(made.len(), 2, "A and B, once each");
@@ -2257,6 +2257,8 @@ mod tree_tests {
             color: None,
             hidden: false,
             mesh: None,
+            face_ids: Vec::new(),
+            painted_as: None,
         });
         let by_name = std::collections::HashMap::from([(5, body)]);
         import_named_folders(&mut s, &project, &by_name);
