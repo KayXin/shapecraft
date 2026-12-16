@@ -240,6 +240,21 @@ pub struct PlacedDimension {
     pub ends: [DVec2; 2],
 }
 
+/// A moved angle, in sketch coordinates: its arc as drawn, run on past a side to reach the value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedArc {
+    pub center: DVec2,
+    pub radius: f64,
+    /// Where the drawn arc starts, in radians, and how far it turns (signed).
+    pub start: f64,
+    pub sweep: f64,
+    /// The directions of the two sides, where its arrows sit.
+    pub sides: [f64; 2],
+    pub label: DVec2,
+    /// In the angle opposite the corner's: extension lines run from the center along both sides.
+    pub opposite: bool,
+}
+
 /// A stored or given number that can place something: not NaN, infinite or absurdly large.
 fn usable(x: f64) -> Option<f64> {
     (x.abs() <= 1e9).then_some(x)
@@ -512,6 +527,14 @@ impl Constraint {
     /// `None` when it is in its automatic place, can't be moved, or its stored numbers are unusable.
     pub fn placed(&self, es: &[SketchEntity]) -> Option<PlacedDimension> {
         match *self {
+            Constraint::Radius { a, spot: Some(spot), .. } if arc_of(es, a).is_some() => {
+                let (center, radius, start, sweep) = arc_of(es, a)?;
+                radius_leader(center, radius, Some((start, sweep)), spot)
+            }
+            Constraint::Offset { ref pairs, value, at: OffsetSpot { pair, t: Some(t), out: Some(out) } } => {
+                let p = pairs.get(pair as usize)?;
+                offset_placed(es, p, f64::from(p.side) * value, usable(t)?, usable(out)?)
+            }
             Constraint::Radius { a, spot: Some(RoundSpot { angle, along }), .. } => {
                 let (center, radius) = circle_of(es, a)?;
                 let out = DVec2::from_angle(usable(angle)?) * radius;
@@ -552,6 +575,22 @@ impl Constraint {
         let p = DVec2::new(usable(p.x)?, usable(p.y)?);
         let mut moved = self.clone();
         match &mut moved {
+            Constraint::Radius { a, spot, .. } if arc_of(es, *a).is_some() => {
+                let (center, radius, start, sweep) = arc_of(es, *a)?;
+                *spot = Some(leader_spot(center, radius, (start, sweep), p));
+            }
+            Constraint::Angle { a, b, spot, .. } => {
+                let (center, start, sweep) = corner_of(es, *a, *b)?;
+                *spot = Some(angle_spot(center, start, sweep, p, true)?);
+            }
+            Constraint::Offset { pairs, value, at } => {
+                let pair = pairs.get(at.pair as usize)?;
+                let v = f64::from(pair.side) * *value;
+                let t = offset_t(es, pair.source, p)?;
+                let (from, to) = offset_base(es, pair, v, t)?;
+                let u = (to - from).try_normalize()?;
+                (at.t, at.out) = (Some(t), Some(usable((p - from).dot(u))?));
+            }
             Constraint::Radius { a, spot, .. } => {
                 let (center, radius) = circle_of(es, *a)?;
                 let d = p - center;
@@ -565,6 +604,13 @@ impl Constraint {
             _ => return None,
         }
         Some(moved)
+    }
+
+    /// Where a moved angle is drawn; `None` when it is in its automatic place or its stored numbers are unusable.
+    pub fn placed_arc(&self, es: &[SketchEntity]) -> Option<PlacedArc> {
+        let Constraint::Angle { a, b, spot: Some(spot), .. } = *self else { return None };
+        let (center, start, sweep) = corner_of(es, a, b)?;
+        angle_arc(center, start, sweep, spot)
     }
 
     /// How a length or a distance is laid out; `None` when it measures nothing.
@@ -600,6 +646,170 @@ impl Constraint {
         };
         (rail.from.distance(rail.to) > 1e-9).then_some(rail)
     }
+}
+
+/// A radius drawn as a leader from `spot`: `line` runs to the rim where its arrow sits, from the center while the value is
+/// inside, else from the value (outside, or past the center on the far side). On an arc (`span`: start and signed sweep)
+/// whose rim point lies outside it, `ends` are that point and the arc's nearer end, for a thin arc between them.
+pub fn radius_leader(center: DVec2, radius: f64, span: Option<(f64, f64)>, spot: RoundSpot) -> Option<PlacedDimension> {
+    let (angle, along) = (usable(spot.angle)?, usable(spot.along)?);
+    if !(radius > 1e-9 && radius < 1e9) {
+        return None;
+    }
+    let dir = DVec2::from_angle(angle);
+    let (rim, label) = (center + dir * radius, center + dir * along * radius);
+    let from = if (0.0..1.0).contains(&along) { center } else { label };
+    let end = span.filter(|&(start, sweep)| arc_param(center, start, sweep, rim).is_none()).map(|(start, sweep)| {
+        let (a, b) = (center + DVec2::from_angle(start) * radius, center + DVec2::from_angle(start + sweep) * radius);
+        if a.distance(rim) <= b.distance(rim) { a } else { b }
+    });
+    Some(PlacedDimension { label, line: [from, rim], ends: [rim, end.unwrap_or(rim)] })
+}
+
+/// Where an arc's radius goes for `p`: toward it; but from inside the rim, toward a side the arc doesn't reach while the
+/// arc lies on the far side, through the center to it.
+fn leader_spot(center: DVec2, radius: f64, (start, sweep): (f64, f64), p: DVec2) -> RoundSpot {
+    let d = p - center;
+    let toward = RoundSpot { angle: d.to_angle(), along: d.length() / radius };
+    let on = |q: DVec2| arc_param(center, start, sweep, q).is_some();
+    if d.length() < radius && d.length() > 1e-12 && !on(p) && on(center - d) {
+        RoundSpot { angle: (-d).to_angle(), along: -d.length() / radius }
+    } else {
+        toward
+    }
+}
+
+/// The arc an angle is drawn on for `spot` (see [`AngleSpot`]), between sides at `start` and `start + sweep` from
+/// `center`.
+pub fn angle_arc(center: DVec2, start: f64, sweep: f64, spot: AngleSpot) -> Option<PlacedArc> {
+    let (out, along) = (usable(spot.out)?, usable(spot.along)?);
+    if sweep.abs() < 1e-9 || !sweep.is_finite() {
+        return None;
+    }
+    let opposite = out < 0.0;
+    let base = if opposite { start + std::f64::consts::PI } else { start };
+    let (low, high) = (along.min(0.0), along.max(1.0));
+    Some(PlacedArc {
+        center,
+        radius: out.abs(),
+        start: base + low * sweep,
+        sweep: (high - low) * sweep,
+        sides: [base, base + sweep],
+        label: center + DVec2::from_angle(base + along * sweep) * out.abs(),
+        opposite,
+    })
+}
+
+/// The spot that puts an angle's value at `p` (see [`angle_arc`]). Inside the angle, or in the one opposite when
+/// `opposite` allows it; anywhere else, past the nearer side.
+pub fn angle_spot(center: DVec2, start: f64, sweep: f64, p: DVec2, opposite: bool) -> Option<AngleSpot> {
+    use std::f64::consts::{PI, TAU};
+    let d = p - center;
+    let w = sweep.abs();
+    if w < 1e-9 || !w.is_finite() || d.length() < 1e-12 {
+        return None;
+    }
+    // How far round from the first side, the way the angle turns.
+    let u = ((d.to_angle() - start) * sweep.signum()).rem_euclid(TAU);
+    let (out, u) = if opposite && w < PI && (PI..=PI + w).contains(&u) {
+        (-d.length(), u - PI)
+    } else if u > w && u > w + (TAU - w) / 2.0 {
+        (d.length(), u - TAU)
+    } else {
+        (d.length(), u)
+    };
+    Some(AngleSpot { out: usable(out)?, along: usable(u / w)? })
+}
+
+/// An arc's center, radius, start and signed sweep, when `el` is a whole arc that isn't straight.
+fn arc_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64, f64, f64)> {
+    match (el, es.get(el.entity() as usize)?) {
+        (Element::Curve { .. }, SketchEntity::Arc { a, mid, b }) => arc_frame(*a, *mid, *b).filter(|f| f.1 < 1e9),
+        _ => None,
+    }
+}
+
+/// The corner two straight sides share, and the angle between them as a start and a signed sweep (the short way).
+fn corner_of(es: &[SketchEntity], a: Element, b: Element) -> Option<(DVec2, f64, f64)> {
+    let (center, d1, d2) = corner_rays(segment_of(es, a)?, segment_of(es, b)?);
+    if d1.length() < 1e-9 || d2.length() < 1e-9 {
+        return None;
+    }
+    let sweep = cross(d1, d2).atan2(d1.dot(d2));
+    (sweep.abs() > 1e-9).then_some((center, d1.to_angle(), sweep))
+}
+
+/// Where on `source` an offset's moved value is, for `p`: like [`offset_spot`], but past a line's or an arc's ends.
+fn offset_t(es: &[SketchEntity], source: Element, p: DVec2) -> Option<f64> {
+    use std::f64::consts::TAU;
+    if let Some((a, b)) = segment_of(es, source) {
+        let d = b - a;
+        return usable((p - a).dot(d) / d.length_squared().max(1e-24));
+    }
+    if let Some(SketchEntity::Arc { a, mid, b }) = es.get(source.entity() as usize) {
+        let (c, _, start, sweep) = arc_frame(*a, *mid, *b)?;
+        let mut f = ((p - c).to_angle() - start) * sweep.signum();
+        f = f.rem_euclid(TAU);
+        if f > sweep.abs() + (TAU - sweep.abs()) / 2.0 {
+            f -= TAU;
+        }
+        return usable(f / sweep.abs());
+    }
+    offset_spot(es, source, p)
+}
+
+/// An offset's dimension at `t` on its source (not held to the source's ends): the points on the source and on the copy.
+fn offset_base(es: &[SketchEntity], pair: &OffsetPair, v: f64, t: f64) -> Option<(DVec2, DVec2)> {
+    if let Some((a, b)) = segment_of(es, pair.source) {
+        let p = a + (b - a) * t;
+        return Some((p, p + (b - a).try_normalize()?.perp() * v));
+    }
+    match es.get(pair.source.entity() as usize)? {
+        SketchEntity::Circle { center, radius } => {
+            let n = DVec2::from_angle(t);
+            Some((*center + n * *radius, *center + n * (radius + v)))
+        }
+        SketchEntity::Arc { a, mid, b } => {
+            let (c, r, start, sweep) = arc_frame(*a, *mid, *b)?;
+            let n = DVec2::from_angle(start + sweep * t);
+            Some((c + n * r, c + n * (r + v)))
+        }
+        _ => {
+            let at = Constraint::Offset {
+                pairs: vec![*pair],
+                value: v * f64::from(pair.side),
+                at: OffsetSpot { pair: 0, t: Some(t), out: None },
+            };
+            offset_ends(es, &at)
+        }
+    }
+}
+
+/// A moved offset's dimension: the line from source to copy at `t`, its value `out` along it, and where its extension
+/// lines start (the nearer end of each curve when past it, else the line's own ends).
+fn offset_placed(es: &[SketchEntity], pair: &OffsetPair, v: f64, t: f64, out: f64) -> Option<PlacedDimension> {
+    let (from, to) = offset_base(es, pair, v, t)?;
+    let u = (to - from).try_normalize()?;
+    let nearest = |el: Element, q: DVec2| -> Option<DVec2> {
+        if let Some((a, b)) = segment_of(es, el) {
+            let d = b - a;
+            return Some(a + d * ((q - a).dot(d) / d.length_squared().max(1e-24)).clamp(0.0, 1.0));
+        }
+        match es.get(el.entity() as usize)? {
+            SketchEntity::Arc { a, mid, b } => {
+                let (c, _, start, sweep) = arc_frame(*a, *mid, *b)?;
+                Some(if arc_param(c, start, sweep, q).is_some() {
+                    q
+                } else if a.distance(q) <= b.distance(q) {
+                    *a
+                } else {
+                    *b
+                })
+            }
+            _ => Some(q),
+        }
+    };
+    Some(PlacedDimension { label: from + u * out, line: [from, to], ends: [nearest(pair.source, from)?, nearest(pair.copy, to)?] })
 }
 
 /// A dimension line before it is moved out: its two ends, and the direction it moves in.
@@ -2506,8 +2716,9 @@ mod placing_tests {
         near(c.placed(&circle(10.0)).unwrap().label, (3.0, 17.0));
 
         let arc = [SketchEntity::Arc { a: DVec2::new(5.0, 0.0), mid: DVec2::new(0.0, 5.0), b: DVec2::new(-5.0, 0.0) }];
-        assert_eq!(c.placed(&arc), None);
-        assert_eq!(radius().placed_at(&arc, DVec2::ONE), None);
+        // An arc's radius is a leader instead, ending on the curve.
+        let leader = c.placed(&arc).unwrap();
+        near(leader.line[1], (0.0, 5.0));
     }
 
     #[test]
@@ -2654,6 +2865,123 @@ mod placing_tests {
         };
         let renumbered = offset.remapped(&|e| Some(e + 1)).unwrap();
         assert!(matches!(renumbered, Constraint::Offset { at: OffsetSpot { out: Some(1.5), .. }, .. }));
+    }
+
+    fn is_at(p: DVec2, x: f64, y: f64) -> bool {
+        p.distance(DVec2::new(x, y)) < 1e-9
+    }
+
+    #[test]
+    fn a_radius_leader_sits_inside_outside_and_past_the_center() {
+        let at = |angle: f64, along| radius_leader(DVec2::ZERO, 10.0, None, RoundSpot { angle: angle.to_radians(), along }).unwrap();
+        let inside = at(0.0, 0.5);
+        assert!(is_at(inside.line[0], 0.0, 0.0) && is_at(inside.line[1], 10.0, 0.0) && is_at(inside.label, 5.0, 0.0));
+        let outside = at(90.0, 2.0);
+        assert!(is_at(outside.line[0], 0.0, 20.0) && is_at(outside.line[1], 0.0, 10.0) && is_at(outside.label, 0.0, 20.0));
+        let past = at(0.0, -0.5);
+        assert!(is_at(past.label, -5.0, 0.0) && is_at(past.line[0], -5.0, 0.0) && is_at(past.line[1], 10.0, 0.0));
+        assert_eq!(past.ends[0], past.ends[1], "a whole circle has nothing to continue");
+    }
+
+    #[test]
+    fn an_arcs_leader_outside_its_sweep_continues_the_curve() {
+        // The upper half, (10,0) round to (-10,0).
+        let es = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 10.0), b: DVec2::new(-10.0, 0.0) }];
+        let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: None };
+        let below = r.placed_at(&es, DVec2::new(1.0, -15.0)).unwrap().placed(&es).unwrap();
+        assert!(below.ends[0].distance(DVec2::new(10.0 / 226f64.sqrt(), -150.0 / 226f64.sqrt())) < 1e-6, "{below:?}");
+        assert!(is_at(below.ends[1], 10.0, 0.0), "the nearer end: {below:?}");
+        let over = r.placed_at(&es, DVec2::new(3.0, 4.0)).unwrap().placed(&es).unwrap();
+        assert_eq!(over.ends[0], over.ends[1]);
+        assert!(is_at(over.label, 3.0, 4.0));
+    }
+
+    #[test]
+    fn an_arcs_radius_dragged_past_the_center_runs_through_it() {
+        let es = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 10.0), b: DVec2::new(-10.0, 0.0) }];
+        let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: None };
+        let moved = r.placed_at(&es, DVec2::new(0.0, -3.0)).unwrap();
+        let Constraint::Radius { spot: Some(spot), .. } = moved else { panic!("{moved:?}") };
+        assert!(spot.along < 0.0, "{spot:?}");
+        let at = moved.placed(&es).unwrap();
+        assert!(is_at(at.label, 0.0, -3.0) && is_at(at.line[0], 0.0, -3.0) && is_at(at.line[1], 0.0, 10.0), "{at:?}");
+        assert_eq!(at.ends[0], at.ends[1]);
+    }
+
+    #[test]
+    fn an_angle_moves_out_past_a_side_and_into_the_opposite_angle() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 0.0), (0.0, 10.0))];
+        let angle = Constraint::Angle { a: side(0), b: side(1), value: 90.0, spot: None };
+        let spot = |x, y| {
+            let moved = angle.placed_at(&es, DVec2::new(x, y)).unwrap();
+            let arc = moved.placed_arc(&es).unwrap();
+            assert!(arc.label.distance(DVec2::new(x, y)) < 1e-9, "{arc:?} for ({x}, {y})");
+            let Constraint::Angle { spot: Some(spot), .. } = moved else { panic!() };
+            (spot, arc)
+        };
+        let (s, arc) = spot(5.0, 5.0);
+        assert!((s.out - 50f64.sqrt()).abs() < 1e-9 && (s.along - 0.5).abs() < 1e-9 && !arc.opposite);
+        assert!((arc.sweep.abs() - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "unmoved past neither side");
+        let (s, arc) = spot(5.0, -1.0);
+        assert!(s.along < 0.0 && s.out > 0.0 && !arc.opposite);
+        assert!(arc.sweep.abs() > std::f64::consts::FRAC_PI_2, "the arc runs on past the first side");
+        let (s, arc) = spot(-5.0, -5.0);
+        assert!(s.out < 0.0 && arc.opposite);
+        let (s, arc) = spot(-5.0, 5.0);
+        assert!(s.along > 1.0 && !arc.opposite, "{s:?}");
+    }
+
+    #[test]
+    fn an_offset_value_slides_past_the_source_and_along_the_arrow() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 3.0), (10.0, 3.0))];
+        let offset = Constraint::Offset {
+            pairs: vec![OffsetPair { source: side(0), copy: side(1), side: 1 }],
+            value: 3.0,
+            at: OffsetSpot::default(),
+        };
+        let moved = offset.placed_at(&es, DVec2::new(14.0, 1.5)).unwrap();
+        let Constraint::Offset { at, .. } = moved else { panic!() };
+        assert!(at.t.unwrap() > 1.0 && (at.out.unwrap() - 1.5).abs() < 1e-9, "{at:?}");
+        let placed = moved.placed(&es).unwrap();
+        assert!(is_at(placed.label, 14.0, 1.5) && is_at(placed.line[0], 14.0, 0.0) && is_at(placed.line[1], 14.0, 3.0), "{placed:?}");
+        assert!(is_at(placed.ends[0], 10.0, 0.0) && is_at(placed.ends[1], 10.0, 3.0), "extension lines from the ends: {placed:?}");
+        let beyond = offset.placed_at(&es, DVec2::new(5.0, 7.0)).unwrap().placed(&es).unwrap();
+        assert!(is_at(beyond.label, 5.0, 7.0) && is_at(beyond.ends[0], 5.0, 0.0));
+        assert!(offset.placed(&es).is_none(), "unmoved: drawn as before");
+    }
+
+    #[test]
+    fn a_circles_offset_turns_with_the_pointer() {
+        let es = vec![SketchEntity::Circle { center: DVec2::ZERO, radius: 5.0 }, SketchEntity::Circle { center: DVec2::ZERO, radius: 7.0 }];
+        let pair = OffsetPair { source: Element::Curve { entity: 0 }, copy: Element::Curve { entity: 1 }, side: 1 };
+        let offset = Constraint::Offset { pairs: vec![pair], value: 2.0, at: OffsetSpot::default() };
+        let placed = offset.placed_at(&es, DVec2::new(0.0, -9.0)).unwrap().placed(&es).unwrap();
+        assert!(is_at(placed.label, 0.0, -9.0) && is_at(placed.line[0], 0.0, -5.0) && is_at(placed.line[1], 0.0, -7.0), "{placed:?}");
+    }
+
+    #[test]
+    fn stored_positions_that_make_no_sense_fall_back() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 0.0), (0.0, 10.0))];
+        for bad in [f64::NAN, 1e300] {
+            let angle = Constraint::Angle { a: side(0), b: side(1), value: 90.0, spot: Some(AngleSpot { out: bad, along: 0.5 }) };
+            assert!(angle.placed_arc(&es).is_none());
+            let arc = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 10.0), b: DVec2::new(-10.0, 0.0) }];
+            let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: Some(RoundSpot { angle: 0.0, along: bad }) };
+            assert!(r.placed(&arc).is_none());
+            let offset = Constraint::Offset {
+                pairs: vec![OffsetPair { source: side(0), copy: side(1), side: 1 }],
+                value: 3.0,
+                at: OffsetSpot { pair: 0, t: Some(0.5), out: Some(bad) },
+            };
+            assert!(offset.placed(&es).is_none());
+        }
+        // Collapsed: a zero-length side, an arc made straight.
+        let flat = vec![line((0.0, 0.0), (0.0, 0.0)), line((0.0, 0.0), (0.0, 10.0))];
+        let angle = Constraint::Angle { a: side(0), b: side(1), value: 90.0, spot: Some(AngleSpot { out: 3.0, along: 0.5 }) };
+        assert!(angle.placed_arc(&flat).is_none() && angle.placed_at(&flat, DVec2::ONE).is_none());
+        let straight = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 0.0), b: DVec2::new(-10.0, 0.0) }];
+        let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: Some(RoundSpot { angle: 0.0, along: 0.5 }) };
+        assert!(r.placed(&straight).is_none() && r.placed_at(&straight, DVec2::ONE).is_none());
     }
 }
 
