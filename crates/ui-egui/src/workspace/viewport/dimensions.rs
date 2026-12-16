@@ -215,7 +215,13 @@ impl Workspace {
     }
 
     /// A picked arc's sweep, where its value was moved or else where it shows unmoved.
-    pub(super) fn paint_picked_sweep(&self, painter: &egui::Painter, pl: &SketchPlane, (a, mid, b): (DVec2, DVec2, DVec2), moved: Option<&PlacedArc>) {
+    pub(super) fn paint_picked_sweep(
+        &self,
+        painter: &egui::Painter,
+        pl: &SketchPlane,
+        (a, mid, b): (DVec2, DVec2, DVec2),
+        moved: Option<&PlacedArc>,
+    ) {
         let Some(pa) = moved else {
             self.paint_arc_dims(painter, pl, a, mid, b, false, None, false, None);
             return;
@@ -247,7 +253,12 @@ impl Workspace {
 
     /// A picked arc's sweep value as drawn: unmoved, just outside the middle of its dimension arc 45 points out; moved,
     /// where it was put.
-    pub(super) fn sweep_label(&self, pl: &SketchPlane, (a, mid, b): (DVec2, DVec2, DVec2), moved: Option<&PlacedArc>) -> Option<PlaneLabel> {
+    pub(super) fn sweep_label(
+        &self,
+        pl: &SketchPlane,
+        (a, mid, b): (DVec2, DVec2, DVec2),
+        moved: Option<&PlacedArc>,
+    ) -> Option<PlaneLabel> {
         if let Some(pa) = moved {
             return Some(PlaneLabel { anchor: pa.label, along: (pa.label - pa.center).normalize_or_zero().perp() });
         }
@@ -395,8 +406,13 @@ impl Workspace {
 
     /// A radius on the leader `at` round `center`, with the thin arc from its rim point to the end of the curve.
     pub(super) fn leader_span(&self, plane: SketchPlane, center: DVec2, at: &PlacedDimension) -> Option<PlaneSpan> {
-        let mut span = PlaneSpan::new(self, plane, at.line, SpanStyle::Moved, 0)?;
         let projection = PlaneProjection::new(self, plane, at.label)?;
+        // A value dropped on or near the rim leaves no line to draw from it: the line then starts at the center.
+        let mut line = at.line;
+        if projection.project(line[0])?.distance(projection.project(line[1])?) < 12.0 {
+            line[0] = center;
+        }
+        let mut span = PlaneSpan::new(self, plane, line, SpanStyle::Moved, 0)?;
         (span.text.anchor, span.label) = (at.label, projection.project(at.label)?);
         let [rim, end] = at.ends;
         if rim.distance(end) > 1e-9 {
@@ -676,7 +692,8 @@ impl Workspace {
                     continue;
                 }
                 let degrees = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
-                let mut arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
+                let mut arc =
+                    PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
                 let mut text = arc.label(14.0 * projection.mm_per_point);
                 let (mut sides, mut opposite) = ([arc.start, arc.start + arc.sweep], false);
                 let side = |entity| Element::Segment { entity, index: 0 };
@@ -698,7 +715,20 @@ impl Workspace {
                         short.then(|| Some([projection.project(near)?, projection.project(c)?])).flatten()
                     };
                     let leads = [lead(*p, *q, d1), lead(*r, *t, d2)];
-                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label, leads, sides, opposite });
+                    out.push(AngleDim {
+                        sketch: sk.id,
+                        first: a,
+                        second: b,
+                        degrees,
+                        plane: sk.plane,
+                        arc,
+                        path,
+                        text,
+                        label,
+                        leads,
+                        sides,
+                        opposite,
+                    });
                 }
             }
         }

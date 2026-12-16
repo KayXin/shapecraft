@@ -240,16 +240,20 @@ pub struct PlacedDimension {
     pub ends: [DVec2; 2],
 }
 
-/// A moved angle, in sketch coordinates: its arc as drawn, run on past a side to reach the value.
+/// A moved angle, in sketch coordinates: its arc, run on past a side to reach the value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedArc {
+    /// The corner the sides meet at.
     pub center: DVec2,
+    /// The value's distance from `center`, in mm. The drawn arc runs inside it (the view draws an angle's 14 px inside,
+    /// a sweep's 9 px inside).
     pub radius: f64,
     /// Where the drawn arc starts, in radians, and how far it turns (signed).
     pub start: f64,
     pub sweep: f64,
     /// The directions of the two sides, where its arrows sit.
     pub sides: [f64; 2],
+    /// Where the value sits, `radius` from `center`.
     pub label: DVec2,
     /// In the angle opposite the corner's: extension lines run from the center along both sides.
     pub opposite: bool,
@@ -258,6 +262,12 @@ pub struct PlacedArc {
 /// A stored or given number that can place something: not NaN, infinite or absurdly large.
 fn usable(x: f64) -> Option<f64> {
     (x.abs() <= 1e9).then_some(x)
+}
+
+/// A stored or given fraction of a length (how far along or out a value sits) that can place something: `usable`, and
+/// within a thousand times the length.
+fn fraction(x: f64) -> Option<f64> {
+    (x.abs() <= 1e3).then_some(x)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -577,7 +587,9 @@ impl Constraint {
         match &mut moved {
             Constraint::Radius { a, spot, .. } if arc_of(es, *a).is_some() => {
                 let (center, radius, start, sweep) = arc_of(es, *a)?;
-                *spot = Some(leader_spot(center, radius, (start, sweep), p));
+                let leader = leader_spot(center, radius, (start, sweep), p);
+                fraction(leader.along)?;
+                *spot = Some(leader);
             }
             Constraint::Angle { a, b, value, spot } => {
                 let (center, start, sweep) = corner_of(es, *a, *b, *value)?;
@@ -652,7 +664,7 @@ impl Constraint {
 /// inside, else from the value (outside, or past the center on the far side). On an arc (`span`: start and signed sweep)
 /// whose rim point lies outside it, `ends` are that point and the arc's nearer end, for a thin arc between them.
 pub fn radius_leader(center: DVec2, radius: f64, span: Option<(f64, f64)>, spot: RoundSpot) -> Option<PlacedDimension> {
-    let (angle, along) = (usable(spot.angle)?, usable(spot.along)?);
+    let (angle, along) = (usable(spot.angle)?, fraction(spot.along)?);
     if !(radius > 1e-9 && radius < 1e9) {
         return None;
     }
@@ -682,7 +694,7 @@ fn leader_spot(center: DVec2, radius: f64, (start, sweep): (f64, f64), p: DVec2)
 /// The arc an angle is drawn on for `spot` (see [`AngleSpot`]), between sides at `start` and `start + sweep` from
 /// `center`.
 pub fn angle_arc(center: DVec2, start: f64, sweep: f64, spot: AngleSpot) -> Option<PlacedArc> {
-    let (out, along) = (usable(spot.out)?, usable(spot.along)?);
+    let (out, along) = (usable(spot.out)?, fraction(spot.along)?);
     if sweep.abs() < 1e-9 || !sweep.is_finite() {
         return None;
     }
@@ -718,7 +730,7 @@ pub fn angle_spot(center: DVec2, start: f64, sweep: f64, p: DVec2, opposite: boo
     } else {
         (d.length(), u)
     };
-    Some(AngleSpot { out: usable(out)?, along: usable(u / w)? })
+    Some(AngleSpot { out: usable(out)?, along: fraction(u / w)? })
 }
 
 /// An arc's center, radius, start and signed sweep, when `el` is a whole arc that isn't straight.
@@ -2983,6 +2995,18 @@ mod placing_tests {
         let straight = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 0.0), b: DVec2::new(-10.0, 0.0) }];
         let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: Some(RoundSpot { angle: 0.0, along: 0.5 }) };
         assert!(r.placed(&straight).is_none() && r.placed_at(&straight, DVec2::ONE).is_none());
+        // Usable but absurd fractions: the automatic place.
+        let arc = vec![SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::new(0.0, 10.0), b: DVec2::new(-10.0, 0.0) }];
+        for along in [1e4, -1e4] {
+            let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: Some(RoundSpot { angle: 0.0, along }) };
+            assert!(r.placed(&arc).is_none());
+            assert!(radius_leader(DVec2::ZERO, 10.0, None, RoundSpot { angle: 0.0, along }).is_none());
+            let angle = Constraint::Angle { a: side(0), b: side(1), value: 90.0, spot: Some(AngleSpot { out: 3.0, along }) };
+            assert!(angle.placed_arc(&es).is_none() && angle_arc(DVec2::ZERO, 0.0, 1.0, AngleSpot { out: 3.0, along }).is_none());
+        }
+        let far = DVec2::new(5e6, 5e6);
+        let r = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 10.0, spot: None };
+        assert!(r.placed_at(&arc, far).is_none());
     }
 }
 

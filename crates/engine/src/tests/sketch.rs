@@ -2769,6 +2769,17 @@ fn a_typed_angle_arc_radius_or_offset_keeps_its_place() {
 }
 
 #[test]
+fn an_angle_typed_with_its_lines_the_other_way_round_keeps_its_place_from_the_other_side() {
+    let (mut s, places) = angle_arc_and_offset();
+    s.execute("place_dimension", &places[0]).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "entities": [1, 0], "value": 45})).unwrap();
+    let spots = moved_spots(&s);
+    assert_eq!(spots.len(), 1, "{spots:?}");
+    let (out, along) = (spots[0].1[0].as_f64().unwrap(), spots[0].1[1].as_f64().unwrap());
+    assert!((out - 7.0).abs() < 1e-9 && (along - (1.0 - 1.3)).abs() < 1e-9, "{spots:?}");
+}
+
+#[test]
 fn moved_angles_arc_radii_and_offsets_follow_renumbering_and_rebuilds() {
     let (mut s, places) = angle_arc_and_offset();
     for place in &places {

@@ -1381,6 +1381,14 @@ fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
         take_place(&mut c, old);
         return c;
     }
+    // An angle between the same lines the other way round keeps its place, counted from the other side.
+    if let Constraint::Angle { a, b, spot, .. } = &mut c
+        && let Some(Constraint::Angle { spot: Some(old), .. }) =
+            sketch.constraints.iter().find(|o| matches!(o, Constraint::Angle { a: x, b: y, .. } if (*a, *b) == (*y, *x)))
+    {
+        *spot = Some(shapecraft_doc::constraints::AngleSpot { out: old.out, along: 1.0 - old.along });
+        return c;
+    }
     let turned = |o: &&Constraint| matches!((&c, *o), (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) if (a, b) == (y, x));
     let label = sketch.constraints.iter().find(turned).and_then(|o| o.placed(&sketch.entities)).map(|at| at.label);
     label.and_then(|p| c.placed_at(&sketch.entities, p)).unwrap_or(c)

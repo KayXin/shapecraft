@@ -342,6 +342,62 @@ fn the_lock_follows_a_moved_arc_radius() {
 }
 
 #[test]
+fn a_radius_dropped_on_the_rim_is_still_painted_dragged_and_locked() {
+    // A kept arc's radius.
+    let (mut ws, ctx) = sketch(&[upper_arc(), json!(["constrain", {"kind": "radius", "entities": [0], "value": 10}])]);
+    // Just outside the rim: a line from the value to the rim would be 2 px long.
+    let rim = DVec2::new(0.0, 10.0 + 2.0 / f64::from(screen(&ws, DVec2::X).x - screen(&ws, DVec2::ZERO).x));
+    drag_radius(&ctx, &mut ws, rim);
+    near(movable(&ws, DimKind::Radius).at, screen(&ws, rim), "kept: still grabbable where it was let go");
+    let at = movable(&ws, DimKind::Radius).center;
+    assert!(painted_at(&ctx, &mut ws, at), "kept: its value is painted");
+    let at = leader(&ws).label;
+    frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+    pass(&ctx, &mut ws, 0.25);
+    let lock = ws.kept_labels(&ctx).into_iter().find_map(|l| matches!(l.dimension, Constraint::Radius { .. }).then_some(l.lock)).flatten();
+    assert!(lock.is_some(), "kept: its lock shows");
+    drag_radius(&ctx, &mut ws, DVec2::new(-12.0, 9.0));
+    near(movable(&ws, DimKind::Radius).at, screen(&ws, DVec2::new(-12.0, 9.0)), "kept: dragged again");
+    // A picked circle's radius.
+    let (mut ws, ctx) = picked(json!(["circle", {"center": [0, 0], "radius": 10}]));
+    drag_radius(&ctx, &mut ws, rim);
+    let at = movable(&ws, DimKind::Radius).center;
+    assert!(painted_at(&ctx, &mut ws, at), "circle: its value is painted");
+    drag_radius(&ctx, &mut ws, DVec2::new(-12.0, 9.0));
+    near(movable(&ws, DimKind::Radius).at, screen(&ws, DVec2::new(-12.0, 9.0)), "circle: dragged again");
+}
+
+#[test]
+fn an_unmoved_kept_arc_radius_takes_a_press_on_its_painted_text() {
+    let (mut ws, ctx) = sketch(&[upper_arc(), json!(["constrain", {"kind": "radius", "entities": [0], "value": 10}])]);
+    let l = movable(&ws, DimKind::Radius);
+    let all = painted_values(&ctx, &mut ws);
+    let nearest = all.iter().min_by(|a, b| middle(a).distance(l.center).total_cmp(&middle(b).distance(l.center))).unwrap();
+    let text = egui::Rect::from_points(nearest);
+    let (middle, half) = (text.center(), text.size() / 2.0);
+    for end in [-1.0, 0.0, 1.0] {
+        let at = middle + egui::vec2((half.x - 1.0) * end, 0.0);
+        assert!(l.holds(at), "the painted text at {middle:?} (half {half:?}) is held at {at:?}, grabbed at {:?}", l.center);
+    }
+}
+
+#[test]
+fn a_circles_radius_spot_goes_once_it_is_kept_and_shows_a_diameter() {
+    let (mut ws, ctx) = picked(json!(["circle", {"center": [0, 0], "radius": 10}]));
+    drag_radius(&ctx, &mut ws, DVec2::new(-12.0, 9.0));
+    assert_eq!(ws.shape_spots.len(), 1);
+    let id = ws.session.active_sketch.unwrap();
+    ws.settings.circular_annotations = "Always Diameter".into();
+    ws.session.doc.sketch_mut(id).unwrap().constraints.push(Constraint::Radius {
+        a: shapecraft_doc::Element::Curve { entity: 0 },
+        value: 10.0,
+        spot: None,
+    });
+    frame(&ctx, &mut ws, Vec::new());
+    assert!(ws.shape_spots.is_empty(), "{:?}", ws.shape_spots);
+}
+
+#[test]
 fn a_stale_arc_radius_spot_from_a_trim_draws_sanely() {
     let view = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0));
     for along in [-1.0, f64::NAN, 1e300] {
@@ -636,7 +692,8 @@ fn waits_as(ws: &Workspace, tool: &Tool) -> bool {
 
 #[test]
 fn a_waiting_tools_values_drag_without_drawing() {
-    for (name, tool, clicks) in drawing_tools() {
+    // A polygon's radius, drawn from outside with its "Type", doesn't move.
+    for (name, tool, clicks) in drawing_tools().into_iter().filter(|t| t.0 != "polygon") {
         let (mut ws, ctx) = just_drew(&tool, &clicks);
         let (was, drawn, depth) = (entities(&ws), ws.just_drawn.clone(), ws.session.undo_depth());
         assert!(waits_as(&ws, &tool), "{name}: {:?}", ws.tool);
@@ -667,7 +724,8 @@ fn a_drag_beside_the_value_still_draws_the_next_shape() {
 
 #[test]
 fn a_click_on_a_waiting_tools_value_opens_it() {
-    for (name, tool, clicks) in drawing_tools() {
+    // A polygon's radius, drawn from outside with its "Type", doesn't move.
+    for (name, tool, clicks) in drawing_tools().into_iter().filter(|t| t.0 != "polygon") {
         let (mut ws, ctx) = just_drew(&tool, &clicks);
         let l = ws.movable_labels().swap_remove(0);
         tap(&ctx, &mut ws, l.center);

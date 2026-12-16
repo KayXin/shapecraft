@@ -165,7 +165,9 @@ impl Workspace {
                 let names = Constraint::Radius { a: Element::Curve { entity: d.entity }, value: 0.0, spot: None };
                 // Unmoved it is drawn beside its line, moved in a gap in it: held by its middle, it doesn't jump.
                 let shape = Some((d.entity, d.kind));
-                out.extend(label(names, false, opens(d.entity, d.kind, None), d.line, d.value, shape).map(|l| MovableLabel { at: l.center, ..l }));
+                out.extend(
+                    label(names, false, opens(d.entity, d.kind, None), d.line, d.value, shape).map(|l| MovableLabel { at: l.center, ..l }),
+                );
             }
         }
         // A picked arc's sweep: it only moves, a click opens nothing.
@@ -324,7 +326,22 @@ impl Workspace {
     pub(in crate::workspace) fn forget_label_spots(&mut self) {
         let picks = if self.session.selection.is_empty() { &self.just_drawn } else { &self.session.selection };
         let open = self.session.active_sketch;
-        self.shape_spots.retain(|&(sketch, entity, ..)| open == Some(sketch) && picks.contains(&Pick::SketchEntity { sketch, entity }));
+        // A value is forgotten once its label isn't shown: its element no longer picked, or a circle's R once it is
+        // kept, or shown as Ø. Seen end-on it is only too small to draw, and stays.
+        let as_radius = self.settings.circular_annotations == "Always Radius";
+        let kept: Vec<(ItemId, u32)> = (self.session.doc.sketches.iter())
+            .flat_map(|sk| {
+                sk.constraints.iter().filter_map(move |c| match c {
+                    Constraint::Radius { a, .. } => Some((sk.id, a.entity())),
+                    _ => None,
+                })
+            })
+            .collect();
+        self.shape_spots.retain(|&(sketch, entity, kind, _)| {
+            open == Some(sketch)
+                && picks.contains(&Pick::SketchEntity { sketch, entity })
+                && (kind != DimKind::Radius || as_radius && !kept.contains(&(sketch, entity)))
+        });
         if self.label_spots.is_empty() {
             return;
         }

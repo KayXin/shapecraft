@@ -73,7 +73,11 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
             if a.distance(b) >= min {
                 // Runs on under a value moved past either curve.
                 let u = (q - p).normalize_or_zero();
-                let under = line_under(span.model, p + u * (span.text.anchor - p).dot(u), f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point);
+                let under = line_under(
+                    span.model,
+                    p + u * (span.text.anchor - p).dot(u),
+                    f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point,
+                );
                 if let (Some(from), Some(to)) = (proj.project(under[0]), proj.project(under[1])) {
                     painter.line_segment([from, to], stroke);
                 }
@@ -125,7 +129,12 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
 }
 
 /// A moved offset's leads from the curves' ends to its line: thin where they carry an arc on, plain where they run straight.
-pub(super) fn paint_offset_leads(ws: &Workspace, painter: &egui::Painter, plane: shapecraft_doc::SketchPlane, leads: [Option<OffsetLead>; 2]) {
+pub(super) fn paint_offset_leads(
+    ws: &Workspace,
+    painter: &egui::Painter,
+    plane: shapecraft_doc::SketchPlane,
+    leads: [Option<OffsetLead>; 2],
+) {
     for lead in leads.into_iter().flatten() {
         let (points, stroke) = match lead {
             OffsetLead::Round(arc) => {
@@ -941,7 +950,9 @@ pub(super) fn angle_dim(ws: &Workspace, painter: &egui::Painter, angle: AngleDim
     if angle.opposite {
         let reach = angle.arc.radius + 6.0 * projection.mm_per_point;
         for side in angle.sides {
-            if let (Some(c), Some(end)) = (projection.project(angle.arc.center), projection.project(angle.arc.center + DVec2::from_angle(side) * reach)) {
+            if let (Some(c), Some(end)) =
+                (projection.project(angle.arc.center), projection.project(angle.arc.center + DVec2::from_angle(side) * reach))
+            {
                 painter.line_segment([c, end], white);
             }
         }
