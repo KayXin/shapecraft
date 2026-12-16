@@ -784,6 +784,33 @@ mod tests {
             assert!(!ws.constraint_applies("concentric"));
         }
 
+        #[test]
+        fn a_body_edge_on_the_sketch_plane_shows_blue_under_the_pointer_and_orange_when_picked() {
+            use glam::DVec3;
+            use shapecraft_doc::Pick;
+            use shapecraft_render::{Overlay, Rgba, SceneColors};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            frame(&ctx, &mut ws, Vec::new());
+            let side = ws.to_screen(DVec3::new(200.0, 0.0, 20.0)).unwrap();
+            let Some((edge @ Pick::Edge { .. }, _)) = ws.pick_at(side) else { panic!("no edge") };
+            let lines = |ws: &Workspace, color: Rgba| {
+                ws.overlays()
+                    .iter()
+                    .filter(|o| matches!(o, Overlay::Line { color: c, width, .. } if *c == color && (*width - 2.5).abs() < 1e-6))
+                    .count()
+            };
+            let (blue, orange) = (Rgba::hex(0x2e68ff), SceneColors::default().sketch_selected);
+            assert_eq!(lines(&ws, blue), 0);
+            ws.hover = Some(edge);
+            assert!(lines(&ws, blue) > 0);
+            ws.session.selection = vec![edge];
+            assert!(lines(&ws, orange) > 0);
+            assert_eq!(lines(&ws, blue), 0, "picked, it shows orange only");
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            assert_eq!(lines(&ws, orange), 0, "outside a sketch, body edges keep their own look");
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;
