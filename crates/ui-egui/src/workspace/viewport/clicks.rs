@@ -413,6 +413,7 @@ impl Workspace {
             && let Some(sk) = self.session.doc.sketch(sketch)
         {
             self.live_step = None;
+            self.held_note = false;
             self.side_drag = Some((sketch, entity, sk.entities.clone(), origin));
             return true;
         }
@@ -423,6 +424,7 @@ impl Workspace {
             let edits = self.about_held_center(&base, entity, super::curve_drag::held_side(&base, &constraints, entity, n * d));
             let nothing = d.abs() < 1e-9 || edits.is_empty();
             self.run_live("set_entity", json!({ "sketch": sketch.0, "entities": edits, "keep_sizes": true }), nothing);
+            self.held_note = !nothing && self.session.doc.sketch(sketch).is_none_or(|sk| super::curve_drag::unmoved(&base, &sk.entities));
             self.session.selection = vec![Pick::SketchEntity { sketch, entity }];
         }
         if resp.drag_stopped() {

@@ -177,6 +177,16 @@ fn corner_point(base: &[SketchEntity], mut lines: [u32; 4], k: usize) -> Option<
     })
 }
 
+/// Whether no curve of the sketch moved from `before` (the solve may nudge a free size by a hair).
+pub(super) fn unmoved(before: &[SketchEntity], after: &[SketchEntity]) -> bool {
+    use shapecraft_doc::constraints::points;
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(b, a)| {
+            let (pb, pa) = (points(b), points(a));
+            pb.len() == pa.len() && pb.iter().zip(&pa).all(|(p, q)| p.distance(*q) < 1e-3)
+        })
+}
+
 /// [`moved_side`], unless that changes a size the side's rectangle keeps (the length of a side beside it, or its gap
 /// to the side across): then the whole rectangle moves by `by`.
 pub(super) fn held_side(base: &[SketchEntity], constraints: &[Constraint], line: u32, by: DVec2) -> Vec<serde_json::Value> {
@@ -406,6 +416,7 @@ impl Workspace {
             self.dim_edit = None;
             self.numeric = None;
             self.session.selection = vec![drag.pick()];
+            self.held_note = false;
             self.curve_drag = Some(drag);
         }
         let Some(drag) = self.curve_drag.clone() else { return false };
@@ -429,6 +440,7 @@ impl Workspace {
                 params["hold"] = json!([entity, index]);
             }
             self.run_live("set_entity", params, nothing);
+            self.held_note = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
             self.session.selection = vec![picked];
         }
         if resp.drag_stopped() {
@@ -2011,6 +2023,47 @@ mod tests {
                 );
                 assert_eq!(kept(&ws, 0), 20.0);
             }
+        }
+
+        /// The rectangle 8 from a locked line and 20 wide: its right side can't move, and the banner says why.
+        fn pinned() -> (Workspace, egui::Context) {
+            let (mut ws, ctx) = rectangle_and_line();
+            let gap = json!([{"kind": "segment", "entity": 4, "index": 0}, {"kind": "segment", "entity": 3, "index": 0}]);
+            for c in [
+                json!({"kind": "lock", "entities": [4]}),
+                json!({"kind": "point_distance", "value": 8, "elements": gap}),
+                json!({"kind": "distance", "value": 20, "entities": [0]}),
+            ] {
+                ws.session.execute("constrain", &c).unwrap();
+            }
+            ws.session.selection.clear();
+            let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(21.0, 8.0)));
+            drag(&ctx, &mut ws, from, to);
+            (ws, ctx)
+        }
+
+        #[test]
+        fn a_pinned_rectangle_says_why_it_will_not_move() {
+            let (ws, _) = pinned();
+            let (w, h, mid) = rect_of(&ws);
+            // (The solve may nudge its free height by a hair.)
+            assert!((w - 20.0).abs() < 1e-6 && (h - 8.0).abs() < 1e-3 && mid.distance(DVec2::new(6.0, 8.0)) < 1e-3, "{w} {h} {mid}");
+            assert!(ws.held_note);
+            let hint = crate::workspace::panels::sketch_hint(&ws, &ws.tool);
+            assert_eq!(hint.map(|h| h.0), Some("Held by its dimensions"));
+        }
+
+        #[test]
+        fn the_held_note_goes_away_when_a_drag_moves() {
+            let (mut ws, ctx) = pinned();
+            let lock =
+                ws.session.active_sketch().unwrap().constraints.iter().position(|c| matches!(c, shapecraft_doc::Constraint::Lock { .. }));
+            ws.run("delete_constraint", json!({"index": lock.unwrap()})).unwrap();
+            ws.session.selection.clear();
+            let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(21.0, 8.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert!(rect_of(&ws).2.distance(DVec2::new(6.0, 8.0)) > 1.0, "moved: {:?}", rect_of(&ws));
+            assert!(!ws.held_note);
         }
     }
 }
