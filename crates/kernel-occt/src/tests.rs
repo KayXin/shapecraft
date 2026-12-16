@@ -1438,6 +1438,130 @@ fn unclamped_closed_band_keeps_its_area() {
     assert!((area - length * h).abs() < 0.01 * length * h, "band area {area}, want {}", length * h);
 }
 
+/// Two bands stacked on a rod, each with a surface that starts at its own angle, their rims split at corners that meet
+/// neither start. The rim between them runs across the start of its curve, whichever way that curve is given. Cut at
+/// both seams by the repair, the second band came out torn or empty; the other arc was taken where the curve starts.
+#[test]
+fn bands_that_share_a_split_rim_stay_whole() {
+    use shapecraft_kernel::DVec2;
+    use shapecraft_kernel::brep::{BodyKind, Brep, Curve, Edge, Face, Fin, Nurbs, Surface};
+    use std::f64::consts::{PI, TAU};
+    let (r, h) = (5.0, 4.0);
+    let dir = |a: f64| DVec3::new(a.cos(), a.sin(), 0.0);
+    let side = |start: f64| Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: dir(start), radius: r };
+    let cap = |z: f64| Surface::Plane { origin: DVec3::Z * z, normal: DVec3::Z, x: DVec3::X };
+    let circle = |z: f64, start: f64| Curve::Circle { center: DVec3::Z * z, normal: DVec3::Z, x: dir(start), radius: r };
+    let through = |start: f64| Curve::Through((0..=96).map(|i| dir(start + TAU * (i % 96) as f64 / 96.0) * r + DVec3::Z * h).collect());
+    let on_surface = Curve::OnSurface {
+        surface: 1,
+        uv: Nurbs {
+            degree: 1,
+            poles: vec![DVec2::new(0.0, h), DVec2::new(TAU, h)],
+            weights: None,
+            knots: vec![0.0, TAU],
+            mults: vec![2, 2],
+            periodic: false,
+        },
+    };
+    for (name, between) in [("circle", circle(h, 0.4)), ("points", through(0.4)), ("on the band", on_surface)] {
+        // Corners of the three rims, the surfaces' starts (0.7 and 2.1) and the curves' all at different angles.
+        let corners = [[0.3, 3.5], [1.2, 4.4], [2.9, 5.0]];
+        let vertices = corners.iter().enumerate().flat_map(|(i, c)| c.map(|a| dir(a) * r + DVec3::Z * h * i as f64)).collect();
+        let edge = |c: usize, a: usize, b: usize| Edge { curve: Some(c), reversed: false, start: Some(a), end: Some(b), tolerance: None };
+        let rim = |i: usize, forward: bool| {
+            let fin = |edge| Fin { edge, forward, pcurve: None };
+            if forward { vec![fin(2 * i), fin(2 * i + 1)] } else { vec![fin(2 * i + 1), fin(2 * i)] }
+        };
+        let face = |surface, flip, loops| Face { surface, flip, loops, color: None };
+        let b = Brep {
+            kind: BodyKind::Solid,
+            surfaces: vec![cap(0.0), side(0.7), side(2.1), cap(2.0 * h)],
+            curves: vec![circle(0.0, 0.0), between, circle(2.0 * h, 1.0)],
+            vertices,
+            edges: vec![edge(0, 0, 1), edge(0, 1, 0), edge(1, 2, 3), edge(1, 3, 2), edge(2, 4, 5), edge(2, 5, 4)],
+            faces: vec![
+                face(0, true, vec![rim(0, false)]),
+                face(1, false, vec![rim(0, true), rim(1, false)]),
+                face(2, false, vec![rim(1, true), rim(2, false)]),
+                face(3, false, vec![rim(2, true)]),
+            ],
+            shells: vec![vec![0, 1, 2, 3]],
+        };
+        let kk = k();
+        let (s, index) = kk.from_brep_faces(&b).unwrap();
+        assert_eq!(kk.face_count(&s).unwrap(), 4, "{name}");
+        for (i, want) in [PI * r * r, TAU * r * h, TAU * r * h, PI * r * r].into_iter().enumerate() {
+            let (area, _) = kk.measure(&s, SubShape::Face(index[i].expect("one face each"))).unwrap();
+            assert!((area - want).abs() < 1e-3 * want, "{name}: face {i} is {area}, want {want}");
+        }
+        let mesh = kk.tessellate(&s, 0.01).unwrap();
+        let (v, drawn) = (kk.mass_props(&s).unwrap().volume, mesh.mass_props().volume);
+        let want = PI * r * r * 2.0 * h;
+        assert!((v - want).abs() < 1e-3 * want && (drawn - want).abs() < 0.01 * want, "{name}: volume {v}, drawn {drawn}, want {want}");
+    }
+}
+
+/// A STEP face on the offset of a wall whose profile is written in two pieces of unequal pace (full inner knots, as
+/// other apps export thin shells). OCCT's translator refuses such an offset and dropped the face.
+#[test]
+fn step_faces_on_offsets_of_full_knot_surfaces_come_in() {
+    let corner = [(0.0, 0.0), (20.0, 0.0), (20.0, 8.0), (0.0, 8.0)];
+    let mut t = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
+    );
+    for (i, x) in [0.0, 5.0, 10.0, 12.0, 20.0].iter().enumerate() {
+        t += &format!("#{}=CARTESIAN_POINT('',({x:?},0.,0.));\n", i + 1);
+    }
+    t += "#6=B_SPLINE_CURVE_WITH_KNOTS('',2,(#1,#2,#3,#4,#5),.UNSPECIFIED.,.F.,.F.,(3,2,3),(0.,1.,2.),.UNSPECIFIED.);\n\
+          #7=DIRECTION('',(0.,0.,1.));\n#8=VECTOR('',#7,1.);\n#9=SURFACE_OF_LINEAR_EXTRUSION('',#6,#8);\n#10=OFFSET_SURFACE('',#9,3.,.F.);\n";
+    for (i, (x, z)) in corner.iter().enumerate() {
+        let (xn, zn) = corner[(i + 1) % 4];
+        let n = 20 + 10 * i;
+        let d = (xn - x, zn - z);
+        let len = f64::hypot(d.0, d.1);
+        t += &format!(
+            "#{n}=CARTESIAN_POINT('',({x:?},-3.,{z:?}));\n#{}=VERTEX_POINT('',#{n});\n#{}=DIRECTION('',({:?},0.,{:?}));\n#{}=VECTOR('',#{},{len:?});\n#{}=LINE('',#{n},#{});\n#{}=EDGE_CURVE('',#{},#{},#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n",
+            n + 1,
+            n + 2,
+            d.0 / len,
+            d.1 / len,
+            n + 3,
+            n + 2,
+            n + 4,
+            n + 3,
+            n + 5,
+            n + 1,
+            20 + 10 * ((i + 1) % 4) + 1,
+            n + 4,
+            n + 6,
+            n + 5,
+        );
+    }
+    t += "#60=EDGE_LOOP('',(#26,#36,#46,#56));\n#61=FACE_OUTER_BOUND('',#60,.T.);\n#62=ADVANCED_FACE('',(#61),#10,.T.);\n\
+          #63=OPEN_SHELL('',(#62));\n#64=SHELL_BASED_SURFACE_MODEL('',(#63));\n\
+          #70=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#71=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n\
+          #72=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());\n\
+          #73=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#70,#71,#72))REPRESENTATION_CONTEXT('',''));\n\
+          #74=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#64),#73);\n#75=APPLICATION_CONTEXT('automotive design');\n\
+          #76=PRODUCT_CONTEXT('',#75,'mechanical');\n#77=PRODUCT('p','p','',(#76));\n#78=PRODUCT_DEFINITION_FORMATION('','',#77);\n\
+          #79=PRODUCT_DEFINITION_CONTEXT('part definition',#75,'design');\n#80=PRODUCT_DEFINITION('design','',#78,#79);\n\
+          #81=PRODUCT_DEFINITION_SHAPE('','',#80);\n#82=SHAPE_DEFINITION_REPRESENTATION(#81,#74);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let kk = k();
+    // The same file in meters: a thousand times the size, and the fit as close as before.
+    for (name, text, scale) in [("mm", t.clone(), 1.0), ("m", t.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)"), 1000.0)] {
+        let path = std::env::temp_dir().join(format!("sc-step-offset-{name}-{}.step", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let read = kk.read_step_parts(&path);
+        let _ = std::fs::remove_file(&path);
+        let parts = read.unwrap();
+        assert_eq!((parts.len(), kk.face_count(&parts[0].0).unwrap()), (1, 1), "{name}");
+        let (area, c) = kk.measure(&parts[0].0, SubShape::Face(0)).unwrap();
+        let want = 160.0 * scale * scale;
+        assert!((area - want).abs() < 3e-3 * want, "{name}: area {area}, want {want}");
+        assert!(c.distance(DVec3::new(10.0, -3.0, 4.0) * scale) < 0.05 * scale, "{name}: {c}");
+    }
+}
+
 /// A bad read inside the kernel (#91) fails the operation; the app, the thread and the next operation go on.
 #[test]
 fn a_bad_read_inside_the_kernel_is_an_error() {

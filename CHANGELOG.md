@@ -2,6 +2,22 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.12-alpha
+**Large imported projects come in much truer: rolled edges, thin shells, rings and stitched parts (thanks jgjd691995 on
+Discord for the test projects).**
+### Changed
+- **Reading a large project is faster again.** Copies of one imported part are read once, and pairing parts with their
+  history no longer builds every part twice.
+### Fixed
+- **Faces that go all the way round stay whole.** Rings, cones and round walls next to each other could come in torn,
+  doubled or empty where their seams met.
+- **Edges that cross a curve's start take the right way round,** so faces of small formed parts no longer turn inside
+  out or go missing.
+- **Rounded edges follow their true path,** on closed rings and where they meet another surface too.
+- **Edges between curved surfaces are placed exactly** instead of through a few far-apart points.
+- **Stitched parts with loose edges draw cleanly.** Narrow faces keep their own outline instead of a straight cut.
+- **STEP files: faces offset from another surface are no longer dropped,** so thin-shelled parts come in closed.
+
 ## 0.14.11-alpha
 **Very large .shapr projects open whole, and in minutes (thanks jgjd691995 on Discord for the test projects).**
 ### New

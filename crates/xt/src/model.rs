@@ -54,10 +54,18 @@ pub enum AttrValue {
     Other,
 }
 
+const BODY: u16 = 12;
+
 /// Every BODY node in the file, in file order.
 pub fn bodies(f: &XtFile) -> Result<Vec<Body>> {
-    let body_ty = 12;
-    f.nodes.iter().filter(|n| n.ty == body_ty).map(|n| body(f, n)).collect()
+    f.nodes.iter().filter(|n| n.ty == BODY).map(|n| body(f, n, false)).collect()
+}
+
+/// The corners of the file's first body (mm), without building its surfaces and curves: what sizing it takes, in a
+/// small part of the time.
+pub fn first_corners(f: &XtFile) -> Result<Vec<DVec3>> {
+    let n = f.nodes.iter().find(|n| n.ty == BODY).ok_or_else(|| bad("no body"))?;
+    Ok(body(f, n, true)?.brep.vertices)
 }
 
 struct Cx<'a> {
@@ -69,6 +77,8 @@ struct Cx<'a> {
     edges: HashMap<u32, usize>,
     /// Surface node → the corner points (mm) of the faces lying on it, worked out when a blend first asks.
     corners: Option<HashMap<u32, Vec<DVec3>>>,
+    /// Corners only: surfaces and curves are left out (every one stands for the first).
+    bare: bool,
 }
 
 fn bad(msg: impl Into<String>) -> Error {
@@ -158,6 +168,9 @@ impl<'a> Cx<'a> {
 
     /// Surface index in the B-rep and whether its natural normal points opposite the file's.
     fn surface(&mut self, p: u32) -> Result<(usize, bool)> {
+        if self.bare {
+            return Ok((0, false));
+        }
         if let Some(&s) = self.surfaces.get(&p) {
             return Ok(s);
         }
@@ -382,6 +395,9 @@ impl<'a> Cx<'a> {
 
     /// Curve index and whether the file's curve runs against its natural direction.
     fn curve(&mut self, p: u32) -> Result<(usize, bool)> {
+        if self.bare {
+            return Ok((0, false));
+        }
         if let Some(&c) = self.curves.get(&p) {
             return Ok(c);
         }
@@ -608,26 +624,42 @@ impl<'a> Cx<'a> {
                 Some(blend::project(surfaces, x, c)?.0)
             }));
         }
+        // Where a rolling-ball blend meets another surface: the blend is the pipe the ball sweeps, not the spline made
+        // for it. Charts of these can be a few points millimeters from the curve between them.
+        let ball = match (ka.as_str(), kb.as_str()) {
+            ("BLENDED_EDGE", "BLENDED_EDGE") => None,
+            ("BLENDED_EDGE", _) => Some((ptrs[0], ptrs[1])),
+            (_, "BLENDED_EDGE") => Some((ptrs[1], ptrs[0])),
+            _ => None,
+        };
+        if let Some((blend, other)) = ball {
+            let Some(blend) =
+                self.node(blend).filter(|b| self.ptr(b, "spine") != 0 && self.get(b, "blend_type").and_then(Val::char) == Some(b'R'))
+            else {
+                return Ok(None);
+            };
+            let Ok(s) = self.blend_supports(blend) else { return Ok(None) };
+            let Ok((other, _)) = self.surface(other) else { return Ok(None) };
+            let surfaces = &self.b.surfaces;
+            if local_only(surfaces, other) {
+                return Ok(None);
+            }
+            return Ok(blend::densify(chart, 48, |p| {
+                blend::meet(|p| blend::project(surfaces, other, p), |p| blend::on_ball(surfaces, s, p), p)
+            }));
+        }
         let (Ok((a, false)), Ok((b, false))) = (self.surface(ptrs[0]), self.surface(ptrs[1])) else { return Ok(None) };
         let surfaces = &self.b.surfaces;
-        // Closest points on a spline surface (or an offset of one) are only local: on a thread's flank they can jump a
-        // turn, round a closed duct they land on the far side. Keep the chart there (blends above still use them,
-        // near their supports).
-        let spline = |k: usize| {
-            let mut k = k;
-            // An offset is as local as the surface under it.
-            for _ in 0..8 {
-                match surfaces.get(k) {
-                    Some(Surface::Offset { basis, .. }) => k = *basis,
-                    other => return matches!(other, Some(Surface::BSpline(_))),
-                }
+        let exact = |p: DVec3| blend::on_both(surfaces, Support::Surface(a, 0.0), Support::Surface(b, 0.0), p);
+        if [a, b].into_iter().any(|k| local_only(surfaces, k)) {
+            // A coarse chart (points 270 mm apart seen, the curve between them 1.6 mm off) is still worth refining
+            // where every one of its own points is found again in its place.
+            let sound = chart.len() <= 32 && chart.iter().all(|&p| exact(p).is_some_and(|q| q.distance(p) <= 1e-3));
+            if !sound {
+                return Ok(None);
             }
-            true
-        };
-        if [a, b].into_iter().any(spline) {
-            return Ok(None);
         }
-        Ok(blend::densify(chart, 32, |p| blend::on_both(surfaces, Support::Surface(a, 0.0), Support::Surface(b, 0.0), p)))
+        Ok(blend::densify(chart, 32, exact))
     }
 
     fn vertex(&mut self, p: u32) -> Result<Option<usize>> {
@@ -682,6 +714,13 @@ impl<'a> Cx<'a> {
             // The kernel projects the edge onto its other faces itself: cheap onto a plane or a cylinder, slow onto
             // a spline surface. So place it on the costliest surface first.
             cands.sort_by_key(|&c| self.projection_cost(c));
+            // Where the faces only meet roughly (a gap of millimeters is seen in stitched models), each has its own
+            // curve, and the edge is drawn for both along one of them: the smaller face's. The other's gap doesn't show
+            // on a large face, but it can be as wide as a narrow one.
+            if tolerance.is_some_and(|t| t > 0.05) {
+                let size = |c: u32| fins.iter().find(|f| self.ptr(f, "curve") == c).map_or(f64::MAX, |f| self.face_span(f));
+                cands.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
+            }
             let mut found = Err(bad(format!("edge #{p} has no curve")));
             for c in cands {
                 found = self.curve(c);
@@ -706,6 +745,25 @@ impl<'a> Cx<'a> {
         self.b.edges.push(Edge { curve: Some(curve), reversed, start, end, tolerance });
         self.edges.insert(p, i);
         Ok(i)
+    }
+
+    /// How far the corners of the loop a fin is in reach: the diagonal of the box around them.
+    fn face_span(&self, fin: &Node) -> f64 {
+        let (mut lo, mut hi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        let first = self.ptr(fin, "forward");
+        let mut p = first;
+        for _ in 0..1 << 16 {
+            let Some(f) = self.node(p) else { break };
+            let at = self.node(self.ptr(f, "vertex")).and_then(|v| self.node(self.ptr(v, "point"))).and_then(|v| self.vec(v, "pvec").ok());
+            if let Some(q) = at {
+                (lo, hi) = (lo.min(q), hi.max(q));
+            }
+            p = self.ptr(f, "forward");
+            if p == first {
+                break;
+            }
+        }
+        if lo.x <= hi.x { lo.distance(hi) } else { f64::MAX }
     }
 
     fn face(&mut self, n: &'a Node) -> Result<Face> {
@@ -796,7 +854,7 @@ impl<'a> Cx<'a> {
     }
 }
 
-fn body(f: &XtFile, n: &Node) -> Result<Body> {
+fn body(f: &XtFile, n: &Node, bare: bool) -> Result<Body> {
     let mut cx = Cx {
         f,
         b: Brep::default(),
@@ -805,6 +863,7 @@ fn body(f: &XtFile, n: &Node) -> Result<Body> {
         vertices: HashMap::new(),
         edges: HashMap::new(),
         corners: None,
+        bare,
     };
     cx.b.kind = match f.field(n, "body_type").and_then(Val::int) {
         Some(2) => BodyKind::Wire,
@@ -909,9 +968,11 @@ fn body(f: &XtFile, n: &Node) -> Result<Body> {
         Some(AttrValue::Reals(r)) if r.len() >= 3 => Some([r[0] as f32, r[1] as f32, r[2] as f32]),
         _ => None,
     });
-    join_split_walls(&mut cx.b, &mut face_ids);
-    // Adds edges, never faces: `face_ids` stays parallel to the faces.
-    split_wall_rings(&mut cx.b);
+    if !bare {
+        join_split_walls(&mut cx.b, &mut face_ids);
+        // Adds edges, never faces: `face_ids` stays parallel to the faces.
+        split_wall_rings(&mut cx.b);
+    }
     Ok(Body { node: n.index, brep: cx.b, name, color, attributes, face_ids, mesh, face_materials, face_translucency })
 }
 
@@ -1550,6 +1611,20 @@ fn comb(cx: &Cx<'_>, comb: &Node, count_field: &str) -> Vec<f64> {
     let n = cx.get(comb, count_field).and_then(Val::int).unwrap_or(i64::MAX).max(0) as usize;
     out.truncate(if count_field == "n_vectors" { n.saturating_mul(3) } else { n });
     out
+}
+
+/// Closest points on a spline surface (or an offset of one) are only local: on a thread's flank they can jump a turn,
+/// round a closed duct they land on the far side. An intersection keeps its chart there (blends still use them, near
+/// their supports).
+fn local_only(surfaces: &[Surface], mut k: usize) -> bool {
+    // An offset is as local as the surface under it.
+    for _ in 0..8 {
+        match surfaces.get(k) {
+            Some(Surface::Offset { basis, .. }) => k = *basis,
+            other => return matches!(other, Some(Surface::BSpline(_))),
+        }
+    }
+    true
 }
 
 /// A mesh position (meters) placed by its MESH's transform, in millimeters: rotated, shifted, then scaled.

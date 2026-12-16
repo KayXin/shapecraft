@@ -229,6 +229,117 @@ impl Brep {
         self.vertices.iter_mut().for_each(p);
     }
 
+    /// Turns the round surfaces and whole circles about one axis to start at the same angle.
+    ///
+    /// A face that goes all the way round (a band between two rims) needs a seam where its surface starts. Files don't
+    /// say where, so each band and each rim comes with a start of its own, and a kernel that cuts every band at its own
+    /// seam cuts the rims they share again and again (and can lose a thin band that way). Turning a surface or a circle
+    /// about its own axis changes nothing about its shape. Where one can't turn (a face that isn't a plain band lies on
+    /// it, a rim has a vertex, a curve is stored in its (u, v)), the others line up with it.
+    pub fn align_seams(&mut self) {
+        let closed = |e: &Edge| e.start == e.end;
+        let mut fixed = vec![false; self.surfaces.len()];
+        let mut fixed_curve = vec![false; self.curves.len()];
+        for c in &self.curves {
+            if let Curve::OnSurface { surface, .. } = c
+                && let Some(f) = fixed.get_mut(*surface)
+            {
+                *f = true;
+            }
+        }
+        for s in &self.surfaces {
+            match s {
+                Surface::Extrusion { curve, .. } | Surface::Revolution { curve, .. } => {
+                    if let Some(f) = fixed_curve.get_mut(*curve) {
+                        *f = true;
+                    }
+                }
+                Surface::Offset { basis, .. } => {
+                    if let Some(f) = fixed.get_mut(*basis) {
+                        *f = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut used = vec![false; self.surfaces.len()];
+        for f in &self.faces {
+            let Some(u) = used.get_mut(f.surface) else { return };
+            *u = true;
+            let band = f.loops.iter().all(|l| l.len() == 1 && self.edges.get(l[0].edge).is_some_and(closed));
+            fixed[f.surface] |= !band;
+        }
+        let unit = |v: DVec3| v.normalize_or_zero();
+        // Each axis (a point on it and its direction) and the direction everything round it starts at. The first to
+        // speak for an axis decides: first what can't turn, then rims with a vertex, then whatever comes first.
+        let mut axes: Vec<(DVec3, DVec3, DVec3)> = Vec::new();
+        let find = |axes: &[(DVec3, DVec3, DVec3)], o: DVec3, a: DVec3| {
+            let near = |(p, d, _): &(DVec3, DVec3, DVec3)| d.cross(a).length() < 1e-9 && (o - *p).cross(*d).length() < 1e-6;
+            axes.iter().find(|t| near(t)).map(|t| t.2)
+        };
+        let round = |s: &Surface| match s {
+            Surface::Cylinder { origin, axis, x, .. } | Surface::Cone { origin, axis, x, .. } => Some((*origin, *axis, *x)),
+            Surface::Torus { center, axis, x, .. } => Some((*center, *axis, *x)),
+            _ => None,
+        };
+        let mut say = |o: DVec3, a: DVec3, x: DVec3| {
+            let a = unit(a);
+            let x = unit(x - x.dot(a) * a);
+            if a != DVec3::ZERO && x != DVec3::ZERO && find(&axes, o, a).is_none() {
+                axes.push((o, a, x));
+            }
+        };
+        let rim = |e: &Edge| match e.curve.filter(|&c| closed(e) && !fixed_curve[c]).map(|c| &self.curves[c]) {
+            Some(Curve::Circle { center, normal, x, .. }) => Some((*center, *normal, *x)),
+            _ => None,
+        };
+        for (_, s) in self.surfaces.iter().enumerate().filter(|&(i, _)| used[i] && fixed[i]) {
+            if let Some((o, a, x)) = round(s) {
+                say(o, a, x);
+            }
+        }
+        for e in &self.edges {
+            if let (Some((o, a, _)), Some(&v)) = (rim(e), e.start.and_then(|v| self.vertices.get(v))) {
+                say(o, a, v - o);
+            }
+        }
+        for s in &self.surfaces {
+            if let Some((o, a, x)) = round(s) {
+                say(o, a, x);
+            }
+        }
+        for e in &self.edges {
+            if let Some((o, a, x)) = rim(e) {
+                say(o, a, x);
+            }
+        }
+        // Square to the thing's own axis, which may differ from the group's in its last digits.
+        let turned = |o: DVec3, a: DVec3| {
+            let a = unit(a);
+            find(&axes, o, a).map(|x| unit(x - x.dot(a) * a)).filter(|x| *x != DVec3::ZERO)
+        };
+        let rims: Vec<(usize, DVec3)> = self
+            .edges
+            .iter()
+            .filter(|e| e.start.is_none())
+            .filter_map(|e| rim(e).and_then(|(o, a, _)| Some((e.curve?, turned(o, a)?))))
+            .collect();
+        for (i, s) in self.surfaces.iter_mut().enumerate() {
+            if fixed[i] || !used[i] {
+                continue;
+            }
+            let Some(to) = round(s).and_then(|(o, a, _)| turned(o, a)) else { continue };
+            if let Surface::Cylinder { x, .. } | Surface::Cone { x, .. } | Surface::Torus { x, .. } = s {
+                *x = to;
+            }
+        }
+        for (c, to) in rims {
+            if let Curve::Circle { x, .. } = &mut self.curves[c] {
+                *x = to;
+            }
+        }
+    }
+
     /// Scales the body about `center` by a positive factor per world axis. A uniform scale is exact for every
     /// surface; an uneven one keeps planes, lines and splines exact, turns circles into ellipses and cylinders into
     /// elliptic extrusions, and refuses cones, spheres, tori and surfaces built on others (no exact form for those).
@@ -656,6 +767,54 @@ pub mod flat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bands_about_one_axis_start_at_the_same_angle() {
+        let tube = |start: DVec3, radius: f64| Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: start, radius };
+        let ring = |start: DVec3, z: f64| Curve::Circle { center: DVec3::Z * z, normal: DVec3::Z, x: start, radius: 1.0 };
+        let whole = |c: usize| Edge { curve: Some(c), reversed: false, start: None, end: None, tolerance: None };
+        let band = |surface: usize, a: usize, b: usize| Face {
+            surface,
+            flip: false,
+            loops: [a, b].map(|edge| vec![Fin { edge, forward: edge == a, pcurve: None }]).to_vec(),
+            color: None,
+        };
+        let diagonal = DVec3::new(0.6, 0.8, 0.0);
+        let mut b = Brep {
+            kind: BodyKind::Sheet,
+            surfaces: vec![tube(DVec3::X, 1.0), tube(diagonal, 1.0), tube(-DVec3::Y, 2.0)],
+            curves: vec![ring(DVec3::Y, 0.0), ring(-DVec3::X, 1.0), ring(diagonal, 2.0)],
+            edges: (0..3).map(whole).collect(),
+            faces: vec![band(0, 0, 1), band(1, 1, 2)],
+            shells: vec![vec![0, 1]],
+            ..Brep::default()
+        };
+        let x = |b: &Brep, i: usize| match b.surfaces[i] {
+            Surface::Cylinder { x, .. } => x,
+            _ => unreachable!(),
+        };
+        let rim = |b: &Brep, i: usize| match b.curves[i] {
+            Curve::Circle { x, .. } => x,
+            _ => unreachable!(),
+        };
+        let given = b.clone();
+        b.align_seams();
+        for i in 0..2 {
+            assert!(x(&b, i).distance(DVec3::X) < 1e-12);
+        }
+        for i in 0..3 {
+            assert!(rim(&b, i).distance(DVec3::X) < 1e-12);
+        }
+        // A surface no face is on stays as it was.
+        assert_eq!(x(&b, 2), -DVec3::Y);
+        // With a corner on a rim, everything lines up with the corner, and that rim keeps its curve.
+        let mut b = given;
+        b.vertices.push(DVec3::new(0.0, -1.0, 1.0));
+        (b.edges[1].start, b.edges[1].end) = (Some(0), Some(0));
+        b.align_seams();
+        assert!(x(&b, 0).distance(-DVec3::Y) < 1e-12 && x(&b, 1).distance(-DVec3::Y) < 1e-12);
+        assert_eq!(rim(&b, 1), -DVec3::X);
+    }
 
     #[test]
     fn flat_round_trip() {

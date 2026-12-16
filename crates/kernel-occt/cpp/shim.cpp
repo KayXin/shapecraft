@@ -142,6 +142,8 @@
 #include <Message_PrinterOStream.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
+#include <TCollection_AsciiString.hxx>
+#include <TColStd_SequenceOfAsciiString.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <XCAFApp_Application.hxx>
@@ -710,6 +712,27 @@ void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle) {
 
 }  // namespace
 
+// From brep.cpp.
+bool sk_has_step_offsets(const Handle(StepData_StepModel)& model);
+void sk_fit_step_offsets(const Handle(StepData_StepModel)& model, double mm_per_unit, double radians_per_unit);
+
+// Reads the file and makes its surfaces ones OCCT can translate.
+static bool read_step_file(STEPControl_Reader& reader, const char* path) {
+  if (reader.ReadFile(path) != IFSelect_RetDone) return false;
+  if (!sk_has_step_offsets(reader.StepModel())) return true;
+  TColStd_SequenceOfAsciiString lengths, angles, solid;
+  reader.FileUnits(lengths, angles, solid);
+  auto is = [](const TColStd_SequenceOfAsciiString& names, const char* name) {
+    if (names.IsEmpty()) return false;
+    TCollection_AsciiString n = names.First();
+    n.LowerCase();
+    return n.IsEqual(name);
+  };
+  const double mm = is(lengths, "metre") ? 1000.0 : is(lengths, "centimetre") ? 10.0 : is(lengths, "inch") ? 25.4 : is(lengths, "foot") ? 304.8 : 1.0;
+  sk_fit_step_offsets(reader.StepModel(), mm, is(angles, "degree") ? std::acos(-1.0) / 180.0 : 1.0);
+  return true;
+}
+
 extern "C" {
 
 // How many triangles a mesh of the shape at `deflection` has, made on a copy (the shape keeps its own), and the
@@ -862,7 +885,7 @@ int sk_write_step(const SkShape* const* shapes, size_t n, const char* path) {
 int sk_read_step(const char* path, SkShape*** out, size_t* n) {
   return guard([&] {
     STEPControl_Reader reader;
-    if (reader.ReadFile(path) != IFSelect_RetDone) return fail("could not read STEP file");
+    if (!read_step_file(reader, path)) return fail("could not read STEP file");
     reader.TransferRoots();
     TopoDS_Shape root = reader.OneShape();
     if (root.IsNull()) return fail("STEP file has no shapes");
@@ -882,7 +905,7 @@ int sk_read_step(const char* path, SkShape*** out, size_t* n) {
 int sk_read_step_roots(const char* path, SkShape*** out, size_t* n) {
   return guard([&] {
     STEPControl_Reader reader;
-    if (reader.ReadFile(path) != IFSelect_RetDone) return fail("could not read STEP file");
+    if (!read_step_file(reader, path)) return fail("could not read STEP file");
     reader.TransferRoots();
     const int m = reader.NbShapes();
     if (m <= 0) return fail("STEP file has no shapes");
@@ -1019,7 +1042,7 @@ int sk_read_step_doc(const char* path, SkShape*** out, size_t* n) {
     reader.SetColorMode(true);
     reader.SetNameMode(true);
     reader.SetLayerMode(false);
-    if (reader.ReadFile(path) != IFSelect_RetDone) {
+    if (!read_step_file(reader.ChangeReader(), path)) {
       app->Close(doc);
       return fail("could not read STEP file");
     }

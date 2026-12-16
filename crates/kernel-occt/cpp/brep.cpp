@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <chrono>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -59,7 +60,23 @@
 #include <gp_Elips.hxx>
 #include <algorithm>
 #include <ShapeBuild_ReShape.hxx>
+#include <Geom2d_Line.hxx>
+#include <TopTools_MapOfShape.hxx>
+#include <gp_Dir2d.hxx>
 #include <ShapeFix_Shape.hxx>
+#include <StepData_Factors.hxx>
+#include <StepData_StepModel.hxx>
+#include <StepGeom_OffsetSurface.hxx>
+#include <StepShape_FaceSurface.hxx>
+#include <StepToGeom.hxx>
+#include <gp.hxx>
+#include <StepGeom_CartesianPoint.hxx>
+#include <StepShape_VertexPoint.hxx>
+#include <StepShape_Edge.hxx>
+#include <StepShape_FaceBound.hxx>
+#include <StepShape_OrientedEdge.hxx>
+#include <StepShape_EdgeLoop.hxx>
+#include <GeomToStep_MakeSurface.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <Geom2dAPI_ProjectPointOnCurve.hxx>
@@ -707,6 +724,8 @@ double foot(const Handle(Geom_Surface)& s, const gp_Pnt& p, gp_Pnt2d& uv) {
     if (periodic || Precision::IsInfinite(lo) || Precision::IsInfinite(hi)) return x;
     return std::min(std::max(x, lo), hi);
   };
+  const double wide = Precision::IsInfinite(u0) || Precision::IsInfinite(u1) ? 1 : u1 - u0;
+  const double tall = Precision::IsInfinite(v0) || Precision::IsInfinite(v1) ? 1 : v1 - v0;
   double u = uv.X(), v = uv.Y();
   for (int it = 0; it < 30; ++it) {
     gp_Pnt q;
@@ -717,6 +736,14 @@ double foot(const Handle(Geom_Surface)& s, const gp_Pnt& p, gp_Pnt2d& uv) {
     double det = a * c - b * b;
     if (!(std::fabs(det) > 1e-300)) break;
     double du = (r1 * c - r2 * b) / det, dv = (a * r2 - b * r1) / det;
+    // At a pole (the tip of a dome) every v is the same point: v stays as it was, else it runs off to anywhere.
+    if (std::sqrt(c) * tall < 1e-5 && a > 0) {
+      dv = 0;
+      du = r1 / a;
+    } else if (std::sqrt(a) * wide < 1e-5 && c > 0) {
+      du = 0;
+      dv = r2 / c;
+    }
     double nu = clamp(u + du, u0, u1, pu), nv = clamp(v + dv, v0, v1, pv);
     bool done = std::fabs(nu - u) < 1e-13 * (1 + std::fabs(u)) && std::fabs(nv - v) < 1e-13 * (1 + std::fabs(v));
     u = nu;
@@ -795,16 +822,26 @@ void pcurves_by_marching(BRep_Builder& bb, const TopoDS_Shape& shape) {
         double tol = std::max(BRep_Tool::Tolerance(e), 1e-6), worst = 0;
         gp_Pnt2d at;
         {
-          GeomAPI_ProjectPointOnSurf ps(c->Value(f), s);
+          GeomAPI_ProjectPointOnSurf ps(c->Value(f + (l - f) * (n / 2) / n), s);
           if (ps.NbPoints() == 0) continue;
           double u, v;
           ps.LowerDistanceParameters(u, v);
           at.SetCoord(u, v);
         }
+        // From the middle out to both ends: an end may sit at a pole of the surface, where (u, v) can't be found from
+        // the point alone.
         bool ok = true;
-        for (int j = 0; j <= n && ok; ++j) {
+        const gp_Pnt2d middle = at;
+        for (int i = 0; i <= n && ok; ++i) {
+          const int j = i <= n - n / 2 ? n / 2 + i : n - i;
           double t = f + (l - f) * j / n;
+          if (i == n - n / 2 + 1) at = uv->Value(n / 2 + 1);
+          const gp_Pnt2d before = i == 0 ? middle : at;
           double d = foot(s, c->Value(t), at);
+          // Round a thin tube a step along the rim is many times the tube's radius, and Newton comes back whole turns
+          // away: the turn nearest the point before is the one the curve is on.
+          if (i > 0 && pu > 0) at.SetX(at.X() - pu * std::round((at.X() - before.X()) / pu));
+          if (i > 0 && pv > 0) at.SetY(at.Y() - pv * std::round((at.Y() - before.Y()) / pv));
           worst = std::max(worst, d);
           if (d > 10 * tol + 1e-2) ok = false;
           uv->SetValue(j + 1, at);
@@ -907,6 +944,17 @@ Handle(Geom_Curve) read_curve3(Rd& r, size_t kind) {
       if (np < 2) throw Bad{"interpolated curve needs two points"};
       Handle(TColgp_HArray1OfPnt) pts = new TColgp_HArray1OfPnt(1, int(np));
       for (size_t i = 0; i < np; ++i) pts->SetValue(int(i) + 1, r.p());
+      // A curve that comes back to its start without a corner there goes round smoothly (and an edge may then run
+      // across its start).
+      const bool ring = np > 4 && pts->Value(1).Distance(pts->Value(int(np))) < 1e-6 &&
+                        gp_Vec(pts->Value(1), pts->Value(2)).Angle(gp_Vec(pts->Value(int(np) - 1), pts->Value(int(np)))) < 0.8;
+      if (ring) {
+        Handle(TColgp_HArray1OfPnt) once = new TColgp_HArray1OfPnt(1, int(np) - 1);
+        for (int i = 1; i < int(np); ++i) once->SetValue(i, pts->Value(i));
+        GeomAPI_Interpolate round(once, true, 1e-7);
+        round.Perform();
+        if (round.IsDone()) return Handle(Geom_Curve)(round.Curve());
+      }
       GeomAPI_Interpolate in(pts, false, 1e-7);
       in.Perform();
       if (!in.IsDone()) throw Bad{"could not interpolate an intersection curve"};
@@ -949,6 +997,376 @@ struct Curve {
   Handle(Geom2d_Curve) c2;
   long surface = -1;
 };
+
+// A curve in (u, v) that goes right round a periodic surface, carried on for a second turn (its parameters run on at
+// the same pace); null for any other curve.
+Handle(Geom2d_BSplineCurve) two_turns(const Handle(Geom2d_Curve)& given, const Handle(Geom_Surface)& s) {
+  Handle(Geom2d_BSplineCurve) c = Handle(Geom2d_BSplineCurve)::DownCast(given);
+  if (c.IsNull() || c->IsPeriodic()) return {};
+  const gp_Vec2d turn(c->StartPoint(), c->EndPoint());
+  auto whole = [](double x, bool periodic, double period) {
+    if (!periodic) return std::fabs(x) < 1e-9;
+    return std::fabs(x / period - std::round(x / period)) < 1e-6;
+  };
+  if (turn.Magnitude() < 1e-9 || !whole(turn.X(), s->IsUPeriodic(), s->IsUPeriodic() ? s->UPeriod() : 0) ||
+      !whole(turn.Y(), s->IsVPeriodic(), s->IsVPeriodic() ? s->VPeriod() : 0))
+    return {};
+  const int n = c->NbPoles(), nk = c->NbKnots(), deg = c->Degree();
+  if (c->Multiplicity(1) != deg + 1 || c->Multiplicity(nk) != deg + 1) return {};
+  TColgp_Array1OfPnt2d poles(1, 2 * n - 1);
+  TColStd_Array1OfReal w(1, 2 * n - 1), k(1, 2 * nk - 1);
+  TColStd_Array1OfInteger m(1, 2 * nk - 1);
+  const double span = c->LastParameter() - c->FirstParameter(), weight = c->Weight(n) / c->Weight(1);
+  for (int i = 1; i <= n; ++i) {
+    poles(i) = c->Pole(i);
+    w(i) = c->Weight(i);
+    if (i == 1) continue;
+    poles(n + i - 1) = c->Pole(i).Translated(turn);
+    w(n + i - 1) = c->Weight(i) * weight;
+  }
+  for (int i = 1; i <= nk; ++i) {
+    k(i) = c->Knot(i);
+    m(i) = c->Multiplicity(i);
+    if (i == 1) continue;
+    k(nk + i - 1) = c->Knot(i) + span;
+    m(nk + i - 1) = c->Multiplicity(i);
+  }
+  m(nk) = deg;
+  Handle(Geom2d_BSplineCurve) out = new Geom2d_BSplineCurve(poles, w, k, m, deg);
+  out->RemoveKnot(nk, 0, 1e-9);  // a straight run stays one piece
+  return out;
+}
+
+// ---- Seams ---------------------------------------------------------------------------------------
+// A band (a face that goes all the way round its surface between two rims) needs a seam: an edge from one rim to the
+// other that the face uses on both sides. The files don't have it. ShapeFix can add one, but it cuts the rims, which
+// the faces beyond share, and the second of two such neighbours then came out torn or empty. Here the seam is put in
+// exactly: both rims are cut where one line of the surface crosses them, and the face becomes one loop.
+
+struct BandEdge {
+  TopoDS_Edge edge;            // with its sense in the loop, the face being forward
+  Handle(Geom2d_Curve) curve;  // in the face's (u, v)
+  double from, to;             // its parameters where the loop enters and leaves it
+  double du = 0, dv = 0;       // whole periods it is moved by
+  gp_Pnt2d at(double t) const {
+    gp_Pnt2d q = curve->Value(t);
+    return gp_Pnt2d(q.X() + du, q.Y() + dv);
+  }
+  double& shift(int dir) { return dir == 0 ? du : dv; }
+};
+using BandLoop = std::vector<BandEdge>;
+
+double coord(const gp_Pnt2d& p, int dir) { return dir == 0 ? p.X() : p.Y(); }
+
+// Parameter of `e` where its curve reaches `target` in `dir` (it starts and ends on either side of it).
+double reach(const BandEdge& e, int dir, double target) {
+  double a = e.from, b = e.to;
+  const bool below = coord(e.at(a), dir) < target;
+  for (int i = 0; i < 80; ++i) {
+    const double m = 0.5 * (a + b);
+    if ((coord(e.at(m), dir) < target) == below) a = m;
+    else b = m;
+  }
+  return 0.5 * (a + b);
+}
+
+// `e` cut at `t`, for every face that uses it: two edges on the same curves with a new vertex between them.
+bool cut_edge(BRep_Builder& bb, const TopoDS_Edge& given, double t, const Handle(ShapeBuild_ReShape)& context, TopoDS_Edge& first,
+              TopoDS_Edge& second) {
+  TopoDS_Edge e = TopoDS::Edge(given.Oriented(TopAbs_FORWARD));
+  double f, l;
+  Handle(Geom_Curve) c = BRep_Tool::Curve(e, f, l);
+  TopoDS_Vertex va, vb, vm;
+  TopExp::Vertices(e, va, vb);
+  if (c.IsNull() || va.IsNull() || vb.IsNull() || !BRep_Tool::SameRange(e) || !(t > f && t < l)) return false;
+  bb.MakeVertex(vm, c->Value(t), BRep_Tool::Tolerance(e));
+  first = TopoDS::Edge(e.EmptyCopied());
+  bb.Add(first, va.Oriented(TopAbs_FORWARD));
+  bb.Add(first, vm.Oriented(TopAbs_REVERSED));
+  bb.Range(first, f, t);
+  second = TopoDS::Edge(e.EmptyCopied());
+  bb.Add(second, vm.Oriented(TopAbs_FORWARD));
+  bb.Add(second, vb.Oriented(TopAbs_REVERSED));
+  bb.Range(second, t, l);
+  TopoDS_Wire both;
+  bb.MakeWire(both);
+  bb.Add(both, first);
+  bb.Add(both, second);
+  context->Replace(e, both);
+  return true;
+}
+
+// Gives the band `given` its seam; false (and nothing changed) when it isn't a plain band or its loops aren't all
+// placed in (u, v).
+bool seam_band(BRep_Builder& bb, const TopoDS_Face& given, bool own_surface, const Handle(ShapeBuild_ReShape)& context) {
+  TopLoc_Location loc;
+  TopoDS_Face face = TopoDS::Face(given.Oriented(TopAbs_FORWARD));
+  Handle(Geom_Surface) s = BRep_Tool::Surface(face, loc);
+  if (s.IsNull() || !loc.IsIdentity() || !(s->IsUPeriodic() || s->IsVPeriodic())) return false;
+  const double period[2] = {s->IsUPeriodic() ? s->UPeriod() : 0, s->IsVPeriodic() ? s->VPeriod() : 0};
+  auto apart = [&](const gp_Pnt2d& a, const gp_Pnt2d& b) {
+    for (int d = 0; d < 2; ++d)
+      if (period[d] > 0 && std::fabs(coord(a, d) - coord(b, d)) > 0.1 * period[d]) return true;
+    return s->Value(a.X(), a.Y()).Distance(s->Value(b.X(), b.Y())) > 0.05;
+  };
+  std::vector<BandLoop> loops;
+  TopTools_MapOfShape seen;
+  for (TopExp_Explorer wx(face, TopAbs_WIRE); wx.More(); wx.Next()) {
+    TopoDS_Wire w = TopoDS::Wire(wx.Current());
+    int count = 0;
+    for (TopoDS_Iterator it(w); it.More(); it.Next()) ++count;
+    BandLoop loop;
+    for (BRepTools_WireExplorer we(w, face); we.More(); we.Next()) {
+      BandEdge e;
+      e.edge = we.Current();
+      if (!seen.Add(e.edge) || BRep_Tool::Degenerated(e.edge)) return false;
+      double a, b;
+      e.curve = BRep_Tool::CurveOnSurface(e.edge, face, a, b);
+      if (e.curve.IsNull()) return false;
+      const bool backward = e.edge.Orientation() == TopAbs_REVERSED;
+      e.from = backward ? b : a;
+      e.to = backward ? a : b;
+      // The loop in one run: each edge moved by whole periods to start where the one before it ended.
+      if (!loop.empty()) {
+        const gp_Pnt2d last = loop.back().at(loop.back().to), start = e.at(e.from);
+        for (int d = 0; d < 2; ++d)
+          if (period[d] > 0) e.shift(d) = period[d] * std::round((coord(last, d) - coord(start, d)) / period[d]);
+        if (apart(last, e.at(e.from))) return false;
+      }
+      loop.push_back(e);
+    }
+    if (loop.empty() || int(loop.size()) != count) return false;
+    loops.push_back(loop);
+  }
+  // The two rims: `up` runs to larger parameters in `dir`, `down` to smaller ones.
+  int dir = -1, up = -1, down = -1;
+  for (size_t i = 0; i < loops.size(); ++i) {
+    const gp_Pnt2d a = loops[i].front().at(loops[i].front().from), b = loops[i].back().at(loops[i].back().to);
+    bool rim = false;
+    for (int d = 0; d < 2; ++d) {
+      if (period[d] == 0) continue;
+      const double turns = (coord(b, d) - coord(a, d)) / period[d];
+      if (std::fabs(turns) < 0.01) continue;
+      if (std::fabs(std::fabs(turns) - 1.0) > 0.01 || rim || (dir >= 0 && dir != d)) return false;
+      rim = true;
+      dir = d;
+      int& which = turns > 0 ? up : down;
+      if (which >= 0) return false;
+      which = int(i);
+    }
+    if (!rim && apart(a, b)) return false;
+  }
+  if (up < 0 || down < 0) return false;
+  const double P = period[dir], other = period[1 - dir];
+  auto turn = [&](double x, double w) { return x - P * std::floor((x - w) / P); };  // into [w, w + P)
+  // Where each loop runs, sampled: for the seam to miss the holes and to cross each rim once.
+  auto samples = [&](const BandLoop& loop) {
+    std::vector<gp_Pnt2d> out;
+    for (const BandEdge& e : loop)
+      for (int j = 0; j < 32; ++j) out.push_back(e.at(e.from + (e.to - e.from) * j / 32.0));
+    out.push_back(loop.back().at(loop.back().to));
+    return out;
+  };
+  std::vector<std::vector<gp_Pnt2d>> run;
+  for (const BandLoop& l : loops) run.push_back(samples(l));
+  auto crossings = [&](const std::vector<gp_Pnt2d>& pts, double w) {
+    int n = 0;
+    for (size_t j = 1; j < pts.size(); ++j)
+      n += std::abs(int(std::floor((coord(pts[j], dir) - w) / P) - std::floor((coord(pts[j - 1], dir) - w) / P)));
+    return n;
+  };
+  // The seam goes through a vertex of one rim, best one of each.
+  struct At {
+    double w;
+    int cuts;
+  };
+  std::vector<At> tries;
+  const double same = 1e-7 * P;
+  for (int r : {up, down}) {
+    for (const BandEdge& e : loops[size_t(r)]) {
+      const double w = coord(e.at(e.from), dir);
+      int cuts = 1;
+      for (const BandEdge& o : loops[size_t(r == up ? down : up)]) {
+        const double d = turn(coord(o.at(o.from), dir), w) - w;
+        if (d < same || P - d < same) cuts = 0;
+      }
+      tries.push_back({w, cuts});
+    }
+  }
+  std::stable_sort(tries.begin(), tries.end(), [](const At& a, const At& b) { return a.cuts < b.cuts; });
+  double w = 0;
+  bool found = false;
+  for (const At& t : tries) {
+    bool ok = true;
+    for (size_t i = 0; i < loops.size() && ok; ++i) {
+      if (int(i) == up || int(i) == down) {
+        // Through a vertex the count at the vertex itself is either side's: look just beside it on both.
+        ok = crossings(run[i], t.w + 1e-4 * P) == 1 && crossings(run[i], t.w - 1e-4 * P) == 1;
+      } else {
+        ok = crossings(run[i], t.w) == 0 && crossings(run[i], t.w + 1e-4 * P) == 0 && crossings(run[i], t.w - 1e-4 * P) == 0;
+      }
+    }
+    if (ok) {
+      w = t.w;
+      found = true;
+      break;
+    }
+  }
+  if (!found) return false;
+  // Each rim from the seam round to the seam again. Nothing is changed until both cuts are known to work.
+  struct Cut {
+    size_t index;  // the edge the seam meets
+    double t;
+    bool inside;  // it has to be cut there; else the seam meets its start
+  };
+  auto place = [&](BandLoop& loop, Cut& cut) {
+    for (size_t i = 0; i < loop.size(); ++i) {
+      const double d = turn(coord(loop[i].at(loop[i].from), dir), w) - w;
+      if (d < same || P - d < same) {
+        cut = {i, loop[i].from, false};
+        return true;
+      }
+    }
+    for (size_t i = 0; i < loop.size(); ++i) {
+      const double a = coord(loop[i].at(loop[i].from), dir), b = coord(loop[i].at(loop[i].to), dir);
+      const double k = std::floor((std::max(a, b) - w) / P), target = w + k * P;
+      if (!(std::min(a, b) < target && target < std::max(a, b))) continue;
+      cut = {i, reach(loop[i], dir, target), true};
+      const double lo = std::min(loop[i].from, loop[i].to), hi = std::max(loop[i].from, loop[i].to), eps = 1e-7 * (hi - lo);
+      return cut.t > lo + eps && cut.t < hi - eps && BRep_Tool::SameRange(loop[i].edge);
+    }
+    return false;
+  };
+  Cut cuts[2];
+  if (!place(loops[size_t(up)], cuts[0]) || !place(loops[size_t(down)], cuts[1])) return false;
+  TopoDS_Vertex ends[2];
+  for (int r = 0; r < 2; ++r) {
+    BandLoop& loop = loops[size_t(r == 0 ? up : down)];
+    const Cut& cut = cuts[r];
+    BandLoop from_seam;
+    if (cut.inside) {
+      const BandEdge whole = loop[cut.index];
+      TopoDS_Edge first, second;
+      if (!cut_edge(bb, whole.edge, cut.t, context, first, second)) return false;
+      const bool backward = whole.edge.Orientation() == TopAbs_REVERSED;
+      BandEdge before = whole, after = whole;
+      before.edge = TopoDS::Edge((backward ? second : first).Oriented(whole.edge.Orientation()));
+      after.edge = TopoDS::Edge((backward ? first : second).Oriented(whole.edge.Orientation()));
+      before.to = cut.t;
+      after.from = cut.t;
+      from_seam.push_back(after);
+      for (size_t i = 1; i < loop.size(); ++i) from_seam.push_back(loop[(cut.index + i) % loop.size()]);
+      from_seam.push_back(before);
+    } else {
+      for (size_t i = 0; i < loop.size(); ++i) from_seam.push_back(loop[(cut.index + i) % loop.size()]);
+    }
+    ends[r] = TopExp::FirstVertex(from_seam.front().edge, true);
+    // One run in (u, v): up from w to w + P, down from w + P to w.
+    double at = r == 0 ? w : w + P;
+    for (BandEdge& e : from_seam) {
+      const double start = coord(e.at(e.from), dir);
+      e.shift(dir) += P * std::round((at - start) / P);
+      at = coord(e.at(e.to), dir);
+    }
+    loop = from_seam;
+  }
+  // On a surface that closes up the other way too, the rims bound two bands. A loop has its face on the left: above
+  // the rim running to larger u, and on the smaller u side of one running to larger v.
+  BandLoop &loop_up = loops[size_t(up)], &loop_down = loops[size_t(down)];
+  const double c_up = coord(loop_up.front().at(loop_up.front().from), 1 - dir);
+  double c_down = coord(loop_down.front().at(loop_down.front().from), 1 - dir);
+  if (other > 0) {
+    const double way = dir == 0 ? c_down - c_up : c_up - c_down;
+    double k = -std::floor(way / other);
+    if (way + k * other < 1e-9 * other) k += 1;
+    const double move = (dir == 0 ? k : -k) * other;
+    for (BandEdge& e : loop_down) e.shift(1 - dir) += move;
+    c_down += move;
+  }
+  const double lo = dir == 0 ? c_up : c_down, hi = dir == 0 ? c_down : c_up;
+  if (!(hi > lo)) return false;
+  for (size_t i = 0; i < loops.size(); ++i) {
+    if (int(i) == up || int(i) == down) continue;
+    const gp_Pnt2d p = run[i].front();
+    const double k = -std::floor((coord(p, dir) - w) / P) * P;
+    const double across = other > 0 ? -std::floor((coord(p, 1 - dir) - lo) / other) * other : 0;
+    for (BandEdge& e : loops[i]) {
+      e.shift(dir) += k;
+      e.shift(1 - dir) += across;
+    }
+  }
+  // The seam runs to larger parameters along its line.
+  Handle(Geom_Curve) line = dir == 0 ? s->UIso(w) : s->VIso(w);
+  const TopoDS_Vertex &v_lo = ends[dir == 0 ? 0 : 1], &v_hi = ends[dir == 0 ? 1 : 0];
+  TopoDS_Edge seam;
+  bb.MakeEdge(seam, line, 1e-7);
+  for (int r = 0; r < 2; ++r) {
+    const TopoDS_Vertex& v = r == 0 ? v_lo : v_hi;
+    const double gap = BRep_Tool::Pnt(v).Distance(line->Value(r == 0 ? lo : hi));
+    if (gap > BRep_Tool::Tolerance(v)) bb.UpdateVertex(v, gap * 1.01 + 1e-7);
+    bb.Add(seam, v.Oriented(r == 0 ? TopAbs_FORWARD : TopAbs_REVERSED));
+  }
+  bb.Range(seam, lo, hi);
+  // Another face on this very surface keeps its own places in (u, v).
+  const Handle(Geom_Surface) mine = own_surface ? s : Handle(Geom_Surface)::DownCast(s->Copy());
+  TopoDS_Face made;
+  bb.MakeFace(made, mine, BRep_Tool::Tolerance(face));
+  auto side = [&](double at) -> Handle(Geom2d_Curve) {
+    return dir == 0 ? new Geom2d_Line(gp_Pnt2d(at, 0), gp_Dir2d(0, 1)) : new Geom2d_Line(gp_Pnt2d(0, at), gp_Dir2d(1, 0));
+  };
+  // Forward it closes the loop on the far side in u, and on the near side in v.
+  if (dir == 0) bb.UpdateEdge(seam, side(w + P), side(w), made, 1e-7);
+  else bb.UpdateEdge(seam, side(w), side(w + P), made, 1e-7);
+  bb.Range(seam, made, lo, hi);
+  bb.Continuity(seam, made, made, GeomAbs_CN);
+  auto put = [&](TopoDS_Wire& wire, const BandLoop& loop) {
+    for (const BandEdge& e : loop) {
+      if (!own_surface || e.du != 0 || e.dv != 0) {
+        Handle(Geom2d_Curve) moved = Handle(Geom2d_Curve)::DownCast(e.curve->Copy());
+        moved->Translate(gp_Vec2d(e.du, e.dv));
+        bb.UpdateEdge(e.edge, moved, made, BRep_Tool::Tolerance(e.edge));
+        bb.Range(e.edge, made, std::min(e.from, e.to), std::max(e.from, e.to));
+      }
+      bb.Add(wire, e.edge);
+    }
+  };
+  TopoDS_Wire outer;
+  bb.MakeWire(outer);
+  put(outer, loop_up);
+  bb.Add(outer, seam.Oriented(dir == 0 ? TopAbs_FORWARD : TopAbs_REVERSED));
+  put(outer, loop_down);
+  bb.Add(outer, seam.Oriented(dir == 0 ? TopAbs_REVERSED : TopAbs_FORWARD));
+  outer.Closed(true);
+  bb.Add(made, outer);
+  for (size_t i = 0; i < loops.size(); ++i) {
+    if (int(i) == up || int(i) == down) continue;
+    TopoDS_Wire hole;
+    bb.MakeWire(hole);
+    put(hole, loops[i]);
+    hole.Closed(true);
+    bb.Add(made, hole);
+  }
+  context->Replace(given, made.Oriented(given.Orientation()));
+  return true;
+}
+
+// Seams for every band of the shape, recorded in `context`.
+void seam_bands(BRep_Builder& bb, const TopoDS_Shape& shape, const Handle(ShapeBuild_ReShape)& context) {
+  std::map<const Standard_Transient*, int> on;
+  auto surface = [](const TopoDS_Shape& f) {
+    TopLoc_Location loc;
+    return BRep_Tool::Surface(TopoDS::Face(f), loc);
+  };
+  for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) ++on[surface(fx.Current()).get()];
+  for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
+    try {
+      TopoDS_Shape now = context->Apply(fx.Current());
+      if (now.IsNull() || now.ShapeType() != TopAbs_FACE) continue;
+      seam_band(bb, TopoDS::Face(now), on[surface(now).get()] <= 1, context);
+    } catch (const Standard_Failure&) {
+    }
+  }
+}
 
 // `made`, when given, receives what became of each face of the stream (in its order) once the shape is repaired: the
 // face itself, its replacement, or a null shape when the repair removed it.
@@ -1217,6 +1635,16 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
       if (reversed) g = g->Reversed();
       if (v0 >= 0 && v1 >= 0) {
         BRepBuilderAPI_MakeEdge me(g, verts[size_t(v0)], verts[size_t(v1)]);
+        // An edge that runs on across the start of a closed curve: unless the curve is periodic, MakeEdge takes the
+        // other way round between the two vertices, backwards.
+        Handle(Geom_BSplineCurve) round = Handle(Geom_BSplineCurve)::DownCast(g);
+        if (v0 != v1 && !round.IsNull() && !round->IsPeriodic() && round->IsClosed() && me.IsDone() &&
+            me.Edge().Orientation() == TopAbs_REVERSED) {
+          round = Handle(Geom_BSplineCurve)::DownCast(round->Copy());
+          round->SetPeriodic();
+          g = round;
+          me = BRepBuilderAPI_MakeEdge(g, verts[size_t(v0)], verts[size_t(v1)]);
+        }
         if (me.IsDone()) {
           edges[i] = me.Edge();
         } else {
@@ -1265,6 +1693,16 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
         me = (v0 >= 0 && v1 >= 0) ? BRepBuilderAPI_MakeEdge(g2, s, verts[size_t(v0)], verts[size_t(v1)]) : BRepBuilderAPI_MakeEdge(g2, s);
       } catch (Standard_Failure&) {
         if (!(v0 >= 0 && v1 >= 0)) throw;
+      }
+      // An edge that runs on across the start of a curve going right round the surface: MakeEdge took the other way
+      // between the two vertices, backwards. The curve is carried on for a second turn instead.
+      if (me.IsDone() && v0 >= 0 && v1 >= 0 && v0 != v1 && me.Edge().Orientation() == TopAbs_REVERSED) {
+        double a, b;
+        BRep_Tool::Range(me.Edge(), a, b);
+        if (Handle(Geom2d_BSplineCurve) twice = two_turns(g2, s); !twice.IsNull()) {
+          BRepBuilderAPI_MakeEdge on(twice, s, verts[size_t(v0)], verts[size_t(v1)], b, a + g2->LastParameter() - g2->FirstParameter());
+          if (on.IsDone()) me = on;
+        }
       }
       if (me.IsDone()) {
         edges[i] = me.Edge();
@@ -1406,7 +1844,12 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
     }
     fprintf(stderr, "valid before fix: %d\n", int(an.IsValid()));
   }
+  Handle(ShapeBuild_ReShape) context = new ShapeBuild_ReShape;
+  // The file's (u, v) curves and the curves in space agree only roughly until here; cuts need them to.
+  BRepLib::SameParameter(result, 1e-6);
+  seam_bands(bb, result, context);
   ShapeFix_Shape fix(result);
+  fix.SetContext(context);
   fix.SetPrecision(1e-7);
   fix.SetMaxTolerance(1e-2);
   // The curves in (u, v) already run on from edge to edge round each loop (pcurves_by_marching), across seams too.
@@ -1438,9 +1881,8 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
     if (g.Mass() < 0) result.Reverse();
   }
   if (made) {
-    Handle(ShapeBuild_ReShape) context = fix.Context();
     made->clear();
-    for (const TopoDS_Face& f : faces) made->push_back(context.IsNull() ? TopoDS_Shape(f) : context->Value(f));
+    for (const TopoDS_Face& f : faces) made->push_back(context->Value(f));
   }
   return result;
 }
@@ -1847,6 +2289,95 @@ static bool creased_faces_in_range(const TopoDS_Shape& shape) {
     }
   }
   return true;
+}
+
+// Whether a face of the STEP file lies on an offset surface.
+bool sk_has_step_offsets(const Handle(StepData_StepModel)& model) {
+  for (int i = 1; !model.IsNull() && i <= model->NbEntities(); ++i)
+    if (model->Value(i)->IsKind(STANDARD_TYPE(StepGeom_OffsetSurface))) return true;
+  return false;
+}
+
+// An extrusion runs on for ever: the part of it the face reaches (its corners, with room around them), as a B-spline.
+static Handle(Geom_Surface) within_face(const Handle(Geom_SurfaceOfLinearExtrusion)& s, const Handle(StepShape_FaceSurface)& face,
+                                        double mm_per_unit) {
+  const gp_Vec along(s->Direction());
+  Bnd_Box corners, profile;
+  for (int b = 1; b <= face->NbBounds(); ++b) {
+    Handle(StepShape_EdgeLoop) loop = Handle(StepShape_EdgeLoop)::DownCast(face->BoundsValue(b)->Bound());
+    for (int e = 1; !loop.IsNull() && e <= loop->NbEdgeList(); ++e) {
+      Handle(StepShape_Edge) edge = loop->EdgeListValue(e)->EdgeElement();
+      for (const Handle(StepShape_Vertex)& end : {edge->EdgeStart(), edge->EdgeEnd()}) {
+        Handle(StepShape_VertexPoint) v = Handle(StepShape_VertexPoint)::DownCast(end);
+        Handle(StepGeom_CartesianPoint) p = v.IsNull() ? nullptr : Handle(StepGeom_CartesianPoint)::DownCast(v->VertexGeometry());
+        if (!p.IsNull() && p->NbCoordinates() == 3)
+          corners.Add(gp_Pnt(p->CoordinatesValue(1), p->CoordinatesValue(2), p->CoordinatesValue(3)).Scaled(gp::Origin(), mm_per_unit));
+      }
+    }
+  }
+  Handle(Geom_Curve) c = s->BasisCurve();
+  const double a = c->FirstParameter(), z = c->LastParameter();
+  if (corners.IsVoid() || Precision::IsInfinite(a) || Precision::IsInfinite(z)) return {};
+  for (int i = 0; i <= 64; ++i) profile.Add(c->Value(a + (z - a) * i / 64));
+  const gp_Pnt mid = corners.CornerMin().Translated(gp_Vec(corners.CornerMin(), corners.CornerMax()) * 0.5);
+  const gp_Pnt from = profile.CornerMin().Translated(gp_Vec(profile.CornerMin(), profile.CornerMax()) * 0.5);
+  const double at = gp_Vec(from, mid).Dot(along), room = std::sqrt(corners.SquareExtent()) + std::sqrt(profile.SquareExtent());
+  return GeomConvert::SurfaceToBSplineSurface(new Geom_RectangularTrimmedSurface(s, a, z, at - room, at + room));
+}
+
+// The faces of a STEP file that lie on an offset OCCT's translator refuses (the offset of a surface written with full
+// knots or a crease, as other apps export thin shells): their surface is replaced with the same ordinary B-spline a
+// .shapr body gets there. Without it those faces are dropped, and a solid comes in with holes.
+void sk_fit_step_offsets(const Handle(StepData_StepModel)& model, double mm_per_unit, double radians_per_unit) {
+  if (model.IsNull()) return;
+  StepData_Factors units;
+  units.InitializeFactors(mm_per_unit, radians_per_unit, 1.0);
+  std::map<const Standard_Transient*, Handle(StepGeom_Surface)> fitted;
+  const int mode = g_creased_mode;
+  g_creased_mode = 0;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  for (int i = 1; i <= model->NbEntities() && std::chrono::steady_clock::now() < until; ++i) {
+    Handle(StepShape_FaceSurface) face = Handle(StepShape_FaceSurface)::DownCast(model->Value(i));
+    if (face.IsNull()) continue;
+    Handle(StepGeom_OffsetSurface) off = Handle(StepGeom_OffsetSurface)::DownCast(face->FaceGeometry());
+    if (off.IsNull()) continue;
+    auto at = fitted.find(off.get());
+    if (at == fitted.end()) {
+      Handle(StepGeom_Surface) instead;
+      bool whole = true;  // the fit serves every face on this surface
+      try {
+        Handle(Geom_Surface) plain;
+        try {
+          plain = StepToGeom::MakeSurface(off, units);
+        } catch (const Standard_Failure&) {
+        }
+        Handle(Geom_Surface) base = plain.IsNull() ? StepToGeom::MakeSurface(off->BasisSurface(), units) : Handle(Geom_Surface)();
+        if (Handle(Geom_SurfaceOfLinearExtrusion) wall = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(base); !wall.IsNull()) {
+          base = within_face(wall, face, mm_per_unit);
+          whole = false;
+        }
+        if (!base.IsNull()) {
+          if (Handle(Geom_BSplineSurface) spline = Handle(Geom_BSplineSurface)::DownCast(base); !spline.IsNull()) {
+            if (Handle(Geom_BSplineSurface) reduced = without_c0_knots(spline); !reduced.IsNull()) base = reduced;
+          }
+          Handle(Geom_Surface) fit = approx_offset(base, off->Distance() * mm_per_unit);
+          if (!fit.IsNull()) {
+            GeomToStep_MakeSurface made(fit, units);
+            if (made.IsDone()) instead = made.Value();
+          }
+        }
+      } catch (const Standard_Failure&) {
+      }
+      if (!whole) {
+        if (!instead.IsNull()) face->SetFaceGeometry(instead);
+        continue;
+      }
+      at = fitted.emplace(off.get(), instead).first;
+    }
+    if (!at->second.IsNull()) face->SetFaceGeometry(at->second);
+  }
+  g_creased_mode = mode;
+  g_creased.clear();
 }
 
 // Builds the body with creased offsets as fitted B-splines; when that fails or a face on one runs off its surface,

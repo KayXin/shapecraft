@@ -9,7 +9,7 @@ pub mod schema;
 pub mod sldprt;
 pub mod write;
 
-pub use model::{Body, Mesh, bodies};
+pub use model::{Body, Mesh, bodies, first_corners};
 pub use read::{Format, Node, Val, XtFile, parse};
 pub use write::{AttrField, FaceAttribute, write_body, write_body_with_attributes, write_file, write_parts, write_solids};
 

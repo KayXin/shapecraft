@@ -59,13 +59,12 @@ pub fn project(surfaces: &[Surface], s: usize, p: DVec3) -> Option<(DVec3, DVec3
 /// A spline surface's point and its u and v derivatives. Past its edges the surface carries on straight, as the
 /// modeller that wrote the file extends it (a blend's spine stored beyond a support's edge is a straight line there):
 /// from the nearest point of the edge along the first derivatives, with the twist so both directions stay consistent.
-fn nurbs_d1(s: &NurbsSurface, fu: &[f64], fv: &[f64], u: f64, v: f64) -> Option<(DVec3, DVec3, DVec3)> {
+/// `closed` is [`closes`]: round a direction where the surface closes up, it carries on from its other end.
+fn nurbs_d1(s: &NurbsSurface, closed: (bool, bool), fu: &[f64], fv: &[f64], u: f64, v: f64) -> Option<(DVec3, DVec3, DVec3)> {
     let (pu, pv) = (s.u_degree as usize, s.v_degree as usize);
     let (u0, u1, v0, v1) = (*fu.get(pu)?, *fu.get(s.nu)?, *fv.get(pv)?, *fv.get(s.nv)?);
-    // Round a direction where the surface closes up, it carries on from its other end.
-    let (cu, cv) = closes(s);
     let wrap = |t: f64, a: f64, b: f64, closed: bool| if closed && b > a { a + (t - a).rem_euclid(b - a) } else { t };
-    let (u, v) = (wrap(u, u0, u1, cu), wrap(v, v0, v1, cv));
+    let (u, v) = (wrap(u, u0, u1, closed.0), wrap(v, v0, v1, closed.1));
     let (uc, vc) = (u.clamp(u0, u1), v.clamp(v0, v1));
     let (du, dv) = (u - uc, v - vc);
     let (p, su, sv) = nurbs_inside(s, fu, fv, uc, vc)?;
@@ -80,13 +79,20 @@ fn nurbs_d1(s: &NurbsSurface, fu: &[f64], fv: &[f64], u: f64, v: f64) -> Option<
 }
 
 /// Whether the surface closes up in u and in v: its poles wrap round (a periodic surface written with its full knot
-/// vector repeats its first `degree` pole rows at the end).
-fn closes(s: &NurbsSurface) -> (bool, bool) {
+/// vector repeats its first `degree` pole rows at the end), or it runs through its end poles (the end
+/// knots are repeated) and the last pole row is the first one again.
+pub fn closes(s: &NurbsSurface) -> (bool, bool) {
     let (pu, pv) = (s.u_degree as usize, s.v_degree as usize);
     let at = |i: usize, j: usize| s.poles.get(i * s.nv + j).copied();
     let same = |a: Option<DVec3>, b: Option<DVec3>| a.zip(b).is_some_and(|(a, b)| a.distance(b) < 1e-9 * (1.0 + a.length()));
-    let u = pu >= 1 && s.nu > 2 * pu && (0..pu).all(|i| (0..s.nv).all(|j| same(at(i, j), at(s.nu - pu + i, j))));
-    let v = pv >= 1 && s.nv > 2 * pv && (0..pv).all(|j| (0..s.nu).all(|i| same(at(i, j), at(i, s.nv - pv + j))));
+    let through_ends = |knots: &[f64], mults: &[u32], p: usize, n: usize| {
+        let full = nurbs::expand(knots, mults);
+        p >= 1 && full.len() == n + p + 1 && full[1] == full[p] && full[n] == full[n + p - 1]
+    };
+    let (cu, cv) = (through_ends(&s.u_knots, &s.u_mults, pu, s.nu), through_ends(&s.v_knots, &s.v_mults, pv, s.nv));
+    let (ru, rv) = (if cu { 1 } else { pu }, if cv { 1 } else { pv });
+    let u = pu >= 1 && s.nu > 2 * pu && (0..ru).all(|i| (0..s.nv).all(|j| same(at(i, j), at(s.nu - ru + i, j))));
+    let v = pv >= 1 && s.nv > 2 * pv && (0..rv).all(|j| (0..s.nu).all(|i| same(at(i, j), at(i, s.nv - rv + j))));
     (u, v)
 }
 
@@ -122,6 +128,48 @@ fn nurbs_inside(s: &NurbsSurface, fu: &[f64], fv: &[f64], u: f64, v: f64) -> Opt
     Some((anchor + local, (au - wu * local) / w, (av - wv * local) / w))
 }
 
+/// Which ways a spline surface [`closes`], and its points over a grid, with their (u, v): where a search for the closest
+/// point starts.
+type Samples = std::rc::Rc<((bool, bool), Vec<(DVec3, f64, f64)>)>;
+
+/// [`Samples`] of the last few surfaces searched on this thread. A blend asks for thousands of closest points on the
+/// same two supports, and evaluating the grid is nearly all the work of one.
+fn samples(s: &NurbsSurface, fu: &[f64], fv: &[f64]) -> Option<Samples> {
+    thread_local! {
+        static LAST: std::cell::RefCell<std::collections::VecDeque<(NurbsSurface, Samples)>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    if let Some(found) = LAST.with_borrow(|l| l.iter().find(|(k, _)| k == s).map(|(_, g)| g.clone())) {
+        return Some(found);
+    }
+    let (pu, pv) = (s.u_degree as usize, s.v_degree as usize);
+    let (u0, u1, v0, v1) = (fu[pu], fu[s.nu], fv[pv], fv[s.nv]);
+    let closed = closes(s);
+    let mut out = Vec::new();
+    let (gu, gv) = (((s.nu - pu) * 3 + 2).min(16), ((s.nv - pv) * 3 + 2).min(16));
+    for i in 0..=gu {
+        for j in 0..=gv {
+            let (u, v) = (u0 + (u1 - u0) * i as f64 / gu as f64, v0 + (v1 - v0) * j as f64 / gv as f64);
+            out.push((nurbs_d1(s, closed, fu, fv, u, v)?.0, u, v));
+        }
+    }
+    // Include each knot-span midpoint: a uniform grid can miss a short span entirely.
+    for uw in s.u_knots.windows(2).take(16) {
+        for vw in s.v_knots.windows(2).take(16) {
+            for u in [uw[0], (uw[0] + uw[1]) * 0.5, uw[1]] {
+                for v in [vw[0], (vw[0] + vw[1]) * 0.5, vw[1]] {
+                    out.push((nurbs_d1(s, closed, fu, fv, u, v)?.0, u, v));
+                }
+            }
+        }
+    }
+    let out = Samples::new((closed, out));
+    LAST.with_borrow_mut(|l| {
+        l.truncate(3);
+        l.push_front((s.clone(), out.clone()));
+    });
+    Some(out)
+}
+
 /// Closest point on a spline surface (best of a grid of samples, then Gauss–Newton steps) and the unit natural
 /// normal (Su × Sv) there.
 fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
@@ -134,34 +182,18 @@ fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
     if !(u1 > u0 && v1 > v0) {
         return None;
     }
-    let (gu, gv) = ((s.nu - pu) * 3 + 2, (s.nv - pv) * 3 + 2);
-    let (gu, gv) = (gu.min(16), gv.min(16));
+    let found = samples(s, &fu, &fv)?;
+    let (closed, ref grid) = *found;
     let mut best = (f64::INFINITY, u0, v0);
-    for i in 0..=gu {
-        for j in 0..=gv {
-            let (u, v) = (u0 + (u1 - u0) * i as f64 / gu as f64, v0 + (v1 - v0) * j as f64 / gv as f64);
-            let d = nurbs_d1(s, &fu, &fv, u, v)?.0.distance_squared(p);
-            if d < best.0 {
-                best = (d, u, v);
-            }
-        }
-    }
-    // Include each knot-span midpoint: a uniform grid can miss a short span entirely.
-    for uw in s.u_knots.windows(2).take(16) {
-        for vw in s.v_knots.windows(2).take(16) {
-            for u in [uw[0], (uw[0] + uw[1]) * 0.5, uw[1]] {
-                for v in [vw[0], (vw[0] + vw[1]) * 0.5, vw[1]] {
-                    let d = nurbs_d1(s, &fu, &fv, u, v)?.0.distance_squared(p);
-                    if d < best.0 {
-                        best = (d, u, v);
-                    }
-                }
-            }
+    for &(q, u, v) in grid {
+        let d = q.distance_squared(p);
+        if d < best.0 {
+            best = (d, u, v);
         }
     }
     let (_, mut u, mut v) = best;
     for _ in 0..50 {
-        let (q, su, sv) = nurbs_d1(s, &fu, &fv, u, v)?;
+        let (q, su, sv) = nurbs_d1(s, closed, &fu, &fv, u, v)?;
         let d = p - q;
         let (r1, r2) = (su.dot(d), sv.dot(d));
         let (ga, gb, gc) = (su.dot(su), su.dot(sv), sv.dot(sv));
@@ -181,10 +213,10 @@ fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
         };
         let (ul, ur) = difference(&fu, pu, s.nu, u);
         let (vl, vr) = difference(&fv, pv, s.nv, v);
-        let (_, sul, svul) = nurbs_d1(s, &fu, &fv, ul, v)?;
-        let (_, sur, svur) = nurbs_d1(s, &fu, &fv, ur, v)?;
-        let (_, _, svvl) = nurbs_d1(s, &fu, &fv, u, vl)?;
-        let (_, _, svvr) = nurbs_d1(s, &fu, &fv, u, vr)?;
+        let (_, sul, svul) = nurbs_d1(s, closed, &fu, &fv, ul, v)?;
+        let (_, sur, svur) = nurbs_d1(s, closed, &fu, &fv, ur, v)?;
+        let (_, _, svvl) = nurbs_d1(s, closed, &fu, &fv, u, vl)?;
+        let (_, _, svvr) = nurbs_d1(s, closed, &fu, &fv, u, vr)?;
         let (mut a, mut b, mut c) =
             (ga - d.dot((sur - sul) / (ur - ul)), gb - d.dot((svur - svul) / (ur - ul)), gc - d.dot((svvr - svvl) / (vr - vl)));
         if a <= 0.0 || c <= 0.0 || a * c - b * b <= 1e-12 * ga * gc {
@@ -205,7 +237,7 @@ fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
         for _ in 0..14 {
             let nu = (u + scale * du).clamp(u0 - eu, u1 + eu);
             let nv = (v + scale * dv).clamp(v0 - ev, v1 + ev);
-            if let Some((at, tu, tv)) = nurbs_d1(s, &fu, &fv, nu, nv)
+            if let Some((at, tu, tv)) = nurbs_d1(s, closed, &fu, &fv, nu, nv)
                 && (at.distance_squared(p) <= q.distance_squared(p)
                     || ((du * su + dv * sv).length() < 1e-6
                         && (tu.dot(p - at).abs() / tu.length() + tv.dot(p - at).abs() / tv.length())
@@ -223,17 +255,21 @@ fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
             break;
         }
     }
-    let (q, su, sv) = nurbs_d1(s, &fu, &fv, u, v)?;
+    let (q, su, sv) = nurbs_d1(s, closed, &fu, &fv, u, v)?;
     let n = su.cross(sv);
     (n.length() > 1e-300).then(|| (q, n / n.length()))
 }
 
 /// The point nearest `p` on the curve where two supports, each moved out by its offset, meet.
-pub fn on_both(surfaces: &[Surface], a: Support, b: Support, mut p: DVec3) -> Option<DVec3> {
+pub fn on_both(surfaces: &[Surface], a: Support, b: Support, p: DVec3) -> Option<DVec3> {
+    let out = |s: Support| move |p: DVec3| s.touch(surfaces, p).map(|(f, n)| (f + s.offset() * n, n));
+    meet(out(a), out(b), p)
+}
+
+/// The point nearest `p` on the curve where two surfaces meet, each given as its closest point and unit normal.
+pub fn meet(a: impl Fn(DVec3) -> Option<(DVec3, DVec3)>, b: impl Fn(DVec3) -> Option<(DVec3, DVec3)>, mut p: DVec3) -> Option<DVec3> {
     for _ in 0..60 {
-        let (fa, na) = a.touch(surfaces, p)?;
-        let (fb, nb) = b.touch(surfaces, p)?;
-        let (fa, fb) = (fa + a.offset() * na, fb + b.offset() * nb);
+        let ((fa, na), (fb, nb)) = (a(p)?, b(p)?);
         // The point closest to p on the line where both tangent planes meet.
         let c = na.dot(nb);
         let det = 1.0 - c * c;
@@ -248,6 +284,25 @@ pub fn on_both(surfaces: &[Surface], a: Support, b: Support, mut p: DVec3) -> Op
             return Some(p);
         }
         p += step;
+    }
+    None
+}
+
+/// Closest point on the pipe a rolling ball sweeps, and the unit direction out of the ball there: the ball's center
+/// is the point of the spine (where the two offset supports meet) `p` lies straight across from.
+pub fn on_ball(surfaces: &[Surface], s: [Support; 2], p: DVec3) -> Option<(DVec3, DVec3)> {
+    let mut c = on_both(surfaces, s[0], s[1], p)?;
+    for _ in 0..30 {
+        let (_, na) = s[0].touch(surfaces, c)?;
+        let (_, nb) = s[1].touch(surfaces, c)?;
+        let along = na.cross(nb).normalize_or_zero();
+        let slip = (p - c).dot(along);
+        if slip.abs() < 1e-9 {
+            let out = p - c;
+            let n = (out.length() > 1e-9).then(|| out / out.length())?;
+            return Some((c + s[0].radius().max(s[1].radius()) * n, n));
+        }
+        c = on_both(surfaces, s[0], s[1], c + slip * along)?;
     }
     None
 }
@@ -416,9 +471,11 @@ impl Support {
 pub fn rolling_ball(surfaces: &[Surface], s: [Support; 2], spine: &[DVec3], near: &[DVec3]) -> Result<NurbsSurface, &'static str> {
     let spine = spine_on_supports(surfaces, s, spine).ok_or("ball centers do not meet the offset supports")?;
     let spine = stretch_for(surfaces, s, spine, near);
+    let n = spine.len();
+    // A spine that comes back to its start makes a ring: the last station is the first one again.
+    let ring = n >= 5 && spine[0].distance(spine[n - 1]) < 1e-6;
     // One extra station past each end, so the face's end arcs sit inside the surface. Where a support ends there
     // (a short step is tried before giving up), the blend ends with its spine.
-    let n = spine.len();
     let past = |end: DVec3, inner: DVec3| {
         [1.0, 0.5, 0.25].into_iter().find_map(|k| {
             let seed = end + (end - inner) * k;
@@ -427,7 +484,7 @@ pub fn rolling_ball(surfaces: &[Surface], s: [Support; 2], spine: &[DVec3], near
             on_both(surfaces, s[0], s[1], seed).filter(|q| (*q - end).dot(out) >= 0.5 * step && q.distance(seed) <= 0.75 * step)
         })
     };
-    let (before, after) = (past(spine[0], spine[1]), past(spine[n - 1], spine[n - 2]));
+    let (before, after) = if ring { (None, None) } else { (past(spine[0], spine[1]), past(spine[n - 1], spine[n - 2])) };
     let centers: Vec<DVec3> = before.into_iter().chain(spine.iter().copied()).chain(after).collect();
     let mut rows: Vec<[[f64; 4]; 5]> = Vec::with_capacity(centers.len());
     for c in &centers {
@@ -451,11 +508,15 @@ pub fn rolling_ball(surfaces: &[Surface], s: [Support; 2], spine: &[DVec3], near
     // Ball centers parametrize u (chord length); every pole row is interpolated in homogeneous coordinates so
     // the surface goes through each station's arc exactly.
     let params = chord_params(&centers);
-    let (knots, mults, full) = averaged_knots(&params, 3).ok_or("not enough distinct blend stations")?;
+    let (knots, mults, full) =
+        if ring { ring_knots(&params, 3) } else { averaged_knots(&params, 3) }.ok_or("not enough distinct blend stations")?;
     let mut cols: Vec<Vec<[f64; 4]>> = Vec::new();
     for j in 0..5 {
-        let pts: Vec<[f64; 4]> = rows.iter().map(|r| r[j]).collect();
-        cols.push(interpolate(&params, &full, 3, &pts).ok_or("cannot interpolate the blend stations")?);
+        let mut pts: Vec<[f64; 4]> = rows.iter().map(|r| r[j]).collect();
+        if ring {
+            pts.pop();
+        }
+        cols.push(interpolate(&params[..pts.len()], &full, 3, &pts).ok_or("cannot interpolate the blend stations")?);
     }
     let nu = cols[0].len();
     let mut poles = Vec::with_capacity(nu * 5);
@@ -519,12 +580,35 @@ fn averaged_knots(params: &[f64], p: usize) -> Option<(Vec<f64>, Vec<u32>, Vec<f
     Some((knots, mults, full))
 }
 
-/// Global interpolation: poles of the degree-`p` spline on `full` that passes through `pts` at `params`.
+/// Knots of a closed spline: one at each station, carried on round for `p` more at both ends. The spline runs over the
+/// knots between, and its first `p` poles come again at its end.
+fn ring_knots(params: &[f64], p: usize) -> Option<(Vec<f64>, Vec<u32>, Vec<f64>)> {
+    let n = params.len().checked_sub(1).filter(|&n| n > p)?;
+    if params.windows(2).any(|w| w[1] - w[0] < 1e-9) {
+        return None;
+    }
+    let before = params[n - p..n].iter().map(|t| t - 1.0);
+    let after = params[1..=p].iter().map(|t| t + 1.0);
+    let full: Vec<f64> = before.chain(params.iter().copied()).chain(after).collect();
+    Some((full.clone(), vec![1; full.len()], full))
+}
+
+/// Global interpolation: poles of the degree-`p` spline on `full` that passes through `pts` at `params`. Where `full`
+/// has `p` more poles than there are points, the spline is closed and its first poles come again at its end.
 // Row operations read best with explicit indices.
 #[allow(clippy::needless_range_loop)]
 fn interpolate(params: &[f64], full: &[f64], p: usize, pts: &[[f64; 4]]) -> Option<Vec<[f64; 4]>> {
     let n = pts.len();
     let mut a: Vec<Vec<f64>> = params.iter().map(|&t| nurbs::basis_all(full, p, t)).collect();
+    let ring = full.len() == n + 2 * p + 1;
+    if ring {
+        for r in &mut a {
+            let again = r.split_off(n.min(r.len()));
+            for (x, y) in r.iter_mut().zip(again) {
+                *x += y;
+            }
+        }
+    }
     if a.iter().any(|r| r.len() != n) {
         return None;
     }
@@ -556,6 +640,9 @@ fn interpolate(params: &[f64], full: &[f64], p: usize, pts: &[[f64; 4]]) -> Opti
             let s: f64 = (row + 1..n).map(|j| a[row][j] * x[j][k]).sum();
             x[row][k] = (b[row][k] - s) / a[row][row];
         }
+    }
+    if ring {
+        x.extend_from_within(..p);
     }
     x.iter().flatten().all(|v| v.is_finite()).then_some(x)
 }
@@ -597,6 +684,40 @@ mod tests {
         }
         assert!((eval(&s, 0.5, 0.0).z).abs() < 1e-9, "v = 0 touches the first support");
         assert!((eval(&s, 0.5, 1.0).y).abs() < 1e-9, "v = 1 touches the second support");
+    }
+
+    #[test]
+    fn a_ball_rolled_round_a_ring_closes_up_smoothly() {
+        // A ball of radius 2 on the floor z = 0 round the outside of a cylinder of radius 10: a quarter of a torus.
+        let surfaces = vec![
+            Surface::Plane { origin: DVec3::ZERO, normal: DVec3::Z, x: DVec3::X },
+            Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: 10.0 },
+        ];
+        let supports = [Support::Surface(0, 2.0), Support::Surface(1, 2.0)];
+        let spine: Vec<DVec3> = (0..=12)
+            .map(|i| {
+                let (s, c) = (std::f64::consts::TAU * (i % 12) as f64 / 12.0).sin_cos();
+                DVec3::new(12.0 * c, 12.0 * s, 2.0)
+            })
+            .collect();
+        let s = rolling_ball(&surfaces, supports, &spine, &[]).expect("blend");
+        let (lo, hi) = (s.u_knots[3], s.u_knots[s.u_knots.len() - 4]);
+        assert!((hi - lo - 1.0).abs() < 1e-12 && s.nu + 4 == s.u_knots.len(), "once round");
+        for k in 0..40 {
+            let (u, v) = (lo + (hi - lo) * k as f64 / 40.0, (k % 5) as f64 / 4.0);
+            let p = eval(&s, u, v);
+            let off = (p.truncate().length() - 12.0).hypot(p.z - 2.0);
+            assert!((off - 2.0).abs() < 1e-4, "u {u} v {v}: {p} is {off} from the ball's center");
+        }
+        // The same point and direction from both sides of the closing line.
+        let h = 1e-6;
+        let (a, b) = (eval(&s, lo, 0.3), eval(&s, hi, 0.3));
+        assert!(a.distance(b) < 1e-9, "{a} {b}");
+        let (da, db) = ((eval(&s, lo + h, 0.3) - a) / h, (b - eval(&s, hi - h, 0.3)) / h);
+        assert!(da.distance(db) < 1e-3 * da.length(), "{da} {db}");
+        // Closest point on the same pipe, from a point off to one side of it.
+        let (q, n) = on_ball(&surfaces, supports, DVec3::new(0.0, 15.0, 2.0)).expect("on the pipe");
+        assert!(q.distance(DVec3::new(0.0, 14.0, 2.0)) < 1e-9 && n.distance(DVec3::Y) < 1e-9, "{q} {n}");
     }
 
     #[test]
@@ -689,10 +810,10 @@ mod tests {
     fn spline_derivatives_match_differences() {
         let s = parabola_sheet();
         let (fu, fv) = (nurbs::expand(&s.u_knots, &s.u_mults), nurbs::expand(&s.v_knots, &s.v_mults));
-        let (p, su, sv) = nurbs_d1(&s, &fu, &fv, 0.3, 0.6).expect("eval");
+        let (p, su, sv) = nurbs_d1(&s, (false, false), &fu, &fv, 0.3, 0.6).expect("eval");
         let h = 1e-6;
-        let (pu, _, _) = nurbs_d1(&s, &fu, &fv, 0.3 + h, 0.6).expect("eval");
-        let (pv, _, _) = nurbs_d1(&s, &fu, &fv, 0.3, 0.6 + h).expect("eval");
+        let (pu, _, _) = nurbs_d1(&s, (false, false), &fu, &fv, 0.3 + h, 0.6).expect("eval");
+        let (pv, _, _) = nurbs_d1(&s, (false, false), &fu, &fv, 0.3, 0.6 + h).expect("eval");
         assert!(((pu - p) / h - su).length() < 1e-4, "{su} vs {}", (pu - p) / h);
         assert!(((pv - p) / h - sv).length() < 1e-4, "{sv} vs {}", (pv - p) / h);
         // On the parabola: z = x².
@@ -723,7 +844,7 @@ mod tests {
             v_periodic: false,
         };
         let (fu, fv) = (nurbs::expand(&s.u_knots, &s.u_mults), nurbs::expand(&s.v_knots, &s.v_mults));
-        let (q, su, sv) = nurbs_d1(&s, &fu, &fv, 60.3, 0.4).expect("evaluation");
+        let (q, su, sv) = nurbs_d1(&s, (false, false), &fu, &fv, 60.3, 0.4).expect("evaluation");
         assert!(q.distance(origin + DVec3::new(4.0 * 60.3 / 512.0, 0.4, 0.0)) < 1e-8, "{q:?}");
         assert!(su.distance(DVec3::new(4.0 / 512.0, 0.0, 0.0)) < 1e-9, "{su:?}");
         assert!(sv.distance(DVec3::Y) < 1e-8, "{sv:?}");

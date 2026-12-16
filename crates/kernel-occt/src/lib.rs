@@ -258,6 +258,13 @@ fn mesh_of(shape: &Shape, deflection: f64, angle: f64, fresh: bool) -> Result<Me
     };
     Ok(mesh)
 }
+/// The stream the shim builds from, with the seams of coaxial faces lined up.
+fn encode_aligned(brep: &shapecraft_kernel::brep::Brep) -> Vec<f64> {
+    let mut b = brep.clone();
+    b.align_seams();
+    shapecraft_kernel::brep::flat::encode(&b)
+}
+
 impl Kernel for OcctKernel {
     fn name(&self) -> &'static str {
         "occt"
@@ -1275,7 +1282,7 @@ impl Kernel for OcctKernel {
     }
 
     fn from_brep(&self, brep: &shapecraft_kernel::brep::Brep) -> Result<Shape> {
-        let data = shapecraft_kernel::brep::flat::encode(brep);
+        let data = encode_aligned(brep);
         // SAFETY: `data` outlives the call; the shim bounds-checks every read against `data.len()`.
         shape_out("B-rep import", |out| unsafe { ffi::sk_from_brep(data.as_ptr(), data.len(), out) })
     }
@@ -1289,7 +1296,7 @@ impl Kernel for OcctKernel {
     }
 
     fn from_brep_faces(&self, brep: &shapecraft_kernel::brep::Brep) -> Result<(Shape, Vec<Option<u32>>)> {
-        let data = shapecraft_kernel::brep::flat::encode(brep);
+        let data = encode_aligned(brep);
         let mut index = vec![u32::MAX; brep.faces.len()];
         // SAFETY: `data` outlives the call and is bounds-checked by the shim; `index` holds one slot per face.
         let shape = shape_out("B-rep import", |out| unsafe {

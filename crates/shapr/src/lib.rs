@@ -3210,9 +3210,9 @@ fn uncovered_imports(c: &rusqlite::Connection, steps: &[Step], gone: &std::colle
 /// copy keeps.
 fn size_of(data: &[u8]) -> Option<[f64; 3]> {
     let f = shapecraft_xt::parse(data).ok()?;
-    let b = shapecraft_xt::bodies(&f).ok()?.first()?.clone();
+    let corners = shapecraft_xt::first_corners(&f).ok()?;
     let (mut lo, mut hi) = ([f64::MAX; 3], [-f64::MAX; 3]);
-    for v in &b.brep.vertices {
+    for v in &corners {
         for (k, c) in [(0usize, v.x), (1, v.y), (2, v.z)] {
             lo[k] = lo[k].min(c);
             hi[k] = hi[k].max(c);
@@ -3385,29 +3385,37 @@ fn uncovered_import_bodies(
     if wanted.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // ImportedBodyID → (transform bytes, body bytes)
-    let mut proto: BTreeMap<i64, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
+    // ImportedBodyID → (transform bytes, prototype)
+    let mut proto: BTreeMap<i64, (Vec<u8>, i64)> = BTreeMap::new();
     {
-        let mut q = c.prepare(
-            "SELECT b.ImportedBodyID, b.Transform, p.BodyData \
-             FROM HistoryImportedBodies b JOIN HistoryImportedPrototypes p \
-             ON p.ImportedPrototypeID = b.ImportedPrototypeID",
-        )?;
-        for (id, t, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, blob(r.get(1)?), blob(r.get(2)?))))?.flatten() {
-            proto.insert(id, (t, data));
+        let mut q = c.prepare("SELECT ImportedBodyID, Transform, ImportedPrototypeID FROM HistoryImportedBodies")?;
+        for (id, t, p) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, blob(r.get(1)?), r.get::<_, i64>(2)?)))?.flatten() {
+            proto.insert(id, (t, p));
         }
     }
     let mut out = Vec::new();
     let mut unreadable: Unreadable = Vec::new();
-    // (import, placement, body bytes)
-    let wanted: Vec<(i64, &[u8], &[u8])> =
-        wanted.into_iter().filter_map(|id| proto.get(&id).map(|(t, data)| (id, t.as_slice(), data.as_slice()))).collect();
-    let parsed = par_map(&wanted, |(_, _, data)| shapecraft_xt::parse(data).and_then(|f| shapecraft_xt::bodies(&f)));
-    for ((import_id, t, _), got) in wanted.into_iter().zip(parsed) {
-        let motion = rigid(t);
-        match got {
-            Ok(bodies) => {
-                for mut body in bodies {
+    // (import, placement, prototype)
+    let wanted: Vec<(i64, Vec<u8>, i64)> = wanted.into_iter().filter_map(|id| proto.remove(&id).map(|(t, p)| (id, t, p))).collect();
+    // Many bodies can be copies of one prototype: each prototype is read once.
+    let needed: std::collections::BTreeSet<i64> = wanted.iter().map(|w| w.2).collect();
+    let mut shapes: Vec<(i64, Vec<u8>)> = Vec::new();
+    {
+        let mut q = c.prepare("SELECT BodyData FROM HistoryImportedPrototypes WHERE ImportedPrototypeID = ?1")?;
+        for p in needed {
+            if let Ok(data) = q.query_row([p], |r| r.get(0)) {
+                shapes.push((p, blob(data)));
+            }
+        }
+    }
+    let parsed = par_map(&shapes, |(_, data)| shapecraft_xt::parse(data).and_then(|f| shapecraft_xt::bodies(&f)));
+    let parsed: BTreeMap<i64, _> = shapes.into_iter().map(|s| s.0).zip(parsed).collect();
+    for (import_id, t, p) in wanted {
+        let motion = rigid(&t);
+        match parsed.get(&p) {
+            None => {}
+            Some(Ok(bodies)) => {
+                for mut body in bodies.iter().cloned() {
                     paint.apply(&mut body, Some(import_id));
                     if let Some((rot, shift)) = motion {
                         body.brep.transform_rigid(rot, shift);
@@ -3429,7 +3437,7 @@ fn uncovered_import_bodies(
                     });
                 }
             }
-            Err(e) => unreadable.push((None, e.to_string())),
+            Some(Err(e)) => unreadable.push((None, e.to_string())),
         }
     }
     Ok((out, unreadable))
