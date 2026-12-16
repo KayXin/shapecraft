@@ -419,7 +419,8 @@ impl Workspace {
         let Some((sketch, entity, base, start)) = self.side_drag.clone() else { return false };
         if let (Some((.., ns, n, px)), Some(p)) = (self.side_handle(), ui.input(|i| i.pointer.interact_pos())) {
             let d = (p - start).dot(ns) as f64 / px;
-            let edits = self.about_held_center(&base, entity, moved_side(&base, entity, n * d));
+            let constraints = self.session.doc.sketch(sketch).map(|sk| sk.constraints.clone()).unwrap_or_default();
+            let edits = self.about_held_center(&base, entity, super::curve_drag::held_side(&base, &constraints, entity, n * d));
             let nothing = d.abs() < 1e-9 || edits.is_empty();
             self.run_live("set_entity", json!({ "sketch": sketch.0, "entities": edits, "keep_sizes": true }), nothing);
             self.session.selection = vec![Pick::SketchEntity { sketch, entity }];

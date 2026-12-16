@@ -9,7 +9,7 @@
 use egui::{Pos2, Ui};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::{ItemId, Pick, SketchEntity};
+use shapecraft_doc::{Constraint, ItemId, Pick, SketchEntity};
 
 use super::clicks::moved_side;
 use super::snap::to_d;
@@ -25,6 +25,8 @@ pub(crate) struct CurveDrag {
     entity: u32,
     /// The sketch's curves when the drag started: every frame works from these, so nothing drifts.
     base: Vec<SketchEntity>,
+    /// The sketch's constraints when the drag started: a size kept among them moves the shape instead of resizing it.
+    constraints: Vec<Constraint>,
     /// Where it was grabbed, on the sketch plane.
     start: DVec2,
     grab: Grab,
@@ -64,9 +66,27 @@ impl CurveDrag {
                 if by.abs() < 1e-9 || n == DVec2::ZERO {
                     return Vec::new();
                 }
-                moved_side(&self.base, self.entity, n * by)
+                held_side(&self.base, &self.constraints, self.entity, n * by)
             }
-            (Grab::Corner(lines, k), _) => corner_moved(&self.base, lines, k, at),
+            (Grab::Corner(lines, k), _) => {
+                let Some(f) = shapecraft_doc::rectangle_frame(&self.base, lines) else { return Vec::new() };
+                // Across a kept width or height the rectangle moves with the corner; the rest of the way it stretches.
+                let d = at - f.corners()[k];
+                let along =
+                    |axis: DVec2| if kept_across(&self.base, &self.constraints, lines, axis) { axis * d.dot(axis) } else { DVec2::ZERO };
+                let by = along(f.u) + along(f.v);
+                if by == DVec2::ZERO {
+                    return corner_moved(&self.base, lines, k, at);
+                }
+                corner_moved(&rectangle_moved(&self.base, lines, by), lines, k, at)
+            }
+            (Grab::Rim, SketchEntity::Circle { center, radius }) if self.keeps_radius() => {
+                let by = at - self.start;
+                if by.length() < 1e-9 {
+                    return Vec::new();
+                }
+                vec![json!([self.entity, SketchEntity::Circle { center: *center + by, radius: *radius }])]
+            }
             (Grab::Rim, SketchEntity::Circle { center, .. }) => {
                 let radius = at.distance(*center);
                 if radius < 1e-6 {
@@ -84,6 +104,11 @@ impl CurveDrag {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the circle being dragged keeps its radius as a dimension.
+    fn keeps_radius(&self) -> bool {
+        self.constraints.iter().any(|c| matches!(c, Constraint::Radius { a, .. } if a.entity() == self.entity))
     }
 
     pub(super) fn snaps_as_point(&self) -> bool {
@@ -150,6 +175,53 @@ fn corner_point(base: &[SketchEntity], mut lines: [u32; 4], k: usize) -> Option<
         let Some(SketchEntity::Line { a, b }) = base.get(l as usize) else { return None };
         [*a, *b].into_iter().position(|p| at(p) == Some(k)).map(|i| (l, i as u32))
     })
+}
+
+/// [`moved_side`], unless that changes a size the side's rectangle keeps (the length of a side beside it, or its gap
+/// to the side across): then the whole rectangle moves by `by`.
+pub(super) fn held_side(base: &[SketchEntity], constraints: &[Constraint], line: u32, by: DVec2) -> Vec<serde_json::Value> {
+    let Some(lp) = shapecraft_doc::rectangle_loop(base, line).filter(|lp| kept_across(base, constraints, *lp, by.normalize_or_zero()))
+    else {
+        return moved_side(base, line, by);
+    };
+    let moved = rectangle_moved(base, lp, by);
+    (0..).zip(base.iter().zip(&moved)).filter(|(_, (was, now))| was != now).map(|(k, (_, now))| json!([k, now])).collect()
+}
+
+/// Whether the rectangle `lines` keeps its size along `axis`: a dimension on a side that runs that way, or on the gap
+/// between the two sides across it.
+fn kept_across(base: &[SketchEntity], constraints: &[Constraint], lines: [u32; 4], axis: DVec2) -> bool {
+    let runs = |k: u32| match base.get(k as usize) {
+        Some(SketchEntity::Line { a, b }) => (*b - *a).normalize_or_zero().dot(axis).abs(),
+        _ => 0.0,
+    };
+    let seg = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
+    let along: Vec<u32> = lines.into_iter().filter(|&k| runs(k) > 0.999).collect();
+    let [a, b] = lines.map(seg).into_iter().filter(|e| runs(e.entity()) < 1e-3).collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    constraints.iter().any(|c| {
+        matches!(c, Constraint::Distance { a, .. } if along.contains(&a.entity())) || shapecraft_doc::constraints::keeps_gap(base, c, a, b)
+    })
+}
+
+/// The sketch's curves with the rectangle `lines` moved by `by`, and the ends of other lines that meet its corners.
+fn rectangle_moved(base: &[SketchEntity], lines: [u32; 4], by: DVec2) -> Vec<SketchEntity> {
+    let corners: Vec<DVec2> = lines
+        .iter()
+        .filter_map(|&k| match base.get(k as usize) {
+            Some(SketchEntity::Line { a, b }) => Some([*a, *b]),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let shift = |p: DVec2| if corners.iter().any(|q| p.distance(*q) < 1e-7 * (1.0 + q.length())) { p + by } else { p };
+    base.iter()
+        .map(|e| match e {
+            SketchEntity::Line { a, b } => SketchEntity::Line { a: shift(*a), b: shift(*b) },
+            e => e.clone(),
+        })
+        .collect()
 }
 
 /// A rectangle with corner `k` (of its frame's corners) moved to `at`, the opposite corner held and the sides
@@ -249,7 +321,15 @@ impl Workspace {
         let sk = self.session.active_sketch()?;
         let start = self.on_sketch(p)?;
         let screen = |q: DVec2| self.to_screen(sk.plane.to_world(q)).map(|s| to_d(s).distance(to_d(p)));
-        let drag = |entity, grab| CurveDrag { sketch: sk.id, entity, base: sk.entities.clone(), start, grab, point: None };
+        let drag = |entity, grab| CurveDrag {
+            sketch: sk.id,
+            entity,
+            base: sk.entities.clone(),
+            constraints: sk.constraints.clone(),
+            start,
+            grab,
+            point: None,
+        };
         for (i, e) in sk.entities.iter().enumerate() {
             if !matches!(e, SketchEntity::Line { .. }) {
                 continue;
@@ -439,7 +519,15 @@ mod tests {
     fn a_side_slides_and_the_rectangle_stays_square() {
         let base = rect();
         // Line 1 is the right side (10,0)→(10,6).
-        let d = CurveDrag { sketch: ItemId(1), entity: 1, base: base.clone(), start: DVec2::new(10.0, 3.0), grab: Grab::Side, point: None };
+        let d = CurveDrag {
+            sketch: ItemId(1),
+            entity: 1,
+            base: base.clone(),
+            constraints: Vec::new(),
+            start: DVec2::new(10.0, 3.0),
+            grab: Grab::Side,
+            point: None,
+        };
         let out = apply(&base, &d.edits(DVec2::new(13.0, 4.0)));
         let f = frame(&out);
         assert!((f.width - 13.0).abs() < 1e-9 && (f.height - 6.0).abs() < 1e-9, "{f:?}");
@@ -456,6 +544,7 @@ mod tests {
             sketch: ItemId(1),
             entity: 0,
             base: base.clone(),
+            constraints: Vec::new(),
             start: DVec2::new(10.0, 6.0),
             grab: Grab::Corner(lp, k),
             point: None,
@@ -473,14 +562,124 @@ mod tests {
             SketchEntity::Circle { center: DVec2::new(1.0, 1.0), radius: 3.0 },
             SketchEntity::Polygon { center: DVec2::ZERO, radius: 5.0, sides: 5, angle: 0.0 },
         ];
-        let d = CurveDrag { sketch: ItemId(1), entity: 0, base: base.clone(), start: DVec2::new(4.0, 1.0), grab: Grab::Rim, point: None };
+        let d = CurveDrag {
+            sketch: ItemId(1),
+            entity: 0,
+            base: base.clone(),
+            constraints: Vec::new(),
+            start: DVec2::new(4.0, 1.0),
+            grab: Grab::Rim,
+            point: None,
+        };
         assert!(
             matches!(apply(&base, &d.edits(DVec2::new(8.0, 1.0)))[0], SketchEntity::Circle { radius, .. } if (radius - 7.0).abs() < 1e-9)
         );
-        let d =
-            CurveDrag { sketch: ItemId(1), entity: 1, base: base.clone(), start: DVec2::new(-4.0, 0.0), grab: Grab::Scale, point: None };
+        let d = CurveDrag {
+            sketch: ItemId(1),
+            entity: 1,
+            base: base.clone(),
+            constraints: Vec::new(),
+            start: DVec2::new(-4.0, 0.0),
+            grab: Grab::Scale,
+            point: None,
+        };
         assert!(
             matches!(apply(&base, &d.edits(DVec2::new(-6.0, 0.0)))[1], SketchEntity::Polygon { radius, sides: 5, .. } if (radius - 7.5).abs() < 1e-9)
+        );
+    }
+
+    /// A distance kept on line `entity`.
+    fn kept_length(entity: u32) -> Constraint {
+        Constraint::Distance { a: shapecraft_doc::Element::Segment { entity, index: 0 }, value: 1.0, along: Default::default(), spot: None }
+    }
+
+    /// `grab` on line or circle `entity` of `base`, from `start`, with `constraints` kept.
+    fn held(base: &[SketchEntity], constraints: Vec<Constraint>, entity: u32, start: DVec2, grab: Grab) -> CurveDrag {
+        CurveDrag { sketch: ItemId(1), entity, base: base.to_vec(), constraints, start, grab, point: None }
+    }
+
+    /// The width, height and origin of the rectangle after `edits`.
+    fn sized(base: &[SketchEntity], edits: &[serde_json::Value]) -> (f64, f64, DVec2) {
+        let f = frame(&apply(base, edits));
+        (f.width, f.height, f.origin)
+    }
+
+    fn near(got: (f64, f64, DVec2), want: (f64, f64, DVec2)) -> bool {
+        (got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9 && got.2.distance(want.2) < 1e-9
+    }
+
+    /// The top-right corner's grab for the 10 × 6 rectangle.
+    fn top_right(base: &[SketchEntity]) -> Grab {
+        let lp = shapecraft_doc::rectangle_loop(base, 0).unwrap();
+        let k = frame(base).corners().iter().position(|c| c.distance(DVec2::new(10.0, 6.0)) < 1e-9).unwrap();
+        Grab::Corner(lp, k)
+    }
+
+    /// The width kept (the bottom): the right side pulled out 3 moves the whole rectangle 3.
+    #[test]
+    fn a_side_across_a_kept_width_moves_the_rectangle() {
+        let base = rect();
+        let d = held(&base, vec![kept_length(0)], 1, DVec2::new(10.0, 3.0), Grab::Side);
+        let got = sized(&base, &d.edits(DVec2::new(13.0, 3.0)));
+        assert!(near(got, (10.0, 6.0, DVec2::new(3.0, 0.0))), "{got:?}");
+    }
+
+    #[test]
+    fn a_side_with_both_sizes_kept_moves_the_rectangle() {
+        let base = rect();
+        let d = held(&base, vec![kept_length(0), kept_length(1)], 1, DVec2::new(10.0, 3.0), Grab::Side);
+        let got = sized(&base, &d.edits(DVec2::new(13.0, 3.0)));
+        assert!(near(got, (10.0, 6.0, DVec2::new(3.0, 0.0))), "{got:?}");
+    }
+
+    /// The left and right sides kept 10 apart.
+    #[test]
+    fn a_side_kept_apart_from_the_opposite_one_moves_the_rectangle() {
+        let base = rect();
+        let seg = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
+        let gap = Constraint::PointDistance { a: seg(3), b: seg(1), value: 10.0, spot: None };
+        let d = held(&base, vec![gap], 1, DVec2::new(10.0, 3.0), Grab::Side);
+        let got = sized(&base, &d.edits(DVec2::new(13.0, 3.0)));
+        assert!(near(got, (10.0, 6.0, DVec2::new(3.0, 0.0))), "{got:?}");
+    }
+
+    /// Only the height kept (the right side): pulling that side out still makes the rectangle wider.
+    #[test]
+    fn a_side_along_a_kept_height_still_stretches() {
+        let base = rect();
+        let d = held(&base, vec![kept_length(1)], 1, DVec2::new(10.0, 3.0), Grab::Side);
+        let got = sized(&base, &d.edits(DVec2::new(13.0, 3.0)));
+        assert!(near(got, (13.0, 6.0, DVec2::ZERO)), "{got:?}");
+    }
+
+    /// Only the height kept: the top-right corner to (14, 9) moves the rectangle up 3 and makes it 14 wide.
+    #[test]
+    fn a_corner_with_the_height_kept_moves_up_and_stretches_across() {
+        let base = rect();
+        let d = held(&base, vec![kept_length(1)], 0, DVec2::new(10.0, 6.0), top_right(&base));
+        let got = sized(&base, &d.edits(DVec2::new(14.0, 9.0)));
+        assert!(near(got, (14.0, 6.0, DVec2::new(0.0, 3.0))), "{got:?}");
+    }
+
+    #[test]
+    fn a_corner_with_both_sizes_kept_moves_the_rectangle() {
+        let base = rect();
+        let d = held(&base, vec![kept_length(0), kept_length(1)], 0, DVec2::new(10.0, 6.0), top_right(&base));
+        let got = sized(&base, &d.edits(DVec2::new(14.0, 9.0)));
+        assert!(near(got, (10.0, 6.0, DVec2::new(4.0, 3.0))), "{got:?}");
+    }
+
+    /// A circle kept at radius 3: its rim pulled from (4, 1) to (8, 2) moves it by (4, 1).
+    #[test]
+    fn a_rim_with_a_kept_radius_moves_the_circle() {
+        let base = vec![SketchEntity::Circle { center: DVec2::new(1.0, 1.0), radius: 3.0 }];
+        let radius = Constraint::Radius { a: shapecraft_doc::Element::Curve { entity: 0 }, value: 3.0, spot: None };
+        let d = held(&base, vec![radius], 0, DVec2::new(4.0, 1.0), Grab::Rim);
+        let out = apply(&base, &d.edits(DVec2::new(8.0, 2.0)));
+        assert!(
+            matches!(out[0], SketchEntity::Circle { center, radius } if center.distance(DVec2::new(5.0, 2.0)) < 1e-9 && (radius - 3.0).abs() < 1e-9),
+            "{:?}",
+            out[0]
         );
     }
 
@@ -1785,6 +1984,33 @@ mod tests {
             let (w, h, mid) = rect_of(&ws);
             assert!((w - 20.0).abs() < 1e-9 && (h - 8.0).abs() < 1e-9 && mid.distance(DVec2::new(6.0, 8.0)) < 1e-9, "{w} {h} {mid}");
             assert_eq!(kept(&ws, 0), 20.0);
+        }
+
+        /// The bottom kept 20 wide: the right side dragged out 5, by itself or by its ↕, moves the whole rectangle 5.
+        #[test]
+        fn dragging_a_side_across_a_kept_width_moves_the_whole_rectangle() {
+            for by_handle in [false, true] {
+                let (mut ws, ctx) = rectangle_and_line();
+                ws.session.execute("constrain", &json!({"kind": "distance", "value": 20, "entities": [0]})).unwrap();
+                ws.session.selection.clear();
+                if by_handle {
+                    let sketch = ws.session.active_sketch.unwrap();
+                    ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 1 }];
+                    frame(&ctx, &mut ws, Vec::new());
+                    let (.., c, ns, _, px) = ws.side_handle().unwrap();
+                    drag(&ctx, &mut ws, c, c + ns * (5.0 * px) as f32);
+                } else {
+                    let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(21.0, 8.0)));
+                    drag(&ctx, &mut ws, from, to);
+                }
+                let (w, h, mid) = rect_of(&ws);
+                assert!(
+                    // (The handle's 5 is worked out in screen pixels, so it lands within a hair of 5.)
+                    (w - 20.0).abs() < 1e-6 && (h - 8.0).abs() < 1e-6 && mid.distance(DVec2::new(11.0, 8.0)) < 1e-3,
+                    "by the handle {by_handle}: {w} {h} {mid}"
+                );
+                assert_eq!(kept(&ws, 0), 20.0);
+            }
         }
     }
 }
