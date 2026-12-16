@@ -277,9 +277,9 @@ struct LineIn {
     @location(0) a: vec3<f32>,
     @location(1) b: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // x: 0 at a, 1 at b; y: side (-1/1); z: width in pixels; w: 1 if the section plane cuts this line, or dashed, with
-    // p pixels of the curve before a: -(1 + p) for dash and dot, -(1001 + p) for dashes
-    @location(3) params: vec4<f32>,
+    // x: width in pixels; y: 1 if the section plane cuts this line, or dashed, with p pixels of the curve before a:
+    // -(1 + p) for dash and dot, -(1001 + p) for dashes
+    @location(3) style: vec2<f32>,
 };
 
 struct ColorOut {
@@ -289,7 +289,7 @@ struct ColorOut {
     // xyz world position, w: 1 if the section plane cuts this line
     @location(2) world: vec4<f32>,
     // x: pixels along the line from a, times y; y: clip w, so x / y runs evenly on screen in perspective too;
-    // z: LineIn's params.w
+    // z: LineIn's style.y
     @location(3) dash: vec3<f32>,
 };
 
@@ -300,7 +300,11 @@ fn nudge(p: vec3<f32>, amount: f32) -> vec3<f32> {
 }
 
 @vertex
-fn vs_line(v: LineIn) -> ColorOut {
+fn vs_line(v: LineIn, @builtin(vertex_index) corner: u32) -> ColorOut {
+    // Two triangles per line: x is 0 at a, 1 at b; y the side (-1/1).
+    let x = select(0.0, 1.0, corner == 1u || corner == 2u || corner == 4u);
+    let y = select(-1.0, 1.0, corner == 2u || corner == 4u || corner == 5u);
+    let params = vec4<f32>(x, y, v.style.x, v.style.y);
     var ca = g.view_proj * vec4<f32>(nudge(v.a, 0.002), 1.0);
     var cb = g.view_proj * vec4<f32>(nudge(v.b, 0.002), 1.0);
     // Clip against the near plane (z = 0 in clip space; w there is the near distance) so lines through the
@@ -328,18 +332,18 @@ fn vs_line(v: LineIn) -> ColorOut {
     }
     dir = normalize(dir);
     let perp = vec2<f32>(-dir.y, dir.x);
-    let t = v.params.x;
-    let half_w = v.params.z * 0.5 + 0.5;
+    let t = params.x;
+    let half_w = params.z * 0.5 + 0.5;
     var c = mix(ca, cb, t);
-    let offset_px = perp * v.params.y * half_w + dir * (t * 2.0 - 1.0) * half_w;
+    let offset_px = perp * params.y * half_w + dir * (t * 2.0 - 1.0) * half_w;
     c = vec4<f32>(c.xy + offset_px * g.viewport.zw * 2.0 * c.w, c.z, c.w);
     var o: ColorOut;
     o.clip = c;
     o.color = v.color;
-    o.local = vec2<f32>(v.params.y * half_w, v.params.z * 0.5);
-    o.world = vec4<f32>(mix(v.a, v.b, t), v.params.w);
+    o.local = vec2<f32>(params.y * half_w, params.z * 0.5);
+    o.world = vec4<f32>(mix(v.a, v.b, t), params.w);
     let along = t * length(sb - sa) + (t * 2.0 - 1.0) * half_w;
-    o.dash = vec3<f32>(along * c.w, c.w, v.params.w);
+    o.dash = vec3<f32>(along * c.w, c.w, params.w);
     return o;
 }
 
