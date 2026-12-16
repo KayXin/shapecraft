@@ -11,7 +11,7 @@ use super::paint::{
     double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, paint_arrow, pill, radius_dim, screen_dim,
     sketch_dimension, target_badge, value_box, value_field,
 };
-use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
+use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{FilletTool, Handle, Tool};
@@ -1341,13 +1341,11 @@ impl Workspace {
     fn draw_fillet_handle(&self, ui: &Ui, painter: &egui::Painter, t: &FilletTool, typed: Option<&str>) {
         let Some((glyph, pull_axis)) = self.fillet_handle_frame() else { return };
         let has_value = t.radius.abs() >= 1e-9;
-        let label_axis = if t.chamfer && has_value {
-            t.sides
-                .into_iter()
-                .flat_map(|(_, dirs)| dirs)
-                .filter_map(|dir| self.handle_frame(t.anchor, dir).map(|(_, along, _)| along))
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or(-pull_axis)
+        let dimension = if t.chamfer && has_value { self.chamfer_dimension(t) } else { None };
+        let label_axis = if let Some([start, end]) = dimension {
+            (end - start).normalized()
+        } else if t.chamfer && has_value {
+            -pull_axis
         } else {
             pull_axis
         };
@@ -1355,17 +1353,20 @@ impl Workspace {
         let shown = if has_value && !t.chamfer { format!("R{length}") } else { length };
         let gap = FILLET_ARROW_REACH + 4.0;
         let guide_gap = FILLET_ARROW_HALF + 2.0;
-        if has_value && let Some(edge) = self.to_screen(t.anchor) {
-            let span = glyph.distance(edge);
-            let (start, end) = if t.chamfer {
-                (glyph + label_axis * guide_gap, glyph + label_axis * (guide_gap + span).min(gap - 2.0))
-            } else {
-                (edge, glyph - pull_axis * guide_gap.min(span))
-            };
-            if start.distance(end) > 2.0 {
-                let ink = Stroke::new(1.3, Color32::from_white_alpha(235));
-                painter.add(egui::Shape::dashed_line(&[start, end], ink, 5.0, 4.0));
-            }
+        let ink = Color32::from_white_alpha(235);
+        let stroke = Stroke::new(1.3, ink);
+        if has_value
+            && let Some(edge) = self.to_screen(t.anchor)
+            && edge.distance(glyph) > guide_gap + 2.0
+        {
+            let end = glyph + (edge - glyph).normalized() * guide_gap;
+            painter.add(egui::Shape::dashed_line(&[edge, end], stroke, 5.0, 4.0));
+        }
+        if let Some([start, end]) = dimension {
+            painter.add(egui::Shape::dashed_line(&[start, end], stroke, 5.0, 4.0));
+            let head = vec2((start.distance(end) / 2.0).min(10.0), 7.0);
+            line_tip(painter, start, -label_axis, head, ink);
+            line_tip(painter, end, label_axis, head, ink);
         }
         let direction_chosen = t.pulled || t.chamfer || has_value || !self.predicted;
         let arrow = if direction_chosen { super::paint::single_arrow } else { double_arrow };
@@ -1379,16 +1380,46 @@ impl Workspace {
         if let Some(typed) = typed {
             let panel = super::paint::value_field_rect(painter.ctx(), glyph);
             let half = label_axis.abs().dot(panel.size() / 2.0);
-            let at = glyph + label_axis * (gap + half) - (panel.center() - glyph);
-            value_field(painter, at, typed);
+            let center = if let Some(ends) = dimension {
+                let across = label_axis.rot90().abs().dot(panel.size() / 2.0);
+                chamfer_label_center(ends, label_axis, glyph, half, half, across)
+            } else {
+                glyph + label_axis * (gap + half)
+            };
+            value_field(painter, center - (panel.center() - glyph), typed);
         } else {
             let half = super::paint::axis_pill_half_width(painter, &shown);
-            let at = glyph + label_axis * (gap + half + 1.8);
+            let show_badge = direction_chosen && (t.dragging.is_none() || !has_value);
+            let at = if let Some(ends) = dimension {
+                let pill_end = half + 1.8;
+                // The Type badge is 19 × 18 points and stays upright.
+                let badge_half = vec2(9.5, 9.0);
+                let (row_end, across) = if show_badge {
+                    (half + 17.0 + label_axis.abs().dot(badge_half), label_axis.rot90().abs().dot(badge_half).max(10.3))
+                } else {
+                    (pill_end, 10.3)
+                };
+                chamfer_label_center(ends, label_axis, glyph, pill_end, row_end, across)
+            } else {
+                glyph + label_axis * (gap + half + 1.8)
+            };
             axis_pill(painter, at, label_axis, &shown, true);
-            if direction_chosen && (t.dragging.is_none() || !has_value) {
+            if show_badge {
                 crate::workspace::badges::paint_row(self, ui, painter, at + label_axis * (half + 17.0), label_axis);
             }
         }
+    }
+
+    /// The equal-distance chamfer measures the setback on an adjacent face.
+    pub(super) fn chamfer_dimension(&self, t: &FilletTool) -> Option<[Pos2; 2]> {
+        let edge = self.to_screen(t.anchor)?;
+        let (_, sides) = t.sides?;
+        let boundary = sides
+            .into_iter()
+            .filter_map(|side| self.to_screen(t.anchor + side * t.radius))
+            .filter(|end| end.distance(edge) > 2.0)
+            .min_by(|a, b| (*a - edge).normalized().y.total_cmp(&(*b - edge).normalized().y))?;
+        Some([edge, boundary])
     }
 
     /// Where a rectangle was started, while it's being drawn or dragged by its middle (as observed: no X otherwise).
@@ -1617,6 +1648,21 @@ fn row_inward(line: f32, row: f32, handle: f32) -> bool {
 fn line_tip(painter: &egui::Painter, at: Pos2, way: egui::Vec2, size: egui::Vec2, ink: Color32) {
     let (back, side) = (at - way * size.x, way.rot90() * (size.y / 2.0));
     painter.add(egui::Shape::convex_polygon(vec![at, back + side, back - side], ink, Stroke::NONE));
+}
+
+fn chamfer_label_center([start, end]: [Pos2; 2], axis: egui::Vec2, glyph: Pos2, left: f32, right: f32, across: f32) -> Pos2 {
+    let center = start.lerp(end, 0.5) + axis * ((left - right) / 2.0);
+    let row = [center - axis * left, center + axis * right].map(to_d);
+    let clear = seg_dist(to_d(glyph), row[0], row[1]).0 > f64::from(FILLET_ARROW_REACH + across);
+    if clear && start.distance(end) >= left + right + 24.0 {
+        return center;
+    }
+    // A short line still shows both endpoints. Put the row on the side away from the handle.
+    let side = axis.rot90();
+    let to_handle = (glyph - start).dot(side);
+    let away = if to_handle > 0.0 { -side } else { side };
+    let gap = if clear { 6.0 } else { (FILLET_ARROW_REACH + 4.0 - to_handle.abs()).max(6.0) };
+    center + away * (across + gap)
 }
 
 #[cfg(test)]

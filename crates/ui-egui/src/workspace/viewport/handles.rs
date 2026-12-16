@@ -1391,23 +1391,28 @@ mod drag_tests {
     }
 
     #[test]
-    fn chamfer_value_stays_on_the_measurement_side() {
+    fn chamfer_value_uses_the_face_measurement_and_leaves_the_handle_clear() {
         let (mut ws, ctx) = block();
         let body = ws.session.doc.bodies[0].id;
         ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
         ws.start_tool(ToolKind::Chamfer);
-        for distance in [0.5, 2.0, 6.0] {
+        for (distance, inline) in [(0.5, false), (8.0, true)] {
             let Tool::Fillet(t) = &mut ws.tool else { panic!("expected Chamfer") };
             assert!(t.chamfer);
             t.radius = distance;
             settle(&ctx, &mut ws);
-            let (glyph, _) = ws.fillet_handle_frame().unwrap();
+            let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+            let [edge, boundary] = ws.chamfer_dimension(t).unwrap();
+            assert_eq!(Some(edge), ws.to_screen(t.anchor));
+            let (_, sides) = t.sides.unwrap();
+            assert!(sides.iter().any(|side| ws.to_screen(t.anchor + side * distance) == Some(boundary)));
             let (pill, text) = super::super::paint::value_pills(&ctx).into_iter().next().unwrap();
-            let offset = pill.center() - glyph;
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            let half = super::super::paint::axis_pill_half_width(&painter, &text);
-            assert!(offset.y < 0.0, "{text}: the length should be above the handle");
-            assert!((offset.length() - half - 35.8).abs() < 0.5);
+            let axis = (boundary - edge).normalized();
+            let offset = pill.center() - edge;
+            assert_eq!(offset.dot(axis.rot90()).abs() < 0.5, inline, "{text}: the label should follow the available span");
+            if inline {
+                assert!(offset.dot(axis) > 10.0 && (boundary - pill.center()).dot(axis) > 10.0);
+            }
             assert!(!ws.single_arrow_hit(pill.center()));
         }
     }
