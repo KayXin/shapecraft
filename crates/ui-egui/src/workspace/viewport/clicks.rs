@@ -2573,6 +2573,34 @@ mod touch_pick_tests {
         assert!(ws.is_live());
     }
 
+    /// A 20×20×10 box on its base centre, its top front edge clicked and pulled to `size` as a fillet or chamfer.
+    /// Returns the workspace and the screen points of the top's front and right edges.
+    fn pulled(chamfer: bool, size: f64) -> (Workspace, egui::Pos2, egui::Pos2) {
+        let mut ws = workspace();
+        let box_at = json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 20, "height": 10});
+        ws.session.execute("primitive", &box_at).unwrap();
+        ws.session.selection.clear();
+        let front = ws.to_screen(DVec3::new(0.0, -10.0, 10.0)).unwrap();
+        let right = ws.to_screen(DVec3::new(10.0, 0.0, 10.0)).unwrap();
+        ws.click_at(front, false);
+        assert!(ws.predicted && matches!(ws.tool, Tool::Fillet(_)), "the edge predicts the tool: {:?}", ws.tool);
+        let Tool::Fillet(f) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        f.radius = size;
+        f.chamfer = chamfer;
+        let f = f.clone();
+        ws.apply_fillet(&f);
+        assert!(ws.is_live(), "chamfer {chamfer}");
+        (ws, front, right)
+    }
+
+    #[test]
+    fn a_pulled_fillet_or_chamfer_counts_as_picked() {
+        for chamfer in [false, true] {
+            let (ws, _, _) = pulled(chamfer, 2.0);
+            assert!(!ws.predicted && ws.picked_modify_tool(), "chamfer {chamfer}");
+        }
+    }
+
     /// The on-screen Undo takes back a spline's last placed point, one at a time, and is ghosted when there's
     /// nothing to undo; Redo is ghosted until something was undone.
     #[test]

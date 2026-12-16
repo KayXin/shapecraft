@@ -670,6 +670,8 @@ impl Workspace {
         }
         let (id, params) = fillet_request(t, t.radius);
         if self.run_live(id, params, false) {
+            // Pulled, the tool is the one in use: Cancel and Done show, and clicks add edges to it.
+            self.predicted = false;
             // The rounded body isn't shown selected afterwards, as observed (307).
             self.session.selection.clear();
             self.tool = Tool::Fillet(FilletTool { dragging: None, ..t.clone() });
