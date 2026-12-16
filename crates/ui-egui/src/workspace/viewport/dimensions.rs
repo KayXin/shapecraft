@@ -9,8 +9,8 @@ use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, S
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
 use super::paint::{
-    angle_dim, clear_of_rim, hit_linear, hit_span, hit_type, paint_plane_arc, paint_plane_arrow, paint_span, plain_dimension_galley,
-    plane_label, sized_dimension_galley, sketch_dimension, value_field,
+    angle_dim, clear_of_rim, hit_linear, hit_span, hit_type, paint_offset_leads, paint_plane_arc, paint_plane_arrow, paint_span,
+    plain_dimension_galley, plane_label, sized_dimension_galley, sketch_dimension, value_field,
 };
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
@@ -88,9 +88,29 @@ pub(in crate::workspace) struct PointDim {
 /// An offset's one dimension on screen: the curve and the copy it runs between, its end on each, and its value's spot.
 pub(in crate::workspace) struct OffsetDim {
     pub sketch: ItemId,
+    /// The offset (its value is the one shown).
+    pub dimension: Constraint,
     pub pair: (Element, Element),
     pub value: f64,
     pub(super) span: PlaneSpan,
+    /// Once moved past a curve's end: from that end to the dimension line.
+    pub(super) leads: [Option<OffsetLead>; 2],
+}
+
+/// How a moved offset's dimension line is reached from a curve's end: round an arc's curve carried on, or straight on
+/// from a line's.
+#[derive(Clone, Copy)]
+pub(super) enum OffsetLead {
+    Round(PlaneArc),
+    Straight([DVec2; 2]),
+}
+
+/// The short way round `center` from `from` to `to`, at `from`'s distance: never more than half a turn.
+fn arc_between(center: DVec2, from: DVec2, to: DVec2) -> PlaneArc {
+    use std::f64::consts::{PI, TAU};
+    let start = (from - center).to_angle();
+    let sweep = ((to - center).to_angle() - start + PI).rem_euclid(TAU) - PI;
+    PlaneArc { center, start, sweep, radius: from.distance(center) }
 }
 
 pub(super) const ANGLE_RADIUS: f32 = 50.0;
@@ -331,10 +351,7 @@ impl Workspace {
         (span.text.anchor, span.label) = (at.label, projection.project(at.label)?);
         let [rim, end] = at.ends;
         if rim.distance(end) > 1e-9 {
-            let start = (rim - center).to_angle();
-            // The nearer end is never more than half a turn round the gap.
-            let turn = ((end - center).to_angle() - start + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-            span.arc = Some(PlaneArc { center, start, sweep: turn, radius: rim.distance(center) });
+            span.arc = Some(arc_between(center, rim, end));
         }
         Some(span)
     }
@@ -350,6 +367,17 @@ impl Workspace {
                     let at = l.model_label - reading * (10.0 * projection.mm_per_point);
                     if let Some(on_screen) = projection.project(at) {
                         (l.model_label, l.label) = (at, on_screen);
+                    }
+                }
+            }
+            // An offset's value steps back along its line as a length's does.
+            DimLine::Span(s) if s.style == SpanStyle::Offset => {
+                if let Some(projection) = PlaneProjection::new(self, s.plane, s.text.anchor)
+                    && let Some(reading) = projection.reading(s.text)
+                {
+                    let at = s.text.anchor - reading * (10.0 * projection.mm_per_point);
+                    if let Some(on_screen) = projection.project(at) {
+                        (s.text.anchor, s.label) = (at, on_screen);
                     }
                 }
             }
@@ -532,7 +560,14 @@ impl Workspace {
                 .dim_edit
                 .filter(|e| e.kind == DimKind::Offset && e.sketch == d.sketch && e.pair == Some(d.pair))
                 .map(|_| self.numeric.as_deref().unwrap_or(""));
-            paint_span(self, painter, d.span, &format_length(d.value, units), typed, false);
+            let mut line = DimLine::Span(d.span);
+            if worn(d.sketch, &d.dimension) {
+                self.room_for_lock(&mut line);
+            }
+            if let DimLine::Span(span) = line {
+                paint_offset_leads(self, painter, span.plane, d.leads);
+                paint_span(self, painter, span, &format_length(d.value, units), typed, false);
+            }
         }
         for a in self.angle_dims() {
             let typed = self
@@ -723,10 +758,33 @@ impl Workspace {
                 else {
                     continue;
                 };
-                if let Some(span) = PlaneSpan::new(self, sk.plane, [from, to], SpanStyle::Offset, 0)
-                    && span.ends[0].distance(span.ends[1]) >= 2.0
+                let Some(mut span) = PlaneSpan::new(self, sk.plane, [from, to], SpanStyle::Offset, 0) else { continue };
+                let mut leads = [None, None];
+                if let Some(placed) = self.moved(sk, c)
+                    && let Some(moved) = PlaneSpan::new(self, sk.plane, placed.line, SpanStyle::Offset, 0)
+                    && let Some(projection) = PlaneProjection::new(self, sk.plane, placed.label)
+                    && let Some(text) = projection.lifted_label(PlaneLabel { anchor: placed.label, along: moved.text.along }, 9.0)
+                    && let Some(label) = projection.project(text.anchor)
                 {
-                    out.push(OffsetDim { sketch: sk.id, pair: (pair.source, pair.copy), value: *value, span });
+                    span = PlaneSpan { text, label, ..moved };
+                    // An arc's curves carry on round its center; a line's run straight on.
+                    let center = match sk.entities.get(pair.source.entity() as usize) {
+                        Some(SketchEntity::Arc { a, mid, b }) => shapecraft_doc::circle_through(*a, *mid, *b).map(|(c, _)| c),
+                        _ => None,
+                    };
+                    for (k, lead) in leads.iter_mut().enumerate() {
+                        let (start, end) = (placed.ends[k], placed.line[k]);
+                        if start.distance(end) > 1e-9 {
+                            *lead = Some(match center {
+                                Some(c) => OffsetLead::Round(arc_between(c, start, end)),
+                                None => OffsetLead::Straight([start, end]),
+                            });
+                        }
+                    }
+                }
+                if span.ends[0].distance(span.ends[1]) >= 2.0 {
+                    let pair = (pair.source, pair.copy);
+                    out.push(OffsetDim { sketch: sk.id, dimension: c.clone(), pair, value: *value, span, leads });
                 }
             }
         }

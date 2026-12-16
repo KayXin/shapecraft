@@ -364,3 +364,117 @@ fn unmoved_radius_labels_look_as_before() {
         assert!(!ws.entity_dims().iter().any(moved), "{shape}");
     }
 }
+
+/// A 20 mm square and its copy 3 mm away, with the offset's dimension.
+fn offset_square() -> (Workspace, Context) {
+    sketch(&[
+        json!(["rectangle", {"corner": [-10, -10], "opposite": [10, 10]}]),
+        json!(["offset_edge", {"entities": [0, 1, 2, 3], "distance": 3, "dimension": true}]),
+    ])
+}
+
+fn offset(ws: &Workspace) -> Option<(u32, shapecraft_doc::OffsetSpot, shapecraft_doc::Element)> {
+    ws.session.active_sketch().unwrap().constraints.iter().find_map(|c| match c {
+        Constraint::Offset { pairs, at, .. } => Some((at.pair, *at, pairs[at.pair as usize].source)),
+        _ => None,
+    })
+}
+
+/// Drags the offset's value so its place on the dimension line lands on `to` (a screen point).
+fn drag_offset(ctx: &Context, ws: &mut Workspace, to: Pos2) {
+    let l = movable(ws, DimKind::Offset);
+    drag(ctx, ws, l.center, to + (l.center - l.at));
+}
+
+#[test]
+fn an_offsets_value_slides_along_its_side_and_past_its_end() {
+    let (mut ws, ctx) = offset_square();
+    let (pair, _, source) = offset(&ws).unwrap();
+    let (was, depth) = (entities(&ws), ws.session.undo_depth());
+    let Some(shapecraft_doc::SketchEntity::Line { a, b }) = entities(&ws).get(source.entity() as usize).cloned() else { panic!() };
+    let past = b + (b - a).normalize() * 6.0;
+    let target = screen(&ws, past);
+    drag_offset(&ctx, &mut ws, target);
+    let (now, at, _) = offset(&ws).unwrap();
+    assert_eq!(now, pair, "stays on its pair");
+    assert!(at.t.unwrap() > 1.0 && at.out.unwrap().abs() < 0.2, "{at:?}");
+    near(movable(&ws, DimKind::Offset).at, screen(&ws, past), "where it was let go");
+    let leads = ws.offset_dims()[0].leads;
+    let Some(super::dimensions::OffsetLead::Straight([from, _])) = leads[0] else { panic!("an extension line from the source's end") };
+    assert!(matches!(leads[1], Some(super::dimensions::OffsetLead::Straight(_))), "and from the copy's");
+    assert!(from.distance(b) < 1e-6, "from the source's end: {from}");
+    assert_eq!((entities(&ws), ws.session.undo_depth()), (was, depth + 1));
+}
+
+#[test]
+fn an_offsets_value_moves_between_past_the_copy_and_past_the_source() {
+    let (mut ws, ctx) = offset_square();
+    let [from, to] = ws.offset_dims()[0].span.ends;
+    for (k, want) in [(2.0, 3.0..9.0), (-1.0, -9.0..0.0), (0.3, 0.0..3.0)] {
+        let target = from + (to - from) * k;
+        drag_offset(&ctx, &mut ws, target);
+        let out = offset(&ws).unwrap().1.out.unwrap();
+        assert!(want.contains(&out), "{k}: {out}");
+        near(movable(&ws, DimKind::Offset).at, target, &format!("{k}"));
+    }
+}
+
+#[test]
+fn a_circles_offset_turns_with_the_pointer() {
+    let (mut ws, ctx) = sketch(&[
+        json!(["circle", {"center": [0, 0], "radius": 10}]),
+        json!(["offset_edge", {"entities": [0], "distance": 3, "dimension": true}]),
+    ]);
+    let to = DVec2::from_angle(120f64.to_radians()) * 11.5;
+    let target = screen(&ws, to);
+    drag_offset(&ctx, &mut ws, target);
+    let at = offset(&ws).unwrap().1;
+    assert!((at.t.unwrap() - 120f64.to_radians()).rem_euclid(std::f64::consts::TAU) < 0.02, "{at:?}");
+    near(movable(&ws, DimKind::Offset).at, screen(&ws, to), "under the pointer");
+}
+
+/// Shows the offset's lock and returns where it is.
+fn offset_lock(ctx: &Context, ws: &mut Workspace) -> Pos2 {
+    let at = movable(ws, DimKind::Offset).center;
+    frame(ctx, ws, vec![Event::PointerMoved(at)]);
+    pass(ctx, ws, 0.25);
+    let lock = ws.kept_labels(ctx).into_iter().find_map(|l| matches!(l.dimension, Constraint::Offset { .. }).then_some(l.lock)).flatten();
+    lock.expect("its lock shows")
+}
+
+#[test]
+fn the_offsets_lock_deletes_it_and_the_copy_stays() {
+    let (mut ws, ctx) = offset_square();
+    let (was, others) = (entities(&ws), values(&ws).into_iter().filter(|c| !matches!(c, Constraint::Offset { .. })).collect::<Vec<_>>());
+    let lock = offset_lock(&ctx, &mut ws);
+    tap(&ctx, &mut ws, lock);
+    assert!(offset(&ws).is_none(), "the offset is gone");
+    assert_eq!(entities(&ws), was, "the copy stays where it is");
+    let now = values(&ws);
+    assert!(others.iter().all(|c| now.contains(c)), "nothing else goes");
+}
+
+#[test]
+fn one_undo_brings_an_unlocked_offset_back_with_its_place() {
+    let (mut ws, ctx) = offset_square();
+    let [from, to] = ws.offset_dims()[0].span.ends;
+    drag_offset(&ctx, &mut ws, from + (to - from) * 2.0);
+    let moved = offset(&ws).unwrap().1;
+    pass(&ctx, &mut ws, 3.0);
+    let lock = offset_lock(&ctx, &mut ws);
+    tap(&ctx, &mut ws, lock);
+    assert!(offset(&ws).is_none());
+    ws.run("undo", json!({})).unwrap();
+    assert_eq!(offset(&ws).map(|o| o.1), Some(moved));
+}
+
+#[test]
+fn a_click_on_a_moved_offset_still_opens_it() {
+    let (mut ws, ctx) = offset_square();
+    let [from, to] = ws.offset_dims()[0].span.ends;
+    drag_offset(&ctx, &mut ws, from + (to - from) * 2.0);
+    let l = movable(&ws, DimKind::Offset);
+    pass(&ctx, &mut ws, 1.0);
+    tap(&ctx, &mut ws, l.center);
+    assert_eq!(ws.dim_edit, Some(l.opens));
+}

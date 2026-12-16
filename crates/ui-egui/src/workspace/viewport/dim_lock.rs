@@ -68,7 +68,9 @@ impl Workspace {
         let mut labels = Vec::new();
         for l in self.movable_labels().into_iter().filter(|l| l.kept) {
             let text = match l.dimension {
-                Constraint::Distance { value, .. } | Constraint::PointDistance { value, .. } => format_length(value, units),
+                Constraint::Distance { value, .. } | Constraint::PointDistance { value, .. } | Constraint::Offset { value, .. } => {
+                    format_length(value, units)
+                }
                 Constraint::Radius { value, .. } if l.opens.kind == DimKind::Diameter => format!("Ø {}", format_length(value * 2.0, units)),
                 _ => continue,
             };
@@ -180,6 +182,10 @@ impl Workspace {
             }
             Constraint::PointDistance { a, b, .. } => (u32::MAX, DimKind::PointDistance, None, Some((a, b))),
             Constraint::Angle { a, b, .. } => (a.entity(), DimKind::Angle, Some(b.entity()), None),
+            Constraint::Offset { ref pairs, at, .. } => {
+                let p = pairs.get(at.pair as usize)?;
+                (u32::MAX, DimKind::Offset, None, Some((p.source, p.copy)))
+            }
             _ => return None,
         };
         Some(DimEdit { sketch: l.sketch, entity, kind, other, pair })
@@ -286,9 +292,15 @@ impl Workspace {
             Constraint::PointDistance { .. } => ("point_distance", None),
             Constraint::Radius { .. } => ("radius", None),
             Constraint::Angle { .. } => ("angle", None),
+            Constraint::Offset { .. } => ("offset", None),
             _ => return,
         };
-        let mut p = json!({"sketch": w.sketch.0, "kind": kind, "elements": w.dimension.elements()});
+        // An offset is named by the pair its value is shown on.
+        let elements = match &w.dimension {
+            Constraint::Offset { pairs, at, .. } => pairs.get(at.pair as usize).map_or_else(Vec::new, |p| vec![p.source, p.copy]),
+            d => d.elements(),
+        };
+        let mut p = json!({"sketch": w.sketch.0, "kind": kind, "elements": elements});
         if let Some(along) = along {
             p["type"] = json!(along);
         }
@@ -568,14 +580,6 @@ mod tests {
         ws.session.selection = vec![Pick::SketchEntity { sketch: ws.session.active_sketch.unwrap(), entity: 0 }];
         frame(&ctx, &mut ws, Vec::new());
         let at = ws.movable_labels()[0].center;
-        rest(&mut ws, &ctx, at);
-        assert!(ws.dim_lock.shown.is_none());
-        let (mut ws, ctx) = sketch_with(&[
-            json!(["rectangle", {"corner": [1,1], "opposite": [21,21]}]),
-            json!(["offset_edge", {"entities": [0,1,2,3], "distance": 3, "dimension": true}]),
-        ]);
-        look_from(&ctx, &mut ws, shapecraft_render::StandardView::Top);
-        let at = ws.offset_dims()[0].span.label;
         rest(&mut ws, &ctx, at);
         assert!(ws.dim_lock.shown.is_none());
         let (mut ws, ctx, dim) = setup(0);

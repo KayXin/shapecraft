@@ -112,6 +112,16 @@ impl Workspace {
                 out.extend(label(dimension, true, opens(d.entity, d.kind, None), d.line, d.value, None));
             }
         }
+        for d in self.offset_dims().into_iter().filter(|d| d.sketch == sk.id) {
+            // Held by its place on the line, as a length's is.
+            let [p, q] = d.span.model;
+            let u = (q - p).normalize_or_zero();
+            let on_line = p + u * (d.span.text.anchor - p).dot(u);
+            let at = super::dimension_plane::PlaneProjection::new(self, sk.plane, on_line).and_then(|pr| pr.project(on_line));
+            let opens = opens(u32::MAX, DimKind::Offset, Some(d.pair));
+            let held = label(d.dimension, true, opens, DimLine::Span(d.span), d.value, None);
+            out.extend(held.map(|l| MovableLabel { at: at.unwrap_or(l.at), ..l }));
+        }
         for d in self.point_dims() {
             let dimension = Constraint::PointDistance { a: d.a, b: d.b, value: d.value, spot: None };
             let opens = opens(u32::MAX, DimKind::PointDistance, Some((d.a, d.b)));
@@ -311,6 +321,10 @@ impl Workspace {
             }
             Constraint::Angle { a, b, spot: Some(s), .. } => {
                 json!({"kind": "angle", "sketch": sketch.0, "elements": [a, b], "out": s.out, "along": s.along})
+            }
+            Constraint::Offset { ref pairs, at: shapecraft_doc::OffsetSpot { pair, t: Some(t), out: Some(out) }, .. } => {
+                let Some(p) = pairs.get(pair as usize) else { return };
+                json!({"kind": "offset", "sketch": sketch.0, "elements": [p.source, p.copy], "t": t, "out": out})
             }
             _ => return,
         };

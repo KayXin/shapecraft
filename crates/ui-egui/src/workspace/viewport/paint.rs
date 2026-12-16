@@ -5,7 +5,7 @@ use egui::{Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use glam::DVec2;
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
-use super::dimensions::{AngleDim, format_degrees};
+use super::dimensions::{AngleDim, OffsetLead, format_degrees};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 
@@ -63,9 +63,20 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
                 paint_plane_arrow(painter, &proj, q, (p - q) * inward);
             }
         }
-        SpanStyle::Radius | SpanStyle::Offset => {
+        SpanStyle::Radius => {
             if a.distance(b) >= min {
                 painter.line_segment([a, b], stroke);
+                paint_plane_arrow(painter, &proj, q, p - q);
+            }
+        }
+        SpanStyle::Offset => {
+            if a.distance(b) >= min {
+                // Runs on under a value moved past either curve.
+                let u = (q - p).normalize_or_zero();
+                let under = line_under(span.model, p + u * (span.text.anchor - p).dot(u), f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point);
+                if let (Some(from), Some(to)) = (proj.project(under[0]), proj.project(under[1])) {
+                    painter.line_segment([from, to], stroke);
+                }
                 paint_plane_arrow(painter, &proj, q, p - q);
             }
         }
@@ -110,6 +121,25 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
         value_field(painter, span.label, t);
     } else if let Some(label) = span.plain_label(&proj, live) {
         plane_label(painter, &proj, label, galley, live, false);
+    }
+}
+
+/// A moved offset's leads from the curves' ends to its line: thin where they carry an arc on, plain where they run straight.
+pub(super) fn paint_offset_leads(ws: &Workspace, painter: &egui::Painter, plane: shapecraft_doc::SketchPlane, leads: [Option<OffsetLead>; 2]) {
+    for lead in leads.into_iter().flatten() {
+        let (points, stroke) = match lead {
+            OffsetLead::Round(arc) => {
+                let Some(projection) = PlaneProjection::new(ws, plane, arc.at(0.0)) else { continue };
+                (arc.project(&projection, 24), Stroke::new(0.6, Color32::WHITE.gamma_multiply(0.7)))
+            }
+            OffsetLead::Straight(ends) => {
+                let Some(projection) = PlaneProjection::new(ws, plane, ends[0]) else { continue };
+                (ends.into_iter().map(|p| projection.project(p)).collect(), Stroke::new(1.0, Color32::WHITE))
+            }
+        };
+        if let Some(points) = points {
+            painter.add(egui::Shape::line(points, stroke));
+        }
     }
 }
 
