@@ -429,7 +429,7 @@ static Handle(Geom_Surface) approx_offset(const Handle(Geom_Surface)& base, doub
   if (fit.IsNull()) return Handle(Geom_Surface)();
   double u0, u1, v0, v1;
   off->Bounds(u0, u1, v0, v1);
-  Bnd_Box near;
+  Bnd_Box seen;
   for (int i = 0; i <= 16; ++i) {
     for (int j = 0; j <= 16; ++j) {
       const double u = u0 + (u1 - u0) * i / 16.0, v = v0 + (v1 - v0) * j / 16.0;
@@ -439,17 +439,17 @@ static Handle(Geom_Surface) approx_offset(const Handle(Geom_Surface)& base, doub
       } catch (Standard_Failure&) {
         continue;
       }
-      near.Add(want);
+      seen.Add(want);
       if (fit->Value(u, v).Distance(want) > 0.05) return Handle(Geom_Surface)();
     }
   }
   // The surface lies within its poles: every pole near the offset (by a fifth of its size) keeps it from bulging
   // between the points checked.
-  if (near.IsVoid()) return Handle(Geom_Surface)();
-  near.Enlarge(0.2 * std::sqrt(near.SquareExtent()) + 0.1);
+  if (seen.IsVoid()) return Handle(Geom_Surface)();
+  seen.Enlarge(0.2 * std::sqrt(seen.SquareExtent()) + 0.1);
   for (int i = 1; i <= fit->NbUPoles(); ++i) {
     for (int j = 1; j <= fit->NbVPoles(); ++j) {
-      if (near.IsOut(fit->Pole(i, j))) return Handle(Geom_Surface)();
+      if (seen.IsOut(fit->Pole(i, j))) return Handle(Geom_Surface)();
     }
   }
   g_creased.push_back(fit);

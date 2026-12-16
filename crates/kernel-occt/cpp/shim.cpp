@@ -643,8 +643,6 @@ void mesh_in_time(const TopoDS_Shape& shape, double deflection, double angle) {
     params.Angle = angle;
     params.Relative = Standard_False;
     params.InParallel = Standard_True;
-    if (const char* e = std::getenv("SK_MESH_MINSIZE")) params.MinSize = d * std::atof(e);
-    if (std::getenv("SK_MESH_NOCTRL")) params.ControlSurfaceDeflection = Standard_False;
     if (attempt == 3) {
       BRepMesh_IncrementalMesh(shape, params);
       return;

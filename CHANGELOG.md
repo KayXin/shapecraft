@@ -2,6 +2,21 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.11-alpha
+**Very large .shapr projects open whole, and in minutes (thanks jgjd691995 on Discord for the test projects).**
+### New
+- **Files on curved surfaces with a sharp crease come in.** Parts built by offsetting such a surface (thin shells,
+  cones, formed legs) used to be left out of the import as unreadable.
+### Changed
+- **Big imports are much faster.** Reading a project is about four times quicker, measuring no longer holds an
+  import up on heavy parts, and peak memory on the largest test project fell by about a quarter.
+- **Nothing in an import can run on for good.** Drawing one part's faces and measuring it now have time limits; a
+  part that passes them is reported or measured from its mesh instead of holding everything else up.
+- **Very detailed parts draw with a capped number of triangles,** so one dense part no longer slows the whole view.
+### Fixed
+- **Imported meshes land at their own size and place.** A mesh stored with a scale used to come in many times too
+  big and far away from the rest of the project.
+
 ## 0.14.10-alpha
 **Sketch dimensions you can drag and delete, sketching straight onto a body's edges, and a round of fixes from your reports.**
 ### New
