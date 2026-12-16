@@ -444,7 +444,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Replace a sketch element, e.g. after editing one of its dimensions (several at once with \"entities\")",
-            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}; "hold": [n, 0|1]? (a line's or arc's end, dropped there: it links to the body edge or corner it's on)"#,
+            params: r#"{"sketch": id, "entity": n, "value": {"type": "line", "a": [u,v], "b": [u,v]} | …} | {"sketch": id, "entities": [[n, value], …]}; "hold": [n, 0|1]? (a line's or arc's end, dropped there: it links to the body edge or corner it's on); "keep_sizes": bool? (dimensions on the elements keep their values, as drags ask; without it they take the new sizes)"#,
             modifies: true,
             enabled: |_| true,
             run: set_entity,

@@ -550,11 +550,13 @@ const CONSTRAINED: [&str; 2] = ["was", "to"];
 type Edited = (Vec<SketchEntity>, Vec<Constraint>);
 
 /// Puts the curves `edits` (by number, all there) in the sketch; with "hold", the end dropped links to the body's edge
-/// it's on. A replay moves only what the edit moved, by what [`record_solved`] kept.
+/// it's on, and with "keep_sizes" (as drags send it) their dimensions keep their values. A replay moves only what the
+/// edit moved, by what [`record_solved`] kept.
 pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, SketchEntity)]) -> Result<()> {
     let no_sketch = || EngineError::BadParams(format!("no sketch {}", sketch.0));
     let ([was, holds, sizes, joins], hold) = (EDITED.map(|k| p.raw(k)), p.raw("hold").filter(|v| !v.is_null()));
     let end: Option<[u32; 2]> = parsed(hold);
+    let keep = p.bool_or("keep_sizes", false);
     let sk = s.doc.sketch(sketch).ok_or_else(no_sketch)?;
     let given = with_curves(&sk.entities, edits);
     let edited = if s.links_off {
@@ -562,19 +564,21 @@ pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, S
     } else if s.replaying {
         let joins = parsed(joins).unwrap_or_default();
         carried_on(&sk.entities, was, edits)
-            .map(|carried| edited_again(s, sk, edits, carried, joins, parsed(sizes), end.zip(parsed(holds))))
+            .map(|carried| edited_again(s, sk, edits, carried, joins, parsed(sizes), end.zip(parsed(holds)), keep))
     } else if hold.is_some() {
         let joint = end.map(|end| joint(&given, end)).unwrap_or_default();
         let Some(end) = end.filter(|_| !joint.is_empty()) else {
             return Err(EngineError::BadParams("'hold' must be an end of a line or arc: [element, 0 or 1]".into()));
         };
-        dropped_on(s, sk, edits, &given, &joint, end)
+        dropped_on(s, sk, edits, &given, &joint, end, keep)
     } else {
         None
     };
     let (entities, constraints) = edited.unwrap_or_else(|| {
         let mut constraints = sk.constraints.clone();
-        keep_sizes(&mut constraints, &given, edits);
+        if !keep {
+            keep_sizes(&mut constraints, &given, edits);
+        }
         (given, constraints)
     });
     let sk = s.doc.sketch_mut(sketch).ok_or_else(no_sketch)?;
@@ -586,7 +590,7 @@ pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, S
 }
 
 /// The sketch with the end `hold`, dropped with the rest of its joint, linked to what's there, if everything can hold
-/// with that. `at_spot` are the points where it was dropped.
+/// with that. `at_spot` are the points where it was dropped; `keep` leaves the dimensions' values as they are.
 fn dropped_on(
     s: &Session,
     sk: &Sketch,
@@ -594,13 +598,16 @@ fn dropped_on(
     given: &[SketchEntity],
     at_spot: &[[u32; 2]],
     hold: [u32; 2],
+    keep: bool,
 ) -> Option<Edited> {
     let before = joint(&sk.entities, hold);
     let joint: Vec<[u32; 2]> = at_spot.iter().copied().filter(|a| before.contains(a)).collect();
     let (link, to) = dropped(s, sk.id, given, &joint, hold)?;
     let (entities, mut constraints) = (with_joint(given, &joint, to), sk.constraints.clone());
     constraints.retain(|c| !on_origin(c, &joint));
-    keep_sizes(&mut constraints, &entities, edits);
+    if !keep {
+        keep_sizes(&mut constraints, &entities, edits);
+    }
     constraints.push(link);
     can_hold(sk, &entities, &constraints, edits).then_some((entities, constraints))
 }
@@ -636,7 +643,8 @@ pub(crate) fn start_where_left(s: &mut Session, p: &Params, sketch: ItemId) -> O
 
 /// A recorded edit made again: `edits` are the curves as it left them and `entities` what they make of the sketch's
 /// curves now. `joins` are the ends it put on other curves' points, and `held` the end that was dropped and the links it
-/// had then.
+/// had then. `keep` leaves the dimensions' values as they are, as the edit did.
+#[allow(clippy::too_many_arguments)]
 fn edited_again(
     s: &Session,
     sk: &Sketch,
@@ -645,6 +653,7 @@ fn edited_again(
     joins: Vec<[u32; 4]>,
     sizes: Option<Vec<Constraint>>,
     held: Option<([u32; 2], Vec<Constraint>)>,
+    keep: bool,
 ) -> Edited {
     let given = with_curves(&sk.entities, edits);
     let at = |es: &[SketchEntity], k: u32, index: u32| es.get(k as usize).and_then(|e| points(e).get(index as usize).copied());
@@ -665,7 +674,8 @@ fn edited_again(
                 }
             }
         }
-        None => keep_sizes(&mut constraints, &given, edits),
+        None if !keep => keep_sizes(&mut constraints, &given, edits),
+        None => {}
     }
     let Some((end, mut links)) = held else { return (entities, constraints) };
     let Some(spot) = at(&given, end[0], end[1]) else { return (entities, constraints) };

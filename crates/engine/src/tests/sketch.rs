@@ -2503,3 +2503,81 @@ fn a_closed_sketchs_curves_change_in_its_own_step() {
     assert_eq!(labels(&s).len(), steps.len() + 1);
     assert!(s.doc.history.iter().all(|h| h.error.is_none()));
 }
+
+/// A rectangle 20 × 10 at (10, 10) with its top (line 2) kept at 20, and its right side pulled out 5 by `extra`.
+fn top_kept_and_right_pulled(extra: serde_json::Value) -> Session {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [10, 10], "opposite": [30, 20]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "value": 20, "entities": [2]})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    let mut p = json!({"sketch": sketch, "entities": [
+        [0, {"type": "line", "a": [10, 10], "b": [35, 10]}],
+        [1, {"type": "line", "a": [35, 10], "b": [35, 20]}],
+        [2, {"type": "line", "a": [35, 20], "b": [10, 20]}],
+    ]});
+    if let (Some(p), Some(extra)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(extra.clone());
+    }
+    s.execute("set_entity", &p).unwrap();
+    s
+}
+
+/// The value of the distance on `entity` in sketch `sketch`, and that line's length.
+fn kept_length(s: &Session, sketch: crate::ItemId, entity: u32) -> (f64, f64) {
+    use shapecraft_doc::{Constraint, SketchEntity};
+    let sk = s.doc.sketch(sketch).unwrap();
+    let value = sk.constraints.iter().find_map(|c| match c {
+        Constraint::Distance { a, value, .. } if a.entity() == entity => Some(*value),
+        _ => None,
+    });
+    let SketchEntity::Line { a, b } = sk.entities[entity as usize] else { panic!("{entity} is no line") };
+    (value.unwrap(), a.distance(b))
+}
+
+#[test]
+fn an_edit_that_keeps_sizes_leaves_a_kept_length_alone() {
+    let s = top_kept_and_right_pulled(json!({"keep_sizes": true}));
+    let (value, length) = kept_length(&s, s.active_sketch.unwrap(), 2);
+    assert_eq!(value, 20.0);
+    assert!((length - 20.0).abs() < 1e-6, "{length}");
+}
+
+#[test]
+fn an_edit_without_keep_sizes_still_takes_the_new_length() {
+    let s = top_kept_and_right_pulled(json!({}));
+    let (value, length) = kept_length(&s, s.active_sketch.unwrap(), 2);
+    assert!((value - 25.0).abs() < 1e-9 && (length - 25.0).abs() < 1e-6, "{value} {length}");
+}
+
+#[test]
+fn a_saved_edit_that_kept_sizes_replays_the_same() {
+    let mut s = top_kept_and_right_pulled(json!({"keep_sizes": true}));
+    let sketch = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    assert!(serde_json::to_string(&s.doc.history).unwrap().contains("\"keep_sizes\":true"), "the step keeps the flag");
+    s.replay(s.doc.history.clone()).unwrap();
+    let (value, length) = kept_length(&s, sketch, 2);
+    assert_eq!(value, 20.0);
+    assert!((length - 20.0).abs() < 1e-6, "{length}");
+}
+
+#[test]
+fn a_kept_radius_holds_when_the_circle_is_edited_with_keep_sizes() {
+    use shapecraft_doc::{Constraint, SketchEntity};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [40, 40], "radius": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "radius", "value": 10, "entities": [0]})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    let value = json!({"type": "circle", "center": [40, 40], "radius": 15});
+    s.execute("set_entity", &json!({"sketch": sketch, "entity": 0, "value": value, "keep_sizes": true})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    let SketchEntity::Circle { radius, .. } = sk.entities[0] else { panic!("no circle") };
+    let kept = sk.constraints.iter().find_map(|c| match c {
+        Constraint::Radius { value, .. } => Some(*value),
+        _ => None,
+    });
+    assert_eq!(kept, Some(10.0));
+    assert!((radius - 10.0).abs() < 1e-6, "{radius}");
+}
