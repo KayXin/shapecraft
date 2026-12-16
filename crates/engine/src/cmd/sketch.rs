@@ -550,7 +550,7 @@ pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntit
                 }
                 _ => {}
             },
-            Constraint::Angle { a, b, value } if edited(a.entity()) || edited(b.entity()) => {
+            Constraint::Angle { a, b, value, .. } if edited(a.entity()) || edited(b.entity()) => {
                 if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
                     (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
                 {
@@ -912,7 +912,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             };
             // (Typed again, it's the angle that shows that changes.)
             let kept = sketch.constraints.iter().find_map(|c| match c {
-                Constraint::Angle { a, b, value } if [(ea, eb), (eb, ea)].contains(&(a.entity(), b.entity())) => Some(*value),
+                Constraint::Angle { a, b, value, .. } if [(ea, eb), (eb, ea)].contains(&(a.entity(), b.entity())) => Some(*value),
                 _ => None,
             });
             let (corner, d1, d2) = shapecraft_doc::constraints::angle_rays((p0, p1), (q0, q1), kept);
@@ -933,6 +933,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
                 a: shapecraft_doc::constraints::Element::Segment { entity: ea, index: 0 },
                 b: shapecraft_doc::constraints::Element::Segment { entity: eb, index: 0 },
                 value,
+                spot: None,
             }
         }
         _ => shapecraft_doc::constraints::constraint_for(kind, &sketch.entities, &ents).map_err(|m| EngineError::NotAvailable(m.into()))?,
@@ -1403,7 +1404,7 @@ fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: None },
             ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: None },
             ("radius", &[a]) => Constraint::Radius { a, value: 0.0, spot: None },
-            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0 },
+            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0, spot: None },
             _ => return Err(EngineError::BadParams("those aren't a dimension's kind and elements".into())),
         })
     } else {
@@ -2062,7 +2063,7 @@ fn hold_offset(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64, 
         (0..)
             .zip(&pairs)
             .filter_map(|(pair, p)| {
-                let spot = OffsetSpot { pair, t: Some(offset_spot(es, p.source, at)?) };
+                let spot = OffsetSpot { pair, t: Some(offset_spot(es, p.source, at)?), out: None };
                 Some((offset_ends(es, &held(spot))?.0.distance(at), spot))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))

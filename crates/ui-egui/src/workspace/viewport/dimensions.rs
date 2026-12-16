@@ -521,7 +521,7 @@ impl Workspace {
                 .constraints
                 .iter()
                 .filter_map(|c| {
-                    if let shapecraft_doc::Constraint::Angle { a, b, value } = c {
+                    if let shapecraft_doc::Constraint::Angle { a, b, value, .. } = c {
                         Some((a.entity(), b.entity(), Some(*value)))
                     } else {
                         None

@@ -378,7 +378,7 @@ impl Trimmed {
                 if i == at.pair && spot.is_none() {
                     let was = at.t.and_then(|_| constraints::offset_ends(old, c));
                     let t = was.and_then(|(p, _)| constraints::offset_spot(&self.entities, pair.source, p));
-                    spot = Some(OffsetSpot { pair: left.len() as u32, t });
+                    spot = Some(OffsetSpot { pair: left.len() as u32, t, out: at.out });
                 }
                 left.push(pair);
             }
@@ -412,7 +412,11 @@ impl Trimmed {
                     | Constraint::Lock { .. }
             );
             for combo in combinations(&options) {
-                let Some(now) = c.with_elements(&combo) else { continue };
+                let Some(mut now) = c.with_elements(&combo) else { continue };
+                // A circle's diameter placed by hand has no place on the arcs it was cut into.
+                if let (true, Constraint::Radius { spot, .. }) = (touched, &mut now) {
+                    *spot = None;
+                }
                 let holds = !touched
                     || constraints::residuals(&self.entities, &now).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-5))
                         && constraints::residuals(old, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-4));
@@ -891,6 +895,19 @@ mod tests {
         let left = out.constraints(&es, &[c]);
         assert_eq!(pairs(&left), [(0, 4), (0, 5), (1, 6), (2, 7), (3, 8)]);
         assert!(error(&out.entities, &left) < 1e-9);
+    }
+
+    #[test]
+    fn trimming_a_circle_leaves_its_pieces_radius_in_its_own_place() {
+        use crate::constraints::RoundSpot;
+        let es = vec![SketchEntity::Circle { center: v(0.0, 0.0), radius: 5.0 }, SketchEntity::Line { a: v(-6.0, 0.0), b: v(6.0, 0.0) }];
+        let moved = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 5.0, spot: Some(RoundSpot { angle: 0.3, along: 0.5 }) };
+        let cut = trim(&es, 0, v(0.0, 5.0)).unwrap();
+        let carried = cut.constraints(&es, &[moved]);
+        assert!(!carried.is_empty());
+        for c in carried {
+            assert!(matches!(c, Constraint::Radius { spot: None, .. }), "{c:?}");
+        }
     }
 
     #[test]

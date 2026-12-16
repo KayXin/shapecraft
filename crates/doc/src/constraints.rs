@@ -195,6 +195,10 @@ pub struct OffsetSpot {
     /// Where on that pair's source (see [`offset_spot`]); `None` is its middle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<f64>,
+    /// Where its value sits on the dimension line, in mm from the source, positive toward the copy; `None` is between
+    /// the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<f64>,
 }
 
 /// Where a length's or a distance's value was put, relative to what it measures.
@@ -213,6 +217,15 @@ pub struct RoundSpot {
     /// The value's direction from the center, in radians from the sketch's X axis.
     pub angle: f64,
     /// 0 at the center, 1 at the rim, more outside.
+    pub along: f64,
+}
+
+/// Where an angle's value was put.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AngleSpot {
+    /// The arc's radius in mm from the corner; negative puts it in the opposite angle.
+    pub out: f64,
+    /// 0 on the first side, 1 on the second, less or more past them.
     pub along: f64,
 }
 
@@ -309,7 +322,7 @@ pub enum Constraint {
     Radius {
         a: Element,
         value: f64,
-        /// Where a circle's diameter was put; `None` is its automatic place. An arc's stays put.
+        /// Where a circle's diameter or an arc's radius was put; `None` is its automatic place.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spot: Option<RoundSpot>,
     },
@@ -319,6 +332,9 @@ pub enum Constraint {
         a: Element,
         b: Element,
         value: f64,
+        /// Where its value was put; `None` is its automatic place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spot: Option<AngleSpot>,
     },
     /// A driving dimension from a point: to another point (aligned), or square to a straight side's line.
     /// Between two straight sides kept parallel, their gap: measured from the first one's middle.
@@ -388,7 +404,7 @@ impl Constraint {
             Constraint::Lock { .. } => Constraint::Lock { entity: el(0)?.entity() },
             Constraint::Distance { value, along, spot, .. } => Constraint::Distance { a: el(0)?, value, along, spot },
             Constraint::Radius { value, spot, .. } => Constraint::Radius { a: el(0)?, value, spot },
-            Constraint::Angle { value, .. } => Constraint::Angle { a: el(0)?, b: el(1)?, value },
+            Constraint::Angle { value, spot, .. } => Constraint::Angle { a: el(0)?, b: el(1)?, value, spot },
             Constraint::PointDistance { value, spot, .. } => Constraint::PointDistance { a: el(0)?, b: el(1)?, value, spot },
             Constraint::Offset { ref pairs, value, at } => {
                 let moved = |(i, p): (usize, &OffsetPair)| Some(OffsetPair { source: el(2 * i)?, copy: el(2 * i + 1)?, ..*p });
@@ -417,7 +433,7 @@ impl Constraint {
             Constraint::Lock { entity } => Constraint::Lock { entity: map(entity)? },
             Constraint::Distance { a, value, along, spot } => Constraint::Distance { a: m(a)?, value, along, spot },
             Constraint::Radius { a, value, spot } => Constraint::Radius { a: m(a)?, value, spot },
-            Constraint::Angle { a, b, value } => Constraint::Angle { a: m(a)?, b: m(b)?, value },
+            Constraint::Angle { a, b, value, spot } => Constraint::Angle { a: m(a)?, b: m(b)?, value, spot },
             Constraint::PointDistance { a, b, value, spot } => Constraint::PointDistance { a: m(a)?, b: m(b)?, value, spot },
             Constraint::Offset { ref pairs, value, at } => {
                 let mut left = Vec::new();
@@ -425,7 +441,7 @@ impl Constraint {
                 for (i, p) in (0..).zip(pairs) {
                     let (Some(source), Some(copy)) = (m(p.source), m(p.copy)) else { continue };
                     if i == at.pair {
-                        spot = OffsetSpot { pair: left.len() as u32, t: at.t };
+                        spot = OffsetSpot { pair: left.len() as u32, ..at };
                     }
                     left.push(OffsetPair { source, copy, side: p.side });
                 }
@@ -477,13 +493,16 @@ impl Constraint {
 
     /// Whether both are the same dimension: its kind, Distance Type, and elements in the same order, whatever the value.
     ///
-    /// For lengths, radii, distances and angles.
+    /// For lengths, radii, distances, angles and offsets (by their pairs of curves).
     pub fn same_dimension(&self, o: &Constraint) -> bool {
         match (self, o) {
             (Constraint::Distance { a, along, .. }, Constraint::Distance { a: b, along: other, .. }) => (a, along) == (b, other),
             (Constraint::Radius { a, .. }, Constraint::Radius { a: b, .. }) => a == b,
             (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. })
             | (Constraint::Angle { a, b, .. }, Constraint::Angle { a: x, b: y, .. }) => (a, b) == (x, y),
+            (Constraint::Offset { pairs, .. }, Constraint::Offset { pairs: other, .. }) => {
+                pairs.len() == other.len() && pairs.iter().zip(other).all(|(p, q)| (p.source, p.copy) == (q.source, q.copy))
+            }
             _ => false,
         }
     }
@@ -1090,7 +1109,7 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
             }
             out
         }
-        Constraint::Angle { a, b, value } => {
+        Constraint::Angle { a, b, value, .. } => {
             let (s, t) = (segment_of(es, a)?, segment_of(es, b)?);
             let (_, d1, d2) = angle_rays(s, t, Some(value));
             let scale = (s.0.distance(s.1) + t.0.distance(t.1)) / 2.0;
@@ -2321,14 +2340,14 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn losing_a_side_keeps_the_rest() {
-        let (_, c) = frame(3.5, OffsetSpot { pair: 2, t: Some(0.25) });
+        let (_, c) = frame(3.5, OffsetSpot { pair: 2, t: Some(0.25), out: None });
         let without = |gone: &'static [u32]| c.remapped(&move |e| (!gone.contains(&e)).then_some(e));
         let parts = |c: Option<Constraint>| match c {
             Some(Constraint::Offset { pairs, at, .. }) => Some((pairs.len(), at)),
             _ => None,
         };
         assert_eq!(parts(without(&[2])), Some((3, OffsetSpot::default())), "the dimension's own side went");
-        assert_eq!(parts(without(&[4])), Some((3, OffsetSpot { pair: 1, t: Some(0.25) })));
+        assert_eq!(parts(without(&[4])), Some((3, OffsetSpot { pair: 1, t: Some(0.25), out: None })));
         assert_eq!(parts(without(&[0, 1, 2, 3])), None);
     }
 
@@ -2337,18 +2356,18 @@ pub(crate) mod offset_tests {
         let (es, c) = ring();
         let Constraint::Offset { pairs, value, .. } = c else { panic!() };
         let t = offset_spot(&es, pairs[0].source, DVec2::new(12.0, -9.0));
-        let (p, q) = offset_ends(&es, &Constraint::Offset { pairs, value, at: OffsetSpot { pair: 0, t } }).unwrap();
+        let (p, q) = offset_ends(&es, &Constraint::Offset { pairs, value, at: OffsetSpot { pair: 0, t, out: None } }).unwrap();
         assert!(near(p, (12.0, -9.0)) && near(q, (16.0, -12.0)), "{p} {q}");
 
         let side = Element::Segment { entity: 3, index: 0 };
         let (es, _) = frame(3.5, OffsetSpot::default());
         let t = offset_spot(&es, side, DVec2::new(0.0, 8.0));
-        let (p, q) = offset_ends(&es, &frame(3.5, OffsetSpot { pair: 3, t }).1).unwrap();
+        let (p, q) = offset_ends(&es, &frame(3.5, OffsetSpot { pair: 3, t, out: None }).1).unwrap();
         assert!(near(p, (0.0, 8.0)) && near(q, (-3.5, 8.0)), "{p} {q}");
 
         // Beside the inner copy's end: moved along to where the copy is.
         let t = offset_spot(&es, side, DVec2::new(0.0, 1.0));
-        let (es, c) = frame(-3.5, OffsetSpot { pair: 3, t });
+        let (es, c) = frame(-3.5, OffsetSpot { pair: 3, t, out: None });
         let (p, q) = offset_ends(&es, &c).unwrap();
         assert!(near(p, (0.0, 3.5)) && near(q, (3.5, 3.5)), "{p} {q}");
 
@@ -2366,7 +2385,7 @@ pub(crate) mod offset_tests {
         let corners = segments(&hexagon(10.0))[4];
         for (es, p) in [(vec![arc, out], DVec2::from_angle(-0.3) * 10.0), (vec![hexagon(10.0), grown], corners.0.lerp(corners.1, 0.3))] {
             let t = offset_spot(&es, Element::Curve { entity: 0 }, p);
-            let (from, to) = offset_ends(&es, &offset(&es, &[(0, 1)], 2.0, OffsetSpot { pair: 0, t })).unwrap();
+            let (from, to) = offset_ends(&es, &offset(&es, &[(0, 1)], 2.0, OffsetSpot { pair: 0, t, out: None })).unwrap();
             assert!(from.distance(p) < 1e-9, "{from} {p}");
             assert!((from.distance(to) - 2.0).abs() < 1e-9 && to.length() > from.length(), "{from} {to}");
         }
@@ -2374,7 +2393,7 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn an_offset_saves_and_loads() {
-        let (_, c) = frame(3.5, OffsetSpot { pair: 1, t: Some(0.4) });
+        let (_, c) = frame(3.5, OffsetSpot { pair: 1, t: Some(0.4), out: None });
         let json = serde_json::to_value(&c).unwrap();
         assert_eq!(json["kind"], "offset");
         assert_eq!(serde_json::from_value::<Constraint>(json).unwrap(), c);
@@ -2586,6 +2605,55 @@ mod placing_tests {
         assert!(
             matches!(concentric[0], SketchEntity::Circle { center, radius } if center.distance(DVec2::new(50.0, 0.0)) < 1e-6 && (radius - 20.0).abs() < 1e-6)
         );
+    }
+
+    #[test]
+    fn angle_and_offset_positions_survive_save_and_load() {
+        let angle = Constraint::Angle { a: side(0), b: side(1), value: 40.0, spot: Some(AngleSpot { out: 12.0, along: 1.4 }) };
+        let back: Constraint = serde_json::from_str(&serde_json::to_string(&angle).unwrap()).unwrap();
+        assert_eq!(back, angle);
+        let plain = Constraint::Angle { a: side(0), b: side(1), value: 40.0, spot: None };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("spot"));
+        let offset = Constraint::Offset {
+            pairs: vec![OffsetPair { source: side(0), copy: side(1), side: 1 }],
+            value: 2.0,
+            at: OffsetSpot { pair: 0, t: Some(1.3), out: Some(-0.5) },
+        };
+        let back: Constraint = serde_json::from_str(&serde_json::to_string(&offset).unwrap()).unwrap();
+        assert_eq!(back, offset);
+        // Saved before positions: no `spot`, no `out`.
+        let mut old = serde_json::to_value(&angle).unwrap();
+        old.as_object_mut().unwrap().remove("spot").unwrap();
+        assert_eq!(serde_json::from_value::<Constraint>(old).unwrap(), plain);
+        let mut old = serde_json::to_value(&offset).unwrap();
+        old["at"].as_object_mut().unwrap().remove("out").unwrap();
+        assert!(matches!(serde_json::from_value(old).unwrap(), Constraint::Offset { at: OffsetSpot { out: None, .. }, .. }));
+        let plain = Constraint::Offset { pairs: Vec::new(), value: 2.0, at: OffsetSpot { pair: 0, t: Some(0.5), out: None } };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("out"));
+    }
+
+    #[test]
+    fn an_offset_is_the_same_dimension_whatever_its_value_and_place() {
+        let pair = |copy| OffsetPair { source: side(0), copy: side(copy), side: 1 };
+        let offset = |copy, value, t| Constraint::Offset { pairs: vec![pair(copy)], value, at: OffsetSpot { pair: 0, t, out: None } };
+        assert!(offset(1, 2.0, None).same_dimension(&offset(1, 5.0, Some(0.2))));
+        assert!(!offset(1, 2.0, None).same_dimension(&offset(2, 2.0, None)));
+    }
+
+    #[test]
+    fn angle_and_offset_positions_follow_their_curves() {
+        let angle = Constraint::Angle { a: side(0), b: side(1), value: 40.0, spot: Some(AngleSpot { out: 3.0, along: 0.2 }) };
+        let moved = angle.with_elements(&[side(4), side(5)]).unwrap();
+        assert!(matches!(moved, Constraint::Angle { spot: Some(AngleSpot { out: 3.0, .. }), .. }));
+        let renumbered = angle.remapped(&|e| Some(e + 1)).unwrap();
+        assert!(matches!(renumbered, Constraint::Angle { spot: Some(AngleSpot { along: 0.2, .. }), .. }));
+        let offset = Constraint::Offset {
+            pairs: vec![OffsetPair { source: side(0), copy: side(1), side: 1 }],
+            value: 2.0,
+            at: OffsetSpot { pair: 0, t: Some(0.4), out: Some(1.5) },
+        };
+        let renumbered = offset.remapped(&|e| Some(e + 1)).unwrap();
+        assert!(matches!(renumbered, Constraint::Offset { at: OffsetSpot { out: Some(1.5), .. }, .. }));
     }
 }
 
