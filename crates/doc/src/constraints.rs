@@ -1027,6 +1027,8 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         Constraint::Tangent { a, b, inside } => match (segment_of(es, a), curve_of(es, b)) {
             // The line touches the circle at its own end (the one nearer the touching point):
             // its length follows the circle (#120).
+            // A body's edge can't change length: the curve touches it anywhere along.
+            (Some(s), Some((c, r))) if a.on_body() => vec![line_distance(c, s).abs() - r],
             (Some(s), Some((c, r))) => {
                 // Second residual: the end is the foot of the perpendicular from the center (well conditioned,
                 // unlike "the end lies on the circle", which is flat where the line touches).

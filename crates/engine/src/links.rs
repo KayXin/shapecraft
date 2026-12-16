@@ -806,6 +806,16 @@ fn alike(a: &Constraint, b: &Constraint) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b) && a.elements().iter().zip(&b.elements()).all(same)
 }
 
+/// The same constraint as `was` on the same body edges, whatever shape they have now.
+fn same_link(c: &Constraint, was: &Constraint) -> bool {
+    let same = |(x, y): (&Element, &Element)| match (x, y) {
+        (Element::BodyEdge { body, edge, .. }, Element::BodyEdge { body: b, edge: e, .. }) => (body, edge) == (b, e),
+        _ => x == y,
+    };
+    let (ours, theirs) = (c.elements(), was.elements());
+    std::mem::discriminant(c) == std::mem::discriminant(was) && ours.len() == theirs.len() && ours.iter().zip(&theirs).all(same)
+}
+
 /// Which of the sketch's constraints to delete: the one at `index`, and in a replay the one that was there when the links
 /// before it may have let go meanwhile (`None` when it's gone itself).
 pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64) -> Result<Option<usize>> {
@@ -820,6 +830,12 @@ pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64)
         }
         if let Some(end) = parsed::<[u32; 2]>(link) {
             return Ok(constraints.iter().position(|c| body_link(c).is_some_and(|(a, _)| a == end)));
+        }
+        // A constraint to a body edge made with the chips: the same kind, between the same elements, wherever the edge is now.
+        if plain.is_none()
+            && let Some(was) = parsed::<Constraint>(was)
+        {
+            return Ok(constraints.iter().position(|c| same_link(c, &was)));
         }
         if let Some(place) = parsed::<usize>(plain) {
             let there = plain_ones.clone().nth(place);
@@ -845,6 +861,8 @@ pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64)
                 new.insert("link".into(), json!(end));
             } else if let Constraint::PointDistance { a, b: b @ Element::BodyEdge { .. }, .. } = *deleted {
                 new.insert("holds".into(), json!([a, b]));
+            } else if deleted.on_body() {
+                new.insert("was".into(), json!(deleted));
             } else {
                 new.insert("plain".into(), json!(plain_ones.filter(|(i, _)| *i < at).count()));
                 new.insert("was".into(), json!(deleted));

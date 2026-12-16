@@ -2206,3 +2206,70 @@ fn a_circle_goes_tangent_to_a_hole() {
     assert!((circle_center(&s, 0).distance(DVec2::new(50.0, 0.0)) - (radius - 5.0)).abs() < 1e-5, "{:?}", circle_center(&s, 0));
     assert_eq!(links(&s), 1);
 }
+
+#[test]
+fn a_circle_goes_tangent_to_a_straight_body_edge_where_it_is() {
+    let mut s = session();
+    board(&mut s);
+    let c = uv(&s, -150.0, 30.0);
+    s.execute("circle", &json!({"center": c.to_array(), "radius": 10})).unwrap();
+    let edge = edges_where(&s, 0, |p| (p[0] + 200.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3)[0];
+    let (body, sketch) = (s.doc.bodies[0].id, s.active_sketch.unwrap());
+    let picks = [shapecraft_doc::Pick::Edge { body, edge }, shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
+    s.execute("select", &json!({ "picks": picks })).unwrap();
+    s.execute("constrain", &json!({"kind": "tangent"})).unwrap();
+    let SketchEntity::Circle { radius, .. } = s.active_sketch().unwrap().entities[0] else { panic!() };
+    let at = circle_center(&s, 0);
+    // It touches the edge across from where it was, not at the edge's end.
+    assert!((at.y - 30.0).abs() < 1e-5 && ((at.x + 200.0) - radius).abs() < 1e-5, "{at:?}, {radius}");
+}
+
+#[test]
+fn a_deleted_concentric_stays_deleted_when_an_earlier_step_changes() {
+    let mut s = session();
+    circle_beside_hole(&mut s);
+    pick_rim_and(&mut s, 0);
+    s.execute("constrain", &json!({"kind": "concentric"})).unwrap();
+    let index = s.active_sketch().unwrap().constraints.iter().position(Constraint::on_body).unwrap();
+    s.execute("delete_constraint", &json!({"index": index})).unwrap();
+    assert_eq!(links(&s), 0);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("edit_step", &json!({"step": 1, "params": {"at": [80, 0, -5]}})).unwrap();
+    no_errors(&s);
+    reopen(&mut s);
+    assert_eq!(links(&s), 0, "{:?}", s.active_sketch().unwrap().constraints);
+}
+
+#[test]
+fn lines_go_parallel_perpendicular_and_equal_to_straight_body_edges_and_follow_them() {
+    let mut s = session();
+    board(&mut s);
+    for (a, b) in [([-150.0, -50.0], [-140.0, 40.0]), ([0.0, -50.0], [10.0, 40.0]), ([50.0, -50.0], [120.0, 30.0])] {
+        let (a, b) = (uv(&s, a[0], a[1]), uv(&s, b[0], b[1]));
+        s.execute("line", &json!({"a": a.to_array(), "b": b.to_array()})).unwrap();
+    }
+    let side = edges_where(&s, 0, |p| (p[0] + 200.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3)[0];
+    let front = edges_where(&s, 0, |p| (p[1] + 100.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3)[0];
+    let (body, sketch) = (s.doc.bodies[0].id, s.active_sketch.unwrap());
+    for (entity, edge, kind) in [(0, side, "parallel"), (1, front, "perpendicular"), (2, side, "equal")] {
+        let picks = [shapecraft_doc::Pick::Edge { body, edge }, shapecraft_doc::Pick::SketchEntity { sketch, entity }];
+        s.execute("select", &json!({ "picks": picks })).unwrap();
+        s.execute("constrain", &json!({ "kind": kind })).unwrap();
+    }
+    let holds = |s: &Session| {
+        let sk = s.active_sketch().unwrap();
+        sk.constraints.iter().all(|c| residuals(&sk.entities, c).unwrap().iter().all(|r| r.abs() < 1e-6))
+    };
+    assert_eq!(links(&s), 3);
+    assert!(holds(&s));
+    // The board gets wider: the equal line grows with its side.
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("edit_step", &json!({"step": 0, "params": {"width": 260}})).unwrap();
+    no_errors(&s);
+    reopen(&mut s);
+    assert_eq!(links(&s), 3);
+    assert!(holds(&s));
+    let sk = s.active_sketch().unwrap();
+    let [p, q] = points(&sk.entities[2])[..] else { panic!() };
+    assert!((p.distance(q) - 260.0).abs() < 1e-5, "{}", p.distance(q));
+}
