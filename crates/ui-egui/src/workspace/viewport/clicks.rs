@@ -590,6 +590,36 @@ impl Workspace {
         }
     }
 
+    /// Whether nothing is under `c`: no model, origin square, world axis or plane square.
+    pub(super) fn empty_canvas_at(&self, c: Pos2) -> bool {
+        self.pick_at(c).is_none()
+            && self.tile_under(c).is_none()
+            && self.world_axis_under(c).is_none()
+            && self.mirror_tile_under(c).is_none()
+    }
+
+    /// Outside a sketch, a click on empty canvas does what Done does, when Done would make something. Returns whether
+    /// it did.
+    fn accept_on_empty_click(&mut self, c: Pos2) -> bool {
+        if self.session.active_sketch.is_some() || self.tool.keeps_own_empty_click() || !self.empty_canvas_at(c) {
+            return false;
+        }
+        // Offset Edge has its own Done, once pulled.
+        if let Tool::OffsetEdge(t) = &self.tool {
+            if t.distance.abs() <= 1e-9 {
+                return false;
+            }
+            self.commit_tool();
+            return true;
+        }
+        let live = self.is_live() && !matches!(self.tool, Tool::Idle);
+        if (live || self.picked_modify_tool()) && (live || self.done_ready()) {
+            self.press_done();
+            return true;
+        }
+        false
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
         self.items_focus = false;
         // A fillet's Edge ▸ Edit...: a click on an edge of its body picks it or lets it go; nothing else is picked.
@@ -744,6 +774,9 @@ impl Workspace {
             && let Some(square) = self.tile_under(c)
         {
             self.start_offset_from_square(square);
+            return;
+        }
+        if self.accept_on_empty_click(c) {
             return;
         }
         match self.tool.clone() {
@@ -2222,6 +2255,241 @@ mod world_axis_tests {
             let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
             assert!(((b.min + b.max) / 2.0 - DVec3::from(want)).length() < 1e-3, "x {x}: {b:?}");
         }
+    }
+
+    /// A spot near the window's corner where nothing is: no model, origin square, world axis or plane square.
+    fn empty(ws: &Workspace) -> egui::Pos2 {
+        let p = egui::pos2(60.0, 840.0);
+        assert!(ws.empty_canvas_at(p), "something is under {p:?}");
+        p
+    }
+
+    fn volume(ws: &Workspace) -> f64 {
+        ws.session.doc.bodies.iter().map(|b| ws.session.kernel.mass_props(&b.shape).unwrap().volume).sum()
+    }
+
+    /// Rotate Around Axis started from the toolbar: an empty click turns the body and ends the tool.
+    #[test]
+    fn an_empty_click_turns_a_body_around_its_axis() {
+        let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * -20.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 180.0;
+        // The turn applies live, as a pull of its handle does; the tool stays up.
+        ws.commit_tool();
+        assert!(ws.is_live() && matches!(ws.tool, Tool::RotateAxis(_)), "{:?}", ws.tool);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
+        assert!(((b.min + b.max) / 2.0 - DVec3::new(-10.0, -10.0, 5.0)).length() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_revolve() {
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        click(&mut ws, DVec3::X * -20.0);
+        let Tool::Revolve(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 360.0;
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+        assert!((volume(&ws) - std::f64::consts::PI * 2000.0).abs() < 1.0, "{}", volume(&ws));
+    }
+
+    /// Two blocks overlapping by 5 along X, both picked, a tool started.
+    fn two_blocks(tool: ToolKind, picked: usize) -> Workspace {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [0, 0], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, 0], "opposite": [15, 10] })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 10, "result": "new" })),
+        ]);
+        ws.session.active_sketch = None;
+        ws.session.selection = ws.session.doc.bodies.iter().take(picked).map(|b| Pick::Body { body: b.id }).collect();
+        ws.start_tool(tool);
+        ws
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_union() {
+        let mut ws = two_blocks(ToolKind::Union, 2);
+        assert_eq!(ws.session.doc.bodies.len(), 2);
+        assert!(matches!(ws.tool, Tool::Boolean(_)), "{:?}", ws.tool);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_linear_pattern() {
+        let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::Pattern);
+        let before = volume(&ws);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.spacing = 20.0;
+        t.count = 2;
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!((volume(&ws) - 2.0 * before).abs() < 1.0, "{} vs {before}", volume(&ws));
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_circular_pattern() {
+        let mut ws = with_block([0.0, 0.0], [10.0, 10.0], ToolKind::CircularPattern);
+        let before = volume(&ws);
+        click(&mut ws, DVec3::new(0.0, 0.0, 5.0));
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.ready(), "{t:?}");
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(volume(&ws) > before + 1.0, "{} vs {before}", volume(&ws));
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_offset_plane() {
+        let mut ws = ready(&[]);
+        ws.start_tool(ToolKind::OffsetPlane);
+        let m = ws.origin_tile_side();
+        click(&mut ws, DVec3::new(m, -m, 0.0));
+        let Tool::OffsetPlane(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.distance = 10.0;
+        let planes = ws.session.doc.planes.len();
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.planes.len(), planes + 1);
+    }
+
+    /// A 10 mm block on XY with its top front edge picked, as a click picks it.
+    fn block_with_edge() -> Workspace {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [0, 0], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+        ]);
+        let at = DVec3::new(5.0, 0.0, 10.0);
+        let Some((p @ Pick::Edge { .. }, hit)) = ws.pick_at(ws.to_screen(at).unwrap()) else { panic!("no edge at {at}") };
+        ws.session.selection = vec![p];
+        ws.last_hit = Some(hit);
+        ws
+    }
+
+    #[test]
+    fn an_empty_click_keeps_the_replaced_face() {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [0, 0], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [20, 0], "opposite": [30, 10] })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 20, "result": "new" })),
+        ]);
+        let top = DVec3::new(5.0, 5.0, 10.0);
+        let Some((p @ Pick::Face { .. }, hit)) = ws.pick_at(ws.to_screen(top).unwrap()) else { panic!("no face at {top}") };
+        ws.session.selection = vec![p];
+        ws.last_hit = Some(hit);
+        ws.start_tool(ToolKind::ReplaceFace);
+        click(&mut ws, DVec3::new(25.0, 5.0, 20.0));
+        assert!(ws.is_live(), "{:?}", ws.tool);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(ws.live_step.is_none());
+        let b = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap();
+        assert!((b.max.z - 20.0).abs() < 1e-6, "{b:?}");
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_offset_edge() {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [0, 0], "opposite": [10, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+        ]);
+        let top = DVec3::new(5.0, 5.0, 10.0);
+        let Some((p @ Pick::Face { .. }, _)) = ws.pick_at(ws.to_screen(top).unwrap()) else { panic!("no face at {top}") };
+        ws.session.selection = vec![p];
+        ws.start_tool(ToolKind::OffsetEdge);
+        let Tool::OffsetEdge(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.distance = -2.0;
+        let sketches = ws.session.doc.sketches.len();
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.sketches.len(), sketches + 1);
+    }
+
+    #[test]
+    fn an_empty_click_makes_the_body_edge_offset() {
+        let mut ws = block_with_edge();
+        assert!(matches!(ws.session.selection.as_slice(), [Pick::Edge { .. }]), "{:?}", ws.session.selection);
+        ws.start_tool(ToolKind::OffsetEdge);
+        let Tool::BodyEdgeOffset(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.distance = 2.0;
+        let steps = ws.session.undo_depth();
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(ws.session.undo_depth() > steps);
+    }
+
+    #[test]
+    fn an_empty_click_keeps_the_edge_plane() {
+        let mut ws = block_with_edge();
+        let planes = ws.session.doc.planes.len();
+        ws.start_tool(ToolKind::PlaneEdge);
+        assert!(matches!(ws.tool, Tool::EdgePlane(_)), "{:?}", ws.tool);
+        assert!(ws.is_live());
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.planes.len(), planes + 1);
+    }
+
+    #[test]
+    fn an_empty_click_keeps_the_split() {
+        let mut ws = with_block([-5.0, -5.0], [5.0, 5.0], ToolKind::SplitBody);
+        let m = ws.origin_tile_side();
+        // The YZ plane square splits the block in two.
+        let yz = ws.to_screen(DVec3::new(0.0, -m, m)).unwrap();
+        ws.click_at(yz, false);
+        assert!(ws.is_live(), "{:?}", ws.tool);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(ws.live_step.is_none());
+        assert_eq!(ws.session.doc.bodies.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_click_leaves_a_tool_that_is_not_ready_open() {
+        let mut ws = two_blocks(ToolKind::Subtract, 1);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(&ws.tool, Tool::Boolean(t) if !t.ready()), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 2);
+
+        let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * -20.0);
+        let steps = ws.session.undo_depth();
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_some()), "{:?}", ws.tool);
+        assert_eq!(ws.session.undo_depth(), steps);
+    }
+
+    #[test]
+    fn an_empty_click_over_a_world_axis_still_picks_it() {
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        click(&mut ws, DVec3::X * -20.0);
+        assert!(matches!(ws.tool, Tool::Revolve(_)), "{:?}", ws.tool);
+        assert_eq!(axis(&ws), Some(AxisPick::World(0)));
     }
 }
 
