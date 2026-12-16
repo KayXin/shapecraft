@@ -436,7 +436,7 @@ mod tests {
         let (mut ws, ctx) = held_on_a_tilted_plane();
         let l = label(&ws, 0);
         near(l.at, screen(&ws, DVec2::new(-5.0, 6.0)), "the value");
-        let DimLine::Linear(dim) = l.line else { panic!("a length's line") };
+        let Some(DimLine::Linear(dim)) = l.line else { panic!("a length's line") };
         near(dim.dim[0], screen(&ws, DVec2::new(-10.0, 6.0)), "the line's start");
         near(dim.dim[1], screen(&ws, DVec2::new(10.0, 6.0)), "the line's end");
         // Its text is drawn there, turned and foreshortened with the plane, within where it is grabbed.

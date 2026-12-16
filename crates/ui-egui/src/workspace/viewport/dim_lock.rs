@@ -74,7 +74,7 @@ impl Workspace {
             };
             let small_unit = matches!(l.dimension, Constraint::Radius { .. });
             // A length's value steps back along its line for its lock, as it is drawn.
-            let mut line = l.line;
+            let Some(mut line) = l.line else { continue };
             if !small_unit && self.wears_lock(l.sketch, |c| c.same_dimension(&l.dimension)) {
                 self.room_for_lock(&mut line);
             }

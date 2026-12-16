@@ -579,8 +579,8 @@ impl Constraint {
                 let (center, radius, start, sweep) = arc_of(es, *a)?;
                 *spot = Some(leader_spot(center, radius, (start, sweep), p));
             }
-            Constraint::Angle { a, b, spot, .. } => {
-                let (center, start, sweep) = corner_of(es, *a, *b)?;
+            Constraint::Angle { a, b, value, spot } => {
+                let (center, start, sweep) = corner_of(es, *a, *b, *value)?;
                 *spot = Some(angle_spot(center, start, sweep, p, true)?);
             }
             Constraint::Offset { pairs, value, at } => {
@@ -608,8 +608,8 @@ impl Constraint {
 
     /// Where a moved angle is drawn; `None` when it is in its automatic place or its stored numbers are unusable.
     pub fn placed_arc(&self, es: &[SketchEntity]) -> Option<PlacedArc> {
-        let Constraint::Angle { a, b, spot: Some(spot), .. } = *self else { return None };
-        let (center, start, sweep) = corner_of(es, a, b)?;
+        let Constraint::Angle { a, b, value, spot: Some(spot) } = *self else { return None };
+        let (center, start, sweep) = corner_of(es, a, b, value)?;
         angle_arc(center, start, sweep, spot)
     }
 
@@ -729,9 +729,10 @@ fn arc_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64, f64, f64)> {
     }
 }
 
-/// The corner two straight sides share, and the angle between them as a start and a signed sweep (the short way).
-fn corner_of(es: &[SketchEntity], a: Element, b: Element) -> Option<(DVec2, f64, f64)> {
-    let (center, d1, d2) = corner_rays(segment_of(es, a)?, segment_of(es, b)?);
+/// The corner an angle of `value` degrees between two straight sides is measured at ([`angle_rays`]), and the angle
+/// between them as a start and a signed sweep (the short way).
+fn corner_of(es: &[SketchEntity], a: Element, b: Element, value: f64) -> Option<(DVec2, f64, f64)> {
+    let (center, d1, d2) = angle_rays(segment_of(es, a)?, segment_of(es, b)?, Some(value));
     if d1.length() < 1e-9 || d2.length() < 1e-9 {
         return None;
     }

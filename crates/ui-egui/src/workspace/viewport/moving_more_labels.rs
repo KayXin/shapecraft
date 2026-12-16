@@ -81,7 +81,9 @@ fn drag_angle(ctx: &Context, ws: &mut Workspace, to: DVec2) {
 fn an_unmoved_angle_sits_where_it_did() {
     let (ws, _ctx) = kept_corner();
     let a = &ws.angle_dims()[0];
-    near(a.label, a.at(super::dimensions::ANGLE_RADIUS + 14.0, 0.5), "automatic place");
+    // Automatic place: on the line halfway between the sides.
+    let at = ws.on_sketch(a.label).unwrap();
+    assert!((at.to_angle().to_degrees() - 30.0).abs() < 0.5, "{at}");
     assert!(!a.opposite);
 }
 
@@ -98,7 +100,8 @@ fn a_kept_angle_moves_out_and_past_a_side() {
     drag_angle(&ctx, &mut ws, DVec2::from_angle(-20f64.to_radians()) * 25.0);
     let spot = kept_angle(&ws).unwrap();
     assert!(spot.along < 0.0 && spot.out > 0.0, "past the first side: {spot:?}");
-    assert!(ws.angle_dims()[0].span.0 < 0.0, "the arc runs on past it");
+    let a = &ws.angle_dims()[0];
+    assert!(a.arc.sweep.abs() > (a.sides[1] - a.sides[0]).abs() + 1e-6, "the arc runs on past it");
     ws.run("undo", json!({})).unwrap();
     assert!((kept_angle(&ws).unwrap().along - 0.5).abs() < 0.05);
 }

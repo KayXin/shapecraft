@@ -565,9 +565,9 @@ impl Workspace {
                     continue;
                 }
                 let degrees = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
-                let arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
+                let mut arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
                 let mut text = arc.label(14.0 * projection.mm_per_point);
-                let (mut arc, mut sides, mut opposite) = (arc, [arc.start, arc.start + arc.sweep], false);
+                let (mut sides, mut opposite) = ([arc.start, arc.start + arc.sweep], false);
                 let side = |entity| Element::Segment { entity, index: 0 };
                 let bare = Constraint::Angle { a: side(a), b: side(b), value: degrees, spot: None };
                 let kept_angle = sk.constraints.iter().find(|c| c.same_dimension(&bare)).unwrap_or(&bare);
@@ -579,7 +579,7 @@ impl Workspace {
                     text = PlaneLabel { anchor: at.label, along: ray.perp() };
                     (sides, opposite) = (at.sides, at.opposite);
                 }
-                                if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
+                if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
                     // Thin lines from sides that stop short of the corner to it.
                     let lead = |p: DVec2, q: DVec2, d: DVec2| {
                         let near = if (q - p).dot(d) >= 0.0 { p } else { q };
