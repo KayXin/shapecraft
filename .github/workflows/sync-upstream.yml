@@ -1,4 +1,4 @@
-name: Sync ShapeCraft main
+name: Sync and package ShapeCraft custom
 on:
   workflow_dispatch:
   schedule:
@@ -16,6 +16,8 @@ jobs:
     if: github.event.repository.fork && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.custom.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,3 +42,81 @@ jobs:
           fi
           git push origin HEAD:refs/heads/main
           echo "Synced upstream $upstream into main at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Merge upstream into custom
+        id: custom
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=$(git rev-parse FETCH_HEAD)
+          git fetch origin refs/heads/custom:refs/remotes/origin/custom
+          git switch -c custom --track origin/custom
+          before=$(git rev-parse HEAD)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-edit "$upstream"; then
+            git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error::Conflicts on custom. No custom changes pushed."
+            exit 1
+          fi
+          grep -q 'pub ui_font:' crates/ui-egui/src/settings.rs
+          grep -q 'fn split_pick(' crates/ui-egui/src/workspace/start_tool.rs
+          head=$(git rev-parse HEAD)
+          if [[ "$head" != "$before" ]]; then
+            git push origin HEAD:refs/heads/custom
+          fi
+          if [[ "$head" != "$before" || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "sha=$head" >> "$GITHUB_OUTPUT"
+          fi
+  windows:
+    needs: sync
+    if: needs.sync.outputs.sha != ''
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: occt
+          create-args: occt=7.9
+          cache-environment: true
+          cache-environment-key: shapecraft-occt-v1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Point the build at OCCT
+        run: |
+          root="$CONDA_PREFIX/Library"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          # The bundle step runs in PowerShell, where conda's variables aren't set: tell it where OCCT's DLLs are.
+          echo "OCCT_BIN=$root/bin" >> "$GITHUB_ENV"
+          echo "OCCT_INCLUDE_DIR=$root/include/opencascade" >> "$GITHUB_ENV"
+          echo "OCCT_LIB_DIR=$root/lib" >> "$GITHUB_ENV"
+      # Git for Windows puts its own link.exe (coreutils) on the PATH ahead of Microsoft's linker: name MSVC's.
+      - name: Cache Cargo dependencies and build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-msvc-release-occt-7.9-v1
+          cache-targets: true
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          if (-not (Test-Path $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER)) { throw "MSVC link.exe not found" }
+          cargo build --release --locked -p shapecraft -p shapecraft-cli
+      # The MSI is what the Craft App Suite's launcher installs.
+      - name: WiX
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Bundle
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          cargo xtask bundle-windows
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "target/*.msi", if-no-files-found: error }
