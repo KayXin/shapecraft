@@ -20,9 +20,13 @@ pub(super) const SECTION_PILL: f32 = 58.0;
 pub(super) const SECTION_TURN: f64 = 48.0;
 /// How big the ring is that Extrude's draft handle swings on, in points: the same at any zoom, as observed.
 const DRAFT_RING: f64 = 170.0;
+/// Half the length of a fillet or chamfer arrow, in points.
 pub(super) const FILLET_ARROW_HALF: f32 = 16.0;
+/// How far from a fillet or chamfer arrow a press still grabs it, in points.
 const FILLET_ARROW_HIT_SLOP: f32 = 14.0;
+/// How far from its center a fillet or chamfer arrow reaches, its grab area included, in points.
 pub(super) const FILLET_ARROW_REACH: f32 = FILLET_ARROW_HALF + FILLET_ARROW_HIT_SLOP;
+/// How far from the profile slider's knob a press still grabs it, in points.
 const FILLET_SLIDER_HIT_RADIUS: f32 = 9.0;
 
 /// Extrude's draft ring: the handle swings around the end of the extrude, in a plane facing the viewer.
@@ -1398,7 +1402,9 @@ mod drag_tests {
             let painter = ctx.layer_painter(egui::LayerId::background());
             let half = super::super::paint::axis_pill_half_width(&painter, &text);
             let clearance = (pill.center() - glyph).dot(axis) - half;
-            assert!((clearance - 35.8).abs() < 0.5, "{text}: the value should clear the arrow at {span} points, got {clearance}");
+            // The value's gap past the arrow's reach, plus the pill's outer margin.
+            let expected = super::FILLET_ARROW_REACH + 4.0 + 1.8;
+            assert!((clearance - expected).abs() < 0.5, "{text}: the value should clear the arrow at {span} points, got {clearance}");
             assert!(!ws.single_arrow_hit(pill.center()));
         }
     }

@@ -439,6 +439,11 @@ impl FilletTool {
             .collect()
     }
 
+    /// A single-distance pull back at zero, outside a History step: the edge shows as it was.
+    pub fn is_single_at_zero(&self) -> bool {
+        self.two.is_none() && self.step.is_none() && self.radius <= 1e-9
+    }
+
     /// A Two-Distance chamfer whose second distance starts at `d2`; `None` for an edge without two faces.
     pub fn two_distance(&self, d2: f64) -> Option<TwoDistance> {
         let (faces, dirs) = self.sides?;

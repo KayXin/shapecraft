@@ -1401,7 +1401,8 @@ impl Workspace {
         }
     }
 
-    /// The equal-distance chamfer measures the setback on an adjacent face.
+    /// The equal-distance chamfer measures the setback on an adjacent face: of the two, the one that runs up the
+    /// screen from the edge, so the dimension can switch faces as the view turns.
     pub(super) fn chamfer_dimension(&self, t: &FilletTool) -> Option<[Pos2; 2]> {
         let edge = self.to_screen(t.anchor)?;
         let (_, sides) = t.sides?;
