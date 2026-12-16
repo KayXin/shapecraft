@@ -80,13 +80,6 @@ impl CurveDrag {
                 }
                 corner_moved(&rectangle_moved(&self.base, lines, by), lines, k, at)
             }
-            (Grab::Rim, SketchEntity::Circle { center, radius }) if self.keeps_radius() => {
-                let by = at - self.start;
-                if by.length() < 1e-9 {
-                    return Vec::new();
-                }
-                vec![json!([self.entity, SketchEntity::Circle { center: *center + by, radius: *radius }])]
-            }
             (Grab::Rim, SketchEntity::Circle { center, .. }) => {
                 let radius = at.distance(*center);
                 if radius < 1e-6 {
@@ -104,11 +97,6 @@ impl CurveDrag {
             }
             _ => Vec::new(),
         }
-    }
-
-    /// Whether the circle being dragged keeps its radius as a dimension.
-    fn keeps_radius(&self) -> bool {
-        self.constraints.iter().any(|c| matches!(c, Constraint::Radius { a, .. } if a.entity() == self.entity))
     }
 
     pub(super) fn snaps_as_point(&self) -> bool {
@@ -689,20 +677,6 @@ mod tests {
         let d = held(&base, vec![kept_length(0), kept_length(1)], 0, DVec2::new(10.0, 6.0), top_right(&base));
         let got = sized(&base, &d.edits(DVec2::new(14.0, 9.0)));
         assert!(near(got, (10.0, 6.0, DVec2::new(4.0, 3.0))), "{got:?}");
-    }
-
-    /// A circle kept at radius 3: its rim pulled from (4, 1) to (8, 2) moves it by (4, 1).
-    #[test]
-    fn a_rim_with_a_kept_radius_moves_the_circle() {
-        let base = vec![SketchEntity::Circle { center: DVec2::new(1.0, 1.0), radius: 3.0 }];
-        let radius = Constraint::Radius { a: shapecraft_doc::Element::Curve { entity: 0 }, value: 3.0, spot: None };
-        let d = held(&base, vec![radius], 0, DVec2::new(4.0, 1.0), Grab::Rim);
-        let out = apply(&base, &d.edits(DVec2::new(8.0, 2.0)));
-        assert!(
-            matches!(out[0], SketchEntity::Circle { center, radius } if center.distance(DVec2::new(5.0, 2.0)) < 1e-9 && (radius - 3.0).abs() < 1e-9),
-            "{:?}",
-            out[0]
-        );
     }
 
     mod in_the_app {
@@ -2112,6 +2086,30 @@ mod tests {
             let (mut ws, _) = pinned();
             ws.run("exit_sketching", json!({})).unwrap();
             assert!(!says_held(&ws), "after leaving the sketch");
+        }
+
+        /// A circle kept at radius 4: its rim pulled out leaves it as it was and says why; from its center it moves.
+        #[test]
+        fn a_kept_radius_holds_the_rim_and_moves_from_the_center() {
+            let (mut ws, ctx) = sketch_with(&[json!(["circle", {"center": [10, 10], "radius": 4}])]);
+            ws.settings.animate_camera = false;
+            ws.standard_view(shapecraft_render::StandardView::Top);
+            frame(&ctx, &mut ws, Vec::new());
+            ws.session.execute("constrain", &json!({"kind": "radius", "value": 4, "entities": [0]})).unwrap();
+            ws.session.selection.clear();
+            let circle = |ws: &Workspace| match ws.session.active_sketch().unwrap().entities[0] {
+                SketchEntity::Circle { center, radius } => (center, radius),
+                _ => panic!("no circle"),
+            };
+            let (from, to) = (screen(&ws, DVec2::new(14.0, 10.0)), screen(&ws, DVec2::new(18.0, 11.0)));
+            drag(&ctx, &mut ws, from, to);
+            let (center, radius) = circle(&ws);
+            assert!(center.distance(DVec2::new(10.0, 10.0)) < 1e-3 && (radius - 4.0).abs() < 1e-6, "{center} {radius}");
+            assert!(says_held(&ws));
+            let (from, to) = (screen(&ws, DVec2::new(10.0, 10.0)), screen(&ws, DVec2::new(13.0, 12.0)));
+            drag(&ctx, &mut ws, from, to);
+            let (center, radius) = circle(&ws);
+            assert!(center.distance(DVec2::new(13.0, 12.0)) < 1e-6 && (radius - 4.0).abs() < 1e-6, "{center} {radius}");
         }
     }
 }

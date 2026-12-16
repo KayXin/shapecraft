@@ -686,19 +686,24 @@ mod tests {
     }
 
     #[test]
-    fn a_free_circles_typed_size_keeps_the_label_for_now() {
+    /// A free circle's value moved, then a size typed on it: the size is kept, with the value where it was moved.
+    fn a_free_circles_typed_size_is_kept_where_its_value_was_moved() {
         let (mut ws, ctx) = sketch(&[json!(["circle", {"center": [3, 2], "radius": 10}])]);
         ws.session.selection = vec![curve(&ws, 0)];
         frame(&ctx, &mut ws, Vec::new());
         let from = label(&ws, 0).center;
         drag(&ctx, &mut ws, from, from + PULL);
-        let (was, kept) = (ws.label_spots.clone(), unplaced(&ws));
         tap(&ctx, &mut ws, from + PULL);
         frame(&ctx, &mut ws, vec![Event::Text("24".into())]);
         ws.commit_dim_edit();
         frame(&ctx, &mut ws, Vec::new());
         assert!(matches!(entities(&ws)[0], shapecraft_doc::SketchEntity::Circle { radius, .. } if (radius - 12.0).abs() < 1e-9));
-        assert_eq!((unplaced(&ws), &ws.label_spots), (kept, &was));
+        let cs = &ws.session.active_sketch().unwrap().constraints;
+        assert!(
+            matches!(cs[..], [Constraint::Radius { value, spot: Some(_), .. }] if (value - 12.0).abs() < 1e-9),
+            "kept, with its place: {cs:?}"
+        );
+        assert!(ws.label_spots.is_empty(), "the place went with the dimension");
         assert!(label(&ws, 0).at.distance(from) > 5.0);
     }
 
