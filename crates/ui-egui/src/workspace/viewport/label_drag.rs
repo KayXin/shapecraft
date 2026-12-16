@@ -222,7 +222,7 @@ impl Workspace {
     pub(super) fn label_drags(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
         if self.label_drag.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
-            && matches!(self.tool, Tool::Idle)
+            && self.tool_waits()
             && !self.visualizing
             && self.drawings.is_none()
             && !self.touch_drag
@@ -262,6 +262,24 @@ impl Workspace {
             }
         }
         true
+    }
+
+    /// No tool runs, or a drawing tool waits for its next shape's first point: a press on a value can move it.
+    fn tool_waits(&self) -> bool {
+        match &self.tool {
+            Tool::Idle
+            | Tool::Line { first: None, .. }
+            | Tool::Rectangle { first: None }
+            | Tool::Circle { center: None }
+            | Tool::Polygon { center: None }
+            | Tool::Slot { a: None, .. }
+            | Tool::Arc { a: None, .. }
+            | Tool::Ellipse { center: None, .. }
+            | Tool::Rect3 { a: None, .. } => true,
+            Tool::ByPoints { pts, .. } => pts.is_empty(),
+            Tool::Spline { points, .. } => points.is_empty(),
+            _ => false,
+        }
     }
 
     /// What a press at `p` would drag: the value there, unless the ↕ arrow or a point lies over it.

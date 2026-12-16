@@ -13,6 +13,7 @@ use super::dimensions::DimLine;
 use super::in_app::{drag, frame, look_from, middle, painted_values, pass, screen, sketch_with, tap};
 use super::label_drag::MovableLabel;
 use crate::workspace::Workspace;
+use crate::workspace::tools::Tool;
 use crate::workspace::viewport::dimensions::DimKind;
 
 /// An open sketch made with these commands, seen straight from above.
@@ -602,4 +603,129 @@ fn every_new_label_keeps_its_place_however_the_view_turns() {
         assert_eq!(state(&ws), was, "{name}");
         near(movable(&ws, kind).at, at, name);
     }
+}
+
+/// The drawing tools that wait for the next shape once one is placed, each with the clicks that place one. (A line
+/// goes on from its end until Esc, which ends the tool.)
+fn drawing_tools() -> Vec<(&'static str, Tool, Vec<Pos2>)> {
+    let p = Pos2::new;
+    vec![
+        ("rectangle", Tool::Rectangle { first: None }, vec![p(600.0, 520.0), p(760.0, 400.0)]),
+        ("circle", Tool::Circle { center: None }, vec![p(700.0, 476.0), p(780.0, 476.0)]),
+        ("polygon", Tool::Polygon { center: None }, vec![p(700.0, 476.0), p(700.0, 396.0)]),
+        ("arc", Tool::Arc { a: None, b: None }, vec![p(620.0, 500.0), p(780.0, 500.0), p(700.0, 420.0)]),
+        ("ellipse", Tool::Ellipse { center: None, major: None }, vec![p(700.0, 476.0), p(800.0, 476.0), p(700.0, 430.0)]),
+    ]
+}
+
+/// An open sketch with one shape just drawn with `tool`, which waits for the next.
+fn just_drew(tool: &Tool, clicks: &[Pos2]) -> (Workspace, Context) {
+    let (mut ws, ctx) = sketch(&[]);
+    ws.tool = tool.clone();
+    for &at in clicks {
+        tap(&ctx, &mut ws, at);
+        pass(&ctx, &mut ws, 1.0);
+    }
+    (ws, ctx)
+}
+
+/// Whether the tool is `tool`'s, waiting with no point down.
+fn waits_as(ws: &Workspace, tool: &Tool) -> bool {
+    std::mem::discriminant(&ws.tool) == std::mem::discriminant(tool) && format!("{:?}", ws.tool) == format!("{tool:?}")
+}
+
+#[test]
+fn a_waiting_tools_values_drag_without_drawing() {
+    for (name, tool, clicks) in drawing_tools() {
+        let (mut ws, ctx) = just_drew(&tool, &clicks);
+        let (was, drawn, depth) = (entities(&ws), ws.just_drawn.clone(), ws.session.undo_depth());
+        assert!(waits_as(&ws, &tool), "{name}: {:?}", ws.tool);
+        let l = ws.movable_labels().swap_remove(0);
+        drag(&ctx, &mut ws, l.center, l.center + egui::vec2(30.0, -25.0));
+        assert_eq!(entities(&ws), was, "{name}: nothing drawn");
+        assert!(waits_as(&ws, &tool), "{name}: {:?}", ws.tool);
+        assert_eq!(ws.just_drawn, drawn, "{name}: its sizes still show");
+        assert_eq!(ws.session.undo_depth(), depth, "{name}");
+        let moved = ws.movable_labels().into_iter().find(|m| m.opens == l.opens).unwrap();
+        // A diameter keeps off its arrowheads and an ellipse's half-axis to its axis; the others sit under the pointer.
+        let off = moved.center.distance(l.center + egui::vec2(30.0, -25.0));
+        let held = matches!(name, "circle" | "ellipse") && moved.center.distance(l.center) > 10.0;
+        assert!(off < 1.0 || held, "{name}: {:?} from {:?}", moved.center, l.center);
+    }
+}
+
+#[test]
+fn a_drag_beside_the_value_still_draws_the_next_shape() {
+    for (name, tool, clicks) in drawing_tools().into_iter().filter(|t| matches!(t.0, "rectangle" | "circle" | "polygon")) {
+        let (mut ws, ctx) = just_drew(&tool, &clicks);
+        let count = entities(&ws).len();
+        drag(&ctx, &mut ws, Pos2::new(560.0, 680.0), Pos2::new(640.0, 760.0));
+        assert!(entities(&ws).len() > count, "{name}: the next one is drawn");
+        assert!(ws.label_spots.is_empty() && ws.shape_spots.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_click_on_a_waiting_tools_value_opens_it() {
+    for (name, tool, clicks) in drawing_tools() {
+        let (mut ws, ctx) = just_drew(&tool, &clicks);
+        let l = ws.movable_labels().swap_remove(0);
+        tap(&ctx, &mut ws, l.center);
+        assert_eq!(ws.dim_edit, Some(l.opens), "{name}");
+        assert_eq!(entities(&ws).len(), entities(&just_drew(&tool, &clicks).0).len(), "{name}: nothing started");
+    }
+}
+
+#[test]
+fn with_a_first_point_down_values_stay_put() {
+    let (mut ws, ctx) = sketch(&[
+        json!(["line", {"a": [-10, -12], "b": [10, -12]}]),
+        json!(["constrain", {"kind": "distance", "entities": [0], "value": 20}]),
+    ]);
+    ws.tool = Tool::Rectangle { first: Some(DVec2::new(-15.0, 8.0)) };
+    frame(&ctx, &mut ws, Vec::new());
+    let l = ws.movable_labels().swap_remove(0);
+    drag(&ctx, &mut ws, l.center, l.center + egui::vec2(30.0, -25.0));
+    let spot = ws.session.active_sketch().unwrap().constraints.iter().find_map(|c| match c {
+        Constraint::Distance { spot, .. } => Some(*spot),
+        _ => None,
+    });
+    assert_eq!(spot, Some(None), "the kept length stays where it was");
+}
+
+#[test]
+fn undo_after_dragging_a_waiting_tools_value_undoes_only_the_move() {
+    let (_, tool, clicks) = &drawing_tools().into_iter().find(|t| t.0 == "rectangle").unwrap();
+    // Unkept: the undo takes back the rectangle, and the tool still waits with no point down.
+    let (mut ws, ctx) = just_drew(tool, clicks);
+    let l = ws.movable_labels().swap_remove(0);
+    drag(&ctx, &mut ws, l.center, l.center + egui::vec2(30.0, -25.0));
+    ws.run("undo", json!({})).unwrap();
+    frame(&ctx, &mut ws, Vec::new());
+    assert!(entities(&ws).is_empty(), "the rectangle was the last step");
+    assert!(waits_as(&ws, tool), "{:?}", ws.tool);
+    // Kept: a typed width moved, then undone, goes back to its own place and the rectangle stays.
+    let (mut ws, ctx) = just_drew(tool, clicks);
+    let l = ws.movable_labels().into_iter().find(|l| l.opens.kind == DimKind::Width).unwrap();
+    tap(&ctx, &mut ws, l.center);
+    frame(&ctx, &mut ws, vec![Event::Text("20".into())]);
+    frame(
+        &ctx,
+        &mut ws,
+        vec![Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }],
+    );
+    pass(&ctx, &mut ws, 1.0);
+    let kept = |ws: &Workspace| {
+        ws.session.active_sketch().unwrap().constraints.iter().find_map(|c| match c {
+            Constraint::Distance { spot, .. } => Some(*spot),
+            _ => None,
+        })
+    };
+    assert_eq!(kept(&ws), Some(None), "the width is kept: {:?}", ws.session.active_sketch().unwrap().constraints);
+    let l = ws.movable_labels().into_iter().find(|l| l.kept).unwrap();
+    drag(&ctx, &mut ws, l.center, l.center + egui::vec2(30.0, -25.0));
+    assert!(matches!(kept(&ws), Some(Some(_))), "moved");
+    ws.run("undo", json!({})).unwrap();
+    assert_eq!(kept(&ws), Some(None), "back in its own place");
+    assert_eq!(entities(&ws).len(), 4, "the rectangle stays");
 }
