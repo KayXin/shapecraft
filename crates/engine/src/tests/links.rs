@@ -2193,3 +2193,16 @@ fn an_impossible_body_constraint_changes_nothing() {
     assert!(err.contains("Concentric can't be added"), "{err}");
     assert_same(&s, &was);
 }
+
+#[test]
+fn a_circle_goes_tangent_to_a_hole() {
+    let mut s = session();
+    circle_beside_hole(&mut s);
+    pick_rim_and(&mut s, 0);
+    s.execute("constrain", &json!({"kind": "tangent"})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    let SketchEntity::Circle { radius, .. } = sk.entities[0] else { panic!() };
+    // The hole lies inside it: they touch with 20 - 5 between their centers.
+    assert!((circle_center(&s, 0).distance(DVec2::new(50.0, 0.0)) - (radius - 5.0)).abs() < 1e-5, "{:?}", circle_center(&s, 0));
+    assert_eq!(links(&s), 1);
+}

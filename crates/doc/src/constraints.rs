@@ -913,7 +913,8 @@ pub fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
     }
 }
 
-fn curve_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
+/// The center and radius of a round sketch curve or body edge.
+pub fn curve_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
     match el {
         Element::Curve { entity } => curve(es.get(entity as usize)?),
         Element::BodyEdge { shape: shape @ (EdgeShape::Circle(_) | EdgeShape::Arc(_)), .. } => curve(&shape.entity()),

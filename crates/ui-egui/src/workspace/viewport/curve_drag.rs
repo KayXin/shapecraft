@@ -752,6 +752,38 @@ mod tests {
             assert!(matches!(ws.pick_at(cursor), Some((Pick::SketchEntity { sketch, entity: 4 }, _)) if sketch == sk));
         }
 
+        #[test]
+        fn concentric_lights_up_for_a_picked_hole_rim_at_every_zoom() {
+            use glam::DVec3;
+            use shapecraft_doc::{Pick, SketchPlane};
+            use shapecraft_render::{Camera, StandardView};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session
+                .execute("primitive", &json!({"kind": "cylinder", "at": [50, 0, -5], "diameter": 10, "height": 40, "result": "subtract"}))
+                .unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+            ws.session.execute("circle", &json!({"center": [-100, 0], "radius": 20})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap();
+            for distance in [300.0, 1400.0, 2200.0] {
+                ws.camera = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 20.0), distance);
+                frame(&ctx, &mut ws, Vec::new());
+                let rim = ws.to_screen(DVec3::new(55.0, 0.0, 20.0)).unwrap();
+                let Some((Pick::Edge { body, edge }, _)) = ws.pick_at(rim) else { panic!("{distance}: no edge at the rim") };
+                ws.session.selection = vec![Pick::Edge { body, edge }, Pick::SketchEntity { sketch, entity: 0 }];
+                assert!(ws.constraint_applies("concentric"), "{distance}");
+                assert!(ws.constraint_applies("equal") && ws.constraint_applies("tangent"), "{distance}");
+                assert!(!ws.constraint_applies("parallel") && !ws.constraint_applies("symmetry"), "{distance}");
+            }
+            // An edge off the plane (the board's bottom rim) counts for nothing.
+            let body = ws.session.doc.bodies[0].id;
+            let floor = SketchPlane { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+            let bottom = shapecraft_engine::links::body_edges_on(&ws.session, &ws.session.doc.bodies, &floor)[0].edge;
+            ws.session.selection = vec![Pick::Edge { body, edge: bottom }, Pick::SketchEntity { sketch, entity: 0 }];
+            assert!(!ws.constraint_applies("concentric"));
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;

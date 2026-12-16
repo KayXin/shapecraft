@@ -1014,6 +1014,17 @@ fn body_constraint(s: &mut Session, p: &Params, kind: &str) -> Result<Option<Val
         "tangent" if line && round => Constraint::Tangent { a, b, inside: false },
         // The line goes first, as the tangent reads it.
         "tangent" if curve && !round => Constraint::Tangent { a: b, b: a, inside: false },
+        "tangent" if curve && round => {
+            let sk = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+            let at = |el| shapecraft_doc::constraints::curve_of(&sk.entities, el);
+            let ((c1, r1), (c2, r2)) = (
+                at(a).ok_or_else(|| EngineError::NotAvailable("pick a circle or an arc".into()))?,
+                at(b).ok_or_else(|| EngineError::NotAvailable("pick a round body edge".into()))?,
+            );
+            // Inside when that is nearer to how they lie now.
+            let d = c1.distance(c2);
+            Constraint::Tangent { a, b, inside: (d - (r1 - r2).abs()).abs() < (d - (r1 + r2)).abs() }
+        }
         "coincident" if is_point => Constraint::Coincident { a, b },
         _ if recorded => return Ok(Some(json!({ "kind": kind }))),
         "concentric" => return Err(EngineError::NotAvailable("pick a circle or an arc and a round body edge".into())),

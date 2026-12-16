@@ -7,7 +7,7 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use glam::DVec2;
 use serde_json::json;
 use shapecraft_doc::constraints::{self, Constraint, Element};
-use shapecraft_doc::{ItemId, Pick, SketchEntity};
+use shapecraft_doc::{EdgeShape, ItemId, Pick, SketchEntity};
 
 use super::Workspace;
 use crate::theme::{self, Tokens, radius};
@@ -90,6 +90,21 @@ impl Workspace {
         let n = picked.len();
         let seg = |e: &SketchEntity| !constraints::segments(e).is_empty();
         let curve = |e: &SketchEntity| matches!(e, SketchEntity::Circle { .. } | SketchEntity::Arc { .. });
+        // A body edge on the sketch's plane holds still while one element of the sketch meets it.
+        if let Some(Element::BodyEdge { shape, .. }) = self.picked_body_edge() {
+            let round = matches!(shape, EdgeShape::Circle(_) | EdgeShape::Arc(_));
+            let one = picked.first().map(|(_, e)| e).filter(|_| n == 1);
+            let is_line = one.is_some_and(|e| matches!(e, SketchEntity::Line { .. }));
+            let is_curve = one.is_some_and(curve);
+            return match kind {
+                "concentric" => is_curve && round,
+                "tangent" => is_curve || (is_line && round),
+                "equal" => (is_curve && round) || (is_line && !round),
+                "parallel" | "perpendicular" => is_line && !round,
+                "coincident" => n == 0 && self.picked_sketch_points() == 1,
+                _ => false,
+            };
+        }
         match kind {
             "disconnect" => n >= 1 || self.session.selection.iter().any(|p| self.point_is_held(p)),
             "lock" | "make_construction" => n >= 1,
