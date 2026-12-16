@@ -1,0 +1,42 @@
+name: Sync ShapeCraft main
+on:
+  workflow_dispatch:
+  schedule:
+   - cron: '0 */6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: shapecraft-main-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event.repository.fork && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge upstream main into fork main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/jackharvest/shapecraft.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "Already up to date with $upstream" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-edit "$upstream"; then
+            echo '::error::Merge failed. No changes pushed.'
+            git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/main
+          echo "Synced upstream $upstream into main at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
