@@ -326,14 +326,18 @@ fn typed_at_start(painter: &egui::Painter, at: Pos2, typed: Option<&str>) {
     }
 }
 
+pub(super) fn value_field_rect(ctx: &egui::Context, center: Pos2) -> Rect {
+    let warning_width = if field_state(ctx).invalid { 24.0 } else { 0.0 };
+    Rect::from_min_size(center + vec2(13.0 - 107.0, -17.0), vec2(214.0 + warning_width, 34.0))
+}
+
 pub(super) fn value_field(painter: &egui::Painter, center: Pos2, typed: &str) {
     // See-through, neutral grey (sampled over the dark view and over a face): the panel #28282a at 55 %, the
     // field #444448 at 60 % over it, so a face behind only just tints it.
     let alpha = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
     let state = field_state(painter.ctx());
     // Room for the warning sign between the field and the keypad key while the text doesn't work.
-    let warn = if state.invalid { 24.0 } else { 0.0 };
-    let panel = Rect::from_min_size(center + vec2(13.0 - 107.0, -17.0), vec2(214.0 + warn, 34.0));
+    let panel = value_field_rect(painter.ctx(), center);
     painter.rect_filled(panel, radius(9), alpha(theme::c(0x28282a), 140));
     note_field(painter, panel.expand(4.0));
     let field = Rect::from_min_size(panel.min + vec2(4.0, 4.0), vec2(176.0, 26.0));
@@ -497,6 +501,14 @@ pub(super) fn axis_pill(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, 
     axis_pill_ex(painter, center, dir, text, blue_edge, blue_edge)
 }
 
+pub(super) fn axis_pill_half_width(painter: &egui::Painter, text: &str) -> f32 {
+    axis_pill_galley(painter, text, PILL_INK).size().x / 2.0 + 6.0
+}
+
+fn axis_pill_galley(painter: &egui::Painter, text: &str, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    painter.layout_no_wrap(text.to_owned(), theme::strong(10.0), ink)
+}
+
 /// Half of an axis pill's length, as laid out in a row.
 pub(super) fn pill_half(text: &str) -> f32 {
     // (Chinese, Japanese and Korean signs are about twice as wide as letters.)
@@ -555,7 +567,7 @@ fn axis_pill_drawn(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, text:
         angle += std::f32::consts::PI;
     }
     let ink = if lit { Color32::WHITE } else { PILL_INK };
-    let galley = painter.layout_no_wrap(text.to_string(), theme::strong(10.0), ink);
+    let galley = axis_pill_galley(painter, text, ink);
     let (w, h) = (galley.size().x + 12.0, 17.0);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
     let corners: Vec<Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
