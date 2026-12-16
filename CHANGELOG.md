@@ -3,8 +3,8 @@
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
 ## 0.14.13-alpha
-**Very large projects use a fraction of the memory and reopen in seconds (thanks jgjd691995 on Discord for the test
-projects).**
+**Very large projects use a fraction of the memory and reopen in about half a minute (thanks jgjd691995 on Discord for
+the test projects).**
 ### New
 - **Folders show when something inside them is hidden.** A half-open eye stays on the folder's row in Items, so
   hidden parts are easy to find. Clicking it still hides or shows the folder itself.
