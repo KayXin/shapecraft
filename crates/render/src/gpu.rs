@@ -72,9 +72,15 @@ struct Globals {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     cam_back: [f32; 4],
-    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level. w: how much
-    /// thicker than usual lines are drawn (dashes grow with them).
+    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level. w: how many
+    /// pixels a point of a dashed line's pattern is.
     envp: [f32; 4],
+    /// While sketching: the sketch plane's normal, on the viewer's side, and its offset.
+    sketch: [f32; 4],
+    /// x: how solid what's in front of the sketch plane is drawn (0: not sketching); yzw: the background (sRGB).
+    sketch_look: [f32; 4],
+    /// x: how long a pixel is where the camera looks, in millimetres.
+    measure: [f32; 4],
 }
 
 #[repr(C)]
@@ -87,7 +93,7 @@ struct BodyUniform {
     material: [f32; 4],
     flags: [u32; 4],
     sel: [u32; MAX_SELECTED_FACES],
-    /// x: how far the colour is washed towards the grey in y (linear). z: how much light passes; w: how much it glows.
+    /// z: how much light passes; w: how much it glows.
     wash: [f32; 4],
 }
 
@@ -206,30 +212,40 @@ fn pixel_at(camera: &Camera, (lo, hi): ([f32; 3], [f32; 3]), height: f64) -> f64
 
 /// How far lines of a body are drawn towards the eye at most: this part of its diagonal. Seen from far off, the 0.2% of
 /// the way that lines go otherwise is more than a wall is thick, and the edges behind it came through.
-const LIFT: f64 = 0.02;
+const LIFT: f64 = 0.0015;
+/// And this much (millimetres) on small parts, so the lines clear the triangles that stand for their round faces: a few
+/// times what those stray from them.
+const LIFT_LEAST: f64 = 0.1;
 
 /// The segments as (the depth-tested ones, the ones on top). `lift` is how far they may be drawn towards the eye, in
 /// millimetres, when that's limited.
 fn lines_of(segments: &[Segment], lift: Option<f64>) -> (Vec<Line>, Vec<Line>) {
-    // Carried in the width, above its 16s, as a power of two in quarters (shader.wgsl, vs_line): body edges are millions,
+    // Carried in the width, above its 32s, as a power of two in quarters (shader.wgsl, vs_line): body edges are millions,
     // and stay as small as they are.
-    let lift = lift.filter(|l| *l > 0.0).map_or(0.0, |l| (4.0 * (l.log2() + 16.0)).round().clamp(1.0, 250.0) as f32 * 16.0);
+    let lift = lift.filter(|l| *l > 0.0).map_or(0.0, |l| (4.0 * (l.log2() + 16.0)).round().clamp(1.0, 250.0) as f32 * 32.0);
     let on_top = segments.iter().filter(|s| s.overlay).count();
     let mut lines = Vec::with_capacity(segments.len() - on_top);
     let mut overlays = Vec::with_capacity(on_top);
-    let scale = crate::scene::line_scale();
     for s in segments {
         let color = s.color.linear().map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16);
         // Dashed lines are never cut by the section plane, so one number says both and body edges stay as small as they
-        // are: 1 for cut, from -1 down for dash and dot, from -1001 down for dashes (`from` stays under 100).
+        // are: 1 for cut, and above it in twos how far a body's edge reaches, a power of two in sixteenths; from -1 down for dash and dot, from -1001 down for dashes; the thousandths of the stretch from 0.5
+        // up to 1.5 count on from there, and how far into the pattern the line starts is the fraction.
+        let stretched = |stretch: f32| ((stretch - 0.5) * 998.0).round().clamp(0.0, 998.0);
         let style = match s.dash {
-            Some((Dash::DashDot, from)) => -(1.0 + from),
-            Some((Dash::Dashes, from)) => -(1001.0 + from),
-            None if s.clip => 1.0,
-            None => 0.0,
+            Some((Dash::DashDot, from, stretch)) => -(1.0 + stretched(stretch) + from.clamp(0.0, 0.999)),
+            Some((Dash::Dashes, from, stretch)) => -(1001.0 + stretched(stretch) + from.clamp(0.0, 0.999)),
+            None => {
+                let reach = if s.extent > 0.0 { (16.0 * (s.extent.log2() + 16.0)).round().clamp(1.0, 1000.0) } else { 0.0 };
+                reach * 2.0 + if s.clip { 1.0 } else { 0.0 }
+            }
         };
-        let line =
-            Line { a: s.a.as_vec3().to_array(), b: s.b.as_vec3().to_array(), color, params: [(s.width * scale).min(15.9) + lift, style] };
+        let line = Line {
+            a: s.a.as_vec3().to_array(),
+            b: s.b.as_vec3().to_array(),
+            color,
+            params: [crate::scene::line_px(s.width).min(31.9) + lift, style],
+        };
         if s.overlay { &mut overlays } else { &mut lines }.push(line);
     }
     (lines, overlays)
@@ -246,7 +262,7 @@ impl BodyLines {
     fn of(key: u64, scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &Mesh, chosen: &Chosen, segments: &mut Vec<Segment>) -> Self {
         segments.clear();
         edges_of(scene, body, mesh, chosen, segments);
-        let lift = mesh.bounds().map(|b| diagonal(b) * LIFT);
+        let lift = mesh.bounds().map(|b| (diagonal(b) * LIFT).max(LIFT_LEAST));
         let (drawn, on_top) = lines_of(segments, lift);
         Self { key, drawn, on_top }
     }
@@ -845,8 +861,8 @@ impl Renderer {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(LessEqual),
                 stencil: Default::default(),
-                // Pushed back a little, so a face lying on the picture (a part modeled on its blueprint) wins.
-                bias: wgpu::DepthBiasState { constant: 4, slope_scale: 2.0, clamp: 0.0 },
+                // Pulled forward a little: a picture lying on a face shows, from whichever side it's seen.
+                bias: wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 },
             }),
             multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
@@ -1113,6 +1129,7 @@ impl Renderer {
         let texel = std::f32::consts::TAU / self.env.log2_width.exp2().max(1.0);
         let pixel = 2.0 * tan_y / px.y.max(1.0) as f32;
         let backdrop_lod = (pixel / texel).log2().clamp(0.0, self.env.max_lod);
+        let (sketch, sketch_look) = crate::scene::sketch_look(scene, camera);
         let globals = Globals {
             view_proj: camera.view_proj(px).to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, eye_w],
@@ -1129,7 +1146,10 @@ impl Renderer {
             cam_right: [cam_r.x as f32, cam_r.y as f32, cam_r.z as f32, tan_y * aspect],
             cam_up: [cam_u.x as f32, cam_u.y as f32, cam_u.z as f32, tan_y],
             cam_back: [back.x, back.y, back.z, backdrop_lod],
-            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::line_scale()],
+            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::dash_scale()],
+            sketch,
+            sketch_look,
+            measure: [camera.world_per_pixel(f64::from(size.1)) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1153,7 +1173,6 @@ impl Renderer {
         let mut copies: Vec<(&shapecraft_doc::Body, Arc<[crate::lod::Level]>)> = Vec::new();
         self.drawn = Drawn::default();
         let sketching = scene.active_sketch.is_some() && !scene.presentation && scene.display.solid();
-        let on_face = scene.active_sketch.and_then(|id| scene.doc.sketch(id)).is_some_and(|s| s.on_body.is_some());
         let view_proj = camera.view_proj(px);
         let mut draws = Vec::new();
         let mut ghost_draws = Vec::new();
@@ -1190,25 +1209,21 @@ impl Renderer {
             if let Some((_, t)) = scene.tints.iter().find(|(id, _)| *id == body.id) {
                 color = t.linear();
             }
-            // A selected body is drawn a little see-through cyan (only its nearest surface).
-            // A tint with alpha (a face growing out under Extrude) is see-through the same way, at its own alpha.
+            // A selected body is solid cyan. A tint with alpha (a face growing out under Extrude) is see-through, only
+            // its nearest surface, at its own alpha.
             let tinted_through = color[3] < 0.999;
             // The Visualize look keeps a picked body in its own look (outlined instead, see scene::edges_of).
             let tinted_pick = chosen.whole(body) && !scene.presentation;
-            let see_through = ghost.is_none() && !sketching && scene.display.solid() && (tinted_through || tinted_pick);
+            let see_through = ghost.is_none() && !sketching && scene.display.solid() && tinted_through;
             if let Some(g) = ghost {
                 color = [g[0], g[1], g[2], 0.3];
             } else if see_through {
                 color[3] = color[3].min(0.85);
             } else if scene.display == DisplayMode::XRay {
                 color[3] = c.xray.clamp(0.02, 0.95);
-            } else if sketching && on_face {
-                // As observed sketching on a board's face: bodies stay solid and every colour, a face's own too,
-                // washes about half way to a light grey (black comes out ~122, a gold pad 190/156/124).
-                wash = [0.48, 0.41, 0.0, wash[3]];
             } else if sketching {
-                // As observed, bodies fade while sketching so the sketch plane's grid shows through them.
-                color[3] = 0.4;
+                // Solid; the shader dims what's off the sketch plane.
+                color[3] = 1.0;
             }
             let mut uni = BodyUniform {
                 color,
@@ -1427,7 +1442,6 @@ impl Renderer {
                 DisplayMode::Wireframe => None,
             };
             let mesh_passes: Vec<&wgpu::RenderPipeline> = match mesh_pipeline {
-                Some(_) if sketching => vec![&self.depth_only_pipeline, &self.fade_pipeline],
                 Some(mp) => vec![mp],
                 None => Vec::new(),
             };
@@ -1539,12 +1553,13 @@ impl Renderer {
             let streams: [(&wgpu::RenderPipeline, &Stream); 10] = [
                 (&self.cap_pipeline, &self.caps),
                 (&self.line_pipeline, &self.under),
+                // What shows of edges through the faces in front lies under the edges that are in view.
+                (&self.line_overlay_pipeline, &self.edge_overlays),
                 (&self.line_pipeline, &self.edges),
                 (&self.line_pipeline, &self.lines),
                 (&self.fill_pipeline, &self.fills),
                 (&self.fill_overlay_pipeline, &self.fill_overlays),
                 (&self.line_overlay_pipeline, &self.under_overlays),
-                (&self.line_overlay_pipeline, &self.edge_overlays),
                 (&self.line_overlay_pipeline, &self.line_overlays),
                 (&self.dot_pipeline, &self.dots),
             ];
@@ -1794,7 +1809,16 @@ impl Renderer {
                 [(c[0], [0.0, 1.0]), (c[1], [1.0, 1.0]), (c[2], [1.0, 0.0]), (c[0], [0.0, 1.0]), (c[2], [1.0, 0.0]), (c[3], [0.0, 0.0])];
             let verts: Vec<ImageVertex> = quad.iter().map(|(p, uv)| ImageVertex { pos: *p, uv: *uv }).collect();
             self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&verts));
-            self.queue.write_buffer(&gpu.params, 0, bytemuck::cast_slice(&[im.opacity, 0.0, 0.0, 0.0]));
+            self.queue.write_buffer(
+                &gpu.params,
+                0,
+                bytemuck::cast_slice(&[
+                    im.opacity,
+                    if scene.selection.contains(&Pick::Image { image: im.id }) { 1.0 } else { 0.0 },
+                    if scene.hover == Some(Pick::Image { image: im.id }) { 1.0 } else { 0.0 },
+                    0.0,
+                ]),
+            );
             draws.push(im.id.0);
         }
         self.images.retain(|_, g| g.used);
@@ -1808,12 +1832,14 @@ impl Renderer {
         self.under.upload(&self.device, &self.queue, &under);
         self.under_overlays.upload(&self.device, &self.queue, &under_overlays);
         let mut dots = Vec::new();
-        let scale = crate::scene::line_scale() * crate::scene::dot_scale();
-        for (p, col, size) in &built.dots {
-            let center = p.as_vec3().to_array();
-            let color = col.linear();
+        let scale = crate::scene::line_scale() * crate::scene::dot_scale() * crate::scene::pixel_scale();
+        for d in &built.dots {
+            let center = d.p.as_vec3().to_array();
+            let color = d.color.linear();
+            // A dot that lies on the sketch's plane has a negative size.
+            let (size, ring) = (if d.flat { -d.size } else { d.size } * scale, d.ring * scale);
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                dots.push(DotVertex { center, color, params: [x, y, size.abs() * scale, if *size < 0.0 { 1.6 } else { 0.0 }] });
+                dots.push(DotVertex { center, color, params: [x, y, size, ring] });
             }
         }
         let mut fills = Vec::new();

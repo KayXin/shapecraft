@@ -9,6 +9,7 @@
 
 mod json_nodes;
 mod legacy;
+mod lineage;
 mod materials;
 pub mod write;
 pub mod zip;
@@ -198,7 +199,7 @@ pub struct Body {
     pub item_name_id: Option<i64>,
     pub brep: Brep,
     pub color: Option<[f32; 3]>,
-    /// Hidden in Shapr3D's Items list.
+    /// Hidden by its own eye in the Items list (the folders above it have theirs).
     pub hidden: bool,
     /// A facet body's triangles (millimeters), when it is a mesh rather than exact faces.
     pub mesh: Option<shapecraft_xt::Mesh>,
@@ -206,6 +207,9 @@ pub struct Body {
     pub face_ids: Vec<i64>,
     /// The imported body whose face colours it has: its own import, or that of the body it's a copy of.
     pub painted_as: Option<i64>,
+    /// Another of its names, the newest one a folder lists, when its own isn't in any (an item renamed by a later step
+    /// stays where it was filed).
+    pub filed_as: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -213,7 +217,7 @@ pub struct Folder {
     pub id: String,
     pub name: String,
     pub hidden: bool,
-    /// Raw `NamedChildren` elements: (id, type). Type 0 = folder, 6 = item (metadata id).
+    /// Raw `NamedChildren` elements: (id, type). Type 0 = folder, 2 = sketch, 5 = picture, 6 = item (metadata id).
     pub children: Vec<(String, i64)>,
 }
 
@@ -700,7 +704,7 @@ impl Project {
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok());
         }
-        p.items = items(c, &p.folders, &mut p.item_by_meta)?;
+        p.items = items(c, &p.steps, &p.folders, &mut p.item_by_meta)?;
         p.pictures = pictures(c);
         p.sketches = sketches(c)?;
         p.extrudes = extrudes(c, &p.steps, &p.items)?;
@@ -712,7 +716,7 @@ impl Project {
         // rebuilt): they come from their prototypes, beside the cached ones, so the project opens complete.
         let (extra_bodies, extra_unreadable) = uncovered_import_bodies(c, &p.steps, &gone)?;
         p.bodies.extend(extra_bodies);
-        name_bodies(c, &p.steps, &p.items, &p.folders, &gone, &mut p.bodies)?;
+        name_bodies(c, &p.steps, &p.items, &gone, &mut p.bodies)?;
         kept_items(c, &mut p.bodies)?;
         // A copy shares another body's partition: there is none of its own to write changes back into.
         if place_bodies(c, &p.steps, &p.items, &mut p.bodies)? {
@@ -1556,6 +1560,7 @@ fn typed_curves(c: &rusqlite::Connection, sketch: &rusqlite::types::Value) -> Re
 /// metadata row (type 3) assigned to the same name id.
 fn items(
     c: &rusqlite::Connection,
+    steps: &[Step],
     folders: &[Folder],
     item_by_meta: &mut std::collections::BTreeMap<String, Vec<i64>>,
 ) -> Result<Vec<Item>> {
@@ -1568,14 +1573,14 @@ fn items(
         }
     }
     // Folder path of every folder id, walking down from the root.
-    let mut paths: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(root) = folders.iter().find(|f| f.name == "root") {
-        let mut stack = vec![(root.id.clone(), Vec::<String>::new(), root.hidden)];
-        while let Some((id, path, hidden)) = stack.pop() {
+        let mut stack = vec![(root.id.clone(), Vec::<String>::new())];
+        while let Some((id, path)) = stack.pop() {
             if paths.contains_key(&id) || paths.len() > 100_000 {
                 continue;
             }
-            paths.insert(id.clone(), (path.clone(), hidden));
+            paths.insert(id.clone(), path.clone());
             if let Some(f) = folders.iter().find(|f| f.id == id) {
                 for (child, ty) in &f.children {
                     if *ty == 0
@@ -1583,7 +1588,7 @@ fn items(
                     {
                         let mut p = path.clone();
                         p.push(cf.name.clone());
-                        stack.push((child.clone(), p, hidden || cf.hidden));
+                        stack.push((child.clone(), p));
                     }
                 }
             }
@@ -1604,15 +1609,13 @@ fn items(
         let target = names.get(&name)?["nameToAnchor"].as_i64()?;
         Some(names.get(&target).and_then(|a| a["wrappedName"].as_i64()).unwrap_or(target))
     };
-    let mut materials: BTreeMap<i64, (i64, i64)> = BTreeMap::new(); // wrapped name → (name id, material instance)
-    for (name_id, metas) in &by_meta {
-        let (Some(w), Some(m)) = (wrapped(*name_id), metas.iter().find(|m| m.1 == 2).and_then(|m| m.2.trim().parse::<i64>().ok())) else {
-            continue;
-        };
-        if materials.get(&w).is_none_or(|e| e.0 < *name_id) {
-            materials.insert(w, (*name_id, m));
-        }
-    }
+    let set = by_meta.iter().flat_map(|(name_id, metas)| {
+        let body = wrapped(*name_id);
+        let step = names.get(name_id).and_then(|n| n["callKey"]["nodeID"].as_i64()).unwrap_or(-1);
+        let of = metas.iter().filter(|m| m.1 == 2).filter_map(|m| Some((m.0, m.2.trim().parse::<i64>().ok()?)));
+        of.filter_map(move |(id, material)| Some((body?, step, id, material))).collect::<Vec<_>>()
+    });
+    let lineage = lineage::Lineage::new(c, steps, set);
     let known = materials::Materials::read(c);
     let colour = |instance: i64| -> Option<[f32; 3]> {
         let (number, props): (i64, Vec<u8>) = c
@@ -1620,7 +1623,7 @@ fn items(
                 Ok((r.get(0)?, blob(r.get(1)?)))
             })
             .ok()?;
-        known.colour(number, unpack(&props)?.as_array()?.first()?.as_u64()?)
+        known.colour(number, materials::base_colour(&props)?)
     };
     // A rename adds a name row on the anchor of the old one, and a copy of a body adds a
     // nameless row beside the named one: the item is the anchor, its display the newest name
@@ -1651,14 +1654,14 @@ fn items(
             }
         }
         let Some(name) = metas.iter().filter(|m| m.1 == 0).max_by_key(|m| m.0).map(|m| m.2.clone()) else { continue };
-        let own_hidden = metas.iter().filter(|m| m.1 == 1).max_by_key(|m| m.0).is_some_and(|m| m.2.trim() == "1");
-        let color = wrapped(display_row).and_then(|w| materials.get(&w)).and_then(|m| colour(m.1));
-        let (folder, hidden) = folders
+        let hidden = metas.iter().filter(|m| m.1 == 1).max_by_key(|m| m.0).is_some_and(|m| m.2.trim() == "1");
+        let color = wrapped(display_row).and_then(|w| lineage.material(w)).and_then(&colour);
+        let folder = folders
             .iter()
             .find(|f| f.children.iter().any(|(id, ty)| *ty == 6 && metas.iter().any(|m| m.0.to_string() == *id)))
             .and_then(|f| paths.get(&f.id).cloned())
             .unwrap_or_default();
-        out.push(Item { name_id: display_row, import_body: None, name, folder, hidden: hidden || own_hidden, color });
+        out.push(Item { name_id: display_row, import_body: None, name, folder, hidden, color });
     }
     Ok(out)
 }
@@ -1819,12 +1822,11 @@ fn name_bodies(
     c: &rusqlite::Connection,
     steps: &[Step],
     items: &[Item],
-    folders: &[Folder],
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
 ) -> Result<()> {
     let calls = call_partitions(c, bodies)?;
-    name_from_calls(c, steps, items, folders, gone, bodies, &calls)
+    name_from_calls(c, steps, items, gone, bodies, &calls)
 }
 
 /// Step node → the cached partitions its call made or changed.
@@ -2025,10 +2027,11 @@ pub(crate) fn changed_imports(c: &rusqlite::Connection) -> Result<std::collectio
             mesh: None,
             face_ids: Vec::new(),
             painted_as: None,
+            filed_as: None,
         })
         .collect();
-    let items = items(c, &[], &mut Default::default())?;
-    name_bodies(c, &steps, &items, &[], &Default::default(), &mut bodies)?;
+    let items = items(c, &steps, &[], &mut Default::default())?;
+    name_bodies(c, &steps, &items, &Default::default(), &mut bodies)?;
     out.extend(bodies.iter().filter_map(|b| b.item_name_id));
     Ok(out)
 }
@@ -2282,7 +2285,6 @@ fn name_from_calls(
     c: &rusqlite::Connection,
     steps: &[Step],
     items: &[Item],
-    folders: &[Folder],
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
     calls: &BTreeMap<i64, Vec<i64>>,
@@ -2551,7 +2553,7 @@ fn name_from_calls(
             }
         }
     }
-    resolve_transformed_items(c, steps, items, folders, gone, bodies)?;
+    resolve_transformed_items(c, steps, items, gone, bodies)?;
     name_by_topology(c, steps, items, gone, bodies)?;
     // A copy a step made without an item of its own (a pattern's copies) is listed under the body it was copied
     // from: the one named body the same step worked on.
@@ -2712,7 +2714,7 @@ fn name_by_topology(
     {
         let mut q = c.prepare(
             "SELECT a.NameID, m.MetadataID, m.MetadataTypeID, m.Data FROM MetadataAssignments a JOIN Metadata m ON m.MetadataID = a.MetadataID \
-             WHERE m.MetadataTypeID IN (0, 1) ORDER BY m.MetadataID",
+             WHERE m.MetadataTypeID IN (0, 1, 3) ORDER BY m.MetadataID",
         )?;
         let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, text(r.get(3)?))))?;
         for (name, mid, ty, data) in rows.flatten().take(1_000_000) {
@@ -2749,6 +2751,36 @@ fn name_by_topology(
     // partition → (newest name's metadata id, the name it hangs off), (newest visibility's metadata id, hidden)
     type Newest = (Option<(i64, i64)>, Option<(i64, bool)>);
     let mut newest: HashMap<i64, Newest> = HashMap::new();
+    let note = |entry: &mut Newest, name_id: i64, metas: &[(i64, i64, String)]| {
+        for (mid, ty, data) in metas {
+            if *ty == 0 && entry.0.is_none_or(|v| *mid > v.0) {
+                entry.0 = Some((*mid, name_id));
+            }
+            if *ty == 1 && entry.1.is_none_or(|v| *mid > v.0) {
+                entry.1 = Some((*mid, data.trim() == "1"));
+            }
+        }
+    };
+    let in_folders: HashSet<i64> = items.iter().filter(|i| !i.folder.is_empty()).map(|i| i.name_id).collect();
+    let mut filed: HashMap<i64, (i64, i64)> = HashMap::new(); // partition → (metadata id, name) of the newest name in a folder
+    let mut file = |pid: i64, name_id: i64, mid: i64| {
+        if in_folders.contains(&name_id) && filed.get(&pid).is_none_or(|f| mid > f.0) {
+            filed.insert(pid, (mid, name_id));
+        }
+    };
+    // A copy carries the original's names too, so those point at both. The copy has a name of its own, from the step
+    // that made it or a later one; the names they share are the original's.
+    let copying: HashSet<i64> = (steps.iter())
+        .filter(|s| ["Mirror", "Pattern", "Transform", "Translate", "Rotate"].iter().any(|op| s.op.contains(op)))
+        .map(|s| s.node)
+        .collect();
+    let mut own_named: HashSet<i64> = HashSet::new();
+    let mut tied: Vec<(Vec<i64>, i64, i64)> = Vec::new(); // (partitions, name, its newest row)
+    // A split calls its pieces "Name" and "Name*", both off the same weak name: (partition, weak name, what it's called)
+    // → the name. Pieces joined again are "Name".
+    let mut pieces: HashMap<(i64, i64, String), i64> = HashMap::new();
+    let mut weak: HashMap<i64, i64> = HashMap::new();
+    let called = |metas: &[(i64, i64, String)]| metas.iter().rev().find(|m| m.1 == 0).map(|m| m.2.clone());
     for (name_id, metas) in &set_on {
         let Some((18, anchor)) = json(*name_id) else { continue };
         let Some((ty, target)) = anchor["nameToAnchor"].as_i64().and_then(&mut json) else { continue };
@@ -2773,6 +2805,9 @@ fn name_by_topology(
             1 => prefixed,
             _ => continue,
         };
+        if let Some(w) = target["weakName"].as_i64() {
+            weak.insert(*name_id, w);
+        }
         let mut votes: HashMap<i64, usize> = HashMap::new();
         for n in faces {
             for pid in holders.get(&n).into_iter().flatten() {
@@ -2781,16 +2816,47 @@ fn name_by_topology(
         }
         // Only a clear answer counts: one partition holding more of the item's faces than any other.
         let best = votes.values().copied().max().unwrap_or(0);
-        let mut winners = votes.iter().filter(|(_, v)| **v == best).map(|(p, _)| *p);
-        let (Some(pid), None) = (winners.next(), winners.next()) else { continue };
-        let entry = newest.entry(pid).or_default();
-        for (mid, ty, data) in metas {
-            if *ty == 0 && entry.0.is_none_or(|v| *mid > v.0) {
-                entry.0 = Some((*mid, *name_id));
+        let winners: Vec<i64> = votes.iter().filter(|(_, v)| **v == best).map(|(p, _)| *p).collect();
+        if let (Some(w), Some(called)) = (weak.get(name_id), called(metas)) {
+            pieces.extend(winners.iter().map(|pid| ((*pid, *w, called.clone()), *name_id)));
+        }
+        let newest_row = metas.iter().map(|m| m.0).max().unwrap_or(0);
+        let pid = match winners.as_slice() {
+            [] => continue,
+            [pid] => *pid,
+            _ => {
+                tied.push((winners, *name_id, newest_row));
+                continue;
             }
-            if *ty == 1 && entry.1.is_none_or(|v| *mid > v.0) {
-                entry.1 = Some((*mid, data.trim() == "1"));
-            }
+        };
+        if ty == 1 && target["callKeyPrefix"]["nodeID"].as_i64().is_some_and(|n| copying.contains(&n)) {
+            own_named.insert(pid);
+        }
+        file(pid, *name_id, newest_row);
+        if metas.iter().all(|m| m.1 > 1) {
+            continue;
+        }
+        note(newest.entry(pid).or_default(), *name_id, metas);
+    }
+    tied.sort_by_key(|(_, _, row)| std::cmp::Reverse(*row));
+    for (pids, name_id, newest_row) in tied {
+        let named_since = |p: &i64| newest.get(p).and_then(|n| n.0).is_some_and(|(mid, _)| mid > newest_row);
+        let mut left = pids.iter().filter(|p| !own_named.contains(p) && !named_since(p));
+        let pid = match (left.next(), left.next()) {
+            (Some(pid), None) => *pid,
+            _ => continue,
+        };
+        file(pid, name_id, newest_row);
+        if let Some(metas) = set_on.get(&name_id).filter(|m| m.iter().any(|m| m.1 < 2)) {
+            note(newest.entry(pid).or_default(), name_id, metas);
+        }
+    }
+    for (pid, (named, _)) in &mut newest {
+        let Some((mid, name_id)) = *named else { continue };
+        let Some(called) = set_on.get(&name_id).and_then(|m| called(m)) else { continue };
+        let first = called.strip_suffix('*').zip(weak.get(&name_id)).and_then(|(n, w)| pieces.get(&(*pid, *w, n.to_string())));
+        if let Some(first) = first {
+            *named = Some((mid, *first));
         }
     }
     for b in bodies.iter_mut() {
@@ -2803,8 +2869,11 @@ fn name_by_topology(
             b.color = item.color.or(b.color);
         }
         if let Some((_, hidden)) = shown {
-            b.hidden = *hidden || b.hidden && named.is_none();
+            b.hidden = *hidden;
         }
+    }
+    for b in bodies.iter_mut().filter(|b| b.item_name_id.is_none_or(|n| !in_folders.contains(&n))) {
+        b.filed_as = b.partition.and_then(|p| filed.get(&p)).map(|f| f.1);
     }
     Ok(())
 }
@@ -2815,7 +2884,6 @@ fn resolve_transformed_items(
     c: &rusqlite::Connection,
     steps: &[Step],
     items: &[Item],
-    folders: &[Folder],
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
 ) -> Result<()> {
@@ -2892,21 +2960,6 @@ fn resolve_transformed_items(
             }
         }
     }
-    fn selectors(v: &Value, out: &mut Vec<i64>, depth: usize) {
-        if depth >= 64 || out.len() >= 1024 {
-            return;
-        }
-        if let Value::Array(a) = v {
-            if let [Value::Integer(k), Value::Integer(n)] = a.as_slice()
-                && k.as_i64() == Some(7)
-            {
-                out.extend(n.as_i64());
-            }
-            for v in a {
-                selectors(v, out, depth + 1);
-            }
-        }
-    }
     let mut outputs: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames WHERE Type = 1")?;
     for (id, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))?.flatten().take(1_000_000) {
@@ -2919,23 +2972,8 @@ fn resolve_transformed_items(
         }
     }
     let mut associations = Vec::new();
-    // A Move/Rotate with its Copy switch on (its sixth parameter, `[1, true]`) leaves the source where it is and
-    // makes a new body, as Mirror does.
-    let copies = |step: &Step| {
-        step.op == "Transform"
-            && step.params.get(5).is_some_and(|(_, v)| {
-                fn flag(v: &Value, depth: usize) -> Option<bool> {
-                    match v.as_array()?.as_slice() {
-                        [Value::Integer(k), Value::Boolean(b)] if k.as_i64() == Some(1) => Some(*b),
-                        [inner] if depth < 4 => flag(inner, depth + 1),
-                        _ => None,
-                    }
-                }
-                flag(v, 0) == Some(true)
-            })
-    };
     for step in steps.iter().filter(|s| matches!(s.op.as_str(), "Transform" | "Rotate" | "Mirror")) {
-        let makes_new = step.op == "Mirror" || copies(step);
+        let makes_new = step.op == "Mirror" || moves_a_copy(step);
         let pids = if makes_new { &unchanged } else { &modified };
         if let (Some(pids), Some((_, target))) = (pids.get(&step.node), step.params.first()) {
             let mut pids = pids.clone();
@@ -3046,18 +3084,7 @@ fn resolve_transformed_items(
             body.name = Some(item.name.clone());
             body.item_name_id = Some(item.name_id);
             body.folder = item.folder.clone();
-            let mut folder = folders.iter().find(|f| f.name == "root");
-            let mut folder_hidden = folder.is_some_and(|f| f.hidden);
-            for name in &body.folder {
-                folder = folder.and_then(|f| {
-                    f.children
-                        .iter()
-                        .filter(|(_, ty)| *ty == 0)
-                        .find_map(|(id, _)| folders.iter().find(|child| child.id == *id && child.name == *name))
-                });
-                folder_hidden |= folder.is_some_and(|f| f.hidden);
-            }
-            body.hidden = folder_hidden || hidden.is_some_and(|v| v.1);
+            body.hidden = hidden.is_some_and(|v| v.1);
             body.color = body.color.or(item.color);
         }
     }
@@ -3192,6 +3219,7 @@ fn current_bodies(c: &rusqlite::Connection, paint: &FacePaint) -> Result<(Vec<Bo
                 mesh: body.mesh,
                 face_ids: Vec::new(),
                 painted_as: None,
+                filed_as: None,
             });
         }
     }
@@ -3228,10 +3256,41 @@ fn current_bodies(c: &rusqlite::Connection, paint: &FacePaint) -> Result<(Vec<Bo
                 mesh: body.mesh,
                 face_ids: body.face_ids,
                 painted_as,
+                filed_as: None,
             });
         }
     }
     Ok((out, unreadable))
+}
+
+/// The names a step's parameter picks (`[7, name]`, however deep).
+fn selectors(v: &Value, out: &mut Vec<i64>, depth: usize) {
+    if depth >= 64 || out.len() >= 1024 {
+        return;
+    }
+    if let Value::Array(a) = v {
+        if let [Value::Integer(k), Value::Integer(n)] = a.as_slice()
+            && k.as_i64() == Some(7)
+        {
+            out.extend(n.as_i64());
+        }
+        for v in a {
+            selectors(v, out, depth + 1);
+        }
+    }
+}
+
+/// Whether it's a Move/Rotate with its Copy switch on (its sixth parameter, `[1, true]`): it leaves the source where it
+/// is and makes a new body, as Mirror does.
+fn moves_a_copy(step: &Step) -> bool {
+    fn flag(v: &Value, depth: usize) -> Option<bool> {
+        match v.as_array()?.as_slice() {
+            [Value::Integer(k), Value::Boolean(b)] if k.as_i64() == Some(1) => Some(*b),
+            [inner] if depth < 4 => flag(inner, depth + 1),
+            _ => None,
+        }
+    }
+    step.op == "Transform" && step.params.get(5).is_some_and(|(_, v)| flag(v, 0) == Some(true))
 }
 
 /// Colours set on single faces of imported bodies (a STEP file's per-face colours come in this way). Each one is a
@@ -3258,7 +3317,7 @@ impl FacePaint {
             let mut q = c.prepare("SELECT InstanceID, DefinitionID, Properties FROM MaterialInstances")?;
             let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, blob(r.get(2)?))))?;
             for (id, number, props) in rows.flatten().take(100_000) {
-                let Some(rgba) = unpack(&props).and_then(|v| v.as_array()?.first()?.as_u64()) else { continue };
+                let Some(rgba) = materials::base_colour(&props) else { continue };
                 // The default grey is no colour: the body's own shows.
                 palette.insert(id.to_string(), materials.colour(number, rgba));
             }
@@ -3566,6 +3625,7 @@ fn uncovered_import_bodies(
                         mesh: body.mesh,
                         face_ids: body.face_ids,
                         painted_as: Some(import_id),
+                        filed_as: None,
                     });
                 }
             }
@@ -3679,6 +3739,7 @@ mod identity_tests {
             mesh: None,
             face_ids: vec![42, 43, 44],
             painted_as: Some(import),
+            filed_as: None,
         };
         let mut ours = body(9);
         paint.apply(&mut ours);
@@ -3715,6 +3776,58 @@ mod identity_tests {
             params: vec![(1, Value::Array(vec![list(&[11, 30]), list(&[11, 20]), list(&[11, 40])]))],
         };
         assert_eq!(import_slots(&c, &[step])?, vec![(30, Some(300)), (20, Some(200)), (40, None)]);
+        Ok(())
+    }
+
+    /// A copy's faces carry the original's names too. Each name goes to the one body left once those named since are
+    /// out, and a body split and joined again is called what its first piece was.
+    #[test]
+    fn a_name_two_bodies_share_goes_to_the_one_without_a_newer_name() -> Result<()> {
+        let c = rusqlite::Connection::open_in_memory()?;
+        c.execute_batch(
+            r#"CREATE TABLE PersistedCalls (CallKey BLOB, CallData BLOB);
+             CREATE TABLE HistoryNames (NameID INTEGER, Type INT, Data TEXT);
+             CREATE TABLE Metadata (MetadataID INTEGER, MetadataTypeID INTEGER, Data TEXT);
+             CREATE TABLE MetadataAssignments (NameID INTEGER, MetadataID INTEGER);
+             INSERT INTO HistoryNames VALUES
+                (10,18,'{"nameToAnchor":30}'), (30,8,'{"weakName":5,"faceNames":[500,501]}'),
+                (11,18,'{"nameToAnchor":31}'), (31,8,'{"weakName":5,"faceNames":[502]}'),
+                (12,18,'{"nameToAnchor":32}'), (32,5,'{"originals":[600]}');
+             INSERT INTO Metadata VALUES (1,0,'Seat'), (2,0,'Seat*'), (3,0,'Seat (1)');
+             INSERT INTO MetadataAssignments VALUES (10,1), (11,2), (12,3);"#,
+        )?;
+        let list = |v: Vec<Value>| Value::Array(v);
+        let names = |v: &[i64]| Value::Array(v.iter().map(|n| Value::from(*n)).collect());
+        // [partition, [true, [before, after, tags, names]]]
+        let made = |pid: i64, own: &[i64]| {
+            list(vec![Value::from(pid), list(vec![Value::from(true), list(vec![names(&[]), names(&[]), names(&[]), names(own)])])])
+        };
+        let changed = list(vec![made(200, &[500, 501, 502]), made(300, &[500, 501, 502, 600])]);
+        let call = list(vec![Value::from(0), names(&[0]), list(vec![Value::from(true), list(vec![names(&[]), changed])])]);
+        let key = list(vec![Value::from(7), names(&[0])]);
+        c.execute("INSERT INTO PersistedCalls VALUES (?1, ?2)", (pack(&key), pack(&call)))?;
+        let step = Step { node: 7, name: "Import".into(), op: "MaterializeImportedBodies".into(), params: vec![] };
+        let item =
+            |name_id: i64, name: &str| Item { name_id, import_body: None, name: name.into(), folder: vec![], hidden: false, color: None };
+        let items = [item(10, "Seat"), item(11, "Seat*"), item(12, "Seat (1)")];
+        let body = |partition: i64| Body {
+            partition: Some(partition),
+            import: None,
+            folder: vec![],
+            step: None,
+            name: None,
+            item_name_id: None,
+            brep: Brep::default(),
+            color: None,
+            hidden: false,
+            mesh: None,
+            face_ids: vec![],
+            painted_as: None,
+            filed_as: None,
+        };
+        let mut bodies = [body(200), body(300)];
+        name_by_topology(&c, &[step], &items, &Default::default(), &mut bodies)?;
+        assert_eq!(bodies.map(|b| b.name), [Some("Seat".to_string()), Some("Seat (1)".to_string())]);
         Ok(())
     }
 
@@ -3767,9 +3880,10 @@ mod identity_tests {
                 mesh: None,
                 face_ids: Vec::new(),
                 painted_as: None,
+                filed_as: None,
             })
             .collect();
-        name_from_calls(&c, &steps, &items, &[], &Default::default(), &mut bodies, &BTreeMap::new())?;
+        name_from_calls(&c, &steps, &items, &Default::default(), &mut bodies, &BTreeMap::new())?;
         let got: Vec<(Option<i64>, Option<i64>, Vec<String>, bool)> =
             bodies.iter().map(|b| (b.import, b.item_name_id, b.folder.clone(), b.hidden)).collect();
         assert_eq!(
@@ -3808,10 +3922,11 @@ mod identity_tests {
                 mesh: None,
                 face_ids: Vec::new(),
                 painted_as: None,
+                filed_as: None,
             })
             .collect();
         let calls = BTreeMap::from([(10, vec![20, 21])]);
-        name_from_calls(&c, &steps, &items, &[], &Default::default(), &mut bodies, &calls)?;
+        name_from_calls(&c, &steps, &items, &Default::default(), &mut bodies, &calls)?;
         assert_eq!(bodies.iter().map(|b| (b.step, b.item_name_id)).collect::<Vec<_>>(), vec![(Some(10), Some(100)), (Some(10), Some(101))]);
         Ok(())
     }
@@ -3828,7 +3943,7 @@ mod identity_tests {
             INSERT INTO MetadataAssignments VALUES (10,1), (10,2), (10,3), (10,4);"#,
         )?;
         let mut by_meta = std::collections::BTreeMap::new();
-        let result = items(&c, &[], &mut by_meta)?;
+        let result = items(&c, &[], &[], &mut by_meta)?;
         let old_anchor = result.iter().find(|i| i.name_id == 10).ok_or_else(|| Error::Format("missing item".into()))?;
         assert_eq!(old_anchor.name, "New");
         assert!(!old_anchor.hidden);
@@ -3850,7 +3965,7 @@ mod identity_tests {
             INSERT INTO MetadataAssignments VALUES (10,1), (10,2), (11,3), (20,3);"#,
         )?;
         let mut by_meta = std::collections::BTreeMap::new();
-        let result = items(&c, &[], &mut by_meta)?;
+        let result = items(&c, &[], &[], &mut by_meta)?;
         assert_eq!(result.iter().map(|i| (i.name_id, i.name.as_str())).collect::<Vec<_>>(), vec![(11, "New"), (20, "New")]);
         assert!(["1", "2"].iter().all(|m| by_meta.get(*m) == Some(&vec![11])), "{by_meta:?}");
         // Item 20 is a piece that came off the same body: it shares the name row, and is found by it too.
@@ -3910,8 +4025,9 @@ mod identity_tests {
             mesh: None,
             face_ids: Vec::new(),
             painted_as: None,
+            filed_as: None,
         }];
-        resolve_transformed_items(&c, &[step], std::slice::from_ref(&item), &[], &Default::default(), &mut bodies)?;
+        resolve_transformed_items(&c, &[step], std::slice::from_ref(&item), &Default::default(), &mut bodies)?;
         assert_eq!(bodies[0].name.as_deref(), Some("Current"));
         assert!(!bodies[0].hidden);
         c.execute_batch(
@@ -3946,7 +4062,7 @@ mod identity_tests {
         copy.partition = Some(101);
         bodies.push(copy);
         let output = Item { name_id: 61, import_body: None, name: "Mirror".into(), folder: vec![], hidden: true, color: None };
-        resolve_transformed_items(&c, &[mirror], &[item, output], &[], &Default::default(), &mut bodies)?;
+        resolve_transformed_items(&c, &[mirror], &[item, output], &Default::default(), &mut bodies)?;
         assert_eq!((bodies[0].name.as_deref(), bodies[0].hidden), (Some("Current"), false));
         assert_eq!((bodies[1].name.as_deref(), bodies[1].hidden), (Some("Mirror"), true));
 
@@ -3997,7 +4113,6 @@ mod identity_tests {
             &c,
             std::slice::from_ref(&boolean),
             &[input, result.clone()],
-            &[],
             &std::collections::HashSet::from([201, 202]),
             &mut boolean_bodies,
         )?;
@@ -4007,14 +4122,7 @@ mod identity_tests {
             "INSERT INTO Metadata VALUES (9,0,'Renamed'), (10,1,'0'); INSERT INTO MetadataAssignments VALUES (11,9), (11,10);",
         )?;
         let renamed = Item { name_id: 11, import_body: None, name: "Renamed".into(), folder: vec![], hidden: false, color: None };
-        resolve_transformed_items(
-            &c,
-            &[boolean],
-            &[renamed, result],
-            &[],
-            &std::collections::HashSet::from([201, 202]),
-            &mut boolean_bodies,
-        )?;
+        resolve_transformed_items(&c, &[boolean], &[renamed, result], &std::collections::HashSet::from([201, 202]), &mut boolean_bodies)?;
         assert_eq!((boolean_bodies[0].name.as_deref(), boolean_bodies[0].hidden), (Some("Renamed"), false));
         Ok(())
     }

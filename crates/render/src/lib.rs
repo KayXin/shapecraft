@@ -21,4 +21,5 @@ pub use gpu::{Detail, Drawn, Frame, RenderError, Renderer, closed_outward};
 pub use pick::{PickContext, pick, pick_through};
 pub use scene::{
     Dash, DisplayMode, Overlay, PlaneTile, SceneInput, Segment, grid_step, grid_step_in, line_scale, set_dot_scale, set_line_scale,
+    set_pixel_scale,
 };

@@ -665,9 +665,17 @@ void mesh_in_time(const TopoDS_Shape& shape, double deflection, double angle) {
     if (stopped) BRepTools::Clean(shape);
     return !stopped;
   };
-  constexpr double kSeconds = 10.0, kLightSeconds = 1.5;
+  constexpr double kSeconds = 10.0, kDenseSeconds = 45.0, kLightSeconds = 1.5;
   constexpr long kLightTriangles = 25000;  // in one face
   const double started = now_s();
+  if (dense_bsplines(shape)) {
+    // One dense surface can take all of the tries below, each to its end: straight to what its volume is measured on.
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    const double size = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
+    if (!mesh(std::max(1.0, size * 2e-3 / deflection), 1.75, kDenseSeconds, false)) mesh(64.0, 3.5, 0.0, false);
+    return;
+  }
   if (mesh(1.0, 1.0, kSeconds, false)) {
     const double took = now_s() - started;
     long most = 0;

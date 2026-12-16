@@ -6525,10 +6525,6 @@ msgstr "カットするボディを選択"
 msgid "Select bodies to export"
 msgstr "書き出すボディを選択"
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr "分離するボディを選択"
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr "切り取られるボディ、次に差し引くボディを選択"
@@ -9319,3 +9315,11 @@ msgstr "分離表示モード オン"
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
 msgstr "Windows セキュリティがブロックした場合は、ランサムウェア防止 ▸ コントロールされたフォルダー アクセスで ShapeCraft を許可するか、環境設定 ▸ ファイルと同期 で別の作業フォルダーを選んでください。"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr "フォルダと内容を削除"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
+msgstr "分離する項目を選択"

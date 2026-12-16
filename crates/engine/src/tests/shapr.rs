@@ -929,3 +929,67 @@ fn shapr_plain_extrudes_go_out_as_extrudes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sketches and pictures come back inside the folders they were in, and a hidden folder comes back as one: its own eye
+/// closed, what's in it keeping its own.
+#[test]
+fn shapr_folders_keep_their_sketches_pictures_and_eyes() {
+    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pic = dir.join("pic.png");
+    std::fs::write(&pic, shapecraft_doc::RefImage::one_pixel([0.2, 0.4, 0.6]).unwrap()).unwrap();
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    let sketch = s.active_sketch.unwrap();
+    s.execute("select", &json!({"picks": [{"kind": "region", "sketch": sketch.0, "region": 0}]})).unwrap();
+    s.execute("extrude", &json!({"distance": 5})).unwrap();
+    let body = s.doc.bodies[0].id;
+    // Extrude put its sketch away.
+    s.execute("show_hide", &json!({"items": [sketch.0], "visible": true})).unwrap();
+    let image = s.execute("insert_image", &json!({"path": pic, "plane": "xy", "width": 40})).unwrap().value["image"].as_u64().unwrap();
+    s.execute("new_folder", &json!({"name": "Papers", "items": [sketch.0, image, body.0]})).unwrap();
+    let folder = s.doc.folders[0].id;
+    s.execute("show_hide", &json!({"items": [folder.0], "visible": false})).unwrap();
+    let inside = |s: &crate::Session| {
+        let f = s.doc.folders.iter().find(|f| f.name == "Papers").unwrap();
+        let mut kinds: Vec<&str> = (f.items.iter())
+            .map(|&i| {
+                assert!(!s.doc.item_shown(i), "nothing of a hidden folder shows");
+                match (s.doc.body(i), s.doc.sketch(i), s.doc.image(i)) {
+                    (Some(b), ..) if b.visible => "body",
+                    (_, Some(k), _) if k.visible => "sketch",
+                    (.., Some(p)) if p.visible => "picture",
+                    _ => "an item with its own eye closed",
+                }
+            })
+            .collect();
+        kinds.sort_unstable();
+        (f.visible, kinds)
+    };
+    assert_eq!(inside(&s), (false, vec!["body", "picture", "sketch"]));
+    s.execute("place_item", &json!({"item": sketch.0, "folder": folder.0, "before": image})).unwrap();
+    s.execute("export_shapr", &json!({"path": dir.join("a.shapr")})).unwrap();
+    let mut t = session();
+    t.execute("import_file", &json!({"path": dir.join("a.shapr")})).unwrap();
+    assert_eq!(inside(&t), (false, vec!["body", "picture", "sketch"]));
+    let order = |s: &crate::Session| {
+        let key = s.doc.item_keys();
+        let mut all: Vec<(f64, &str)> = (s.doc.bodies.iter().map(|b| (key(b.id), "body")))
+            .chain(s.doc.sketches.iter().map(|k| (key(k.id), "sketch")))
+            .chain(s.doc.images.iter().map(|i| (key(i.id), "picture")))
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().map(|a| a.1).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&t), ["sketch", "picture", "body"], "as dragged into place before the export");
+    // Shown here, it goes back into the same file shown.
+    let folder = t.doc.folders[0].id;
+    t.execute("show_hide", &json!({"items": [folder.0], "visible": true})).unwrap();
+    t.execute("export_shapr", &json!({"path": dir.join("b.shapr")})).unwrap();
+    let mut u = session();
+    u.execute("import_file", &json!({"path": dir.join("b.shapr")})).unwrap();
+    assert!(u.doc.folders[0].visible && u.doc.folders[0].items.iter().all(|&i| u.doc.item_shown(i)));
+    let _ = std::fs::remove_dir_all(dir);
+}

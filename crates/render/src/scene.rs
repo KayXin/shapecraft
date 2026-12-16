@@ -8,7 +8,7 @@ use shapecraft_kernel::Mesh;
 
 use crate::{Camera, Rgba, SceneColors};
 
-/// A screen-space-width line segment.
+/// A screen-space-width line segment. Widths are in points: see [`line_px`].
 #[derive(Clone, Copy, Debug)]
 pub struct Segment {
     pub a: DVec3,
@@ -19,25 +19,28 @@ pub struct Segment {
     pub overlay: bool,
     /// Cut away by the section plane (body edges).
     pub clip: bool,
-    /// Drawn dashed: the pattern, and how many pixels of the curve come before `a`.
-    pub dash: Option<(Dash, f32)>,
+    /// Drawn dashed: the pattern, how far into it `a` is (0–1), and how much longer than usual it is (0.5–1.5).
+    pub dash: Option<(Dash, f32, f32)>,
+    /// A body's plain edge: how far it reaches, in millimetres, so it can be left out where that's tiny (0: always drawn).
+    pub extent: f32,
 }
 
-/// A dashed line's pattern. It's measured in pixels, so it reads the same at any zoom.
+/// A dashed line's pattern. It lies on the sketch's plane as long as its points would be there, square on, so it reads the
+/// same at any zoom and shortens with the line at an angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dash {
-    /// A 14 px dash, a gap, a 2 px dot, a gap: construction curves.
+    /// An 11.8 pt dash, a gap, a 1.4 pt dot, a gap: construction curves.
     DashDot,
-    /// 8 px dashes, 6 px apart: a control spline's polygon.
+    /// 4 pt dashes, 3 pt apart: a control spline's polygon.
     Dashes,
 }
 
 impl Dash {
-    /// How many pixels the pattern takes to repeat, before the line scale (the line shader has the same numbers).
+    /// How many points the pattern takes to repeat, before the line scale (the line shader has the same numbers).
     pub(crate) fn period(self) -> f32 {
         match self {
-            Dash::DashDot => 25.0,
-            Dash::Dashes => 14.0,
+            Dash::DashDot => 19.1,
+            Dash::Dashes => 7.0,
         }
     }
 }
@@ -75,10 +78,29 @@ pub enum Overlay {
         color: Rgba,
         width: f32,
     },
+    /// `size` points across; a ring when it's negative.
     Dot {
         p: DVec3,
         color: Rgba,
         size: f32,
+    },
+    /// A dot with a rim of the background's colour, which keeps what's under it off it.
+    Point {
+        p: DVec3,
+        color: Rgba,
+        size: f32,
+    },
+    /// The same lying on the open sketch's plane.
+    SketchPoint {
+        p: DVec3,
+        color: Rgba,
+        size: f32,
+    },
+    /// A picked point of the open sketch, or one under the pointer: on a soft orange disc, a ring where curves join.
+    PickedPoint {
+        p: DVec3,
+        color: Rgba,
+        joined: bool,
     },
     Fill {
         tris: Vec<[DVec3; 3]>,
@@ -196,11 +218,36 @@ pub(crate) struct Built {
     pub segments: Vec<Segment>,
     /// How many of `segments` (the grid and the axes) go under the bodies' edges.
     pub under_edges: usize,
-    pub dots: Vec<(DVec3, Rgba, f32)>,
+    pub dots: Vec<Dot>,
     /// (triangles, color, overlay)
     pub fills: Vec<([DVec3; 3], Rgba, bool)>,
     /// Drawn before the lines, hiding what's behind.
     pub caps: Vec<([DVec3; 3], Rgba)>,
+}
+
+/// A point in the view, `size` points across.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dot {
+    pub p: DVec3,
+    pub color: Rgba,
+    pub size: f32,
+    /// A ring this thick instead of a disc; 0 for a disc.
+    pub ring: f32,
+    /// Lies on the open sketch's plane instead of facing the viewer.
+    pub flat: bool,
+}
+
+impl Built {
+    fn dot(&mut self, p: DVec3, color: Rgba, size: f32) {
+        self.dots.push(Dot { p, color, size, ring: 0.0, flat: false });
+    }
+
+    /// A point of the open sketch: it lies on its plane, with a rim of the background's colour that keeps the lines and
+    /// the grid off it. `ring` as in [`Dot`].
+    fn sketch_dot(&mut self, p: DVec3, color: Rgba, size: f32, ring: f32, c: &SceneColors) {
+        self.dots.push(Dot { p, color: c.background, size: size + 2.1, ring: 0.0, flat: true });
+        self.dots.push(Dot { p, color, size, ring, flat: true });
+    }
 }
 
 /// What the bodies' edges depend on. They don't depend on the camera, and a big model has far more of them than
@@ -210,9 +257,31 @@ pub(crate) struct Built {
 static LINE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
 thread_local! {
-    /// How much bigger points are drawn on this thread's view: more on a touch screen, where a 5 px dot is a speck
-    /// under a finger or a pen (each tablet copy draws on a thread of its own, beside the desktop's).
+    /// How much bigger points are drawn on this thread's view: more on a touch screen, under a finger or a pen (each
+    /// tablet copy draws on a thread of its own, beside the desktop's).
     static DOT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// How many pixels a point has on this thread's view.
+    static PIXEL_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+pub fn set_pixel_scale(scale: f32) {
+    PIXEL_SCALE.with(|d| d.set(if scale.is_finite() { scale.clamp(0.5, 8.0) } else { 1.0 }));
+}
+
+pub fn pixel_scale() -> f32 {
+    PIXEL_SCALE.with(std::cell::Cell::get)
+}
+
+/// How many pixels wide a line of this many points is drawn. Where a point is one pixel, the thinnest are drawn a little
+/// wider than they'd be, or they'd fade.
+pub(crate) fn line_px(width: f32) -> f32 {
+    (width * pixel_scale()).max((width * 2.0).min(1.5)) * line_scale()
+}
+
+/// What line widths depend on besides the scene.
+fn hash_scales(h: &mut DefaultHasher) {
+    line_scale().to_bits().hash(h);
+    pixel_scale().to_bits().hash(h);
 }
 
 pub fn set_dot_scale(scale: f32) {
@@ -234,7 +303,7 @@ pub fn line_scale() -> f32 {
 
 pub(crate) fn edges_key(scene: &SceneInput) -> u64 {
     let mut h = DefaultHasher::new();
-    line_scale().to_bits().hash(&mut h);
+    hash_scales(&mut h);
     // Every body, hidden ones included: a body's own flag is not what the view follows, so its folder's flag can
     // hide it without the body changing — effective visibility is part of the key, or the wires of a hidden
     // subtree would stay on screen until something else happened to change it.
@@ -256,7 +325,7 @@ pub(crate) fn edges_key(scene: &SceneInput) -> u64 {
 /// another makes two bodies' edges again and not every body's.
 pub(crate) fn edges_of_key(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &Arc<Mesh>, chosen: &Chosen) -> u64 {
     let mut h = DefaultHasher::new();
-    line_scale().to_bits().hash(&mut h);
+    hash_scales(&mut h);
     body.id.hash(&mut h);
     Arc::as_ptr(mesh).hash(&mut h);
     scene.doc.item_shown(body.id).hash(&mut h);
@@ -266,6 +335,13 @@ pub(crate) fn edges_of_key(scene: &SceneInput, body: &shapecraft_doc::Body, mesh
     (scene.active_sketch.is_some(), scene.presentation, scene.show_edges, scene.show_hidden_edges, scene.display).hash(&mut h);
     (scene.colors.edge, scene.colors.selected, scene.colors.hover).hash(&mut h);
     h.finish()
+}
+
+/// How far an edge reaches from where it starts, in millimetres: a line's length, a circle's diameter.
+fn extent(line: &[[f32; 3]]) -> f32 {
+    let Some(first) = line.first() else { return 0.0 };
+    let far = line.iter().map(|p| (0..3).map(|i| (p[i] - first[i]).powi(2)).sum::<f32>()).fold(0.0, f32::max);
+    far.sqrt()
 }
 
 /// One body's edges, onto `out`: those of `mesh`, its own or a coarser copy of it.
@@ -283,7 +359,7 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
                 for w in line.windows(2) {
                     let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                     let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                    out.push(Segment { a, b, color: c.selected, width: 2.4, overlay: false, clip: true, dash: None });
+                    out.push(Segment { a, b, color: c.selected, width: 2.0, overlay: false, clip: true, dash: None, extent: 0.0 });
                 }
             }
         }
@@ -296,6 +372,8 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
         _ => None,
     };
     let solid_view = scene.display.solid() && scene.active_sketch.is_none();
+    // Lit edges go over the plain ones they meet.
+    let mut lit = Vec::new();
     for (i, (line, &edge)) in mesh.edges.iter().zip(&mesh.edge_ids).enumerate() {
         let pick = Pick::Edge { body: body.id, edge };
         let around_hovered_face = hovered_face.is_some_and(|f| mesh.edge_faces.get(i).is_some_and(|ab| ab.contains(&f)));
@@ -305,9 +383,9 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
         let through = if chosen.edge(body.id, edge) {
             Some((c.selected.with_alpha(150), 2.0))
         } else if around_picked_face {
-            Some((c.selected.with_alpha(130), 1.4))
+            Some((c.selected.with_alpha(130), 1.0))
         } else if hovered_body {
-            Some((c.hover.with_alpha(110), 1.2))
+            Some((c.hover.with_alpha(110), 1.0))
         } else {
             None
         };
@@ -315,31 +393,31 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color, width, overlay: true, clip: true, dash: None });
+                out.push(Segment { a, b, color, width, overlay: true, clip: true, dash: None, extent: 0.0 });
             }
         }
         let (color, width) = if chosen.edge(body.id, edge) {
-            (c.selected, 3.0)
+            (c.selected, 2.0)
         } else if scene.hover == Some(pick) {
             (c.hover, 3.0)
         } else if around_hovered_face || hovered_body {
-            // The reference outlines what's under the pointer in cyan.
-            (c.hover, 2.4)
+            // What's under the pointer is outlined in cyan.
+            (c.hover, 3.0)
         } else if let Some((_, g)) = scene.ghosts.iter().find(|(id, _)| *id == body.id) {
             // Its edges show through it (and through what's in front).
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color: g.with_alpha(200), width: 1.4, overlay: true, clip: true, dash: None });
+                out.push(Segment { a, b, color: g.with_alpha(200), width: 1.0, overlay: true, clip: true, dash: None, extent: 0.0 });
             }
             continue;
         } else if selected_body {
             // A selected body's own hidden edges stay hidden: it reads as one solid tinted body.
-            (c.selected, 1.4)
+            (c.selected, 2.0)
         } else if scene.display.solid() {
-            (c.edge, 1.5)
+            (c.edge, 1.0)
         } else {
-            (Rgba::hex(0xbdbdc0), 1.2)
+            (Rgba::hex(0xbdbdc0), 1.0)
         };
         let highlighted = color != c.edge || !scene.display.solid();
         if !scene.show_edges && !highlighted {
@@ -352,15 +430,19 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
             for w in line.windows(2) {
                 let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
                 let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-                out.push(Segment { a, b, color: color.with_alpha(70), width: 1.0, overlay: true, clip: true, dash: None });
+                out.push(Segment { a, b, color: color.with_alpha(70), width: 0.75, overlay: true, clip: true, dash: None, extent: 0.0 });
             }
         }
+        // Plain edges leave the view once they're tiny in it; a mesh's are bits of its outline, not edges of their own.
+        let extent = if highlighted || body.is_mesh() { 0.0 } else { extent(line) };
         for w in line.windows(2) {
             let a = DVec3::new(w[0][0] as f64, w[0][1] as f64, w[0][2] as f64);
             let b = DVec3::new(w[1][0] as f64, w[1][1] as f64, w[1][2] as f64);
-            out.push(Segment { a, b, color, width, overlay, clip: true, dash: None });
+            let part = Segment { a, b, color, width, overlay, clip: true, dash: None, extent };
+            if highlighted { lit.push(part) } else { out.push(part) }
         }
     }
+    out.append(&mut lit);
 }
 
 pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
@@ -370,28 +452,17 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     if let Some(plane) = scene.grid.filter(|_| !scene.presentation) {
         let first = out.segments.len();
-        let on_face = scene.active_sketch.and_then(|id| scene.doc.sketch(id)).is_some_and(|s| s.on_body.is_some());
-        if on_face {
-            // Sketching on a face, the bodies stay solid and all but hide the grid, as observed: it goes behind the face by
-            // more than lines are drawn towards the eye (0.2% of the way), so the face wins where they meet.
-            let back = plane.normal() * (camera.eye() - plane.origin).length() * 0.004;
-            let back = if (camera.eye() - plane.origin).dot(plane.normal()) > 0.0 { -back } else { back };
-            grid(&mut out, SketchPlane { origin: plane.origin + back, ..plane }, camera, wpp, c, scene.doc.units.scale());
-            // The face still lets the grid through, very faintly (a line darkens a light grey face by about 8 of 255,
-            // measured): a see-through copy drawn over everything.
-            let behind = out.segments.len();
-            grid(&mut out, plane, camera, wpp, c, scene.doc.units.scale());
-            for s in &mut out.segments[behind..] {
-                s.overlay = true;
-                s.color.3 = (u16::from(s.color.3) * 14 / 255) as u8;
-            }
-        } else {
-            grid(&mut out, plane, camera, wpp, c, scene.doc.units.scale());
-            // While sketching, the plane's grid shows through the faded bodies, as observed.
-            if scene.active_sketch.is_some() {
-                for s in &mut out.segments[first..] {
-                    s.overlay = true;
+        grid(&mut out, plane, camera, wpp, c, scene.doc.units.scale());
+        if let Some(through) = sketch_through(scene, camera) {
+            let lines = out.segments.split_off(first);
+            let lit = c.background.linear()[0] < 0.5;
+            for s in lines {
+                let (color, share) = over_anything(s.color, c.background);
+                if lit {
+                    // Each line keeps a faint dark rim, which is what shows on a white face.
+                    see_through(&mut out, &Segment { width: s.width + 1.0, ..s }, Rgba::hex(0x000000), 0.07, through);
                 }
+                see_through(&mut out, &s, color, share, through);
             }
         }
     }
@@ -412,23 +483,30 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
     }
     if scene.show_axes && !scene.presentation {
         let len = camera.distance * 50.0;
-        // Bodies hide the axes (s22-002: no trace of the Y axis across two boxes it runs under); they only show
-        // through a selected body, which turns see-through.
+        // Bodies hide the axes; they only show through a selected body, which turns see-through, and while sketching.
         for (dir, col) in [(DVec3::X, c.axis_x), (DVec3::Y, c.axis_y), (DVec3::Z, c.axis_z)] {
-            out.segments.push(Segment { a: DVec3::ZERO, b: dir * len, color: col, width: 1.0, overlay: false, clip: false, dash: None });
+            let axis =
+                Segment { a: DVec3::ZERO, b: dir * len, color: col, width: 1.0, overlay: false, clip: false, dash: None, extent: 0.0 };
+            if let Some(through) = sketch_through(scene, camera) {
+                // While sketching they show over the bodies too: half of twice as strong a colour, so what they come to
+                // on the background stays.
+                see_through(&mut out, &axis, twice_off(col, c.background), 0.5, through);
+            } else {
+                out.segments.push(axis);
+            }
         }
     }
     out.under_edges = out.segments.len();
 
     for sketch in &scene.doc.sketches {
         let active = scene.active_sketch == Some(sketch.id);
-        if !sketch.visible && !active {
+        if !active && !scene.doc.item_shown(sketch.id) {
             continue;
         }
-        sketch_geometry(&mut out, scene, sketch, active, c, &View { camera, size });
+        sketch_geometry(&mut out, scene, sketch, active, c, wpp);
     }
 
-    for pl in scene.doc.planes.iter().filter(|p| p.visible) {
+    for pl in scene.doc.planes.iter().filter(|p| scene.doc.item_shown(p.id)) {
         let pick = Pick::Plane { plane: pl.id };
         let tint = scene.tints.iter().find(|(id, _)| *id == pl.id).map(|(_, t)| *t);
         let (fill, edge) = if scene.selection.contains(&pick) {
@@ -447,40 +525,22 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         out.fills.push(([a, b, cc], fill, through));
         out.fills.push(([a, cc, d], fill, through));
         for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-            out.segments.push(Segment { a: p, b: q, color: edge, width: 1.2, overlay: through, clip: false, dash: None });
+            out.segments.push(Segment { a: p, b: q, color: edge, width: 1.0, overlay: through, clip: false, dash: None, extent: 0.0 });
         }
     }
 
-    // Reference pictures are drawn by the renderer; selected or hovered ones get an outline.
-    for im in scene.doc.images.iter().filter(|i| i.visible) {
-        let pick = Pick::Image { image: im.id };
-        let edge = if scene.selection.contains(&pick) {
-            Some(c.selected)
-        } else if scene.hover == Some(pick) {
-            Some(c.hover)
-        } else {
-            None
-        };
-        if let Some(edge) = edge {
-            let [a, b, cc, d] = im.corners();
-            for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-                out.segments.push(Segment { a: p, b: q, color: edge, width: 2.0, overlay: false, clip: false, dash: None });
-            }
-        }
-    }
-
-    for ax in scene.doc.axes.iter().filter(|a| a.visible) {
+    for ax in scene.doc.axes.iter().filter(|a| scene.doc.item_shown(a.id)) {
         let pick = Pick::Axis { axis: ax.id };
         let (color, width) = if scene.selection.contains(&pick) {
             (c.selected, 3.0)
         } else if scene.hover == Some(pick) {
             (c.hover, 3.0)
         } else {
-            (c.plane_tile.with_alpha(230), 1.6)
+            (c.plane_tile.with_alpha(230), 1.0)
         };
         let (a, b) = ax.ends();
-        out.segments.push(Segment { a, b, color, width, overlay: false, clip: false, dash: None });
-        out.dots.push((ax.origin, color, 6.0));
+        out.segments.push(Segment { a, b, color, width, overlay: false, clip: false, dash: None, extent: 0.0 });
+        out.dot(ax.origin, color, 5.75);
     }
 
     let v = &scene.doc.visual;
@@ -499,21 +559,47 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         if tile.picked.is_none() {
             let color = c.origin_square_edge[usize::from(tile.hovered)];
             for (p, q) in [(a, b), (b, cc), (cc, d), (d, a)] {
-                out.segments.push(Segment { a: p, b: q, color, width: 1.0, overlay: true, clip: false, dash: None });
+                out.segments.push(Segment { a: p, b: q, color, width: 1.0, overlay: true, clip: false, dash: None, extent: 0.0 });
             }
         }
     }
 
     for o in scene.overlays {
         match o {
-            Overlay::Line { a, b, color, width } => {
-                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: true, clip: false, dash: None })
-            }
+            Overlay::Line { a, b, color, width } => out.segments.push(Segment {
+                a: *a,
+                b: *b,
+                color: *color,
+                width: *width,
+                overlay: true,
+                clip: false,
+                dash: None,
+                extent: 0.0,
+            }),
             Overlay::Cap { tris, color } => out.caps.extend(tris.iter().map(|t| (*t, *color))),
-            Overlay::Edge { a, b, color, width } => {
-                out.segments.push(Segment { a: *a, b: *b, color: *color, width: *width, overlay: false, clip: false, dash: None })
+            Overlay::Edge { a, b, color, width } => out.segments.push(Segment {
+                a: *a,
+                b: *b,
+                color: *color,
+                width: *width,
+                overlay: false,
+                clip: false,
+                dash: None,
+                extent: 0.0,
+            }),
+            Overlay::Dot { p, color, size } => {
+                out.dots.push(Dot { p: *p, color: *color, size: size.abs(), ring: if *size < 0.0 { 1.6 } else { 0.0 }, flat: false });
             }
-            Overlay::Dot { p, color, size } => out.dots.push((*p, *color, *size)),
+            Overlay::PickedPoint { p, color, joined } => {
+                out.dots.push(Dot { p: *p, color: c.sketch_selected.with_alpha(SOFT), size: 17.5, ring: 0.0, flat: true });
+                let (size, ring) = if *joined { JOINED } else { (POINT, 0.0) };
+                out.sketch_dot(*p, *color, size, ring, c);
+            }
+            Overlay::SketchPoint { p, color, size } => out.sketch_dot(*p, *color, *size, 0.0, c),
+            Overlay::Point { p, color, size } => {
+                out.dot(*p, c.background, size + 2.1);
+                out.dot(*p, *color, *size);
+            }
             Overlay::Fill { tris, color } => out.fills.extend(tris.iter().map(|t| (*t, *color, true))),
             Overlay::Paint { tris, color } => out.fills.extend(tris.iter().map(|t| (*t, *color, false))),
         }
@@ -521,29 +607,47 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
     out
 }
 
-/// Where things are seen from, to measure them on screen.
-struct View<'a> {
-    camera: &'a Camera,
-    size: DVec2,
-}
-
-/// A curve through the points as dashed lines over everything, its pattern starting at the first point and running on
-/// from piece to piece.
-fn dashed(out: &mut Vec<Segment>, view: &View, points: &[DVec3], dash: Dash, color: Rgba, width: f32) {
-    let period = f64::from(dash.period() * line_scale());
-    let at = |p: DVec3| view.camera.project(p, view.size).map(|(px, _)| px);
+/// A curve through the points as dashed lines over everything: the pattern starts and ends in the middle of a dash, and
+/// runs on from piece to piece.
+fn dashed(out: &mut Vec<Segment>, wpp: f64, points: &[DVec3], dash: Dash, color: Rgba, width: f32) {
+    let period = f64::from(dash.period() * dash_scale()) * wpp;
+    let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if length.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || period <= 0.0 {
+        return;
+    }
+    let times = (length / period).round().max(1.0);
+    let stretch = (length / (times * period)).clamp(0.5, 1.5);
     let mut run = 0.0;
     for w in points.windows(2) {
-        let from = (run % period) as f32;
-        out.push(Segment { a: w[0], b: w[1], color, width, overlay: true, clip: false, dash: Some((dash, from)) });
-        // A piece reaching behind the eye has no length on screen to count.
-        if let (Some(a), Some(b)) = (at(w[0]), at(w[1])) {
-            run += a.distance(b);
-        }
+        let from = (run / (period * stretch)).fract() as f32;
+        out.push(Segment {
+            a: w[0],
+            b: w[1],
+            color,
+            width,
+            overlay: true,
+            clip: false,
+            dash: Some((dash, from, stretch as f32)),
+            extent: 0.0,
+        });
+        run += w[0].distance(w[1]);
     }
 }
 
-fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active: bool, c: &SceneColors, view: &View) {
+/// How many pixels a point of a dashed line's pattern is.
+pub(crate) fn dash_scale() -> f32 {
+    pixel_scale() * line_scale()
+}
+
+/// The open sketch's points, in points across: a free end or a centre, a line's middle, and an end joined to another
+/// curve with how thick its ring is.
+const POINT: f32 = 5.5;
+const MIDDLE: f32 = 4.5;
+const JOINED: (f32, f32) = (7.5, 2.3);
+/// How strong the soft disc under a picked point is.
+const SOFT: u8 = 46;
+
+fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active: bool, c: &SceneColors, wpp: f64) {
     let plane = sketch.plane;
     let bare = scene.bare && active;
     let dots = out.dots.len();
@@ -587,18 +691,18 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
             c.sketch_line
         };
         let point_color = if active && scene.defined.get(i).copied().unwrap_or(false) { DEFINED } else { c.sketch_point };
-        let width = if active { 1.7 } else { 1.5 };
+        let width = if color == c.sketch_selected || color == c.sketch_hover { 2.0 } else { 1.5 };
         // Construction geometry is drawn dash and dot.
         let construction = sketch.construction.contains(&(i as u32));
         for outline in e.outlines() {
             let points: Vec<DVec3> = outline.iter().map(|p| plane.to_world(*p)).collect();
             // Sketch curves show through bodies (a sketch under a box shows through its sides).
             if construction {
-                dashed(&mut out.segments, view, &points, Dash::DashDot, color, width);
+                dashed(&mut out.segments, wpp, &points, Dash::DashDot, color, width);
                 continue;
             }
             for w in points.windows(2) {
-                out.segments.push(Segment { a: w[0], b: w[1], color, width, overlay: true, clip: false, dash: None });
+                out.segments.push(Segment { a: w[0], b: w[1], color, width, overlay: true, clip: false, dash: None, extent: 0.0 });
             }
         }
         if active && !bare {
@@ -606,28 +710,29 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
             // while Trim or Extend runs: there only the curves show, as observed).
             if let shapecraft_doc::SketchEntity::ControlSpline { poles } = e {
                 let points: Vec<DVec3> = poles.iter().map(|p| plane.to_world(*p)).collect();
-                dashed(&mut out.segments, view, &points, Dash::Dashes, Rgba::hex(0x8b5cf6), 1.0);
+                dashed(&mut out.segments, wpp, &points, Dash::Dashes, Rgba::hex(0x8b5cf6), 1.0);
                 for p in poles.iter().skip(1).take(poles.len().saturating_sub(2)) {
-                    out.dots.push((plane.to_world(*p), c.sketch_point, 5.0));
+                    out.sketch_dot(plane.to_world(*p), c.sketch_point, POINT, 0.0, c);
                 }
             }
             // 26.200 (s11-030/031): a line's free end is a dot, an end joined to another curve a hollow ring, and
             // its midpoint a small purple dot.
             if let shapecraft_doc::SketchEntity::Line { a, b } = *e {
                 for p in [a, b] {
-                    let joined = sketch.entities.iter().enumerate().any(|(j, o)| j != i && ends_of(o).iter().any(|q| q.distance(p) < 1e-7));
-                    out.dots.push((plane.to_world(p), point_color, if joined { -9.5 } else { 5.0 }));
+                    let joined = sketch.entities.iter().enumerate().any(|(j, o)| j != i && o.ends().iter().any(|q| q.distance(p) < 1e-7));
+                    let (size, ring) = if joined { JOINED } else { (POINT, 0.0) };
+                    out.sketch_dot(plane.to_world(p), point_color, size, ring, c);
                 }
-                out.dots.push((plane.to_world((a + b) / 2.0), Rgba::hex(0xb266ff), 4.0));
+                out.sketch_dot(plane.to_world((a + b) / 2.0), Rgba::hex(0xb266ff), MIDDLE, 0.0, c);
             } else if let shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle } = *e {
                 // Corners join two sides: rings, like joined line ends; the middle a dot.
                 for p in shapecraft_doc::SketchEntity::polygon_points(center, radius, sides, angle).into_iter().take(sides as usize) {
-                    out.dots.push((plane.to_world(p), point_color, -9.5));
+                    out.sketch_dot(plane.to_world(p), point_color, JOINED.0, JOINED.1, c);
                 }
-                out.dots.push((plane.to_world(center), point_color, 5.0));
+                out.sketch_dot(plane.to_world(center), point_color, POINT, 0.0, c);
             } else {
                 for p in key_points(e) {
-                    out.dots.push((plane.to_world(p), point_color, 5.0));
+                    out.sketch_dot(plane.to_world(p), point_color, POINT, 0.0, c);
                 }
             }
             // A rectangle picked whole shows one orange point at its middle, with a soft ring, else a plain
@@ -639,31 +744,22 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
                     let [p0, _, p2, _] = f.corners();
                     let m = plane.to_world((p0 + p2) / 2.0);
                     if lp.iter().all(|&entity| scene.selection.contains(&Pick::SketchEntity { sketch: sketch.id, entity })) {
-                        out.dots.push((m, c.selected_pre.with_alpha(110), 16.0));
-                        out.dots.push((m, c.selected_pre, 8.0));
+                        out.dots.push(Dot { p: m, color: c.selected_pre.with_alpha(SOFT), size: 17.5, ring: 0.0, flat: true });
+                        out.sketch_dot(m, c.selected_pre, POINT, 0.0, c);
                     } else {
-                        out.dots.push((m, point_color, 5.0));
+                        out.sketch_dot(m, point_color, POINT, 0.0, c);
                     }
                 }
-            } else if selected && let Some(center) = center_point(e) {
-                out.dots.push((plane.to_world(center), c.selected_pre, 9.0));
+            } else if selected
+                && !matches!(e, shapecraft_doc::SketchEntity::Line { .. })
+                && let Some(center) = center_point(e)
+            {
+                out.sketch_dot(plane.to_world(center), c.selected_pre, POINT, 0.0, c);
             }
         }
     }
     if bare {
         out.dots.truncate(dots);
-    }
-}
-
-/// Corners, ends, centres and midpoints: the dots the reference app draws on sketch elements.
-/// Where a curve ends (none for closed ones).
-fn ends_of(e: &shapecraft_doc::SketchEntity) -> Vec<DVec2> {
-    use shapecraft_doc::SketchEntity::*;
-    match e {
-        Line { a, b } | Arc { a, b, .. } => vec![*a, *b],
-        Spline { points } => points.first().into_iter().chain(points.last()).copied().collect(),
-        ControlSpline { poles } => poles.first().into_iter().chain(poles.last()).copied().collect(),
-        _ => Vec::new(),
     }
 }
 
@@ -750,13 +846,50 @@ fn grid(out: &mut Built, plane: SketchPlane, camera: &Camera, wpp: f64, c: &Scen
                 a: plane.to_world(a),
                 b: plane.to_world(b),
                 color: if major { c.grid_major } else { c.grid_minor },
-                width: 1.0,
+                width: if major { 0.75 } else { 0.5 },
                 overlay: false,
                 clip: false,
                 dash: None,
+                extent: 0.0,
             });
         }
     }
+}
+
+/// While sketching, the grid and the axes show over every body: in full on what lies on the sketch plane or behind it, and
+/// this much of that on what's in front of it (all of it seen square on). `None` when not sketching.
+fn sketch_through(scene: &SceneInput, camera: &Camera) -> Option<f32> {
+    let active = scene.active_sketch.filter(|_| !scene.presentation && scene.display.solid())?;
+    Some(if square_on(scene.doc.sketch(active)?.plane, camera) { 1.0 } else { 0.8 })
+}
+
+/// A line's colour as white (or black) and how much of it, so it comes to that colour on the background and shifts
+/// whatever else it crosses the same way.
+fn over_anything(line: Rgba, background: Rgba) -> (Rgba, f32) {
+    let (l, b) = (line.linear()[0], background.linear()[0]);
+    if l >= b { (Rgba::hex(0xffffff), (l - b) / (1.0 - b).max(1e-3)) } else { (Rgba::hex(0x000000), 1.0 - l / b.max(1e-3)) }
+}
+
+/// The colour that comes to `line` when half of it covers the background.
+fn twice_off(line: Rgba, background: Rgba) -> Rgba {
+    let (l, b) = (line.linear(), background.linear());
+    let part = |i: usize| {
+        let v = (2.0 * l[i] - b[i]).clamp(0.0, 1.0);
+        let shown = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (shown * 255.0).round() as u8
+    };
+    Rgba(part(0), part(1), part(2), 255)
+}
+
+/// Adds a line that shows over everything: `share` of `color` where nothing in front hides it, `through` of that where
+/// something does.
+fn see_through(out: &mut Built, line: &Segment, color: Rgba, share: f32, through: f32) {
+    let over = share * through;
+    let alpha = |a: f32| color.with_alpha((a * 255.0).round() as u8);
+    if through < 1.0 {
+        out.segments.push(Segment { color: alpha((share - over) / (1.0 - over)), overlay: false, ..*line });
+    }
+    out.segments.push(Segment { color: alpha(over), overlay: true, ..*line });
 }
 
 /// The floor the shadow falls on: under the lowest body, or the XY plane.
@@ -776,6 +909,34 @@ fn floor(scene: &SceneInput) -> Option<f64> {
         shapecraft_doc::Ground::Xy => Some(0.0),
         _ => Some(low),
     }
+}
+
+/// How solid what's in front of the sketch plane is drawn when it's seen at an angle (measured: 80%, on screen values).
+const SKETCH_VEIL: f32 = 0.8;
+
+fn square_on(plane: SketchPlane, camera: &Camera) -> bool {
+    camera.back().dot(plane.normal()).abs() > 0.99999
+}
+
+/// While sketching: the sketch plane (its normal on the viewer's side, and its offset), and how solid what's in front of
+/// it is drawn (0 where nothing is dimmed) with the background that shows through. Otherwise only the background.
+pub(crate) fn sketch_look(scene: &SceneInput, camera: &Camera) -> ([f32; 4], [f32; 4]) {
+    let Rgba(r, g, b, _) = scene.colors.background;
+    let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
+    let Some(plane) = scene.active_sketch.and_then(|id| scene.doc.sketch(id)).map(|s| s.plane) else {
+        return ([0.0; 4], [0.0, r, g, b]);
+    };
+    let n = plane.normal();
+    let n = if camera.back().dot(n) < 0.0 { -n } else { n };
+    let dims = !scene.presentation && scene.display.solid();
+    let veil = if !dims {
+        0.0
+    } else if square_on(plane, camera) {
+        1.0
+    } else {
+        SKETCH_VEIL
+    };
+    ([n.x as f32, n.y as f32, n.z as f32, n.dot(plane.origin) as f32], [veil, r, g, b])
 }
 
 /// The bodies' shadow cast by the environment's light onto the floor (as observed it turns with Light Rotation and
@@ -963,7 +1124,7 @@ fn silhouettes(out: &mut Built, mesh: &Mesh, camera: &Camera, color: Rgba) {
             found = 2;
         }
         if found == 2 {
-            out.segments.push(Segment { a: ends[0], b: ends[1], color, width: 1.2, overlay: true, clip: true, dash: None });
+            out.segments.push(Segment { a: ends[0], b: ends[1], color, width: 1.2, overlay: true, clip: true, dash: None, extent: 0.0 });
         }
     }
 }
@@ -1005,6 +1166,7 @@ fn mesh_outline(out: &mut Built, f: &shapecraft_doc::Facets, camera: &Camera, co
                 overlay: true,
                 clip: true,
                 dash: None,
+                extent: 0.0,
             });
         }
     }
@@ -1056,23 +1218,25 @@ mod tests {
         let camera = Camera::standard(crate::StandardView::Top, DVec3::ZERO, 50.0);
         let size = DVec2::new(800.0, 600.0);
         let built = build(&scene_of(&doc, id, &[]), &camera, size);
-        let dashed: Vec<(&Segment, f32)> = built
+        let dashed: Vec<(&Segment, f32, f32)> = built
             .segments
             .iter()
             .map(|s| match s.dash {
-                Some((Dash::DashDot, from)) => (s, from),
+                Some((Dash::DashDot, from, stretch)) => (s, from, stretch),
                 other => panic!("drawn with {other:?}"),
             })
             .collect();
         assert!(dashed.len() >= 16);
         assert_eq!(dashed[0].1, 0.0);
-        let at = |p: DVec3| camera.project(p, size).map(|(px, _)| px).unwrap_or(DVec2::NAN);
+        let wpp = camera.world_per_pixel(size.y);
+        let part = |(s, from, stretch): (&Segment, f32, f32)| from + (s.a.distance(s.b) / wpp) as f32 / (Dash::DashDot.period() * stretch);
         for w in dashed.windows(2) {
-            let ((piece, from), (_, next)) = (w[0], w[1]);
-            let px = at(piece.a).distance(at(piece.b)) as f32;
-            let off = (from + px - next).rem_euclid(25.0);
-            assert!(off.min(25.0 - off) < 0.01, "{from} + {px} then {next}");
+            let off = (part(w[0]) - w[1].1).rem_euclid(1.0);
+            assert!(off.min(1.0 - off) < 0.001, "{:?} then {}", w[0], w[1].1);
         }
+        // Whole patterns all the way round: it ends where it starts.
+        let off = part(dashed[dashed.len() - 1]).rem_euclid(1.0);
+        assert!(off.min(1.0 - off) < 0.001, "{off}");
     }
 
     /// One side picked leaves a rectangle's middle a plain point; the whole rectangle picked turns it orange.
@@ -1088,13 +1252,19 @@ mod tests {
         let middle = |selection: &[Pick]| -> Vec<Rgba> {
             let scene = scene_of(&doc, id, selection);
             let at = DVec3::new(5.0, 3.0, 0.0);
-            build(&scene, &camera, DVec2::new(800.0, 600.0)).dots.iter().filter(|d| d.0.distance(at) < 1e-9).map(|d| d.1).collect()
+            build(&scene, &camera, DVec2::new(800.0, 600.0))
+                .dots
+                .iter()
+                .filter(|d| d.p.distance(at) < 1e-9)
+                .map(|d| d.color)
+                .filter(|col| *col != colors.background)
+                .collect()
         };
         let sides: Vec<Pick> = (0..4).map(|entity| Pick::SketchEntity { sketch: id, entity }).collect();
         assert_eq!(middle(&[]), [colors.sketch_point], "nothing picked");
         for side in &sides {
             assert_eq!(middle(&[*side]), [colors.sketch_point], "{side:?}");
         }
-        assert_eq!(middle(&sides), [colors.selected_pre.with_alpha(110), colors.selected_pre], "the whole rectangle");
+        assert_eq!(middle(&sides), [colors.selected_pre.with_alpha(SOFT), colors.selected_pre], "the whole rectangle");
     }
 }

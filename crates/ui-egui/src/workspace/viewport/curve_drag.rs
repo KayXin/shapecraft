@@ -1305,15 +1305,8 @@ mod tests {
         fn a_corner_shows_the_orange_disc() {
             let (mut ws, ctx, _) = rect_and_right_side();
             let discs = |ws: &mut Workspace, events: Vec<Event>| {
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
-                    events,
-                    ..Default::default()
-                };
-                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
-                out.textures_delta.clear();
-                let orange = egui::Color32::from_rgba_unmultiplied(0xfa, 0xa8, 0x4b, 84);
-                out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == 10.0 && c.fill == orange)).count()
+                frame(&ctx, ws, events);
+                ws.overlays().iter().filter(|o| matches!(o, shapecraft_render::Overlay::PickedPoint { .. })).count()
             };
             assert_eq!(discs(&mut ws, Vec::new()), 0, "nothing hovered or picked");
             let at = screen(&ws, DVec2::new(16.0, 12.0));

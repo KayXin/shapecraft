@@ -78,6 +78,9 @@ struct ProjectFile {
     /// Sketches on faces keep the frame of version 1 (files from before version 2, saved again).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     legacy_face_axes: bool,
+    /// Missing in files up to 0.14.13.
+    #[serde(default)]
+    face_axes: Option<crate::FaceAxes>,
     name: String,
     units: Units,
     next_id: u64,
@@ -242,7 +245,8 @@ fn file_of(doc: &Document) -> ProjectFile {
     let (next_id, body_counter, sketch_counter, plane_counter, axis_counter) = doc.counters();
     ProjectFile {
         version: version_of(doc),
-        legacy_face_axes: doc.legacy_face_axes,
+        legacy_face_axes: doc.face_axes == crate::FaceAxes::First,
+        face_axes: Some(doc.face_axes),
         name: doc.name.clone(),
         units: doc.units,
         next_id,
@@ -796,7 +800,11 @@ fn build(
     }
     let mut doc = Document::new(file.name);
     doc.units = file.units;
-    doc.legacy_face_axes = file.legacy_face_axes || file.version < 2;
+    doc.face_axes = match file.face_axes {
+        _ if file.legacy_face_axes || file.version < 2 => crate::FaceAxes::First,
+        Some(axes) => axes,
+        None => crate::FaceAxes::Right,
+    };
     doc.set_counters(file.next_id, file.body_counter, file.sketch_counter, file.plane_counter, file.axis_counter);
     // Pictures whose files are missing or unreadable are left out rather than failing the whole project.
     doc.images = file

@@ -73,6 +73,7 @@ impl Workspace {
             k += 1;
         }
         self.session.selection = picked.into_iter().map(|(sketch, entity)| Pick::SketchEntity { sketch, entity }).collect();
+        self.chain_picked = Some(self.session.selection.clone());
     }
 
     /// The edges of `body` lying on the open sketch's plane that join `edge` end to end: the outline it's part of
@@ -260,7 +261,7 @@ impl Workspace {
             .doc
             .sketches
             .iter()
-            .filter(|s| s.visible && !s.entities.is_empty())
+            .filter(|s| !s.entities.is_empty() && self.session.doc.item_shown(s.id))
             .find(|s| s.plane.normal().dot(n).abs() > 1.0 - 1e-9 && (s.plane.origin - origin).dot(n).abs() < 1e-6)
             .map(|s| s.id)
     }

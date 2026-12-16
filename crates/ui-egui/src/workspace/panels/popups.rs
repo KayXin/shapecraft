@@ -633,27 +633,21 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         crate::workspace::measure::card(ws, ui);
     }
 
+    super::items::image_opacity(ws, ui);
     if let Some((id, at)) = ws.item_menu {
         let is_sketch = ws.session.doc.sketch(id).is_some();
         let is_body = ws.session.doc.body(id).is_some();
-        let is_image = ws.session.doc.image(id).is_some();
+        let is_folder = ws.session.doc.folder(id).is_some();
         // A body's row: New Folder with Item, Show/Hide, Isolate, Rename | Delete | Zoom to |
         // New Drawing...; "" is a divider.
-        let mut entries: Vec<&str> = vec!["New Folder with Item", "Show/Hide"];
-        if is_body {
-            entries.push(if ws.isolated.is_some() { "Exit Isolation" } else { "Isolate" });
-        }
-        entries.push("Rename");
+        let isolate = if ws.isolated.is_some() { "Exit Isolation" } else { "Isolate" };
+        let mut entries: Vec<&str> = vec!["New Folder with Item", "Show/Hide", isolate, "Rename"];
         if is_sketch {
             entries.push("Edit Sketch");
         }
-        // A reference picture's see-through-ness, in steps.
-        if is_image {
-            entries.extend(["", "Opacity 100%", "Opacity 75%", "Opacity 50%", "Opacity 25%"]);
-        }
-        entries.extend(["", "Delete"]);
+        entries.extend(["", if is_folder { "Delete Folder & Content" } else { "Delete" }, "", "Zoom to"]);
         if is_body {
-            entries.extend(["", "Zoom to", "", "Export Selection…", "Send Selection to Slicer", "", "New Drawing..."]);
+            entries.extend(["", "Export Selection…", "Send Selection to Slicer", "", "New Drawing..."]);
         }
         let rows: Vec<(&str, Option<crate::icons::Icon>, bool)> = entries.iter().map(|l| (*l, None, false)).collect();
         let (picked, menu_rect) = crate::workspace::popover::pull_down(ui, "item-menu", at + vec2(0.0, -5.0), 160.0, &rows);
@@ -683,7 +677,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 ws.new_folder_with_selection(Some(id));
                 ws.item_menu = None;
             }
-            Some("Delete") => {
+            Some("Delete" | "Delete Folder & Content") => {
                 let _ = ws.run("delete", json!({ "items": [id.0] }));
                 ws.item_menu = None;
             }
@@ -714,11 +708,6 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
             Some("New Drawing...") => {
                 ws.session.selection = vec![shapecraft_doc::Pick::Body { body: id }];
                 ws.ui_action(crate::workspace::toolbar::UiAction::CreateDrawing);
-                ws.item_menu = None;
-            }
-            Some(label) if label.starts_with("Opacity ") => {
-                let pct: f64 = label.trim_start_matches("Opacity ").trim_end_matches('%').parse().unwrap_or(100.0);
-                let _ = ws.run("image_settings", json!({ "image": id.0, "opacity": pct / 100.0 }));
                 ws.item_menu = None;
             }
             _ if outside => ws.item_menu = None,

@@ -140,6 +140,12 @@ fn reference_images_insert_resize_save_and_undo() {
     assert_eq!(s.selection, vec![Pick::Image { image: shapecraft_doc::ItemId(id) }]);
     s.execute("image_settings", &json!({"image": id, "width": 10, "opacity": 0.5})).unwrap();
     assert_eq!(s.doc.images[0].size, glam::DVec2::new(10.0, 5.0));
+    // Its opacity alone isn't a step, and stays through a rebuild.
+    let steps = |s: &Session| s.doc.history.iter().filter(|h| !h.quiet).count();
+    let before = steps(&s);
+    s.execute("image_settings", &json!({"image": id, "opacity": 0.25})).unwrap();
+    assert_eq!(steps(&s), before);
+    s.execute("image_settings", &json!({"image": id, "opacity": 0.5})).unwrap();
     assert!(s.execute("insert_image", &json!({"path": dir.join("missing.png")})).is_err());
     assert!(s.execute("image_settings", &json!({"image": id, "width": -1})).is_err());
     let proj = dir.join("proj");

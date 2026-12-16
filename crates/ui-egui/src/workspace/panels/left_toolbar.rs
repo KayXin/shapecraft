@@ -919,35 +919,20 @@ impl Workspace {
                 self.confirm_click = Some(d.label);
             }
         }
-        // Section View picking its reference or editing: white with a dark icon too (s11-117, s16-021).
-        if (self.section_pick.is_some() || section_edit)
-            && let Some(k) = bottom.iter().position(|d| d.label == "Section View")
-        {
+        // White with a dark icon: Section View picking its reference or editing (s11-117, s16-021), Measure and Isolate
+        // while they're on (as observed, L24).
+        for (on, label, icon) in [
+            (self.section_pick.is_some() || section_edit, "Section View", Icon::SectionView),
+            (self.measuring, "Measure", Icon::Measure),
+            (self.isolated.is_some(), "Isolate", Icon::ExitIsolation),
+        ] {
+            let Some(k) = bottom.iter().position(|d| d.label == label).filter(|_| on) else { continue };
             let cell =
                 Rect::from_min_size(pos2(x, by + 1.0 + k as f32 * Tokens::tool_pitch()), vec2(Tokens::tool_button(), Tokens::tool_pitch()))
                     .shrink(3.0);
             ui.painter().rect_filled(cell, radius(7), Color32::WHITE);
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(cell.center(), vec2(Tokens::tool_icon(), Tokens::tool_icon())),
-                Icon::SectionView,
-                crate::workspace::viewport::PILL_INK,
-            );
-        }
-        // Measure on: its button turns white with a dark icon (as observed, L24).
-        if self.measuring
-            && let Some(k) = bottom.iter().position(|d| d.label == "Measure")
-        {
-            let cell =
-                Rect::from_min_size(pos2(x, by + 1.0 + k as f32 * Tokens::tool_pitch()), vec2(Tokens::tool_button(), Tokens::tool_pitch()))
-                    .shrink(3.0);
-            ui.painter().rect_filled(cell, radius(7), Color32::WHITE);
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(cell.center(), vec2(Tokens::tool_icon(), Tokens::tool_icon())),
-                Icon::Measure,
-                crate::workspace::viewport::PILL_INK,
-            );
+            let at = Rect::from_center_size(cell.center(), vec2(Tokens::tool_icon(), Tokens::tool_icon()));
+            icons::paint(ui.painter(), at, icon, crate::workspace::viewport::PILL_INK);
         }
 
         self.right_column(ui);

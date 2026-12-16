@@ -180,10 +180,10 @@ impl Workspace {
     }
 
     /// Frames one body (or everything), keeping the view direction.
-    pub fn zoom_to(&mut self, body: Option<ItemId>) {
-        let bounds = match body.and_then(|b| self.session.doc.body(b)) {
+    pub fn zoom_to(&mut self, item: Option<ItemId>) {
+        let bounds = match item.and_then(|b| self.session.doc.body(b)) {
             Some(b) => shapecraft_engine::cmd::body_box(&self.session, b).ok().map(|bb| (bb.min, bb.max)),
-            None => self.session.doc.bounds(),
+            None => item.and_then(|i| self.session.doc.item_bounds(i)).or_else(|| self.session.doc.bounds()),
         };
         if let Some((min, max)) = bounds {
             let mut c = self.camera;

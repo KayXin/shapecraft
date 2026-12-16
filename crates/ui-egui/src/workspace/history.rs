@@ -182,7 +182,9 @@ fn step_filter(ws: &mut Workspace, busy: bool, ctx: &egui::Context) -> Option<(S
             Some((StepFilter::Variables, Some(keep)))
         }
         Some(StepFilter::Isolated) => {
-            let bodies = ws.isolated.clone().unwrap_or_default();
+            let doc = &ws.session.doc;
+            let shown = doc.bodies.iter().map(|b| b.id).chain(doc.sketches.iter().map(|s| s.id)).chain(doc.images.iter().map(|i| i.id));
+            let bodies: Vec<_> = if ws.isolated.is_some() { shown.filter(|i| ws.isolation_shows(*i)).collect() } else { Vec::new() };
             if bodies.is_empty() {
                 return Some((StepFilter::Isolated, Some(vec![false; ws.session.doc.history.len()])));
             }

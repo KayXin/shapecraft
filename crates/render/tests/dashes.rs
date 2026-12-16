@@ -101,12 +101,25 @@ fn dashes_keep_their_size_at_every_zoom() {
         let runs = runs(&px);
         assert!(runs.len() > 100, "{distance}: {runs:?}");
         for (on, n) in &runs {
-            let ok = if *on { (13..=16).contains(n) || (1..=4).contains(n) } else { (3..=6).contains(n) };
+            let ok = if *on { (11..=13).contains(n) || (1..=3).contains(n) } else { (2..=4).contains(n) };
             assert!(ok, "{distance}: {runs:?}");
         }
         // Dash and dot take turns.
         let on: Vec<usize> = runs.iter().filter(|r| r.0).map(|r| r.1).collect();
         assert!(on.windows(2).all(|w| (w[0] > 8) != (w[1] > 8)), "{distance}: {on:?}");
+    }
+}
+
+/// The pattern starts and ends in the middle of a dash, stretched a little to come out even.
+#[test]
+fn dashes_start_and_end_alike() {
+    let cam = Camera::standard(StandardView::Top, DVec3::ZERO, 100.0);
+    for px_long in [300.0, 309.0, 317.0] {
+        let half = px_long / 2.0 * cam.world_per_pixel(100.0);
+        let Some(px) = lit(vec![line((-half, 0.0), (half, 0.0))], &[0], false, &cam, (800, 100), false, 1.0) else { return };
+        let on: Vec<usize> = px.chunk_by(|a, b| a == b).filter(|r| r[0]).map(<[bool]>::len).collect();
+        let (first, last) = (on[0], on[on.len() - 1]);
+        assert!((5..=8).contains(&first) && first.abs_diff(last) <= 1, "{px_long}: {on:?}");
     }
 }
 
@@ -120,16 +133,18 @@ fn a_short_line_in_a_large_sketch_is_dashed() {
     assert!(starts(&px, 8).len() >= 2, "{:?}", runs(&px));
 }
 
+/// The dashes lie on the sketch: farther ones look shorter, as the sketch does, and they don't drift with the view.
 #[test]
-fn dashes_stay_even_in_perspective() {
-    let cam = Camera { pitch: 0.3, ortho: 0.0, ..Camera::standard(StandardView::Front, DVec3::ZERO, 100.0) };
+fn dashes_shorten_with_distance() {
+    let cam = Camera { pitch: 0.9, ortho: 0.0, ..Camera::standard(StandardView::Front, DVec3::ZERO, 100.0) };
     // Starting in front of the eye, then behind it.
     for from in [-20.0, -1000.0] {
-        let Some(px) = lit(vec![line((0.0, from), (0.0, 400.0))], &[0], false, &cam, (100, 1200), true, 1.0) else { return };
-        let s = starts(&px, 8);
-        assert!(s.len() >= 5, "{from}: {s:?}");
-        // The line's far end can cut the first dash short, so the gap after it doesn't count.
-        assert!(s.windows(2).skip(1).all(|w| (24..=26).contains(&(w[1] - w[0]))), "{from}: {s:?}");
+        let Some(px) = lit(vec![line((0.0, from), (0.0, 60.0))], &[0], false, &cam, (100, 1200), true, 1.0) else { return };
+        let s = starts(&px, 4);
+        let apart: Vec<usize> = s.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(apart.len() >= 3, "{from}: {s:?}");
+        // The far end is up.
+        assert!(apart.windows(2).all(|w| w[0] <= w[1] + 1) && apart[0] < apart[apart.len() - 1], "{from}: {apart:?}");
     }
 }
 
@@ -138,9 +153,9 @@ fn thick_lines_scale_the_dashes() {
     let cam = Camera::standard(StandardView::Top, DVec3::ZERO, 20.0);
     let Some(px) = lit(vec![line((-1000.0, 0.0), (1000.0, 0.0))], &[0], false, &cam, (800, 100), false, 1.7) else { return };
     let s = starts(&px, 12);
-    // 25 * 1.7 = 42.5
-    assert!(s.len() >= 10 && s.windows(2).all(|w| (41..=44).contains(&(w[1] - w[0]))), "{s:?}");
-    assert!(runs(&px).iter().all(|(on, n)| *on || *n >= 5), "{:?}", runs(&px));
+    // 19.1 * 1.7 = 32.5
+    assert!(s.len() >= 10 && s.windows(2).all(|w| (31..=34).contains(&(w[1] - w[0]))), "{s:?}");
+    assert!(runs(&px).iter().all(|(on, n)| *on || *n >= 4), "{:?}", runs(&px));
 }
 
 #[test]
@@ -159,6 +174,6 @@ fn a_control_polygon_keeps_its_dashes_at_every_zoom() {
         let Some(px) = lit(vec![SketchEntity::ControlSpline { poles }], &[], true, &cam, (800, 400), false, 1.0) else { return };
         let runs = runs(&px[350..450]);
         assert!(runs.len() >= 10, "{distance}: {runs:?}");
-        assert!(runs.iter().all(|(on, n)| if *on { (7..=10).contains(n) } else { (4..=7).contains(n) }), "{distance}: {runs:?}");
+        assert!(runs.iter().all(|(on, n)| if *on { (3..=5).contains(n) } else { (2..=4).contains(n) }), "{distance}: {runs:?}");
     }
 }

@@ -48,6 +48,15 @@ impl Materials {
     }
 }
 
+/// The base colour (RGBA in one number) of a material as set on something: the first of its packed properties, or in
+/// files up to 2025 the `baseColor` of a JSON text.
+pub(crate) fn base_colour(properties: &[u8]) -> Option<u64> {
+    if properties.first() == Some(&b'{') {
+        return serde_json::from_slice::<serde_json::Value>(properties).ok()?["baseColor"].as_u64();
+    }
+    unpack(properties)?.as_array()?.first()?.as_u64()
+}
+
 /// The colour among a material's attributes: the first one, `[set, RGBA]`.
 fn described(attributes: &[u8]) -> Option<u32> {
     let all = unpack(attributes)?;
@@ -85,6 +94,15 @@ const OWN_COLOURS: &[(u8, u32)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_base_colour_reads_from_both_forms() {
+        assert_eq!(base_colour(br#"{"baseColor":2824798207,"roughnessScale":1.0}"#), Some(0xA85E_FFFF));
+        let packed = crate::pack(&rmpv::Value::Array(vec![rmpv::Value::from(0xA85E_FFFF_u64), rmpv::Value::from(1.0)]));
+        assert_eq!(base_colour(&packed), Some(0xA85E_FFFF));
+        assert_eq!(base_colour(b"{not json"), None);
+        assert_eq!(base_colour(b""), None);
+    }
 
     #[test]
     fn textured_materials_show_their_own_colour() {

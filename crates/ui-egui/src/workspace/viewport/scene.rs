@@ -172,7 +172,7 @@ impl Workspace {
                     let Some(e) = sk.entities.get(entity as usize) else { continue };
                     for line in e.outlines() {
                         for w in line.windows(2) {
-                            out.push(Overlay::Line { a: sk.plane.to_world(w[0]), b: sk.plane.to_world(w[1]), color: orange, width: 2.2 });
+                            out.push(Overlay::Line { a: sk.plane.to_world(w[0]), b: sk.plane.to_world(w[1]), color: orange, width: 2.0 });
                         }
                     }
                 }
@@ -181,7 +181,7 @@ impl Workspace {
                     let Some(k) = b.mesh.edge_ids.iter().position(|e| *e == edge) else { continue };
                     for w in b.mesh.edges.get(k).map(Vec::as_slice).unwrap_or_default().windows(2) {
                         let at = |q: [f32; 3]| DVec3::from(q.map(f64::from));
-                        out.push(Overlay::Line { a: at(w[0]), b: at(w[1]), color: orange, width: 2.2 });
+                        out.push(Overlay::Line { a: at(w[0]), b: at(w[1]), color: orange, width: 2.0 });
                     }
                 }
                 _ => {}
@@ -277,12 +277,12 @@ impl Workspace {
                 let a = &self.rect_corner(*f, c);
                 let e = SketchEntity::rectangle(*a, c);
                 for w in e.outline().windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
                 let (min, max) = (a.min(c), a.max(c));
                 let blue = Rgba::hex(0x2e68ff);
                 for p in [min, max, DVec2::new(min.x, max.y), DVec2::new(max.x, min.y), (min + max) / 2.0] {
-                    out.push(Overlay::Dot { p: pl.to_world(p), color: blue, size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(p), color: blue, size: 5.5 });
                 }
             }
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some((c, _))) => {
@@ -290,25 +290,25 @@ impl Workspace {
                 if r > 0.0 {
                     let e = SketchEntity::Circle { center: *ctr, radius: r };
                     for w in e.outline().windows(2) {
-                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }
                     // 26.200: the center shows as a dot; the diameter is drawn with the dimension (s11-060).
-                    out.push(Overlay::Dot { p: pl.to_world(*ctr), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(*ctr), color: Rgba::hex(0x2e68ff), size: 5.5 });
                 }
             }
             (Tool::Line { last: Some(l), .. }, Some(pl), Some((c, _))) => {
-                out.push(Overlay::Line { a: pl.to_world(*l), b: pl.to_world(self.line_end(*l, c)), color: preview, width: 2.0 });
+                out.push(Overlay::Line { a: pl.to_world(*l), b: pl.to_world(self.line_end(*l, c)), color: preview, width: 1.5 });
             }
             (Tool::Arc { a: Some(a), b }, Some(pl), Some((c, _))) => {
                 for p in std::iter::once(*a).chain(*b) {
-                    out.push(Overlay::Dot { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                 }
                 let pts = match self.arc_preview(*a, *b, c) {
                     Some((p, q, r)) => shapecraft_doc::arc_points(p, q, r, 64),
                     None => vec![*a, c],
                 };
                 for w in pts.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
             }
             (Tool::Ellipse { center: Some(ctr), major }, Some(pl), Some((c, _))) => {
@@ -320,18 +320,18 @@ impl Workspace {
                 };
                 let rx = ctr.distance(m);
                 if major.is_none() {
-                    out.push(Overlay::Line { a: pl.to_world(*ctr), b: pl.to_world(c), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(*ctr), b: pl.to_world(c), color: preview, width: 1.5 });
                     for p in [*ctr, c] {
-                        out.push(Overlay::Dot { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                        out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                     }
                 } else if rx > 1e-9 && ry > 1e-9 {
                     let angle = (m - *ctr).to_angle();
                     let e = SketchEntity::Ellipse { center: *ctr, rx, ry, angle };
                     for w in e.outline().windows(2) {
-                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }
                     for p in [*ctr, m] {
-                        out.push(Overlay::Dot { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                        out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                     }
                 }
             }
@@ -347,16 +347,16 @@ impl Workspace {
                         let mut t = 0.0;
                         while t < len {
                             let (a, b) = (w[0] + dir * t, w[0] + dir * (t + dash).min(len));
-                            out.push(Overlay::Line { a: pl.to_world(a), b: pl.to_world(b), color: Rgba::hex(0x8b5cf6), width: 1.0 });
+                            out.push(Overlay::Line { a: pl.to_world(a), b: pl.to_world(b), color: Rgba::hex(0x8b5cf6), width: 0.75 });
                             t += dash * 1.8;
                         }
                     }
                 }
                 for w in curve.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
                 for p in points {
-                    out.push(Overlay::Dot { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                 }
             }
             (Tool::ByPoints { shape, pts }, Some(pl), Some((c, _))) if !pts.is_empty() => {
@@ -374,10 +374,10 @@ impl Workspace {
                     None => all.clone(),
                 };
                 for w in outline.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
                 for p in &all {
-                    out.push(Overlay::Dot { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                 }
             }
             (Tool::Rect3 { a: Some(a), b }, Some(pl), Some((c, _))) => {
@@ -390,16 +390,16 @@ impl Workspace {
                     }
                 };
                 for w in pts.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
                 for p in &pts {
-                    out.push(Overlay::Dot { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(*p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                 }
             }
             (Tool::Slot { middle, a: Some(a), b, length, radius }, Some(pl), Some((c, _))) => {
                 let blue = Rgba::hex(0x2e68ff);
                 let mut line = |p: DVec2, q: DVec2| {
-                    out.push(Overlay::Line { a: pl.to_world(p), b: pl.to_world(q), color: preview, width: 2.0 });
+                    out.push(Overlay::Line { a: pl.to_world(p), b: pl.to_world(q), color: preview, width: 1.5 });
                 };
                 let (p, q) = slot_ends(*middle, *a, b.unwrap_or_else(|| slot_end(*middle, *a, c, *length)));
                 let mut dots = vec![p, q];
@@ -429,7 +429,7 @@ impl Workspace {
                     }
                 }
                 for p in dots {
-                    out.push(Overlay::Dot { p: pl.to_world(p), color: blue, size: 5.0 });
+                    out.push(Overlay::Point { p: pl.to_world(p), color: blue, size: 5.5 });
                 }
             }
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some((c, _))) => {
@@ -437,11 +437,11 @@ impl Workspace {
                 if r > 0.0 {
                     let e = SketchEntity::Polygon { center: *ctr, radius: r, sides: self.polygon_sides(), angle: (c - *ctr).to_angle() };
                     for w in e.outline().windows(2) {
-                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }
                     // Corners and the middle show as dots while it's drawn (s11-065).
                     for p in SketchEntity::polygon_points(*ctr, r, self.polygon_sides(), (c - *ctr).to_angle()).into_iter().chain([*ctr]) {
-                        out.push(Overlay::Dot { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.0 });
+                        out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0x2e68ff), size: 5.5 });
                     }
                 }
             }
@@ -454,7 +454,7 @@ impl Workspace {
         {
             for o in e.outlines() {
                 for w in o.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.5 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                 }
             }
         }
@@ -465,7 +465,7 @@ impl Workspace {
         if let (Some(pl), Some(edge)) = (plane, body_edge) {
             for outline in edge.outlines() {
                 for w in outline.windows(2) {
-                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: Rgba::hex(0x2e68ff), width: 2.5 });
+                    out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: Rgba::hex(0x2e68ff), width: 2.0 });
                 }
             }
         }
@@ -476,18 +476,56 @@ impl Workspace {
                 out.push(Overlay::Dot { p: pl.to_world(c), color: Rgba::hex(0x1a1a1a), size: 9.0 });
                 out.push(Overlay::Dot { p: pl.to_world(c), color: Rgba::hex(0xb266ff), size: 5.0 });
             } else {
-                out.push(Overlay::Dot { p: pl.to_world(c), color: Rgba::hex(0x2e68ff), size: 6.0 });
+                out.push(Overlay::Point { p: pl.to_world(c), color: Rgba::hex(0x2e68ff), size: 5.5 });
             }
             let purple = Rgba::hex(0x8b5cf6).with_alpha(210);
             for (from, to) in snap.as_ref().map(|s| s.guides.as_slice()).unwrap_or(&[]) {
                 // Run the guide a little past both ends, like the reference's long inference lines.
                 let d = (*to - *from).normalize_or_zero() * self.camera.world_per_pixel(self.size().y) * 60.0;
-                out.push(Overlay::Line { a: pl.to_world(*from - d), b: pl.to_world(*to + d), color: purple, width: 1.0 });
+                out.push(Overlay::Line { a: pl.to_world(*from - d), b: pl.to_world(*to + d), color: purple, width: 0.75 });
             }
         }
         if let Some(pl) = plane {
-            for &(p, _, corner) in self.body_points_on(&pl).iter() {
-                out.push(Overlay::Dot { p: pl.to_world(p), color: Rgba::hex(0x8b5cf6), size: if corner { 6.0 } else { 4.0 } });
+            for &(p, ..) in self.body_points_on(&pl).iter() {
+                out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0xb266ff), size: 4.5 });
+            }
+        }
+        // The origin's green dot, bigger under the pointer.
+        if let (Some(pl), Some(_)) = (self.sketch_plane(), self.session.active_sketch()) {
+            let idle = matches!(self.tool, Tool::Idle);
+            let over = idle && matches!(self.cursor.and_then(|c| self.sketch_point_at(c)), Some(Pick::SketchOrigin { .. }));
+            out.push(Overlay::SketchPoint {
+                p: pl.to_world(pl.to_local(DVec3::ZERO)),
+                color: Rgba::hex(0x30cd02),
+                size: if over { 9.5 } else { 7.5 },
+            });
+        }
+        // Picked key points, and a line's end under the pointer.
+        if let (Some(pl), Some(sk)) = (self.sketch_plane(), self.session.active_sketch()) {
+            let mut picked = self.picked_points();
+            if self.chain_picked.as_ref().is_some_and(|c| *c == self.session.selection) {
+                for e in self.session.selection.iter().filter_map(|p| match *p {
+                    Pick::SketchEntity { sketch, entity } if sketch == sk.id => sk.entities.get(entity as usize),
+                    _ => None,
+                }) {
+                    for q in e.ends() {
+                        if !picked.iter().any(|p| p.distance(q) < 1e-6) {
+                            picked.push(q);
+                        }
+                    }
+                }
+            }
+            let joined = |q: DVec2| {
+                let at = |e: &SketchEntity| e.ends().iter().any(|p| p.distance(q) < 1e-6);
+                sk.entities.iter().filter(|e| at(e)).count() > 1
+            };
+            if let Some(q) = self.hover.and_then(|h| self.line_end_of(h))
+                && !picked.iter().any(|p| p.distance(q) < 1e-6)
+            {
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0x2e68ff), joined: joined(q) });
+            }
+            for q in picked {
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0xfaa84b), joined: joined(q) });
             }
         }
         // A live Fillet or Chamfer: its edges stay drawn picked where they were.
@@ -570,7 +608,7 @@ impl Workspace {
             for (origin, line) in crate::workspace::tools::text_lines(text, *size, *align, at.unwrap_or(DVec2::ZERO), *angle, font) {
                 for o in shapecraft_doc::text::outlines_in(font, &line, origin, *size, *angle) {
                     for w in o.windows(2) {
-                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 2.0 });
+                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }
                 }
             }
@@ -586,7 +624,7 @@ impl Workspace {
                 let d = p - *a;
                 *a + u * d.dot(u) * 2.0 - d
             };
-            out.push(Overlay::Line { a: sk.plane.to_world(*a), b: sk.plane.to_world(*b), color: Rgba::hex(0x4fb3ff), width: 2.5 });
+            out.push(Overlay::Line { a: sk.plane.to_world(*a), b: sk.plane.to_world(*b), color: Rgba::hex(0x4fb3ff), width: 2.0 });
             for pick in &self.session.selection {
                 if let Pick::SketchEntity { sketch: s2, entity: e2 } = *pick
                     && s2 == sk.id
@@ -610,7 +648,7 @@ impl Workspace {
         // ran all the way to behind the camera didn't show), as far as the axes themselves are drawn.
         if let Some(i) = self.hover_axis {
             let axis = crate::workspace::tools::AXES[i] * self.camera.distance * 50.0;
-            out.extend([-axis, axis].map(|b| Overlay::Line { a: DVec3::ZERO, b, color: Rgba::hex(0x4fb3ff), width: 2.5 }));
+            out.extend([-axis, axis].map(|b| Overlay::Line { a: DVec3::ZERO, b, color: Rgba::hex(0x4fb3ff), width: 2.0 }));
         }
         // Sketch Mirror over an origin axis (#104): the axis light blue and the picked curves mirrored across the plane
         // through it that stands square to their sketch.
@@ -620,7 +658,7 @@ impl Workspace {
             && let Some(n) = sk.plane.normal().cross(crate::workspace::tools::AXES[h - 3]).try_normalize()
         {
             let axis = crate::workspace::tools::AXES[h - 3] * self.camera.distance * 4.0;
-            out.push(Overlay::Line { a: -axis, b: axis, color: Rgba::hex(0x4fb3ff), width: 2.5 });
+            out.push(Overlay::Line { a: -axis, b: axis, color: Rgba::hex(0x4fb3ff), width: 2.0 });
             let flip = |p: DVec3| p - n * (2.0 * p.dot(n));
             for pick in &self.session.selection {
                 let ents: Vec<u32> = match *pick {

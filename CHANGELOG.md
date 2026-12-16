@@ -2,6 +2,35 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.14-alpha
+**Imported projects look the way they were made: pictures on parts, true colours, hidden folders that stay hidden.**
+### New
+- **Pictures placed on a part's face come in,** with their size, place and opacity. They are listed in their folders
+  with a small preview of the picture, next to their opacity; click that for a slider.
+- **Isolate works on anything in Items:** folders, sketches, planes, axes and pictures too. Everything left out goes dim
+  in the list, what you add while isolating shows, and the Isolate button turns white with a ✕ to leave.
+- **Zoom to, in the menu of every row in Items,** folders included.
+### Changed
+- **Colours are true on Macs and iPhones with wide-colour screens.** They looked more vivid than in exports and on
+  other screens.
+- **Shaded parts catch the light a little,** and picked and hovered parts keep their shading instead of going flat.
+- **Lines, points and dashes are sharper on high-resolution screens,** and as wide there as on any other.
+- **While you sketch, the parts around the sketch step back,** and the grid and axes show over them.
+- **Tiny edges of far-off parts are left out,** so a large model seen whole no longer turns black with lines.
+- **The Bottom view has Y up.**
+### Fixed
+- **Hiding a folder hides everything in it.** Sketches, planes, axes and pictures in a hidden folder were still drawn
+  and could still be picked.
+- **Colours come in from projects made in earlier versions,** and mirrored, copied and recoloured bodies have the colour
+  they were last given.
+- **Copied and split parts keep their names and folders** when a project comes in.
+- **Clicks in Items do what you'd expect.** A plain click picks just that row, ⌘ (Ctrl) adds or takes one away, ⇧ picks
+  the rows between, and a click on the name of a picked row renames it.
+- **Outlines behind thin plates no longer show through** from far off.
+- **Picked rows are readable when hidden,** and so are the folder arrows and the filter bar in the Light theme.
+- **Opening a project leaves nothing picked.**
+- **Dense free-form bodies draw sooner.**
+
 ## 0.14.13-alpha
 **Very large projects use a fraction of the memory and reopen in about half a minute (thanks jgjd691995 on Discord for
 the test projects).**

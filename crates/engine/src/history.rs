@@ -235,8 +235,10 @@ impl Session {
             let v = |d: glam::DVec3| [d.x, d.y, d.z];
             obj.insert("at".into(), serde_json::json!({"origin": v(sk.plane.origin), "x": v(sk.plane.x), "y": v(sk.plane.y)}));
         }
+        // How see-through a picture is isn't a step; its size is.
+        let only_opacity = id == "image_settings" && params.get("width").is_none();
         let entry = LogEntry { command: id.to_string(), params: logged, selection, active_sketch, refs };
-        let quiet = QUIET.contains(&id);
+        let quiet = QUIET.contains(&id) || only_opacity;
         let feat = feature(id);
         let open = self.active_sketch.or(active_sketch);
         // Move, Rotate, Scale, Mirror and the Patterns on curves inside a sketch are edits of that sketch: no step of
@@ -785,7 +787,7 @@ impl Session {
         let mut fresh = Session::new(self.kernel.clone(), &self.doc.name);
         fresh.replaying = true;
         fresh.doc.units = self.doc.units;
-        fresh.doc.legacy_face_axes = self.doc.legacy_face_axes;
+        fresh.doc.face_axes = self.doc.face_axes;
         fresh.doc.variables = self.doc.variables.clone();
         let root = replay_root(&fresh.doc);
         let before = std::sync::Arc::clone(&self.replayed);
@@ -884,7 +886,7 @@ pub(crate) struct Replayed {
 /// What a rebuild starts from, hashed: the settings every step sees.
 fn replay_root(doc: &shapecraft_doc::Document) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&(doc.units, doc.legacy_face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&(doc.units, doc.face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
     h.finish()
 }
 
@@ -945,7 +947,7 @@ impl Session {
         let mut fresh = Session::new(self.kernel.clone(), &self.doc.name);
         fresh.replaying = true;
         fresh.doc.units = self.doc.units;
-        fresh.doc.legacy_face_axes = self.doc.legacy_face_axes;
+        fresh.doc.face_axes = self.doc.face_axes;
         fresh.doc.variables = self.doc.variables.clone();
         let mut touches = Vec::with_capacity(steps.len());
         let mut high = fresh.doc.next_id();

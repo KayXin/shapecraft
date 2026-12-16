@@ -351,6 +351,8 @@ impl Session {
                     let todo = std::mem::take(&mut self.followups);
                     if !self.replaying {
                         cmd::file::run_followups(self, todo);
+                        // The steps just made leave their own faces picked: a project opens with nothing picked.
+                        self.selection.clear();
                     }
                 }
                 if let Some(h) = self.adopt.take()

@@ -25,6 +25,7 @@ pub enum Icon {
     SectionView,
     Measure,
     Isolate,
+    ExitIsolation,
     Construction,
     Close,
     /// Done (a tool's confirm button).
@@ -597,12 +598,17 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_filled(pen.at(8.5, 11.5), 2.0 * pen.s, light);
         }
         // A block ringed in white, a small grey one set aside (as observed).
-        Isolate => {
+        Isolate | ExitIsolation => {
             let (light, grey) = two_tone(color);
             pen.fill(&hexagon(6.0, 6.5, 3.6), grey);
             let big = hexagon(14.0, 13.5, 8.0);
             pen.fill(&big, grey);
             Pen { p: painter, o, s: pen.s, stroke: Stroke::new(2.2 * pen.s, light) }.closed(&big);
+            if icon == ExitIsolation {
+                let cross = Pen { p: painter, o, s: pen.s, stroke: Stroke::new(1.5 * pen.s, Color32::WHITE) };
+                cross.line(&[(11.2, 10.7), (16.8, 16.3)]);
+                cross.line(&[(16.8, 10.7), (11.2, 16.3)]);
+            }
         }
         Construction => {
             let dash = |a: (f32, f32), b: (f32, f32)| pen.line(&[a, b]);

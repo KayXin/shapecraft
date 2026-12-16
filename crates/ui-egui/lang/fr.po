@@ -6525,10 +6525,6 @@ msgstr "Sélectionnez des corps à couper"
 msgid "Select bodies to export"
 msgstr "Sélectionnez les corps à exporter"
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr "Sélectionnez des corps à isoler"
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr "Sélectionnez les corps à entamer, puis ceux à soustraire"
@@ -9319,3 +9315,11 @@ msgstr "Mode isolement ACTIVÉ"
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
 msgstr "Si la Sécurité Windows l'a bloqué, autorisez ShapeCraft dans Protection contre les ransomware ▸ Dispositif d'accès contrôlé aux dossiers, ou choisissez un autre dossier de travail dans Préférences ▸ Fichiers et synchro."
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr "Supprimer le dossier et son contenu"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
+msgstr "Sélectionnez des éléments à isoler"

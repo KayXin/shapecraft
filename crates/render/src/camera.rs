@@ -53,7 +53,8 @@ impl Camera {
             StandardView::Right => (-HALF_PI, 0.0),
             StandardView::Left => (HALF_PI, 0.0),
             StandardView::Top => (0.0, HALF_PI),
-            StandardView::Bottom => (0.0, -HALF_PI),
+            // Y up the screen, so X runs to the left (observed, whichever view came before).
+            StandardView::Bottom => (std::f64::consts::PI, -HALF_PI),
         };
         let ortho = if view == StandardView::Default { 0.0 } else { 1.0 };
         Self { target, yaw, pitch, distance, fov_y: 30f64.to_radians(), ortho, always_ortho: false, roll: 0.0 }

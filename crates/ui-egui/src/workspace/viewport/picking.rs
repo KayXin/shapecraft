@@ -140,19 +140,10 @@ impl Workspace {
         self.sketch_point_at(c).filter(|p| self.line_end_of(*p).is_some())
     }
 
-    /// The picked points of the open sketch (in sketch coordinates) and whether each is a line's end, for painting them.
-    pub(super) fn picked_points(&self) -> Vec<(DVec2, bool)> {
+    /// The picked points of the open sketch, in its coordinates.
+    pub(super) fn picked_points(&self) -> Vec<DVec2> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
-        self.session
-            .selection
-            .iter()
-            .filter_map(|p| {
-                let at = p.point_element(sk).and_then(|el| constraints::point_of(&sk.entities, el))?;
-                let line_end = matches!(*p, Pick::SketchPoint { sketch, entity, .. }
-                    if sketch == sk.id && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })));
-                Some((at, line_end))
-            })
-            .collect()
+        self.session.selection.iter().filter_map(|p| p.point_element(sk).and_then(|el| constraints::point_of(&sk.entities, el))).collect()
     }
 
     /// Mirror's three planes through the selection's center (YZ, XZ, XY).

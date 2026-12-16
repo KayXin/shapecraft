@@ -6525,10 +6525,6 @@ msgstr "Выберите тела для вырезания"
 msgid "Select bodies to export"
 msgstr "Выберите тела для экспорта"
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr "Выберите тела для изоляции"
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr "Выберите тела, из которых вычитать, затем вычитаемые"
@@ -9319,3 +9315,11 @@ msgstr "Режим изоляции ВКЛ"
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
 msgstr "Если это заблокировала Безопасность Windows, разрешите ShapeCraft в разделе Защита от программ-шантажистов ▸ Контролируемый доступ к папкам или выберите другую рабочую папку в Настройки ▸ Файлы и синхронизация."
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr "Удалить папку и содержимое"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
+msgstr "Выберите элементы для изоляции"

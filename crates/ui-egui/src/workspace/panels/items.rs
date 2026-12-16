@@ -9,7 +9,6 @@ use shapecraft_doc::Pick;
 /// #454548, a face, edge or region of it #373639 (measured).
 const PICKED_FILL: Color32 = Color32::from_rgb(0x38, 0x70, 0xff);
 const PICKED_FILL_AWAY: Color32 = Color32::from_rgb(0x45, 0x45, 0x48);
-const PART_FILL_AWAY: Color32 = Color32::from_rgb(0x37, 0x36, 0x39);
 const FILL_INSET: f32 = 8.0;
 
 use super::left_toolbar::tool_mode;
@@ -178,18 +177,30 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
     }
     // Newest first whatever the kind, as observed (Plane 01 above Body 01 above Sketch 01), unless dragged elsewhere.
     let doc = &ws.session.doc;
-    rows.sort_by(|a, b| doc.item_key(a.0).total_cmp(&doc.item_key(b.0)));
+    let key = doc.item_keys();
+    rows.sort_by(|a, b| key(a.0).total_cmp(&key(b.0)));
     // Folders (with All Items): their items under them when open, 13 px further in per level (as observed, L23).
     let rows: Vec<Row> = if ws.items_filter == 0 && !doc.folders.is_empty() && !searching {
         let mut all: Vec<Row> = rows.iter().map(|r| (r.0, r.1.clone(), r.2, r.3, 0)).collect();
+        let showing: std::collections::HashSet<shapecraft_doc::ItemId> = rows.iter().filter(|r| r.2).map(|r| r.0).collect();
         for f in &doc.folders {
             let inside = doc.folder_items_deep(f.id);
-            let shows = inside.is_empty() || inside.iter().any(|i| rows.iter().any(|r| r.0 == *i && r.2));
+            let shows = inside.is_empty() || inside.iter().any(|i| showing.contains(i));
             all.push((f.id, f.name.clone(), shows, ItemKind::Folder, 0));
         }
-        all.sort_by(|a, b| doc.item_key(a.0).total_cmp(&doc.item_key(b.0)));
+        all.sort_by(|a, b| key(a.0).total_cmp(&key(b.0)));
+        let mut parent = std::collections::HashMap::new();
+        for f in &doc.folders {
+            for i in &f.items {
+                parent.entry(*i).or_insert(f.id);
+            }
+        }
+        let mut inside: Inside = Default::default();
+        for row in &all {
+            inside.entry(parent.get(&row.0).copied()).or_default().push(row);
+        }
         let mut out = Vec::new();
-        tree(doc, &all, &ws.items_expanded, None, 0, &mut out);
+        tree(&inside, &ws.items_expanded, None, 0, &mut out);
         out
     } else {
         rows.into_iter().map(|r| (r.0, r.1, r.2, r.3, 0)).collect()
@@ -311,9 +322,8 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         };
         // The row's own flag drives its eye; the effective one (own flag and the folders above it) drives the
         // dimming — a visible item inside a hidden folder shows through neither.
-        // While isolating, a body left out of it goes dim too (as observed); its eye keeps its own flag.
-        let isolated_out = ws.isolated.as_ref().is_some_and(|ids| ws.session.doc.body(id).is_some() && !ids.contains(&id));
-        let shown = ws.session.doc.item_shown(id) && !isolated_out;
+        // While isolating, an item left out of it goes dim too (as observed); its eye keeps its own flag.
+        let shown = ws.session.doc.item_shown(id) && ws.isolation_shows(id);
         let contains_picked = containing.contains(&id);
         // The whole item picked (from the list or the view, a tool running or not) fills its row bright blue; a
         // part of it picked (a face or edge, a region, a curve or point) a dim blue-grey (the
@@ -342,7 +352,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         let fill = if whole || folder_full {
             Some(if list_focused { PICKED_FILL } else { PICKED_FILL_AWAY })
         } else if part {
-            Some(if list_focused { theme::c(0x292e3e) } else { PART_FILL_AWAY })
+            Some(if list_focused { theme::c(0x292e3e) } else { theme::c(0x373639) })
         } else if contains_picked {
             Some(theme::c(0x2b3b66))
         } else {
@@ -365,10 +375,14 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         let takes = kind == ItemKind::Body && matches!(ws.tool, Tool::Mirror(_) | Tool::Boolean(_));
         // Measured (s22-002): names #DFDFDF, hidden ones #818181; icons a grey hairline, #9D9D9F or #5F5F5F hidden.
         let lit = shown && (!waiting || takes) && !dragging_this;
-        // Hidden names keep their grey even when picked (the eye-crossed row reads as hidden at a glance), and so
-        // does a row a tool can't take right now — a visible row under a hidden folder dims too.
-        let color = if (whole || part || drop_on_this) && shown {
+        // Hidden names stay dim when picked, as a half-strength white the blue leaves readable, and so does a row a
+        // tool can't take right now — a visible row under a hidden folder dims too.
+        let color = if (whole || folder_full || drop_on_this) && shown {
             Color32::WHITE
+        } else if part && shown {
+            theme::c(0xffffff)
+        } else if whole || folder_full {
+            Color32::from_white_alpha(140)
         } else if lit {
             Tokens::text()
         } else {
@@ -396,12 +410,24 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
                 &lp,
                 Rect::from_center_size(pos2(r.left() + 25.0 + indent, row.center().y), vec2(10.0, 10.0)),
                 if open { Icon::ChevronDown } else { Icon::ChevronRight },
-                color,
+                if dragging_this || whole || folder_full { color.to_opaque() } else { theme::c(0xffffff) },
             );
         }
         // 19 px icons centred 49 px in, names from 66 px, with the folder chevron (10 px) centred at 25.
-        icons::paint(&lp, Rect::from_center_size(pos2(r.left() + 49.0 + indent, row.center().y), vec2(19.0, 19.0)), icon, icon_color);
+        // A picture is its own icon, a little larger.
+        let middle = pos2(r.left() + 49.0 + indent, row.center().y);
+        match (kind == ItemKind::Image).then(|| picture_icon(ws, ui.ctx(), id)).flatten() {
+            Some(tex) => {
+                let tint = if lit { Color32::WHITE } else { Color32::from_white_alpha(128) };
+                egui::Image::new((tex, vec2(22.0, 22.0)))
+                    .corner_radius(radius(3))
+                    .tint(tint)
+                    .paint_at(ui, Rect::from_center_size(middle, vec2(22.0, 22.0)));
+            }
+            None => icons::paint(&lp, Rect::from_center_size(middle, vec2(19.0, 19.0)), icon, icon_color),
+        }
         let editing = matches!(&ws.renaming, Some((Some(rid), ..)) if *rid == id);
+        let mut name_w = 0.0;
         if editing {
             if let Some((_, text, focus)) = &mut ws.renaming {
                 let field = Rect::from_min_max(pos2(row.left() + 48.0, row.top() + 1.0), pos2(row.right() - 30.0, row.bottom() - 1.0));
@@ -445,7 +471,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             let x = r.left() + 66.0 + indent;
             let eye_room = if touch { 52.0 } else { 42.0 };
             let shown = theme::elide(&p, &name, theme::body(name_px), row.right() - eye_room - x);
-            lp.text(pos2(x, row.center().y), Align2::LEFT_CENTER, shown, theme::body(name_px), color);
+            name_w = lp.text(pos2(x, row.center().y), Align2::LEFT_CENTER, shown, theme::body(name_px), color).width();
         }
         if resp.secondary_clicked() {
             ws.item_menu = resp.interact_pointer_pos().map(|pos| (id, pos));
@@ -460,6 +486,20 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             (e, e)
         };
         let eye_resp = ui.interact(eye_hit, ui.scope_id().with(("eye", id.0)), Sense::click());
+        // A picture's opacity, left of its eye: a click opens the slider.
+        if let Some(opacity) = ws.session.doc.image(id).map(|i| i.opacity) {
+            let hit = Rect::from_min_max(pos2(eye.left() - 40.0, row.top()), pos2(eye.left() - 1.0, row.bottom()));
+            let open = ws.image_opacity.is_some_and(|(i, ..)| i == id);
+            let of = ui.interact(hit, ui.scope_id().with(("opacity", id.0)), Sense::click());
+            if (touch || open || resp.hovered() || of.hovered() || eye_resp.hovered()) && !editing {
+                let text = format!("{:.0}%", opacity * 100.0);
+                lp.text(pos2(eye.left() - 2.0, row.center().y), Align2::RIGHT_CENTER, text, theme::body(name_px), theme::c(0x9d9d9f));
+            }
+            if of.clicked() {
+                ws.image_opacity = if open { None } else { Some((id, pos2(eye.left() - 19.0, row.top() - 6.0), None)) };
+                ws.popup_opened_at = ws.now;
+            }
+        }
         // The eye is the row's own flag — a folder's too, never what its children decide. Hidden rows always
         // carry it; a visible row shows it on hover, to hide.
         let own_visible = if kind == ItemKind::Folder { ws.session.doc.folder(id).is_some_and(|f| f.visible) } else { visible };
@@ -469,8 +509,9 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         if touch || !own_visible || half || resp.hovered() || eye_resp.hovered() {
             // The eye pairs with the name's grey when the row is hidden, so it reads at a glance (s20-030, dimmed).
             let (icon, tint) = match (own_visible, half) {
-                (true, true) => (Icon::EyeHalf, theme::c(0x8b8b8b)),
+                (true, true) => (Icon::EyeHalf, if whole || folder_full { color } else { theme::c(0x8b8b8b) }),
                 (true, false) => (Icon::Eye, color),
+                (false, _) if whole || folder_full => (Icon::EyeOff, color),
                 (false, _) => (Icon::EyeOff, theme::c(0x818181)),
             };
             icons::paint_on(&lp, eye, icon, tint, row_bg);
@@ -485,27 +526,13 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
                 ws.items_expanded.insert(id);
             }
         } else if resp.clicked() {
-            let pick_of = |doc: &shapecraft_doc::Document, item: shapecraft_doc::ItemId| -> Option<Pick> {
-                if doc.body(item).is_some() {
-                    Some(Pick::Body { body: item })
-                } else if doc.sketch(item).is_some() {
-                    Some(Pick::Sketch { sketch: item })
-                } else if doc.plane(item).is_some() {
-                    Some(Pick::Plane { plane: item })
-                } else if doc.axes.iter().any(|a| a.id == item) {
-                    Some(Pick::Axis { axis: item })
-                } else {
-                    doc.image(item).map(|_| Pick::Image { image: item })
-                }
-            };
             // A folder picks everything in it.
-            let picks: Vec<Pick> = match ws.session.doc.folder(id) {
-                Some(_) => ws.session.doc.folder_items_deep(id).iter().filter_map(|i| pick_of(&ws.session.doc, *i)).collect(),
-                None => pick_of(&ws.session.doc, id).into_iter().collect(),
-            };
-            let shift = ui.input(|i| i.modifiers.shift);
+            let picks = row_picks(&ws.session.doc, id);
+            let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+            let modified = shift || command;
             // A sketch's row opens it in place with all its curves picked, ready for Move/Rotate and the rest.
-            let sketch = ws.session.doc.sketch(id).filter(|_| !shift && !ws.visualizing && ws.drawings.is_none()).map(|k| k.entities.len());
+            let sketch =
+                ws.session.doc.sketch(id).filter(|_| !modified && !ws.visualizing && ws.drawings.is_none()).map(|k| k.entities.len());
             let opened = sketch.is_some_and(|n| {
                 ws.end_model_tool();
                 if ws.session.active_sketch != Some(id) && ws.session.active_sketch.is_some() {
@@ -520,7 +547,8 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
                 open
             });
             if !opened {
-                let _ = ws.run("select", json!({ "picks": picks, "add": shift }));
+                let picks = if modified { with_row(ws, &order, id, shift) } else { picks };
+                let _ = ws.run("select", json!({ "picks": picks }));
                 ws.predict_tool();
                 // The rows above the picked one were painted before the pick landed; one repaint brings the whole
                 // list in with the pick (discarding the pass would run the scene's UI pass twice per click).
@@ -529,7 +557,10 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             ws.items_focus = true;
             ws.items_cursor = Some(id);
         }
-        if resp.double_clicked() {
+        // Two clicks on a row rename it; so does one on the name of the row that's picked already.
+        let on_name = resp.interact_pointer_pos().is_some_and(|q| (66.0 + indent..72.0 + indent + name_w).contains(&(q.x - r.left())));
+        let again = resp.clicked() && list_focused && whole && on_name && !touch && !ui.input(|i| i.modifiers.any());
+        if resp.double_clicked() || again {
             ws.renaming = Some((Some(id), name.clone(), true));
             ui.ctx().request_discard("a row switched to renaming");
         }
@@ -713,6 +744,9 @@ fn items_menus(ws: &mut Workspace, ui: &mut Ui, filter: Rect, filter_clicked: bo
 /// A listed row: id, name, shown, kind, depth (folder levels in).
 type Row = (shapecraft_doc::ItemId, String, bool, ItemKind, usize);
 
+/// The rows of each folder (`None` for the top level), in order.
+type Inside<'a> = std::collections::HashMap<Option<shapecraft_doc::ItemId>, Vec<&'a Row>>;
+
 /// The folders above anything that's hidden itself (a body, a sketch, a folder, …), at any depth.
 fn partly_hidden(
     doc: &shapecraft_doc::Document,
@@ -740,8 +774,7 @@ fn partly_hidden(
 
 /// The rows of one folder (or the top level), each open folder followed by its own.
 fn tree(
-    doc: &shapecraft_doc::Document,
-    all: &[Row],
+    inside: &Inside,
     open: &std::collections::HashSet<shapecraft_doc::ItemId>,
     parent: Option<shapecraft_doc::ItemId>,
     depth: usize,
@@ -750,10 +783,10 @@ fn tree(
     if depth > 64 {
         return;
     }
-    for row in all.iter().filter(|r| doc.folder_of(r.0) == parent) {
+    for row in inside.get(&parent).into_iter().flatten() {
         out.push((row.0, row.1.clone(), row.2, row.3, depth));
         if row.3 == ItemKind::Folder && open.contains(&row.0) {
-            tree(doc, all, open, Some(row.0), depth + 1, out);
+            tree(inside, open, Some(row.0), depth + 1, out);
         }
     }
 }
@@ -1093,6 +1126,117 @@ fn touch_more_menu(ws: &mut Workspace, ui: &mut Ui, r: Rect, more: Rect) {
     }
 }
 
+/// The opacity slider over a picture's row, its point at the number it opened from.
+pub(super) fn image_opacity(ws: &mut Workspace, ui: &mut Ui) {
+    let Some((id, tip, before)) = ws.image_opacity else { return };
+    let Some(now) = ws.session.doc.image(id).map(|i| i.opacity) else {
+        ws.image_opacity = None;
+        return;
+    };
+    let card = Rect::from_min_size(pos2((tip.x - 100.0).max(4.0), tip.y - 85.0), vec2(200.0, 76.0));
+    let mut to = None;
+    let mut let_go = false;
+    egui::Area::new(ui.scope_id().with("image-opacity")).fixed_pos(card.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        ui.allocate_rect(card, Sense::click());
+        let p = ui.painter().clone().with_clip_rect(card.expand(24.0));
+        let fill = theme::c(0x5c5a5c);
+        p.rect_filled(card.translate(vec2(0.0, 5.0)), radius(10), Color32::from_black_alpha(70));
+        p.rect_filled(card, radius(9), fill);
+        let foot = [pos2(tip.x - 11.0, card.bottom() - 0.5), pos2(tip.x + 11.0, card.bottom() - 0.5), tip];
+        p.add(egui::Shape::convex_polygon(foot.to_vec(), fill, Stroke::NONE));
+        p.text(card.min + vec2(16.0, 29.0), Align2::LEFT_CENTER, crate::i18n::tr_s("Opacity"), theme::body(15.0), Tokens::text_strong());
+        let (left, right, y) = (card.left() + 16.0, card.right() - 16.0, card.top() + 50.0);
+        let resp = ui.interact(
+            Rect::from_min_max(pos2(left - 8.0, y - 14.0), pos2(right + 8.0, y + 14.0)),
+            ui.scope_id().with("image-opacity-slider"),
+            Sense::click_and_drag(),
+        );
+        // The knob stays whole on the track.
+        let (lo, hi) = (left + 10.0, right - 10.0);
+        let knob = pos2(lo + (hi - lo) * now, y);
+        p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(4.0, theme::c(0x6f6d6f)));
+        p.line_segment([pos2(left, y), knob], Stroke::new(4.0, Tokens::accent()));
+        p.circle_filled(knob + vec2(0.0, 1.0), 10.5, Color32::from_black_alpha(60));
+        p.circle_filled(knob, 10.0, Color32::WHITE);
+        if (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked())
+            && let Some(q) = resp.interact_pointer_pos()
+        {
+            to = Some(((q.x - lo) / (hi - lo)).clamp(0.0, 1.0));
+        }
+        let_go = resp.drag_stopped() || resp.clicked();
+    });
+    // The picture follows the slider; letting go makes it one step.
+    if let (Some(to), Some(i)) = (to, ws.session.doc.image_mut(id)) {
+        i.opacity = to;
+        ws.image_opacity = Some((id, tip, before.or(Some(now))));
+    }
+    if let_go && let Some((.., Some(was))) = ws.image_opacity {
+        let to = ws.session.doc.image(id).map_or(was, |i| i.opacity);
+        if let Some(i) = ws.session.doc.image_mut(id) {
+            i.opacity = was;
+        }
+        ws.image_opacity = Some((id, tip, None));
+        let _ = ws.run("image_settings", json!({ "image": id.0, "opacity": to }));
+    }
+    let outside = !ws.just_opened()
+        && ui.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !card.contains(q)) || i.key_pressed(egui::Key::Escape)
+        });
+    if outside {
+        ws.image_opacity = None;
+    }
+}
+
+/// What a row of the Items list picks: its item, or everything in a folder.
+fn row_picks(doc: &shapecraft_doc::Document, id: shapecraft_doc::ItemId) -> Vec<Pick> {
+    let pick_of = |item: shapecraft_doc::ItemId| -> Option<Pick> {
+        if doc.body(item).is_some() {
+            Some(Pick::Body { body: item })
+        } else if doc.sketch(item).is_some() {
+            Some(Pick::Sketch { sketch: item })
+        } else if doc.plane(item).is_some() {
+            Some(Pick::Plane { plane: item })
+        } else if doc.axes.iter().any(|a| a.id == item) {
+            Some(Pick::Axis { axis: item })
+        } else {
+            doc.image(item).map(|_| Pick::Image { image: item })
+        }
+    };
+    match doc.folder(id) {
+        Some(_) => doc.folder_items_deep(id).into_iter().filter_map(pick_of).collect(),
+        None => pick_of(id).into_iter().collect(),
+    }
+}
+
+/// The selection after a click on a row with ⇧ (every row from the nearest picked one to this one joins it) or ⌘ (the
+/// row joins it, or leaves it).
+fn with_row(ws: &Workspace, order: &[shapecraft_doc::ItemId], id: shapecraft_doc::ItemId, range: bool) -> Vec<Pick> {
+    let doc = &ws.session.doc;
+    let mut all = ws.session.selection.clone();
+    let picked = |row: shapecraft_doc::ItemId, all: &[Pick]| {
+        let of = row_picks(doc, row);
+        !of.is_empty() && of.iter().all(|p| all.contains(p))
+    };
+    if !range && picked(id, &all) {
+        let gone = row_picks(doc, id);
+        all.retain(|p| !gone.contains(p));
+        return all;
+    }
+    // Of two picked rows as near, the one above.
+    let to = order.iter().position(|row| *row == id);
+    let from = to.filter(|_| range).and_then(|to| (0..order.len()).filter(|i| picked(order[*i], &all)).min_by_key(|i| i.abs_diff(to)));
+    let rows = match (from, to) {
+        (Some(a), Some(b)) => order.get(a.min(b)..=a.max(b)).unwrap_or(&[]),
+        _ => &[id][..],
+    };
+    for p in rows.iter().flat_map(|row| row_picks(doc, *row)) {
+        if !all.contains(&p) {
+            all.push(p);
+        }
+    }
+    all
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod rename_tests {
@@ -1232,10 +1376,8 @@ mod rename_tests {
             let at = row(&ws, i);
             click(&ctx, &mut ws, at, PointerButton::Secondary);
             assert!(ws.item_menu.is_some(), "row {i}: the row's menu opens");
-            // Rename follows New Folder with Item, Show/Hide and (for a body) Isolate: 24 px rows from the pointer.
-            let id = ws.item_menu.unwrap().0;
-            let k = if ws.session.doc.body(id).is_some() { 3.0 } else { 2.0 };
-            click(&ctx, &mut ws, at + vec2(20.0, 24.0 * k + 12.0), PointerButton::Primary);
+            // Rename follows New Folder with Item, Show/Hide and Isolate: 24 px rows from the pointer.
+            click(&ctx, &mut ws, at + vec2(20.0, 24.0 * 3.0 + 12.0), PointerButton::Primary);
             assert!(ws.renaming.is_some(), "row {i}: renaming started");
             type_name(&ctx, &mut ws, "Lid");
             assert!(names(&ws).iter().any(|n| n == "Lid"), "row {i}: renamed, names now {:?}", names(&ws));
@@ -1275,6 +1417,39 @@ mod rename_tests {
         assert_eq!(ws.items_cursor, Some(first));
         press(&ctx, &mut ws, Key::ArrowDown, Modifiers::NONE);
         assert_eq!(ws.items_cursor, Some(first), "it's the only row");
+    }
+
+    /// ⇧ picks every row from the nearest picked one, ⌘ adds a row or takes it out, whatever was picked before staying.
+    #[test]
+    fn shift_picks_a_range_and_command_toggles_a_row() {
+        let mut ws = Workspace::new(
+            shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "M"),
+            crate::settings::Settings::default(),
+        );
+        for i in 0..5 {
+            let at =
+                json!({"kind": "box", "at": [i * 20, 0, 0], "normal": [0, 0, 1], "x": [1, 0, 0], "length": 10, "width": 10, "height": 10});
+            ws.session.execute("primitive", &at).unwrap();
+        }
+        let order: Vec<shapecraft_doc::ItemId> = ws.session.doc.bodies.iter().map(|b| b.id).collect();
+        let picked = |ws: &Workspace| -> Vec<usize> {
+            let mut at: Vec<usize> =
+                ws.session.selection.iter().filter_map(|p| order.iter().position(|id| *p == Pick::Body { body: *id })).collect();
+            at.sort_unstable();
+            at
+        };
+        ws.session.selection = row_picks(&ws.session.doc, order[0]);
+        let steps: [(usize, bool, &[usize]); 5] = [
+            (4, false, &[0, 4]),
+            (2, true, &[0, 1, 2, 4]), // as near to both: from the one above
+            (1, false, &[0, 2, 4]),
+            (4, false, &[0, 2]),
+            (4, true, &[0, 2, 3, 4]),
+        ];
+        for (row, range, then) in steps {
+            ws.session.selection = with_row(&ws, &order, order[row], range);
+            assert_eq!(picked(&ws), then, "row {row}");
+        }
     }
 
     /// Typing in "Search Items" filters; Escape there empties the field and goes no further (the open sketch stays).
@@ -1398,4 +1573,49 @@ mod rename_tests {
         }
         assert_eq!(ws.session.doc.item_name(body), Some("Lid"), "the body's row was renamed");
     }
+}
+
+/// A picture's row icon: its middle square, scaled down once per picture (they can be tens of megapixels).
+fn picture_icon(ws: &mut Workspace, ctx: &egui::Context, id: shapecraft_doc::ItemId) -> Option<egui::TextureId> {
+    const SIDE: u32 = 66; // 22 pt on a 3x screen
+    let pixels = &ws.session.doc.images.iter().find(|i| i.id == id)?.pixels;
+    if let Some((_, tex)) = ws.picture_icons.get(&id.0).filter(|(px, _)| std::sync::Arc::ptr_eq(px, pixels)) {
+        return Some(tex.id());
+    }
+    let (w, h, ref px) = **pixels;
+    let side = w.min(h);
+    if side == 0 || px.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    let (left, top) = ((w - side) / 2, (h - side) / 2);
+    let span = |at: u32| {
+        let a = (u64::from(at) * u64::from(side) / u64::from(SIDE)) as u32;
+        let b = (u64::from(at + 1) * u64::from(side) / u64::from(SIDE)) as u32;
+        a..b.max(a + 1)
+    };
+    let mut small = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            // Colours weighted by their opacity, so a see-through edge doesn't darken.
+            let (mut sum, mut alpha, mut n) = ([0u64; 3], 0u64, 0u64);
+            for row in span(y) {
+                for col in span(x) {
+                    let at = ((top + row) as usize * w as usize + (left + col) as usize) * 4;
+                    let a = u64::from(px[at + 3]);
+                    for (s, c) in sum.iter_mut().zip(&px[at..at + 3]) {
+                        *s += u64::from(*c) * a;
+                    }
+                    alpha += a;
+                    n += 1;
+                }
+            }
+            small.extend(sum.map(|s| (s / alpha.max(1)) as u8));
+            small.push((alpha / n.max(1)) as u8);
+        }
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([SIDE as usize, SIDE as usize], &small);
+    let tex = ctx.load_texture(format!("picture-{}", id.0), image, egui::TextureOptions::LINEAR);
+    let shown = tex.id();
+    ws.picture_icons.insert(id.0, (pixels.clone(), tex));
+    Some(shown)
 }

@@ -64,11 +64,11 @@ impl Default for SceneColors {
             body: Rgba::hex(0xa3a3a7),
             // Measured (s22-002): body edges are black, one pixel with a soft neighbour.
             edge: Rgba::hex(0x000000),
-            selected: Rgba::hex(0x1db3dc),
+            selected: Rgba::hex(0x10abd3),
             selected_pre: Rgba::hex(0xc37b14),
             // Measured: hovered edges and face outlines use the selection cyan.
-            hover: Rgba::hex(0x1db3dc),
-            sketch_hover: Rgba::hex(0xd0861a),
+            hover: Rgba::hex(0x10abd3),
+            sketch_hover: Rgba::hex(0xbe7400),
             sketch_line: Rgba::hex(0x1d4eff),
             sketch_selected: Rgba::hex(0xfaa84b),
             sketch_preview: Rgba::hex(0xe8a23a),

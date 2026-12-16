@@ -616,7 +616,7 @@ pub(super) fn plane_from(s: &Session, p: &Params) -> Result<Option<(SketchPlane,
             .kernel
             .face_plane(&body.shape, face)?
             .ok_or_else(|| EngineError::NotAvailable("sketching on curved faces isn't supported yet".into()))?;
-        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.legacy_face_axes)
+        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.face_axes)
             .ok_or_else(|| EngineError::BadParams("face has no usable normal".into()))?;
         (plane, Some(body_id))
     } else if p.has("construction") {

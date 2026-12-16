@@ -409,11 +409,7 @@ impl Workspace {
             for i in &mut d.images {
                 i.visible = false;
             }
-            if let Some(ids) = &self.isolated {
-                for b in &mut d.bodies {
-                    b.visible &= ids.contains(&b.id);
-                }
-            }
+            self.hide_outside_isolation(&mut d);
             return std::borrow::Cow::Owned(d);
         }
         // View ▸ Show Sketches off: in the Visualized look only the sketch being edited stays.
@@ -439,20 +435,32 @@ impl Workspace {
             }
             return std::borrow::Cow::Owned(d);
         }
-        match &self.isolated {
-            None => base,
-            Some(ids) => {
-                let mut d = base.into_owned();
-                for b in &mut d.bodies {
-                    b.visible &= ids.contains(&b.id);
-                }
-                for s in &mut d.sketches {
-                    if Some(s.id) != self.session.active_sketch {
-                        s.visible = false;
-                    }
-                }
-                std::borrow::Cow::Owned(d)
-            }
+        if self.isolated.is_none() {
+            return base;
+        }
+        let mut d = base.into_owned();
+        self.hide_outside_isolation(&mut d);
+        std::borrow::Cow::Owned(d)
+    }
+
+    fn hide_outside_isolation(&self, d: &mut shapecraft_doc::Document) {
+        if self.isolated.is_none() {
+            return;
+        }
+        for b in &mut d.bodies {
+            b.visible &= self.isolation_shows(b.id);
+        }
+        for s in &mut d.sketches {
+            s.visible &= Some(s.id) == self.session.active_sketch || self.isolation_shows(s.id);
+        }
+        for i in &mut d.images {
+            i.visible &= self.isolation_shows(i.id);
+        }
+        for p in &mut d.planes {
+            p.visible &= self.isolation_shows(p.id);
+        }
+        for a in &mut d.axes {
+            a.visible &= self.isolation_shows(a.id);
         }
     }
 }

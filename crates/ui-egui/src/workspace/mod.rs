@@ -246,6 +246,10 @@ pub struct Workspace {
     /// Decals: thumbnails of the library's pictures, a picture being dragged onto a body, the decal picked on one,
     /// and whether its centre handle is being dragged.
     pub decal_thumbs: std::collections::HashMap<u64, (std::sync::Arc<shapecraft_doc::Pixels>, egui::TextureHandle)>,
+    /// The Items rows' small pictures, by item.
+    pub picture_icons: std::collections::HashMap<u64, (std::sync::Arc<shapecraft_doc::Pixels>, egui::TextureHandle)>,
+    /// What a double-click picked as a whole chain of sketch curves: while that's the selection, its points show picked too.
+    pub(crate) chain_picked: Option<Vec<Pick>>,
     pub decal_drag: Option<ItemId>,
     pub decal_sel: Option<ItemId>,
     pub decal_handle: bool,
@@ -440,6 +444,8 @@ pub struct Workspace {
     pub renaming: Option<(Option<ItemId>, String, bool)>,
     /// A right-click menu on an Items row.
     pub(crate) item_menu: Option<(ItemId, Pos2)>,
+    /// The picture whose opacity slider is open, the point it stands on, and the opacity before the drag in hand.
+    pub(crate) image_opacity: Option<(ItemId, Pos2, Option<f32>)>,
     /// The Items sidebar's filter (index into its choices) and which of its menus is open.
     pub(crate) items_filter: usize,
     /// The Items sidebar's search text ("Search Items").
@@ -454,6 +460,8 @@ pub struct Workspace {
     pub(crate) dim_edit: Option<viewport::DimEdit>,
     /// Isolate: only these bodies are shown (and pickable).
     pub isolated: Option<Vec<ItemId>>,
+    /// The first id an item made since isolating can have: those show as well.
+    pub(crate) isolated_before: u64,
     /// Show Menu Button Labels ▸ On Hover: whether the left and the right column were under the pointer last frame.
     pub(crate) labels_hover: [bool; 2],
     pub show_shortcuts: bool,
@@ -893,6 +901,8 @@ impl Workspace {
             vis_alpha_draft: None,
             side_column: "side",
             decal_thumbs: std::collections::HashMap::new(),
+            picture_icons: std::collections::HashMap::new(),
+            chain_picked: None,
             decal_drag: None,
             decal_sel: None,
             decal_handle: false,
@@ -1001,6 +1011,7 @@ impl Workspace {
             measure_cache: None,
             renaming: None,
             item_menu: None,
+            image_opacity: None,
             items_filter: 0,
             items_search: String::new(),
             items_cursor: None,
@@ -1009,6 +1020,7 @@ impl Workspace {
             section: None,
             dim_edit: None,
             isolated: None,
+            isolated_before: 0,
             labels_hover: [false; 2],
             show_shortcuts: false,
             calibrating: None,
