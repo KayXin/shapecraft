@@ -21,8 +21,8 @@ projects).**
   projects save as they always did.
 ### Fixed
 - **Imported bodies stay in their folder.** Some renamed or copied bodies landed loose at the bottom of Items.
-- **Imported materials keep their own colour.** Wood, fabric and the like came in pale green when the project didn't
-  set a colour of its own.
+- **Imported materials keep their own colour,** built-in ones and those you made yourself. Wood, fabric and the like
+  came in pale green when the project didn't set a colour for them.
 - **Colours painted on single faces land on the right part** in imported projects.
 - **Outlines no longer show through thin walls** when a large model is seen from far off.
 - **Offset Face works on turned parts.** Pulling a face outward failed on many bodies that don't stand upright.

@@ -237,13 +237,14 @@ fn palette(c: &rusqlite::Connection) -> Result<BTreeMap<i64, Option<[f32; 3]>>> 
         return Ok(out);
     }
     let number = column(c, "MaterialInstances", "DefinitionID", "0");
+    let materials = crate::materials::Materials::read(c);
     let mut q = c.prepare(&format!("SELECT InstanceID, {number}, Properties FROM MaterialInstances"))?;
     let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, text(r.get(2)?))))?;
     for (id, number, props) in rows.flatten().take(100_000) {
         let json: serde_json::Value = serde_json::from_str(&props).unwrap_or_default();
         // RGBA in one number.
         let Some(rgba) = json["baseColor"].as_u64() else { continue };
-        out.insert(id, crate::materials::colour(number, rgba));
+        out.insert(id, materials.colour(number, rgba));
     }
     Ok(out)
 }

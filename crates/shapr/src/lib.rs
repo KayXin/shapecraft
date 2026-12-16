@@ -1613,13 +1613,14 @@ fn items(
             materials.insert(w, (*name_id, m));
         }
     }
+    let known = materials::Materials::read(c);
     let colour = |instance: i64| -> Option<[f32; 3]> {
         let (number, props): (i64, Vec<u8>) = c
             .query_row("SELECT DefinitionID, Properties FROM MaterialInstances WHERE InstanceID = ?1", [instance], |r| {
                 Ok((r.get(0)?, blob(r.get(1)?)))
             })
             .ok()?;
-        materials::colour(number, unpack(&props)?.as_array()?.first()?.as_u64()?)
+        known.colour(number, unpack(&props)?.as_array()?.first()?.as_u64()?)
     };
     // A rename adds a name row on the anchor of the old one, and a copy of a body adds a
     // nameless row beside the named one: the item is the anchor, its display the newest name
@@ -3252,13 +3253,14 @@ impl FacePaint {
         }
         paint.import_of = import_slots(c, steps)?.into_iter().filter_map(|(id, pid)| Some((pid?, id))).collect();
         let mut palette: BTreeMap<String, Option<[f32; 3]>> = BTreeMap::new();
+        let materials = materials::Materials::read(c);
         {
             let mut q = c.prepare("SELECT InstanceID, DefinitionID, Properties FROM MaterialInstances")?;
             let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, blob(r.get(2)?))))?;
             for (id, number, props) in rows.flatten().take(100_000) {
                 let Some(rgba) = unpack(&props).and_then(|v| v.as_array()?.first()?.as_u64()) else { continue };
                 // The default grey is no colour: the body's own shows.
-                palette.insert(id.to_string(), materials::colour(number, rgba));
+                palette.insert(id.to_string(), materials.colour(number, rgba));
             }
         }
         let mut name = c.prepare("SELECT Type, Data FROM HistoryNames WHERE NameID = ?1")?;
