@@ -2539,7 +2539,11 @@ mod placing_tests {
         ];
         let circle = Element::Curve { entity: 0 };
         let line = Element::Segment { entity: 1, index: 0 };
-        for c in [Constraint::Concentric { a: circle, b: rim }, Constraint::Equal { a: circle, b: rim }, Constraint::Parallel { a: line, b: side }] {
+        for c in [
+            Constraint::Concentric { a: circle, b: rim },
+            Constraint::Equal { a: circle, b: rim },
+            Constraint::Parallel { a: line, b: side },
+        ] {
             let all = vec![c.clone()];
             let solved = solve(&es, &all, &BTreeSet::new()).unwrap_or_else(|| panic!("{c:?}"));
             assert!(residuals(&solved, &c).unwrap().iter().all(|r| r.abs() < 1e-6), "{c:?}");

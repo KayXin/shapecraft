@@ -823,6 +823,9 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     if kind == "horizontal_vertical" && !p.has("entities") && (p.has("elements") || picked_points(s, p)?.len() == 2) {
         return level_points(s, p);
     }
+    if let Some(done) = body_constraint(s, p, kind)? {
+        return Ok(done);
+    }
     if matches!(kind, "coincident" | "midpoint") && !p.has("entities") && (p.has("elements") || !picked_points(s, p)?.is_empty()) {
         return point_on(s, p, kind);
     }
@@ -932,6 +935,109 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     sketch.entities = solved;
     sketch.constraints = all;
     Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": c.label() }))
+}
+
+/// Concentric, Tangent, Equal, Parallel, Perpendicular or Coincident between one picked element of the sketch and one
+/// picked body edge on its plane, the edge holding still. `None` when no body edge is picked (nor recorded).
+fn body_constraint(s: &mut Session, p: &Params, kind: &str) -> Result<Option<Value>> {
+    use shapecraft_doc::EdgeShape;
+    use shapecraft_doc::constraints::Element;
+
+    if !matches!(kind, "concentric" | "tangent" | "equal" | "parallel" | "perpendicular" | "coincident")
+        || p.has("entities")
+        || p.has("elements")
+    {
+        return Ok(None);
+    }
+    let id = target_sketch(s, p)?;
+    let recorded = s.replaying && p.has("holds");
+    let (a, b) = if recorded {
+        let [a, b]: [Element; 2] = p.parse("holds")?;
+        if !b.on_body() {
+            return Ok(None);
+        }
+        let label = match kind {
+            "concentric" => "Concentric",
+            "tangent" => "Tangent",
+            "equal" => "Equal",
+            "parallel" => "Parallel",
+            "perpendicular" => "Perpendicular",
+            _ => "Coincident",
+        };
+        // The edge is gone at this step: the constraint goes with it.
+        let Some(b) = (!s.links_off).then(|| crate::links::now(s, id, b)).flatten() else {
+            return Ok(Some(json!({ "kind": label })));
+        };
+        (a, b)
+    } else {
+        let edges: Vec<(ItemId, u32)> = s
+            .selection
+            .iter()
+            .filter_map(|pk| match *pk {
+                Pick::Edge { body, edge } => Some((body, edge)),
+                _ => None,
+            })
+            .collect();
+        if edges.is_empty() {
+            return Ok(None);
+        }
+        let refuse = || EngineError::NotAvailable("pick one sketch element and one body edge on the sketch's plane".into());
+        let sk = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+        let own: Vec<Element> = s
+            .selection
+            .iter()
+            .filter_map(|pk| match *pk {
+                Pick::SketchEntity { sketch, entity } if sketch == id => match sk.entities.get(entity as usize) {
+                    Some(SketchEntity::Line { .. }) => Some(Element::Segment { entity, index: 0 }),
+                    Some(SketchEntity::Circle { .. } | SketchEntity::Arc { .. }) => Some(Element::Curve { entity }),
+                    _ => None,
+                },
+                _ => pk.point_element(sk),
+            })
+            .collect();
+        let (&[(body, edge)], &[a]) = (edges.as_slice(), own.as_slice()) else { return Err(refuse()) };
+        if s.selection.len() != 2 {
+            return Err(refuse());
+        }
+        let b = crate::links::picked_edge(s, id, body, edge).ok_or_else(refuse)?;
+        (a, b)
+    };
+    let Element::BodyEdge { shape, .. } = b else { return Err(EngineError::NotAvailable("pick a body edge on the sketch's plane".into())) };
+    let round = matches!(shape, EdgeShape::Circle(_) | EdgeShape::Arc(_));
+    let is_point = matches!(a, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. });
+    let (line, curve) = (matches!(a, Element::Segment { .. }), matches!(a, Element::Curve { .. }));
+    let c = match kind {
+        "concentric" if curve && round => Constraint::Concentric { a, b },
+        "equal" if (curve && round) || (line && !round) => Constraint::Equal { a, b },
+        "parallel" if line && !round => Constraint::Parallel { a, b },
+        "perpendicular" if line && !round => Constraint::Perpendicular { a, b },
+        "tangent" if line && round => Constraint::Tangent { a, b, inside: false },
+        // The line goes first, as the tangent reads it.
+        "tangent" if curve && !round => Constraint::Tangent { a: b, b: a, inside: false },
+        "coincident" if is_point => Constraint::Coincident { a, b },
+        _ if recorded => return Ok(Some(json!({ "kind": kind }))),
+        "concentric" => return Err(EngineError::NotAvailable("pick a circle or an arc and a round body edge".into())),
+        "coincident" => return Err(EngineError::NotAvailable("pick a point and a body edge".into())),
+        "tangent" => return Err(EngineError::NotAvailable("pick a line and a round body edge, or a curve and a straight one".into())),
+        "equal" => return Err(EngineError::NotAvailable("pick a curve and a round body edge, or a line and a straight one".into())),
+        _ => return Err(EngineError::NotAvailable("pick a line and a straight body edge".into())),
+    };
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    if sketch.constraints.contains(&c) {
+        return Err(EngineError::NotAvailable(format!("already {}", c.label().to_lowercase())));
+    }
+    let mut all = sketch.constraints.clone();
+    all.push(c.clone());
+    let solved = solve_added(&sketch.entities, &all, &BTreeSet::new()).ok_or_else(|| {
+        EngineError::NotAvailable(format!("{} can't be added: it conflicts with the sketch's other constraints", c.label()))
+    })?;
+    sketch.entities = solved;
+    sketch.constraints = all;
+    let index = sketch.constraints.len() - 1;
+    if !s.replaying {
+        crate::links::record_dimension(s, p, a, b);
+    }
+    Ok(Some(json!({ "constraint": index, "kind": c.label() })))
 }
 
 /// Solves a sketch for the constraint just added (the last one), with `pinned` holding still. Curves that points are

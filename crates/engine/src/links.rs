@@ -116,10 +116,12 @@ pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2) -> Opt
 
 /// The straight edge a new dimension can use at this sketch's step.
 pub(crate) fn dimension_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
+    picked_edge(s, sketch, body, edge).filter(|e| matches!(e, Element::BodyEdge { shape: EdgeShape::Line(_), .. }))
+}
+
+/// The edge a new constraint can use at this sketch's step: one lying on its plane, straight or round.
+pub(crate) fn picked_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
     let shape = EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)?;
-    if !matches!(shape, EdgeShape::Line(_)) {
-        return None;
-    }
     let bodies = s.bodies_at_sketch()?;
     let b = bodies.iter().find(|b| b.id == body)?;
     let (edge, shape) = if s.editing_past() {
