@@ -721,6 +721,8 @@ impl Workspace {
 
     fn click_at(&mut self, c: Pos2, shift: bool) {
         self.items_focus = false;
+        // A click that starts something new hides the last shape's sizes (one that finishes a shape shows its own).
+        self.just_drawn.clear();
         // A fillet's Edge ▸ Edit...: a click on an edge of its body picks it or lets it go; nothing else is picked.
         if let Some(ed) = self.edge_edit.as_ref() {
             let body = ed.body;
@@ -3628,5 +3630,45 @@ mod open_step_click_tests {
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert_eq!(ws.history.open, Some(step));
         assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod hiding_sizes {
+    use egui::pos2;
+
+    use super::super::in_app::{pass, sketch_with, tap};
+    use crate::workspace::Workspace;
+    use crate::workspace::tools::Tool;
+
+    /// An open sketch with a rectangle just drawn with the Rectangle tool, its sizes up and the tool still waiting. Clicks a
+    /// second apart (two within egui's double-click time are one double-click), left of the constraint column.
+    fn just_drew_a_rectangle() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = sketch_with(&[]);
+        ws.tool = Tool::Rectangle { first: None };
+        tap(&ctx, &mut ws, pos2(520.0, 500.0));
+        pass(&ctx, &mut ws, 1.0);
+        tap(&ctx, &mut ws, pos2(660.0, 400.0));
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!(ws.session.active_sketch().unwrap().entities.len(), 4);
+        assert!(!ws.just_drawn.is_empty() && !ws.entity_dims().is_empty(), "its sizes show");
+        (ws, ctx)
+    }
+
+    #[test]
+    fn the_next_shapes_first_click_hides_the_last_ones_sizes() {
+        let (mut ws, ctx) = just_drew_a_rectangle();
+        tap(&ctx, &mut ws, pos2(560.0, 650.0));
+        assert!(matches!(ws.tool, Tool::Rectangle { first: Some(_) }), "the next one started");
+        assert!(ws.just_drawn.is_empty() && ws.entity_dims().is_empty());
+    }
+
+    #[test]
+    fn a_click_on_empty_canvas_hides_the_last_shapes_sizes() {
+        let (mut ws, ctx) = just_drew_a_rectangle();
+        ws.tool = Tool::Idle;
+        tap(&ctx, &mut ws, pos2(560.0, 650.0));
+        assert!(ws.just_drawn.is_empty() && ws.entity_dims().is_empty());
     }
 }
