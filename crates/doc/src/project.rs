@@ -13,16 +13,27 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// The newest version, which only a project with an offset dimension is saved as. Each project gets the lowest version
-/// that can hold it, so earlier versions keep opening it, and one they would misread says it was made by a newer
-/// ShapeCraft instead.
-pub const FILE_VERSION: u32 = 4;
+/// The newest version, which only a project too large for one bodies file is saved as ([`PARTS_DIR`]). Each project gets
+/// the lowest version that can hold it, so earlier versions keep opening it, and one they would misread says it was made
+/// by a newer ShapeCraft instead.
+pub const FILE_VERSION: u32 = 5;
+/// Projects with an offset dimension.
+const FILE_VERSION_OFFSETS: u32 = 4;
 /// Projects with mesh bodies.
 const FILE_VERSION_MESHES: u32 = 3;
 /// All others: sketches on faces line up with the standard views (older files keep their frame: `legacy_face_axes`).
 const FILE_VERSION_NO_MESHES: u32 = 2;
 /// The folder mesh bodies' triangles are kept in, one file each (`Facets::to_bytes`).
 pub const MESHES_DIR: &str = "meshes";
+/// The folder a large project's bodies are kept in, as STEP files of a few dozen bodies each. One STEP file of them all
+/// takes several times its size in memory to write or read (12 GB for 3000 bodies), and has to be written whole for
+/// every change; here only the files whose bodies changed are.
+pub const PARTS_DIR: &str = "bodies";
+/// Projects with more faces than this have their bodies in [`PARTS_DIR`].
+const PARTS_FROM: u64 = 20_000;
+/// The most faces and bodies one of those files gets (a body with more has one of its own).
+const PART_FACES: u64 = 4_000;
+const PART_BODIES: usize = 64;
 pub const PROJECT_FILE: &str = "project.json";
 pub const BODIES_FILE: &str = "bodies.step";
 /// The other name saves take turns with, so a save never touches the file the project currently points at.
@@ -78,6 +89,9 @@ struct ProjectFile {
     /// That file's size and FNV-1a hash as saved, so a stale copy of it (the same name two saves ago) is told apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bodies_check: Option<(u64, u64)>,
+    /// A large project's bodies files, instead of the one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<PartRecord>,
     bodies: Vec<BodyRecord>,
     sketches: Vec<SketchRecord>,
     #[serde(default)]
@@ -124,6 +138,14 @@ fn no_poses(p: &crate::PrintSettings) -> bool {
 
 /// The Shapr3D file a project came from.
 pub const SHAPR_SOURCE: &str = "source.shapr";
+
+/// One file in [`PARTS_DIR`]: its name, size and hash, and the bodies it holds, in order.
+#[derive(Clone, Serialize, Deserialize)]
+struct PartRecord {
+    file: String,
+    check: (u64, u64),
+    bodies: Vec<ItemId>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct BodyRecord {
@@ -178,9 +200,15 @@ pub fn set_deflection(mm: f64) {
 }
 
 pub fn save(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<(), ProjectError> {
+    save_split(doc, kernel, dir, PARTS_FROM)
+}
+
+/// [`save`], with the bodies in files of their own ([`PARTS_DIR`]) from this many faces on.
+#[doc(hidden)]
+pub fn save_split(doc: &Document, kernel: &dyn Kernel, dir: &Path, parts_from: u64) -> Result<(), ProjectError> {
     fs::create_dir_all(dir)?;
     let file = file_of(doc);
-    save_file(doc, file, kernel, dir)
+    save_file(doc, file, kernel, dir, parts_from)
 }
 
 /// The lowest version that can hold the document (see [`FILE_VERSION`]).
@@ -190,7 +218,7 @@ fn version_of(doc: &Document) -> u32 {
     if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
         || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(makes_offset)
     {
-        FILE_VERSION
+        FILE_VERSION_OFFSETS
     } else if doc.bodies.iter().any(Body::is_mesh) {
         FILE_VERSION_MESHES
     } else {
@@ -211,6 +239,7 @@ fn file_of(doc: &Document) -> ProjectFile {
         sketch_counter,
         bodies_file: default_bodies_file(),
         bodies_check: None,
+        parts: Vec::new(),
         bodies: doc
             .bodies
             .iter()
@@ -305,22 +334,135 @@ fn tmp_name(path: &Path) -> PathBuf {
 
 /// Size and FNV-1a hash of a file's bytes.
 pub fn file_check(path: &Path) -> std::io::Result<(u64, u64)> {
-    let bytes = fs::read(path)?;
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in &bytes {
-        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+    use std::io::Read;
+    // Piece by piece: a large project's file is gigabytes.
+    let mut file = fs::File::open(path)?;
+    let mut piece = vec![0u8; 1 << 20];
+    let (mut len, mut h): (u64, u64) = (0, 0xcbf29ce484222325);
+    loop {
+        let n = match file.read(&mut piece) {
+            Ok(0) => return Ok((len, h)),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        len += n as u64;
+        for b in piece.iter().take(n) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+        }
     }
-    Ok((bytes.len() as u64, h))
+}
+
+/// The parts each project was last saved or opened with, and which shapes are in them: those still the same needn't be
+/// written again.
+type KnownParts = std::collections::HashMap<PathBuf, Vec<(PartRecord, Vec<shapecraft_kernel::ShapeMark>)>>;
+static KNOWN_PARTS: std::sync::Mutex<Option<KnownParts>> = std::sync::Mutex::new(None);
+
+fn known_parts<R>(f: impl FnOnce(&mut KnownParts) -> R) -> R {
+    f(KNOWN_PARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default())
+}
+
+/// Whether the bodies go to files of their own ([`PARTS_DIR`]).
+fn in_parts(doc: &Document, kernel: &dyn Kernel, from: u64) -> bool {
+    let mut faces = 0;
+    doc.bodies.iter().filter(|b| !b.is_mesh()).any(|b| {
+        faces += u64::from(kernel.face_count(&b.shape).unwrap_or(0));
+        faces > from
+    })
+}
+
+/// Writes the bodies to [`PARTS_DIR`], a file at a time; files whose bodies are all as they were stay.
+fn write_parts(doc: &Document, kernel: &dyn Kernel, dir: &Path) -> Result<Vec<PartRecord>, ProjectError> {
+    let folder = dir.join(PARTS_DIR);
+    fs::create_dir_all(&folder)?;
+    let bodies: std::collections::HashMap<ItemId, &Body> = doc.bodies.iter().filter(|b| !b.is_mesh()).map(|b| (b.id, b)).collect();
+    let mut kept: Vec<(PartRecord, Vec<shapecraft_kernel::ShapeMark>)> = known_parts(|k| k.get(dir).cloned()).unwrap_or_default();
+    kept.retain(|(part, marks)| {
+        part.bodies.len() == marks.len()
+            && part.bodies.iter().zip(marks).all(|(id, m)| bodies.get(id).is_some_and(|b| m.is(&b.shape)))
+            && fs::metadata(folder.join(&part.file)).is_ok_and(|m| m.len() == part.check.0)
+    });
+    let done: std::collections::HashSet<ItemId> = kept.iter().flat_map(|(p, _)| p.bodies.iter().copied()).collect();
+    let mut batch: Vec<&Body> = Vec::new();
+    let mut faces = 0;
+    let mut left = doc.bodies.iter().filter(|b| !b.is_mesh() && !done.contains(&b.id)).peekable();
+    while let Some(body) = left.next() {
+        faces += u64::from(kernel.face_count(&body.shape).unwrap_or(0));
+        batch.push(body);
+        let next = left.peek().map(|b| u64::from(kernel.face_count(&b.shape).unwrap_or(0)));
+        if batch.len() < PART_BODIES && next.is_some_and(|n| faces + n <= PART_FACES) {
+            continue;
+        }
+        let tmp = folder.join(".~part.tmp");
+        let shapes: Vec<_> = batch.iter().map(|b| b.shape.clone()).collect();
+        kernel.write_step(&shapes, &tmp)?;
+        sync(&tmp)?;
+        let check = file_check(&tmp)?;
+        // Named by its first body and what's in it: a name never stands for anything else.
+        let file = format!("{}-{:016x}.step", batch.first().map_or(0, |b| b.id.0), check.1);
+        replace(&tmp, &folder.join(&file))?;
+        kept.push((PartRecord { file, check, bodies: batch.iter().map(|b| b.id).collect() }, shapes.iter().map(|s| s.mark()).collect()));
+        batch.clear();
+        faces = 0;
+    }
+    let parts = kept.iter().map(|(p, _)| p.clone()).collect();
+    known_parts(|k| k.insert(dir.to_path_buf(), kept));
+    Ok(parts)
+}
+
+/// The shapes a project's [`PARTS_DIR`] holds, in the order of `want`, read a file at a time.
+fn read_parts(
+    kernel: &dyn Kernel,
+    dir: &Path,
+    parts: &[PartRecord],
+    want: &[ItemId],
+) -> Result<Vec<shapecraft_kernel::Shape>, ProjectError> {
+    let mut shapes = std::collections::HashMap::new();
+    let mut known = Vec::with_capacity(parts.len());
+    for part in parts {
+        // The name comes from a file and picks a path to read: only ever one of ours.
+        if !part.file.ends_with(".step")
+            || !part.file.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+            || part.file.contains("..")
+        {
+            return Err(ProjectError::Invalid(format!("unknown bodies file {:?}", part.file)));
+        }
+        let read = read_bodies(kernel, &dir.join(PARTS_DIR).join(&part.file), part.bodies.len())?;
+        known.push((part.clone(), read.iter().map(|s| s.mark()).collect()));
+        shapes.extend(part.bodies.iter().copied().zip(read));
+    }
+    let out: Vec<_> = want.iter().filter_map(|id| shapes.get(id).cloned()).collect();
+    if out.len() != want.len() {
+        return Err(ProjectError::Bodies(format!("the bodies files have {} bodies, project.json lists {}", out.len(), want.len())));
+    }
+    known_parts(|k| k.insert(dir.to_path_buf(), known));
+    Ok(out)
+}
+
+/// Whether a file isn't the one project.json was saved with. There but not that one: an older file of the same name,
+/// the new one still on its way. Missing: on its way if project.json just arrived; long missing, it's a copy that lost it
+/// (rebuilt then).
+fn still_coming(dir: &Path, path: &Path, want: (u64, u64)) -> bool {
+    match file_check(path) {
+        Ok(got) => got != want,
+        Err(_) => fs::metadata(dir.join(PROJECT_FILE))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < std::time::Duration::from_secs(600))),
+    }
 }
 
 /// A failed or interrupted save must leave the last good project. The bodies go to the name the project isn't using,
 /// and renaming `project.json` into place, last, is the one moment the save takes effect.
-fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &Path) -> Result<(), ProjectError> {
+fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &Path, parts_from: u64) -> Result<(), ProjectError> {
     let current = fs::read(dir.join(PROJECT_FILE)).ok().and_then(|b| serde_json::from_slice::<BodiesRef>(&b).ok());
     let using_first = current.is_some_and(|c| c.bodies_file == BODIES_FILE);
     file.bodies_file = if using_first { BODIES_FILE_NEXT } else { BODIES_FILE }.to_string();
     let exact = doc.bodies.iter().any(|b| !b.is_mesh());
-    if exact {
+    let split = exact && in_parts(doc, kernel, parts_from);
+    if split {
+        file.parts = write_parts(doc, kernel, dir)?;
+        file.version = FILE_VERSION;
+    } else if exact {
         let step_path = dir.join(&file.bodies_file);
         let step_tmp = tmp_name(&step_path);
         let shapes: Vec<_> = doc.bodies.iter().filter(|b| !b.is_mesh()).map(|b| b.shape.clone()).collect();
@@ -386,8 +528,19 @@ fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &P
     let _ = fs::remove_file(dir.join("project.json.tmp"));
     // Saved. The old bodies go, and with no exact bodies neither name is in use.
     for name in [BODIES_FILE, BODIES_FILE_NEXT] {
-        if name != file.bodies_file || !exact {
+        if name != file.bodies_file || !exact || split {
             let _ = fs::remove_file(dir.join(name));
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir.join(PARTS_DIR)) {
+        for e in entries.flatten() {
+            if !file.parts.iter().any(|p| *p.file == *e.file_name().to_string_lossy()) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        if !split {
+            let _ = fs::remove_dir(dir.join(PARTS_DIR));
+            known_parts(|k| k.remove(dir));
         }
     }
     if let Ok(entries) = fs::read_dir(&meshes_dir) {
@@ -410,23 +563,23 @@ pub fn load(kernel: &dyn Kernel, dir: &Path) -> Result<Document, ProjectError> {
     if ![BODIES_FILE, BODIES_FILE_NEXT].contains(&file.bodies_file.as_str()) {
         return Err(ProjectError::Invalid(format!("unknown bodies file {:?}", file.bodies_file)));
     }
-    let exact = file.bodies.iter().filter(|b| b.mesh.is_none()).count();
-    if let Some(want) = file.bodies_check
-        && exact > 0
-    {
-        let path = dir.join(&file.bodies_file);
-        // There but not the one saved with it: an older file of the same name, the new one still on its way.
-        // Missing: on its way if project.json just arrived; long missing, it's a copy that lost it (rebuilt then).
-        let recent = fs::metadata(dir.join(PROJECT_FILE))
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < std::time::Duration::from_secs(600)));
-        match file_check(&path) {
-            Ok(got) if got != want => return Err(ProjectError::StillSyncing),
-            Err(_) if recent => return Err(ProjectError::StillSyncing),
-            _ => {}
+    let exact: Vec<ItemId> = file.bodies.iter().filter(|b| b.mesh.is_none()).map(|b| b.id).collect();
+    if !file.parts.is_empty() && !exact.is_empty() {
+        // A name is only ever one content, so a size is enough to tell a file that's still arriving.
+        let here = |p: &PartRecord| fs::metadata(dir.join(PARTS_DIR).join(&p.file)).is_ok_and(|m| m.len() == p.check.0);
+        if file.parts.iter().any(|p| !here(p) && still_coming(dir, &dir.join(PARTS_DIR).join(&p.file), p.check)) {
+            return Err(ProjectError::StillSyncing);
         }
+        let shapes = read_parts(kernel, dir, &file.parts, &exact)?;
+        return build(file, shapes, kernel, Some(dir));
     }
-    let shapes = if exact == 0 { Vec::new() } else { read_bodies(kernel, &dir.join(&file.bodies_file), exact)? };
+    if let Some(want) = file.bodies_check
+        && !exact.is_empty()
+        && still_coming(dir, &dir.join(&file.bodies_file), want)
+    {
+        return Err(ProjectError::StillSyncing);
+    }
+    let shapes = if exact.is_empty() { Vec::new() } else { read_bodies(kernel, &dir.join(&file.bodies_file), exact.len())? };
     build(file, shapes, kernel, Some(dir))
 }
 
@@ -471,6 +624,47 @@ pub fn load_without_bodies(kernel: &dyn Kernel, dir: &Path) -> Result<Document, 
 
 /// Where `load_without_bodies` keeps a bodies file it couldn't read.
 pub const UNREADABLE_BODIES_FILE: &str = "bodies-unreadable.step";
+
+/// Each shape with its display mesh, made on up to eight cores.
+fn meshed(
+    kernel: &dyn Kernel,
+    shapes: Vec<shapecraft_kernel::Shape>,
+) -> Vec<(shapecraft_kernel::Shape, shapecraft_kernel::Result<shapecraft_kernel::Mesh>)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8).min(shapes.len());
+    let one = |s: &shapecraft_kernel::Shape| kernel.tessellate(s, deflection());
+    let mut made: Vec<Option<shapecraft_kernel::Result<shapecraft_kernel::Mesh>>> = shapes.iter().map(|_| None).collect();
+    if workers > 1 {
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let (tx, next, one, shapes) = (tx.clone(), &next, &one, &shapes);
+                scope.spawn(move || {
+                    while let Some((i, s)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, shapes.get(i)?))) {
+                        if tx.send((i, one(s))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for (i, mesh) in rx {
+                if let Some(slot) = made.get_mut(i) {
+                    *slot = Some(mesh);
+                }
+            }
+        });
+    }
+    shapes
+        .into_iter()
+        .zip(made)
+        .map(|(s, m)| {
+            let mesh = m.unwrap_or_else(|| one(&s));
+            (s, mesh)
+        })
+        .collect()
+}
 
 /// A document from its `project.json` contents and its bodies' shapes; pictures are read from `dir` when given.
 fn build(
@@ -574,7 +768,7 @@ fn build(
                 && f.normal().length() > 1e-6
         })
         .collect();
-    let mut shapes = shapes.into_iter();
+    let mut shapes = meshed(kernel, shapes).into_iter();
     for rec in file.bodies {
         // A mesh body reads its triangles; one whose file is gone (a copy without its meshes folder) is left out.
         let (shape, mesh, facets) = match &rec.mesh {
@@ -583,9 +777,8 @@ fn build(
                 (kernel.empty()?, Arc::new(facets.render_mesh()), Some(Arc::new(facets)))
             }
             None => {
-                let Some(shape) = shapes.next() else { break };
-                let mesh = Arc::new(kernel.tessellate(&shape, deflection())?);
-                (shape, mesh, None)
+                let Some((shape, mesh)) = shapes.next() else { break };
+                (shape, Arc::new(mesh?), None)
             }
         };
         let appearance = rec.appearance.and_then(Appearance::sanitized);
@@ -968,7 +1161,7 @@ pub fn rename(dir: &Path, name: &str) -> Result<PathBuf, ProjectError> {
     Ok(to)
 }
 
-/// Copies a project next to itself as "<name> copy", with its pictures.
+/// Copies a project next to itself as "<name> copy", with its pictures, meshes and bodies.
 pub fn duplicate(dir: &Path) -> Result<PathBuf, ProjectError> {
     let json = dir.join(PROJECT_FILE);
     let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&json)?)?;
@@ -976,7 +1169,7 @@ pub fn duplicate(dir: &Path) -> Result<PathBuf, ProjectError> {
     let parent = dir.parent().ok_or_else(|| ProjectError::Invalid("no parent folder".into()))?;
     let to = unique_dir(parent, &name);
     fs::create_dir_all(&to)?;
-    for sub in [Path::new(""), Path::new(IMAGES_DIR)] {
+    for sub in [Path::new(""), Path::new(IMAGES_DIR), Path::new(MESHES_DIR), Path::new(PARTS_DIR)] {
         let Ok(entries) = fs::read_dir(dir.join(sub)) else { continue };
         for e in entries.flatten().filter(|e| e.path().is_file()) {
             fs::create_dir_all(to.join(sub))?;

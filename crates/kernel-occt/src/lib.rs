@@ -167,9 +167,18 @@ fn exact_within<T: Send + 'static>(
 /// free-form bodies of 0.9 and 4 million triangles at 0.02 mm (80 million in all, most of a 20 GB import).
 const DISPLAY_TRIANGLES: f64 = 300_000.0;
 
-/// The deflection to show the shape with: `deflection`, or coarser for a body that would otherwise go past
-/// [`DISPLAY_TRIANGLES`]. Small bodies (under 2000 deflections across) are taken as they are; for larger ones a mesh
-/// 8× coarser, on a copy, says how many triangles the fine one would have (about inversely with the deflection).
+/// How far a body's display mesh may stray from it, as a part of its diagonal, where that is more than the set
+/// deflection: a third of a pixel with the body filling a 1000-pixel view. A 2 m part at 0.02 mm is all triangles no
+/// one can see, and they are what a large project's memory goes to.
+const DISPLAY_PART: f64 = 3e-4;
+
+/// How far round edges and faces may turn from one point to the next (radians): 32 points round a hole, however small
+/// next to its body.
+const DISPLAY_ANGLE: f64 = 0.2;
+
+/// The deflection to show the shape with: `deflection`, coarser for a large body ([`DISPLAY_PART`]), and coarser still
+/// for one that would go past [`DISPLAY_TRIANGLES`]: a mesh 8× coarser, on a copy, says how many triangles the fine one
+/// would have (about inversely with the deflection).
 fn display_deflection(shape: &Shape, deflection: f64) -> Result<f64> {
     finite("tessellate", &[deflection])?;
     if deflection <= 0.0 {
@@ -178,13 +187,15 @@ fn display_deflection(shape: &Shape, deflection: f64) -> Result<f64> {
     let s = raw(shape)?;
     let (mut diagonal, mut n): (f64, std::ffi::c_long) = (0.0, 0);
     // SAFETY: shape alive; out-pointers valid. A zero deflection only measures the box.
-    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, 0.0, 0.35, &mut diagonal, &mut n) })?;
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, 0.0, DISPLAY_ANGLE, &mut diagonal, &mut n) })?;
     if !(diagonal.is_finite() && diagonal / deflection > 2000.0) {
         return Ok(deflection);
     }
+    // A finer (or coarser) Tessellation Quality moves it along.
+    let deflection = deflection.max(diagonal * DISPLAY_PART * deflection / 0.02);
     let coarse = deflection * 8.0;
     // SAFETY: as above.
-    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, coarse, 0.35, &mut diagonal, &mut n) })?;
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, coarse, DISPLAY_ANGLE, &mut diagonal, &mut n) })?;
     let fine = n as f64 * 8.0;
     Ok(if fine > DISPLAY_TRIANGLES { (deflection * fine / DISPLAY_TRIANGLES).min(diagonal * 0.01) } else { deflection })
 }
@@ -366,7 +377,7 @@ impl Kernel for OcctKernel {
     }
 
     fn tessellate(&self, shape: &Shape, deflection: f64) -> Result<Mesh> {
-        mesh_of(shape, display_deflection(shape, deflection)?, 0.35, false)
+        mesh_of(shape, display_deflection(shape, deflection)?, DISPLAY_ANGLE, false)
     }
 
     fn mesh_within(&self, shape: &Shape, tolerance: f64, angle: f64) -> Result<Mesh> {

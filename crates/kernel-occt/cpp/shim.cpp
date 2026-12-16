@@ -395,7 +395,7 @@ double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock:
 
 bool stop_now() { return (g_cancellable && g_cancel.load()) || (g_deadline > 0.0 && now_s() > g_deadline); }
 
-void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle);
+TopoDS_Shape meshed_copy(const TopoDS_Shape& shape, double deflection, double angle);
 
 class SkProgress : public Message_ProgressIndicator {
  public:
@@ -563,8 +563,9 @@ int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, doub
     *meshed = mode == 1 || dense_bsplines(s->shape);
     if (*meshed) {
       // Integrating dense free-form surfaces exactly can take OCCT practically forever (#20): such a body's
-      // properties come from its display triangulation (one made here when it has none, at 1% of its size: its
-      // volume agrees with the display mesh's to 0.01%, and it takes seconds where 0.02 mm takes minutes).
+      // properties come from its triangles (its own when it is nothing but triangles, else made here at 0.2% of its
+      // size: the volume agrees with a 0.02 mm mesh's to 0.01%, and it takes seconds where that takes minutes).
+      TopoDS_Shape of = s->shape;
       bool has_mesh = true;
       for (TopExp_Explorer fx(s->shape, TopAbs_FACE); fx.More() && has_mesh; fx.Next()) {
         TopLoc_Location loc;
@@ -574,10 +575,10 @@ int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, doub
         Bnd_Box box;
         BRepBndLib::Add(s->shape, box);
         double size = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
-        mesh_watched(s->shape, std::max(0.02, size * 1e-2), 0.5);
+        of = meshed_copy(s->shape, std::max(0.02, size * 2e-3), 0.35);
       }
-      BRepGProp::VolumeProperties(s->shape, vol, Standard_False, Standard_False, Standard_True);
-      BRepGProp::SurfaceProperties(s->shape, surf, Standard_False, Standard_True);
+      BRepGProp::VolumeProperties(of, vol, Standard_False, Standard_False, Standard_True);
+      BRepGProp::SurfaceProperties(of, surf, Standard_False, Standard_True);
     } else if (suspect) {
       // 1e-4 relative: the wrapped faces converge to the same volume from 1e-3 down; tighter only costs time.
       BRepGProp::VolumeProperties(s->shape, vol, 1e-4);
@@ -674,8 +675,9 @@ bool meshed_at(const TopoDS_Shape& shape, double deflection) {
   return any;
 }
 
-void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle) {
-  if (meshed_at(shape, deflection)) return;
+// The shape meshed, on a copy that shares its geometry: the triangles are taken from there and go with it. Left on the
+// shape itself they'd stay for as long as the body does, a second and larger copy of every mesh on screen.
+TopoDS_Shape meshed_copy(const TopoDS_Shape& shape, double deflection, double angle) {
   struct Job {
     TopoDS_Shape copy;
     std::mutex m;
@@ -700,14 +702,7 @@ void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle) {
     throw Standard_Failure("meshing this body ran past two minutes");
   }
   if (job->code != 0) throw Standard_Failure("meshing this body failed");
-  // The copy's faces come in the same order as the shape's: their triangles go over.
-  BRep_Builder builder;
-  TopExp_Explorer from(job->copy, TopAbs_FACE), to(shape, TopAbs_FACE);
-  for (; from.More() && to.More(); from.Next(), to.Next()) {
-    TopLoc_Location loc;
-    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(TopoDS::Face(from.Current()), loc);
-    if (!tri.IsNull()) builder.UpdateFace(TopoDS::Face(to.Current()), tri);
-  }
+  return job->copy;
 }
 
 }  // namespace
@@ -744,8 +739,7 @@ int sk_mesh_estimate(const SkShape* s, double deflection, double angle, double* 
     *diagonal = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
     *triangles = 0;
     if (deflection <= 0.0) return 0;
-    TopoDS_Shape copy = BRepBuilderAPI_Copy(s->shape, Standard_False, Standard_False).Shape();
-    mesh_watched(copy, deflection, angle);
+    TopoDS_Shape copy = meshed_copy(s->shape, deflection, angle);
     long n = 0;
     for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next()) {
       TopLoc_Location loc;
@@ -761,9 +755,8 @@ int sk_mesh_estimate(const SkShape* s, double deflection, double angle, double* 
 // coarser mesh never came of it).
 int sk_tessellate(const SkShape* s, double deflection, double angle, int fresh, SkMesh** out) {
   return guard([&] {
-    TopoDS_Shape shape = s->shape;
-    if (fresh) shape = BRepBuilderAPI_Copy(shape, Standard_False, Standard_False).Shape();
-    mesh_watched(shape, deflection, angle);
+    // A body that is nothing but triangles shows those.
+    TopoDS_Shape shape = !fresh && meshed_at(s->shape, deflection) ? s->shape : meshed_copy(s->shape, deflection, angle);
     auto mesh = new SkMesh();
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);

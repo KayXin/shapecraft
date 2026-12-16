@@ -553,3 +553,74 @@ fn a_revolved_dome_meshes_inside_itself_after_reopening() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A large project's bodies go to files of a few dozen each. Only files whose bodies changed are written again, files no
+/// longer used go, and a file that hasn't arrived yet (a sync app) holds the project back instead of losing bodies.
+#[test]
+fn a_large_projects_bodies_are_saved_in_parts() {
+    use shapecraft_doc::project;
+    let dir = std::env::temp_dir().join(format!("shapecraft-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = session();
+    let body = |s: &mut Session, x: f64, h: f64| {
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"center": [x, 0], "size": [4, 4]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": h})).unwrap();
+    };
+    for i in 0..70 {
+        body(&mut s, f64::from(i) * 10.0, 1.0 + f64::from(i));
+    }
+    let kernel = crate::tests::kernel();
+    let files = || {
+        let mut v: Vec<(String, std::time::SystemTime)> = std::fs::read_dir(dir.join("bodies"))
+            .unwrap()
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().modified().unwrap()))
+            .collect();
+        v.sort();
+        v
+    };
+    let heights = |doc: &shapecraft_doc::Document| -> Vec<f64> {
+        doc.bodies.iter().map(|b| (kernel.mass_props(&b.shape).unwrap().volume / 16.0).round()).collect()
+    };
+
+    // Small enough for one file: as ever.
+    project::save(&s.doc, kernel.as_ref(), &dir).unwrap();
+    assert!(dir.join("bodies.step").exists() && !dir.join("bodies").exists());
+
+    project::save_split(&s.doc, kernel.as_ref(), &dir, 100).unwrap();
+    assert!(!dir.join("bodies.step").exists() && !dir.join("bodies-next.step").exists(), "the one file goes");
+    let first = files();
+    assert_eq!(first.len(), 2, "64 bodies and 6");
+    let doc = project::load(kernel.as_ref(), &dir).unwrap();
+    assert_eq!(heights(&doc), (1..=70).map(f64::from).collect::<Vec<_>>(), "each body is its own again");
+
+    // Opened and changed: only the changed body's file is written again.
+    let mut s2 = Session::with_document(crate::tests::kernel(), doc, Some(dir.clone()));
+    let last = s2.doc.bodies.last().unwrap().id.0;
+    s2.execute("delete", &json!({"items": [last]})).unwrap();
+    project::save_split(&s2.doc, kernel.as_ref(), &dir, 100).unwrap();
+    let second = files();
+    assert_eq!(second.len(), 2);
+    assert_eq!(first.iter().filter(|f| second.contains(f)).count(), 1, "the 64 stay as they are: {first:?} {second:?}");
+    assert_eq!(heights(&project::load(kernel.as_ref(), &dir).unwrap()), (1..=69).map(f64::from).collect::<Vec<_>>());
+
+    // A copy has its bodies.
+    let copy = project::duplicate(&dir).unwrap();
+    assert_eq!(project::load(kernel.as_ref(), &copy).unwrap().bodies.len(), 69);
+    std::fs::remove_dir_all(&copy).unwrap();
+
+    // One file still on its way.
+    let part = dir.join("bodies").join(&second[0].0);
+    let bytes = std::fs::read(&part).unwrap();
+    std::fs::write(&part, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(matches!(project::load(kernel.as_ref(), &dir), Err(project::ProjectError::StillSyncing)));
+    std::fs::remove_file(&part).unwrap();
+    assert!(matches!(project::load(kernel.as_ref(), &dir), Err(project::ProjectError::StillSyncing)));
+    // A name from the file can't point anywhere else.
+    let json = std::fs::read_to_string(dir.join("project.json")).unwrap();
+    std::fs::write(&part, &bytes).unwrap();
+    std::fs::write(dir.join("project.json"), json.replace(&second[0].0, "../../secret.step")).unwrap();
+    assert!(project::load(kernel.as_ref(), &dir).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

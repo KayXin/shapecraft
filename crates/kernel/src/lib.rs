@@ -89,6 +89,23 @@ impl Shape {
     }
 }
 
+/// Tells whether a shape is still the same one without keeping it.
+#[derive(Clone)]
+pub struct ShapeMark(std::sync::Weak<dyn ShapeData>);
+
+impl Shape {
+    pub fn mark(&self) -> ShapeMark {
+        ShapeMark(Arc::downgrade(&self.0))
+    }
+}
+
+impl ShapeMark {
+    /// Whether it is this very shape (one that went is none: its place in memory isn't given out again while marked).
+    pub fn is(&self, shape: &Shape) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Arc::as_ptr(&shape.0))
+    }
+}
+
 impl fmt::Debug for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Shape({:p})", Arc::as_ptr(&self.0))
