@@ -106,6 +106,7 @@ impl Workspace {
 
     /// Draws the 3D view and handles input over it.
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;
         self.confirm_seen = self.confirm.take();
         self.seen_bottom.clear();
@@ -276,9 +277,7 @@ impl Workspace {
             // On the printer's plate the build volume stands in for the axes.
             show_axes: (self.settings.show_axes || self.grid_flashing()) && !self.printing,
             show_edges: self.view_opts.edges,
-            // A History step under the pointer: the model goes see-through, its hidden edges showing, so what the
-            // step made shows wherever it is (#118).
-            show_hidden_edges: self.view_opts.hidden_edges || self.step_hovered(),
+            show_hidden_edges: self.view_opts.hidden_edges,
             show_decals: self.view_opts.decals || self.printing,
             grid,
             display: if self.printing {
@@ -287,8 +286,6 @@ impl Workspace {
                 } else {
                     shapecraft_render::DisplayMode::Shaded
                 }
-            } else if self.step_hovered() {
-                shapecraft_render::DisplayMode::XRay
             } else {
                 self.display
             },

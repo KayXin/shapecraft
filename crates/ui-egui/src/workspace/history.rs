@@ -26,6 +26,10 @@ pub struct HistoryUi {
     touches: Option<(Replayed, Touches)>,
     /// The revision at which the history was last compared with the one `touches` is for.
     touches_checked: u64,
+    /// The models after each step being made again on another thread (a project just opened keeps none).
+    pub(crate) rebuilding: Option<std::sync::mpsc::Receiver<Option<shapecraft_engine::KeptModels>>>,
+    /// The content revision the models were last made again for, whatever came of it: tried once per revision.
+    models_tried: Option<u64>,
     /// The selection whose filter was cleared.
     cleared: Option<Vec<shapecraft_doc::Pick>>,
     /// Merge Modeling Steps' popover under the header: keep sketches, keep variables, and when it opened.
@@ -66,6 +70,8 @@ pub struct HistoryUi {
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
     pub gone: Vec<[glam::DVec3; 3]>,
+    /// The edges of the solid a step made, drawn over everything like its faces.
+    pub outline: Vec<[glam::DVec3; 2]>,
 }
 
 fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
@@ -100,10 +106,13 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
     let removed = s.step_removed(step)?;
     let gone: Vec<[glam::DVec3; 3]> = removed.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
     if gone.is_empty() {
-        // Nothing taken: what it added to a body already there (a block joined on) is what goes green, not the
-        // whole body (#118).
-        let made: Vec<[glam::DVec3; 3]> = s.step_added(step)?.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
-        return (!made.is_empty()).then_some(StepLook { made, gone });
+        // Nothing taken: the solid it made goes green, all of it, inside a body it runs through too; else what it
+        // added to a body already there. Not the whole body (#118).
+        let solid = s.step_made(step).filter(|m| !m.is_empty()).or_else(|| s.step_added(step))?;
+        let made: Vec<[glam::DVec3; 3]> = solid.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
+        let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+        let outline = solid.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect();
+        return (!made.is_empty()).then_some(StepLook { made, gone, outline });
     }
     let (lo, hi) =
         gone.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -125,7 +134,82 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
             best.into_iter().filter(|(_, (_, mid))| gone.iter().any(|t| to_triangle(*mid, t) < tol)).map(|(f, _)| f).collect();
         made.extend(triangles(&m).filter(|(k, _)| m.triangle_faces.get(*k).is_some_and(|f| new.contains(f))).map(|(_, t)| t));
     }
-    Some(StepLook { made, gone })
+    Some(StepLook { made, gone, outline: Vec::new() })
+}
+
+impl Workspace {
+    /// The History step whose look the view shows: the one under the pointer, else the one open (its card, or its
+    /// handles on the canvas) while History shows in Modeling. Never a sketch, a suppressed or failed step, or one
+    /// after the breakpoint.
+    pub(in crate::workspace) fn shown_step(&self) -> Option<usize> {
+        let hovered = self.history.hovered.filter(|(_, seen)| self.now - seen < 0.1).map(|(i, _)| i);
+        let modeling =
+            self.show_history && self.drawings.is_none() && !self.visualizing && !self.printing && self.session.active_sketch.is_none();
+        let open = self
+            .tool
+            .opened_step()
+            .map(|(i, _)| i)
+            .or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)))
+            .filter(|_| modeling);
+        let step = hovered.or(open)?;
+        let h = self.session.doc.history.get(step)?;
+        (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)
+    }
+
+    /// Works out the shown step's look once per step and model (a selection doesn't change it), before the view
+    /// draws it.
+    pub(in crate::workspace) fn refresh_step_look(&mut self, ctx: &egui::Context) {
+        self.take_rebuilt_models(ctx);
+        let Some(step) = self.shown_step() else { return };
+        let rev = self.session.content_revision;
+        if self.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
+            let look = step_look(&self.session, step);
+            // (A body too big to work out quickly has no look either, with its models kept: nothing to make again.)
+            if look.is_none() && self.session.step_result(step).is_none() {
+                self.rebuild_models(rev);
+            }
+            self.history.removed = Some((step, rev, look.unwrap_or_default()));
+        }
+        // No look of its own: the bodies it touched stand in, found by History's filter replay.
+        let empty = self.history.removed.as_ref().is_some_and(|(_, _, l)| l.made.is_empty() && l.gone.is_empty());
+        if empty && self.session.step_result(step).is_none() {
+            touches_found(self, ctx);
+        }
+    }
+
+    /// The models after each step aren't kept (a project just opened): they're made again on another thread, once
+    /// per revision whatever comes of it; until then the bodies the step touched stand in.
+    fn rebuild_models(&mut self, rev: u64) {
+        if self.history.models_tried == Some(rev) {
+            return;
+        }
+        self.history.models_tried = Some(rev);
+        let fork = self.session.fork();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("history-models".into()).spawn(move || {
+            // (Nobody waits for an answer once a project closes.)
+            let _ = tx.send(fork.models_rebuilt());
+        });
+        // No thread, no rebuild: the stand-in stays until the next revision tries again.
+        if spawned.is_ok() {
+            self.history.rebuilding = Some(rx);
+        }
+    }
+
+    /// Keeps the models made on another thread when they arrive, so the shown step's look is worked out again.
+    fn take_rebuilt_models(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.history.rebuilding else { return };
+        match rx.try_recv() {
+            Ok(kept) => {
+                self.history.rebuilding = None;
+                if kept.is_some_and(|k| self.session.keep_models(k)) {
+                    self.history.removed = None;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.history.rebuilding = None,
+        }
+    }
 }
 
 impl HistoryUi {
@@ -853,14 +937,6 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         let hovered = (resp.hovered() || ui.rect_contains_pointer(row)) && !locked && !ws.history.bp_drag && ws.history.step_drag.is_none();
         if hovered && !future && !step.suppressed && step.error.is_none() {
             ws.history.hovered = Some((i, ws.now));
-            let rev = ws.session.revision;
-            if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != i || *r != rev) {
-                let look = step_look(&ws.session, i).unwrap_or_default();
-                ws.history.removed = Some((i, rev, look));
-            }
-            if ws.session.step_result(i).is_none() {
-                touches_found(ws, ui.ctx());
-            }
         }
         let hover_lit = crate::motion::lit(ui.ctx(), resp.id, hovered);
         if open && carded {
@@ -1505,5 +1581,199 @@ mod typed_tests {
         assert_eq!(parse_value(FieldKind::Count, "0", mm, &vars), None);
         assert_eq!(parse_value(FieldKind::Length, "depth +", mm, &vars), None);
         assert_eq!(parse_value(FieldKind::Angle, "5 mm", mm, &vars), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod look_tests {
+    use super::*;
+
+    /// A 20×10×10 box (step 1) and a 15×6×6 block joined onto its side (step 3), the part outside the box at x 20..30.
+    fn fixture() -> Workspace {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Look");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [15, 2], "opposite": [30, 8]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 6, "result": "union"})).unwrap();
+        s.selection.clear();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws
+    }
+
+    fn refresh(ws: &mut Workspace) {
+        ws.refresh_step_look(&egui::Context::default());
+    }
+
+    fn made(ws: &Workspace) -> Vec<glam::DVec3> {
+        ws.history.removed.as_ref().map(|(_, _, l)| l.made.iter().flatten().copied().collect()).unwrap_or_default()
+    }
+
+    fn made_x_range(ws: &Workspace) -> (f64, f64) {
+        let m = made(ws);
+        assert!(!m.is_empty(), "no faces made green");
+        m.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)))
+    }
+
+    fn made_z_max(ws: &Workspace) -> f64 {
+        made(ws).iter().fold(f64::MIN, |hi, p| hi.max(p.z))
+    }
+
+    #[test]
+    fn an_open_step_keeps_its_look_with_the_pointer_away() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        assert_eq!(ws.shown_step(), Some(3));
+        let (lo, hi) = made_x_range(&ws);
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "only the joined block: {lo}..{hi}");
+    }
+
+    #[test]
+    fn a_made_solid_is_outlined_all_its_length() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let outline: Vec<glam::DVec3> =
+            ws.history.removed.as_ref().map(|(_, _, l)| l.outline.iter().flatten().copied().collect()).unwrap_or_default();
+        let (lo, hi) = outline.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "the block's edges, inside the box too: {lo}..{hi}");
+    }
+
+    #[test]
+    fn hover_wins_over_the_open_step() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        ws.history.hovered = Some((1, ws.now));
+        assert_eq!(ws.shown_step(), Some(1));
+        ws.now += 0.2;
+        assert_eq!(ws.shown_step(), Some(3), "back to the open step once the pointer leaves");
+    }
+
+    #[test]
+    fn the_look_follows_an_edit() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        ws.session.execute("edit_step", &json!({"step": 3, "params": {"distance": 12}})).unwrap();
+        refresh(&mut ws);
+        let top = made_z_max(&ws);
+        assert!((top - 12.0).abs() < 1e-3, "the green follows the new height: {top}");
+    }
+
+    #[test]
+    fn look_is_worked_out_once_per_revision() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let first = ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr());
+        refresh(&mut ws);
+        assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
+    }
+
+    /// The same project as just opened: no models kept after each step.
+    fn reopened(ws: Workspace) -> Workspace {
+        let s = &ws.session;
+        let opened = shapecraft_engine::Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+        let mut ws = Workspace::new(opened, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws
+    }
+
+    fn refresh_until_kept(ws: &mut Workspace) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        refresh(ws);
+        while ws.history.rebuilding.is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh(ws);
+        }
+        refresh(ws);
+    }
+
+    #[test]
+    fn after_reopening_only_the_steps_faces_go_green() {
+        let mut ws = reopened(fixture());
+        ws.history.open = Some(3);
+        refresh_until_kept(&mut ws);
+        let (lo, hi) = made_x_range(&ws);
+        assert!((lo - 15.0).abs() < 1e-3 && (hi - 30.0).abs() < 1e-3, "not the whole body: {lo}..{hi}");
+    }
+
+    #[test]
+    fn models_for_an_older_history_show_nothing_wrong() {
+        let mut ws = reopened(fixture());
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        ws.session.execute("edit_step", &json!({"step": 3, "params": {"distance": 12}})).unwrap();
+        refresh_until_kept(&mut ws);
+        let top = made_z_max(&ws);
+        assert!((top - 12.0).abs() < 1e-3, "the look is for the edited history: {top}");
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_not_tried_again_at_the_same_revision() {
+        let ws = fixture();
+        let mut doc = ws.session.doc.clone();
+        // A step made by an older version: the history can't be replayed.
+        doc.history[1].entries.clear();
+        let opened = shapecraft_engine::Session::with_document(ws.session.kernel.clone(), doc, None);
+        let mut ws = Workspace::new(opened, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        assert!(ws.history.rebuilding.is_some(), "tried once");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ws.history.rebuilding.is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            refresh(&mut ws);
+        }
+        assert!(ws.history.rebuilding.is_none(), "the answer came and no second rebuild started");
+        refresh(&mut ws);
+        assert!(ws.history.rebuilding.is_none(), "not again at the same revision");
+    }
+
+    #[test]
+    fn an_open_step_has_no_look_where_history_isnt_shown() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        assert_eq!(ws.shown_step(), Some(3));
+        ws.show_history = false;
+        assert_eq!(ws.shown_step(), None, "History hidden");
+        ws.show_history = true;
+        ws.visualizing = true;
+        assert_eq!(ws.shown_step(), None, "Visualize");
+        ws.visualizing = false;
+        ws.printing = true;
+        assert_eq!(ws.shown_step(), None, "Print");
+        ws.printing = false;
+        ws.session.active_sketch = Some(shapecraft_doc::ItemId(1));
+        assert_eq!(ws.shown_step(), None, "a sketch open");
+    }
+
+    #[test]
+    fn a_selection_change_doesnt_work_the_look_out_again() {
+        let mut ws = fixture();
+        ws.history.open = Some(3);
+        refresh(&mut ws);
+        let first = ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr());
+        let rev = ws.session.revision;
+        ws.session.selection = vec![shapecraft_doc::Pick::Face { body: ws.session.doc.bodies[0].id, face: 0 }];
+        ws.session.record_selection(Vec::new(), None);
+        assert_ne!(ws.session.revision, rev, "a selection step");
+        refresh(&mut ws);
+        assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
+    }
+
+    #[test]
+    fn no_look_for_a_sketch_or_suppressed_step() {
+        let mut ws = fixture();
+        ws.history.open = Some(2);
+        assert_eq!(ws.shown_step(), None, "a sketch step");
+        ws.session.execute("suppress_step", &json!({"step": 3})).unwrap();
+        ws.history.open = Some(3);
+        assert_eq!(ws.shown_step(), None, "a suppressed step");
     }
 }
