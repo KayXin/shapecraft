@@ -2612,7 +2612,7 @@ fn polygons_take_any_number_of_sides() {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
     let id = s.active_sketch.unwrap();
-    s.execute("polygon", &json!({"center": [0, 0], "radius": 20, "sides": 100})).unwrap();
+    s.execute("polygon", &json!({"center": [3, 2], "radius": 20, "sides": 100})).unwrap();
     s.execute("line", &json!({"a": [30, 0], "b": [50, 10]})).unwrap();
     let tie = |index: u32| json!({"kind": "point_distance", "value": 25, "elements": [{"kind": "point", "entity": 1, "index": 0}, {"kind": "point", "entity": 0, "index": index}]});
     s.execute("constrain", &tie(90)).unwrap();

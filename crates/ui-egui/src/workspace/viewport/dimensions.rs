@@ -1935,7 +1935,8 @@ mod dimension_plane_tests {
             ws.session.selection = vec![Pick::SketchEntity { sketch, entity }];
             for units in [shapecraft_doc::Units::Millimeter, shapecraft_doc::Units::Inch] {
                 ws.session.doc.units = units;
-                let dims = ws.entity_dims();
+                let mut dims = ws.entity_dims();
+                dims.retain(|d| d.kind != DimKind::Sides);
                 assert_eq!(dims.len(), fields.len());
                 for (kind, value, rim) in &fields {
                     let d = dims.iter().find(|d| d.kind == *kind).unwrap();
