@@ -416,8 +416,12 @@ impl Workspace {
 
     /// A sketch tool's Done (and Offset Edge's).
     pub(super) fn press_sketch_done(&mut self) {
-        // A move or a turn applies live and stays up for more: Done applies it if it isn't yet, then ends it.
-        if !self.is_live() {
+        // A move or a turn applies live and stays up for more: Done applies it if it isn't yet (or a value typed
+        // since), then ends it. A value that doesn't work keeps its box open with the reason, as Return does.
+        if !self.is_live() || self.numeric.is_some() {
+            if !self.typed_ok() {
+                return;
+            }
             self.commit_tool();
         }
         if self.is_live() {

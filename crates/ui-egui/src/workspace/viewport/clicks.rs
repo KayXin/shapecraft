@@ -2552,6 +2552,22 @@ mod world_axis_tests {
         assert!((first_centre(&ws) - glam::DVec2::new(-10.0, -10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
     }
 
+    /// A turn already applied, then another angle typed: the empty click applies the typed one before ending.
+    #[test]
+    fn an_empty_click_in_a_sketch_takes_a_typed_angle() {
+        let mut ws = sketching(&[("line", json!({ "a": [0, 0], "b": [0, 5] }))], ToolKind::RotateAxis);
+        click(&mut ws, DVec3::ZERO);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 30.0;
+        ws.commit_tool();
+        assert!(ws.is_live(), "{:?}", ws.tool);
+        ws.numeric = Some("90".into());
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!((first_centre(&ws) - glam::DVec2::new(-10.0, 10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
+    }
+
     #[test]
     fn an_empty_click_in_a_sketch_ends_the_move() {
         let mut ws = sketching(&[], ToolKind::Move);
@@ -2593,6 +2609,8 @@ mod world_axis_tests {
         // An arc's centre: on no curve and in no region.
         let ws = sketching(&[("arc", json!({ "a": [40, 0], "mid": [50, 10], "b": [60, 0] }))], ToolKind::Pattern);
         assert!(!ws.empty_canvas_at(ws.to_screen(DVec3::new(50.0, 0.0, 0.0)).unwrap()));
+        // The sketch's origin.
+        assert!(!ws.empty_canvas_at(ws.to_screen(DVec3::ZERO).unwrap()));
     }
 
     #[test]
