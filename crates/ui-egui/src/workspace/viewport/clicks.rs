@@ -710,23 +710,30 @@ impl Workspace {
             }
             self.accept_open_step();
         }
-        // A Fillet or Chamfer still being pulled: ⇧ on another edge of its body adds it to this step, and on
-        // one of its edges takes it out (#116); a pen on a touch screen does so with a plain tap (no ⇧ there). The
-        // edge is found on the model before the step.
+        // A Fillet or Chamfer still being pulled: a click on another edge of its body adds it to this step, and on
+        // one of its edges takes it out (#116). A plain click does so only on the body's edges and faces, so a click
+        // anywhere else goes on as usual; ⇧ and a pen tap take any click. The edge is found on the model before
+        // the step. A click on what the step made (its round or bevel) finds a different place there: it can take out
+        // the edge it was made on, never add.
+        let live_hit = if matches!(self.tool, Tool::Fillet(_)) && self.is_live() { self.pick_at(c) } else { None };
         if let Tool::Fillet(f) = &self.tool
             && self.is_live()
             && self.working.is_none()
-            && (shift || self.pen_input)
+            && (shift
+                || self.pen_input
+                || matches!(live_hit, Some((Pick::Edge { body, .. } | Pick::Face { body, .. }, _)) if body == f.body))
         {
             let mut f = f.clone();
             let old = f.clone();
             self.session.drop_last_step();
             self.live_step = None;
             let mut at = None;
-            if let Some((Pick::Edge { body, edge }, hit)) = self.pick_at(c)
-                && body == f.body
-            {
-                match f.edges.iter().position(|e| *e == edge) {
+            let same_place = |hit: DVec3| live_hit.is_none_or(|(_, l)| l.distance(hit) < 1e-3 * (1.0 + hit.length()));
+            let pre = self
+                .pick_at(c)
+                .filter(|(p, hit)| same_place(*hit) || matches!(p, Pick::Edge { body, edge } if *body == f.body && f.edges.contains(edge)));
+            match pre {
+                Some((Pick::Edge { body, edge }, hit)) if body == f.body => match f.edges.iter().position(|e| *e == edge) {
                     Some(k) => {
                         f.edges.remove(k);
                     }
@@ -734,7 +741,27 @@ impl Workspace {
                         f.edges.push(edge);
                         at = Some(hit);
                     }
+                },
+                // A face brings all its edges; when they are all in already, it takes them out.
+                Some((Pick::Face { body, face }, hit)) if body == f.body => {
+                    // Only the drawn edges (no seams); an unreadable face changes nothing.
+                    let edges = self
+                        .session
+                        .doc
+                        .body(body)
+                        .and_then(|b| {
+                            let all = self.session.kernel.face_edges(&b.shape, face).ok()?;
+                            Some(all.into_iter().filter(|e| b.mesh.edge_ids.contains(e)).collect::<Vec<_>>())
+                        })
+                        .unwrap_or_default();
+                    if edges.iter().all(|e| f.edges.contains(e)) {
+                        f.edges.retain(|e| !edges.contains(e));
+                    } else {
+                        f.edges.extend(edges.iter().filter(|e| !f.edges.contains(e)).collect::<Vec<_>>());
+                        at = Some(hit);
+                    }
                 }
+                _ => {}
             }
             if f.edges.is_empty() {
                 self.tool = Tool::Idle;
@@ -2887,6 +2914,165 @@ mod touch_pick_tests {
         let Tool::Fillet(f) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert_eq!((f.edges.len(), f.radius), (2, 2.0), "the tapped edge joined at the same radius");
         assert!(ws.is_live());
+    }
+
+    /// A 20×20×10 box on its base centre, its top front edge clicked and pulled to `size` as a fillet or chamfer.
+    /// Returns the workspace and the screen points of the top's front and right edges.
+    fn pulled(chamfer: bool, size: f64) -> (Workspace, egui::Pos2, egui::Pos2) {
+        pulled_with(chamfer, size, &[])
+    }
+
+    /// As `pulled`, with more boxes (their `at`) made before the pull.
+    fn pulled_with(chamfer: bool, size: f64, more: &[[f64; 3]]) -> (Workspace, egui::Pos2, egui::Pos2) {
+        let mut ws = workspace();
+        for at in std::iter::once([0.0, 0.0, 0.0]).chain(more.iter().copied()) {
+            let box_at = json!({"kind": "box", "at": at, "length": 20, "width": 20, "height": 10});
+            ws.session.execute("primitive", &box_at).unwrap();
+        }
+        ws.session.selection.clear();
+        let front = ws.to_screen(DVec3::new(0.0, -10.0, 10.0)).unwrap();
+        let right = ws.to_screen(DVec3::new(10.0, 0.0, 10.0)).unwrap();
+        ws.click_at(front, false);
+        assert!(ws.predicted && matches!(ws.tool, Tool::Fillet(_)), "the edge predicts the tool: {:?}", ws.tool);
+        let Tool::Fillet(f) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        f.radius = size;
+        f.chamfer = chamfer;
+        let f = f.clone();
+        ws.apply_fillet(&f);
+        assert!(ws.is_live(), "chamfer {chamfer}");
+        (ws, front, right)
+    }
+
+    #[test]
+    fn a_pulled_fillet_or_chamfer_counts_as_picked() {
+        for chamfer in [false, true] {
+            let (ws, _, _) = pulled(chamfer, 2.0);
+            assert!(!ws.predicted && ws.picked_modify_tool(), "chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_plain_click_adds_an_edge_to_a_pulled_fillet_or_chamfer() {
+        for chamfer in [false, true] {
+            let (mut ws, _, right) = pulled(chamfer, 2.0);
+            let depth = ws.session.undo_depth();
+            ws.click_at(right, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            assert_eq!((f.edges.len(), f.radius, f.chamfer), (2, 2.0, chamfer), "chamfer {chamfer}");
+            assert!(ws.is_live() && ws.session.undo_depth() == depth, "one step, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_plain_click_on_a_fillets_or_chamfers_edge_takes_it_out() {
+        for chamfer in [false, true] {
+            let (mut ws, front, right) = pulled(chamfer, 2.0);
+            let depth = ws.session.undo_depth();
+            ws.click_at(right, false);
+            ws.click_at(right, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            assert_eq!((f.edges.len(), f.chamfer), (1, chamfer), "chamfer {chamfer}");
+            assert!(ws.is_live(), "chamfer {chamfer}");
+            ws.click_at(front, false);
+            assert!(matches!(ws.tool, Tool::Idle), "chamfer {chamfer}: {:?}", ws.tool);
+            assert!(ws.session.selection.is_empty(), "chamfer {chamfer}");
+            assert_eq!(ws.session.undo_depth(), depth - 1, "the step went, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_face_click_adds_its_edges_to_a_pulled_fillet_or_chamfer() {
+        for chamfer in [false, true] {
+            let (mut ws, _, _) = pulled(chamfer, 1.0);
+            let Tool::Fillet(f) = &ws.tool else { panic!("{:?}", ws.tool) };
+            let first = f.edges[0];
+            let depth = ws.session.undo_depth();
+            let top = ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+            ws.click_at(top, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            let mut edges = f.edges.clone();
+            edges.sort_unstable();
+            edges.dedup();
+            assert_eq!((edges.len(), f.chamfer), (4, chamfer), "chamfer {chamfer}: {edges:?}");
+            assert!(edges.contains(&first), "chamfer {chamfer}");
+            assert!(ws.is_live() && ws.session.undo_depth() == depth, "one step, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_round_or_bevel_away_from_its_edge_changes_nothing() {
+        for chamfer in [false, true] {
+            let (mut ws, _, _) = pulled(chamfer, 8.0);
+            let depth = ws.session.undo_depth();
+            // Near the top end of the round (centre (0,-2,2), radius 8, 75° up) or of the bevel's flat, well away
+            // from the picked edge drawn where it was.
+            let mid = if chamfer { DVec3::new(0.0, -3.0, 9.0) } else { DVec3::new(0.0, -4.0706, 9.7274) };
+            let at = ws.to_screen(mid).unwrap();
+            ws.click_at(at, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            assert_eq!((f.edges.len(), f.chamfer), (1, chamfer), "chamfer {chamfer}: {:?}", f.edges);
+            assert!(ws.is_live() && ws.session.undo_depth() == depth, "chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn a_face_click_adds_only_drawn_edges() {
+        for chamfer in [false, true] {
+            let mut ws = workspace();
+            let cyl = json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 20, "height": 10});
+            ws.session.execute("primitive", &cyl).unwrap();
+            ws.session.selection.clear();
+            let rim = ws.to_screen(DVec3::new(0.0, -10.0, 10.0)).unwrap();
+            ws.click_at(rim, false);
+            let Tool::Fillet(f) = &mut ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            f.radius = 1.0;
+            f.chamfer = chamfer;
+            let f = f.clone();
+            ws.apply_fillet(&f);
+            assert!(ws.is_live(), "chamfer {chamfer}");
+            let side = ws.to_screen(DVec3::new(0.0, -10.0, 4.0)).unwrap();
+            ws.click_at(side, false);
+            let Tool::Fillet(f) = &ws.tool else { panic!("chamfer {chamfer}: {:?}", ws.tool) };
+            assert_eq!(f.edges.len(), 2, "rims only, chamfer {chamfer}: {:?}", f.edges);
+        }
+    }
+
+    #[test]
+    fn a_face_click_with_all_its_edges_in_takes_them_out() {
+        for chamfer in [false, true] {
+            let (mut ws, _, _) = pulled(chamfer, 1.0);
+            let depth = ws.session.undo_depth();
+            let top = ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+            ws.click_at(top, false);
+            ws.click_at(top, false);
+            assert!(matches!(ws.tool, Tool::Idle), "chamfer {chamfer}: {:?}", ws.tool);
+            assert_eq!(ws.session.undo_depth(), depth - 1, "the step went, chamfer {chamfer}");
+        }
+    }
+
+    #[test]
+    fn clicks_off_the_body_leave_a_pulled_fillet_or_chamfer_as_it_is() {
+        for chamfer in [false, true] {
+            // Another body: its edge starts its own tool; the first body's step stays.
+            let (mut ws, _, _) = pulled_with(chamfer, 2.0, &[[40.0, 0.0, 0.0]]);
+            let a = ws.session.doc.bodies[0].id;
+            let faces = |ws: &Workspace| ws.session.doc.body(a).map(|b| ws.session.kernel.face_count(&b.shape).unwrap());
+            let before = faces(&ws);
+            let b = ws.session.doc.bodies[1].id;
+            let edge_b = ws.to_screen(DVec3::new(40.0, -10.0, 10.0)).unwrap();
+            ws.click_at(edge_b, false);
+            assert_eq!(faces(&ws), before, "chamfer {chamfer}");
+            assert!(matches!(&ws.tool, Tool::Fillet(f) if f.body == b), "chamfer {chamfer}: {:?}", ws.tool);
+
+            // Empty canvas: not taken as an edge pick.
+            let (mut ws, _, _) = pulled(chamfer, 2.0);
+            let depth = ws.session.undo_depth();
+            let p = egui::pos2(5.0, 5.0);
+            assert!(ws.pick_at(p).is_none());
+            ws.click_at(p, false);
+            assert!(matches!(ws.tool, Tool::Idle), "chamfer {chamfer}: {:?}", ws.tool);
+            assert_eq!(ws.session.undo_depth(), depth, "the step stays, chamfer {chamfer}");
+        }
     }
 
     /// The on-screen Undo takes back a spline's last placed point, one at a time, and is ghosted when there's
