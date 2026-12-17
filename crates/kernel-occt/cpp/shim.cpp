@@ -2410,6 +2410,9 @@ int sk_unify_faces(const SkShape* const* faces, size_t n, SkShape*** out, size_t
     for (size_t i = 0; i < n; ++i) builder.Add(all, faces[i]->shape);
     std::vector<TopoDS_Shape> result;
     ShapeUpgrade_UnifySameDomain unify(all, Standard_True, Standard_True, Standard_False);
+    // Pieces a solved sketch leaves off line by noise (~1e-8 rad) still count as one run; 1e-6 rad bends a 10 mm
+    // edge by 1e-5 mm, under the sketch's join tolerance.
+    unify.SetAngularTolerance(1e-6);
     unify.Build();
     const TopoDS_Shape merged = unify.Shape();
     if (!merged.IsNull() && BRepCheck_Analyzer(merged).IsValid()) {

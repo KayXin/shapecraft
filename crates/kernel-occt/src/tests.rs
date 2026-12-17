@@ -2188,3 +2188,19 @@ fn touching_regions_merge_into_one_face() {
     assert_eq!(faces.len(), 1);
     assert!((k().mass_props(&faces[0]).unwrap().area - 200.0).abs() < 1e-6);
 }
+
+#[test]
+fn a_line_in_two_pieces_off_line_by_solver_noise_extrudes_to_one_side_face() {
+    // The far end of one half sits 4e-8 below the other's line, as a solved sketch leaves it.
+    let p = |x, y| DVec3::new(x, y, 0.0);
+    let curves = vec![
+        PlanarCurve::Line { a: p(0.0, 0.0), b: p(-8.0, 2.9e-9) },
+        PlanarCurve::Line { a: p(-8.0, 2.9e-9), b: p(-8.0, 4.0) },
+        PlanarCurve::Line { a: p(-8.0, 4.0), b: p(8.0, 4.0) },
+        PlanarCurve::Line { a: p(8.0, 4.0), b: p(8.0, -4.0e-8) },
+        PlanarCurve::Line { a: p(8.0, -4.0e-8), b: p(0.0, 0.0) },
+    ];
+    let faces = k().merge_faces(&k().planar_regions(frame(), &curves).unwrap()).unwrap();
+    let block = k().prism(&faces[0], DVec3::new(0.0, 0.0, 5.0)).unwrap();
+    assert_eq!(k().face_count(&block).unwrap(), 6);
+}
