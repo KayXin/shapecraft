@@ -330,7 +330,7 @@ impl Workspace {
         true
     }
 
-    /// Looks straight at a sketch plane, the way picking a plane does in the reference app.
+    /// Looks straight at a sketch plane, the way picking a plane does.
     pub(super) fn focus_plane(&mut self, plane: SketchPlane) {
         let target = plane.origin + plane.x * plane.to_local(self.camera.target).x + plane.y * plane.to_local(self.camera.target).y;
         let target = if (target - plane.origin).length() > self.camera.distance { plane.origin } else { target };

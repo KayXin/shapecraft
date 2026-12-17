@@ -1076,7 +1076,7 @@ impl Document {
         id
     }
 
-    /// "Body 01", "Body 02" … like the reference app.
+    /// "Body 01", "Body 02" …
     pub fn next_body_name(&mut self) -> String {
         // Skip names bodies brought in from files already have.
         loop {
@@ -1433,7 +1433,7 @@ impl Document {
     }
 }
 
-/// Formats a length the way the reference app labels dimensions ("11.9159 mm").
+/// Formats a length as dimensions show it ("11.9159 mm").
 /// View ▸ Foot & Inch Format ▸ Architectural (1' - 4 1/2") rather than Decimal (1.375'), and View ▸ Degree Format ▸
 /// Fractional (27°15') rather than Decimal (27.25°): how values show, app-wide.
 static ARCHITECTURAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

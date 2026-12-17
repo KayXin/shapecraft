@@ -64,7 +64,7 @@ pub(crate) use viewport::unmix;
 
 use crate::theme::Tokens;
 
-/// A camera move in progress (view changes and sketch-plane focus animate like the reference app).
+/// A camera move in progress (view changes and sketch-plane focus animate).
 #[derive(Clone, Copy)]
 pub(crate) struct Anim {
     from: Camera,
@@ -511,7 +511,7 @@ pub struct Workspace {
     pub(crate) display_menu_at: Pos2,
     /// The view's pixels per point, from the last frame (the Screenshot tool's Actual size).
     pub(crate) ppp: f32,
-    /// Digits typed while a tool is running (the reference app opens a value box as soon as you type).
+    /// Digits typed while a tool is running (a value box opens as soon as you type).
     pub numeric: Option<String>,
     /// `numeric` was filled from a clicked value pill and shows selected: the first key typed replaces it.
     pub numeric_fresh: bool,

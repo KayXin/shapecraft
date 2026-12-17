@@ -951,7 +951,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let mut all = sketch.constraints.clone();
     all.push(c.clone());
-    // The first element picked holds still and the others move to meet it, as in the reference app.
+    // The first element picked holds still and the others move to meet it.
     let mut pinned: BTreeSet<u32> = ents.first().copied().into_iter().filter(|_| ents.len() > 1).collect();
     // Symmetry mirrors the second element across the line: the line holds still too.
     if let Constraint::Symmetric { b, axis, .. } = c

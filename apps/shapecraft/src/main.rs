@@ -74,7 +74,7 @@ fn run() -> anyhow::Result<()> {
         .with_title("ShapeCraft")
         .with_inner_size([1600.0, 1000.0])
         .with_min_inner_size([1000.0, 640.0])
-        // Our own title bar, drawn under the window buttons, like the reference app.
+        // Our own title bar, drawn under the window buttons.
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)

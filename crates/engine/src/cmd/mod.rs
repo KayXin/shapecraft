@@ -27,7 +27,7 @@ pub struct CommandSpec {
     pub id: &'static str,
     /// What the user sees ("Extrude - One-Sided").
     pub label: &'static str,
-    /// Menu path in the reference app's menu bar ("Tools/Extrude").
+    /// Menu path in the menu bar ("Tools/Extrude").
     pub menu: &'static str,
     /// Shortcut glyphs as shown in menus ("E", "⌘Z", "⇧⌘A").
     pub shortcut: Option<&'static str>,

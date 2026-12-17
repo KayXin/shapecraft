@@ -1,6 +1,6 @@
 //! The floating vertical toolbar with label chips, and the contextual tool sets.
 //!
-//! Sets and order are as observed in the reference app (01-observed-ui.md, "Middle group is contextual").
+//! Sets and order are as observed (the middle group is contextual).
 
 use crate::theme::menu_chip_scale;
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};

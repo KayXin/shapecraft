@@ -21,7 +21,7 @@ impl Rgba {
     }
 }
 
-/// Viewport colors, measured from the reference app (plan/shapr3d/01-observed-ui.md).
+/// Viewport colors.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneColors {
     pub background: Rgba,
