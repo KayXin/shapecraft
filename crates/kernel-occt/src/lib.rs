@@ -325,6 +325,33 @@ impl Kernel for OcctKernel {
         shape_out("boolean", |out| unsafe { ffi::sk_boolean(code, a, b, out) })
     }
 
+    fn boolean_many(&self, op: BoolOp, target: &Shape, tools: &[Shape]) -> Result<Shape> {
+        let code = match op {
+            BoolOp::Union => 0,
+            BoolOp::Subtract => 1,
+            BoolOp::Intersect => 2,
+        };
+        if code < 2 && tools.len() > 1 {
+            let a = raw(target)?;
+            let list = tools.iter().map(|t| Ok(raw(t)? as *const _)).collect::<Result<Vec<*const ffi::SkShape>>>()?;
+            // SAFETY: the shapes and the list of them are alive for the call.
+            match shape_out("boolean", |out| unsafe { ffi::sk_boolean_many(code, a, list.as_ptr(), list.len(), out) }) {
+                Err(e) if !(e.to_string().contains("time limit") || e.to_string().contains("canceled")) => {}
+                done => return done,
+            }
+        }
+        // One after another: what's left when they can't all be done at once.
+        tools.iter().try_fold(target.clone(), |acc, t| self.boolean(op, &acc, t))
+    }
+
+    fn same_faces(&self, a: &Shape, b: &Shape) -> Result<bool> {
+        let (a, b) = (raw(a)?, raw(b)?);
+        let mut same = 0;
+        // SAFETY: both shapes are alive for the call; `same` is a valid place to write.
+        check("compare", unsafe { ffi::sk_same_faces(a, b, &mut same) })?;
+        Ok(same != 0)
+    }
+
     fn fillet_all_edges(&self, shape: &Shape, radius: f64) -> Result<Shape> {
         finite("fillet", &[radius])?;
         if radius <= 0.0 {

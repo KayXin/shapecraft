@@ -12,6 +12,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <functional>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -588,6 +589,73 @@ int sk_boolean(int op, const SkShape* a, const SkShape* b, SkShape** out) {
     }
     if (!ok) return fail("boolean failed");
     return put(out, r);
+  });
+}
+
+// Joins (op 0) or cuts (op 1) `a` with `n` tools in one operation: one round of intersecting, one of merging faces,
+// instead of one of each per tool on an ever bigger body. Bodies whose boxes meet no other's take no part: in a union
+// they are in the result as they are, in a cut they change nothing (#162).
+int sk_boolean_many(int op, const SkShape* a, const SkShape* const* tools, size_t n, SkShape** out) {
+  return guard([&] {
+    if (op != 0 && op != 1) return fail("unknown boolean op");
+    std::vector<TopoDS_Shape> parts{a->shape};
+    for (size_t i = 0; i < n; ++i) parts.push_back(tools[i]->shape);
+    std::vector<Bnd_Box> boxes(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+      // Not the tight boxes (slow on free-form faces): these reach a little further, never less.
+      BRepBndLib::Add(parts[i], boxes[i], Standard_False);
+      boxes[i].Enlarge(1e-4);
+    }
+    // Groups of bodies whose boxes meet, directly or by way of others. In a cut only the target's neighbours count.
+    std::vector<size_t> group(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) group[i] = i;
+    std::function<size_t(size_t)> root = [&](size_t i) { return group[i] == i ? i : group[i] = root(group[i]); };
+    for (size_t i = 0; i < (op == 0 ? parts.size() : 1); ++i)
+      for (size_t j = i + 1; j < parts.size(); ++j)
+        if (!boxes[i].IsOut(boxes[j])) group[std::max(root(i), root(j))] = std::min(root(i), root(j));
+    TopoDS_Compound all;
+    BRep_Builder bb;
+    bb.MakeCompound(all);
+    size_t made = 0;
+    TopoDS_Shape only;
+    for (size_t g = 0; g < (op == 0 ? parts.size() : 1); ++g) {
+      if (root(g) != g) continue;
+      TopTools_ListOfShape first, rest;
+      first.Append(parts[g]);
+      for (size_t i = g + 1; i < parts.size(); ++i)
+        if (root(i) == g) rest.Append(parts[i]);
+      TopoDS_Shape r = parts[g];
+      if (!rest.IsEmpty()) {
+        auto run = [&](auto&& what) {
+          what.SetArguments(first);
+          what.SetTools(rest);
+          what.SetRunParallel(Standard_True);
+          what.Build();
+          return what.IsDone() && !what.HasErrors() ? merged_result(what) : TopoDS_Shape();
+        };
+        r = op == 0 ? run(BRepAlgoAPI_Fuse()) : run(BRepAlgoAPI_Cut());
+        if (r.IsNull()) return fail("boolean failed");
+        BRepCheck_Analyzer check(r);
+        if (!check.IsValid()) return fail("boolean failed");
+      }
+      if (stop_now()) return fail(g_cancel.load() ? "canceled" : "stopped: it took longer than its time limit");
+      bb.Add(all, r);
+      only = r;
+      ++made;
+    }
+    return put(out, made == 1 ? only : TopoDS_Shape(all));
+  });
+}
+
+// Whether `b` has exactly the faces of `a`: the very same ones, not copies.
+int sk_same_faces(const SkShape* a, const SkShape* b, int* same) {
+  return guard([&] {
+    TopTools_IndexedMapOfShape fa, fb;
+    TopExp::MapShapes(a->shape, TopAbs_FACE, fa);
+    TopExp::MapShapes(b->shape, TopAbs_FACE, fb);
+    *same = fa.Extent() == fb.Extent();
+    for (int i = 1; *same && i <= fb.Extent(); ++i) *same = fa.Contains(fb(i));
+    return 0;
   });
 }
 

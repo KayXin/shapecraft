@@ -1969,3 +1969,27 @@ fn a_cylinder_on_a_box_keeps_its_seam() {
     assert_eq!(k().edge_count(&joined).unwrap(), 12 + k().edge_count(&cyl).unwrap());
     assert_eq!(k().face_count(&joined).unwrap(), 8);
 }
+
+/// Many bodies joined or cut in one operation come out as one after another does; the ones that meet nothing are in the
+/// result with the very faces they had (#162).
+#[test]
+fn many_bodies_at_once_match_one_after_another() {
+    let kk = k();
+    let pin = |x: f64, y: f64| kk.extrude_circle(DVec3::new(x, y, -1.0), 2.0, DVec3::new(0.0, 0.0, 12.0)).unwrap();
+    let plate = kk.make_box(DVec3::ZERO, DVec3::new(60.0, 20.0, 5.0)).unwrap();
+    let far = kk.make_box(DVec3::new(200.0, 0.0, 0.0), DVec3::splat(10.0)).unwrap();
+    // Flush with the plate's end; two pins that overlap each other; one through the block's corner; one far away.
+    let block = kk.make_box(DVec3::new(60.0, 0.0, 0.0), DVec3::new(15.0, 20.0, 5.0)).unwrap();
+    let tools = vec![pin(10.0, 10.0), pin(12.0, 10.0), block, pin(75.0, 20.0), far.clone()];
+    let volume = |s: &Shape| kk.mass_props(s).unwrap().volume;
+    for op in [BoolOp::Union, BoolOp::Subtract] {
+        let at_once = kk.boolean_many(op, &plate, &tools).unwrap();
+        let in_turn = tools.iter().fold(plate.clone(), |a, t| kk.boolean(op, &a, t).unwrap());
+        assert!((volume(&at_once) - volume(&in_turn)).abs() < 1e-6, "{op:?}: {} {}", volume(&at_once), volume(&in_turn));
+        assert_eq!(kk.face_count(&at_once).unwrap(), kk.face_count(&in_turn).unwrap(), "{op:?}: no seams");
+        let pieces = kk.solids(&at_once).unwrap();
+        assert_eq!(pieces.len(), if op == BoolOp::Union { 2 } else { 1 });
+        assert_eq!(pieces.iter().filter(|p| kk.same_faces(&far, p).unwrap()).count(), pieces.len() - 1);
+        assert!(!pieces.iter().any(|p| kk.same_faces(&plate, p).unwrap()), "the plate was changed");
+    }
+}

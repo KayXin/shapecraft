@@ -145,6 +145,8 @@ unsafe extern "C" {
     pub fn sk_scale(s: *const SkShape, cx: f64, cy: f64, cz: f64, sx: f64, sy: f64, sz: f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_map_edge(s: *const SkShape, edge: u32, m: *const f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_map_face(s: *const SkShape, face: u32, m: *const f64, out: *mut *mut SkShape) -> i32;
+    pub fn sk_boolean_many(op: i32, a: *const SkShape, tools: *const *const SkShape, n: usize, out: *mut *mut SkShape) -> i32;
+    pub fn sk_same_faces(a: *const SkShape, b: *const SkShape, same: *mut i32) -> i32;
     pub fn sk_max_tolerance(s: *const SkShape, out: *mut f64) -> i32;
     pub fn sk_offset_faces_way(s: *const SkShape, ids: *const u32, n: usize, distance: f64, way: i32, out: *mut *mut SkShape) -> i32;
     pub fn sk_tangent_chain(s: *const SkShape, ids: *const u32, n: usize, out: *mut *mut u32, count: *mut usize) -> i32;
