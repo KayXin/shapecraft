@@ -1908,7 +1908,10 @@ mod tests {
         let mut es = SketchEntity::rectangle_lines(DVec2::ZERO, DVec2::new(10.0, 6.0)).to_vec();
         es.push(SketchEntity::Ellipse { center: DVec2::new(30.0, 3.0), rx: 4.0, ry: 2.0, angle: 0.5 });
         let cs = (0..4)
-            .map(|i| Constraint::Coincident { a: Element::Point { entity: i, index: 1 }, b: Element::Point { entity: (i + 1) % 4, index: 0 } })
+            .map(|i| Constraint::Coincident {
+                a: Element::Point { entity: i, index: 1 },
+                b: Element::Point { entity: (i + 1) % 4, index: 0 },
+            })
             .collect();
         (es, cs)
     }

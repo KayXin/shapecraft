@@ -9,6 +9,8 @@
 use egui::{Pos2, Ui};
 use glam::DVec2;
 use serde_json::json;
+use std::collections::BTreeSet;
+
 use shapecraft_doc::{Constraint, ItemId, Pick, SketchEntity};
 
 use super::clicks::moved_side;
@@ -32,6 +34,8 @@ pub(crate) struct CurveDrag {
     grab: Grab,
     /// A key point being dragged (Grab::Point).
     point: Option<crate::workspace::tools::PointMove>,
+    /// The selected curves moved together (Grab::Group), and the sketch's constraints when the drag began.
+    group: Option<(BTreeSet<u32>, Vec<Constraint>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,11 +50,19 @@ enum Grab {
     Rim,
     /// A polygon or an ellipse, scaled about its middle.
     Scale,
+    /// One of several selected curves: they all move together, as far as their constraints let them.
+    Group,
 }
 
 impl CurveDrag {
     /// The changed curves for the pointer at `at` (on the sketch plane, already snapped), as `set_entity` takes them.
     fn edits(&self, at: DVec2) -> Vec<serde_json::Value> {
+        if let (Grab::Group, Some((selected, cs))) = (self.grab, &self.group) {
+            let Some(moved) = shapecraft_doc::constraints::group_move(&self.base, cs, selected, at - self.start) else {
+                return Vec::new();
+            };
+            return moved.iter().zip(&self.base).enumerate().filter(|(_, (m, b))| m != b).map(|(k, (m, _))| json!([k, m])).collect();
+        }
         if let (Grab::Point, Some(pm)) = (self.grab, &self.point) {
             let d = at - pm.at;
             if d.length() < 1e-9 {
@@ -339,7 +351,30 @@ impl Workspace {
             start,
             grab,
             point: None,
+            group: None,
         };
+        // A press on one of several selected curves takes them all along.
+        let selected: BTreeSet<u32> = self
+            .session
+            .selection
+            .iter()
+            .filter_map(|q| match *q {
+                Pick::SketchEntity { sketch, entity } if sketch == sk.id => Some(entity),
+                _ => None,
+            })
+            .collect();
+        if selected.len() > 1 {
+            let under = match self.sketch_point_at(p) {
+                Some(Pick::SketchPoint { entity, .. } | Pick::SketchCenter { entity, .. }) => Some(entity),
+                _ => match self.pick_at(p) {
+                    Some((Pick::SketchEntity { sketch, entity }, _)) if sketch == sk.id => Some(entity),
+                    _ => None,
+                },
+            };
+            if let Some(entity) = under.filter(|e| selected.contains(e)) {
+                return Some(CurveDrag { group: Some((selected, sk.constraints.clone())), ..drag(entity, Grab::Group) });
+            }
+        }
         for (i, e) in sk.entities.iter().enumerate() {
             if !matches!(e, SketchEntity::Line { .. }) {
                 continue;
@@ -415,7 +450,9 @@ impl Workspace {
             self.live_step = None;
             self.dim_edit = None;
             self.numeric = None;
-            self.session.selection = vec![drag.pick()];
+            if drag.grab != Grab::Group {
+                self.session.selection = vec![drag.pick()];
+            }
             self.held_note = None;
             self.curve_drag = Some(drag);
         }
@@ -442,7 +479,9 @@ impl Workspace {
             self.run_live("set_entity", params, nothing);
             let held = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
             self.held_note = held.then_some(self.session.revision);
-            self.session.selection = vec![picked];
+            if drag.grab != Grab::Group {
+                self.session.selection = vec![picked];
+            }
         }
         if resp.drag_stopped() {
             self.curve_drag = None;
@@ -540,6 +579,7 @@ mod tests {
             start: DVec2::new(10.0, 3.0),
             grab: Grab::Side,
             point: None,
+            group: None,
         };
         let out = apply(&base, &d.edits(DVec2::new(13.0, 4.0)));
         let f = frame(&out);
@@ -561,6 +601,7 @@ mod tests {
             start: DVec2::new(10.0, 6.0),
             grab: Grab::Corner(lp, k),
             point: None,
+            group: None,
         };
         let out = apply(&base, &d.edits(DVec2::new(14.0, 9.0)));
         let f = frame(&out);
@@ -583,6 +624,7 @@ mod tests {
             start: DVec2::new(4.0, 1.0),
             grab: Grab::Rim,
             point: None,
+            group: None,
         };
         assert!(
             matches!(apply(&base, &d.edits(DVec2::new(8.0, 1.0)))[0], SketchEntity::Circle { radius, .. } if (radius - 7.0).abs() < 1e-9)
@@ -595,6 +637,7 @@ mod tests {
             start: DVec2::new(-4.0, 0.0),
             grab: Grab::Scale,
             point: None,
+            group: None,
         };
         assert!(
             matches!(apply(&base, &d.edits(DVec2::new(-6.0, 0.0)))[1], SketchEntity::Polygon { radius, sides: 5, .. } if (radius - 7.5).abs() < 1e-9)
@@ -608,7 +651,7 @@ mod tests {
 
     /// `grab` on line or circle `entity` of `base`, from `start`, with `constraints` kept.
     fn held(base: &[SketchEntity], constraints: Vec<Constraint>, entity: u32, start: DVec2, grab: Grab) -> CurveDrag {
-        CurveDrag { sketch: ItemId(1), entity, base: base.to_vec(), constraints, start, grab, point: None }
+        CurveDrag { sketch: ItemId(1), entity, base: base.to_vec(), constraints, start, grab, point: None, group: None }
     }
 
     /// The width, height and origin of the rectangle after `edits`.
@@ -682,12 +725,34 @@ mod tests {
         assert!(near(got, (10.0, 6.0, DVec2::new(4.0, 3.0))), "{got:?}");
     }
 
+    /// Five curves dragged as one group from (10, 3) to (12, 4): each of them moves by (2, 1), none changes shape.
+    #[test]
+    fn a_group_grab_moves_every_member() {
+        let mut base = rect();
+        base.push(SketchEntity::Circle { center: DVec2::new(20.0, 3.0), radius: 2.0 });
+        let d = CurveDrag {
+            sketch: ItemId(1),
+            entity: 1,
+            base: base.clone(),
+            constraints: Vec::new(),
+            start: DVec2::new(10.0, 3.0),
+            grab: Grab::Group,
+            point: None,
+            group: Some(((0..5).collect(), Vec::new())),
+        };
+        let out = apply(&base, &d.edits(DVec2::new(12.0, 4.0)));
+        for (a, b) in base.iter().zip(&out) {
+            let (pa, pb) = (shapecraft_doc::constraints::points(a), shapecraft_doc::constraints::points(b));
+            assert!(pa.iter().zip(&pb).all(|(p, q)| (*q - *p).distance(DVec2::new(2.0, 1.0)) < 1e-9), "{a:?} → {b:?}");
+        }
+    }
+
     mod in_the_app {
 
         use egui::{Event, Rect, pos2, vec2};
         use glam::DVec2;
         use serde_json::json;
-        use shapecraft_doc::SketchEntity;
+        use shapecraft_doc::{Pick, SketchEntity};
 
         use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
@@ -868,6 +933,64 @@ mod tests {
                 assert_eq!(ws.link_button().is_some(), phase == "release", "{phase}");
             });
             assert_eq!(link_count(&ws), 1);
+        }
+
+        fn rect_and_circle() -> (Workspace, egui::Context) {
+            sketch_with(&[
+                json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}]),
+                json!(["circle", {"center": [30, 8], "radius": 3}]),
+            ])
+        }
+
+        /// How far each point of each curve went, from `before` to `after`.
+        fn shifts(before: &[SketchEntity], after: &[SketchEntity]) -> Vec<DVec2> {
+            before
+                .iter()
+                .zip(after)
+                .flat_map(|(a, b)| {
+                    let (pa, pb) = (shapecraft_doc::constraints::points(a), shapecraft_doc::constraints::points(b));
+                    pa.into_iter().zip(pb).map(|(p, q)| q - p).collect::<Vec<_>>()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn dragging_one_of_several_selected_curves_moves_them_all_and_keeps_the_selection() {
+            let (mut ws, ctx) = rect_and_circle();
+            let sketch = ws.session.active_sketch.unwrap();
+            let n = ws.session.active_sketch().unwrap().entities.len() as u32;
+            ws.session.selection = (0..n).map(|entity| Pick::SketchEntity { sketch, entity }).collect();
+            let before = ws.session.active_sketch().unwrap().entities.clone();
+            let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(20.0, 10.0)));
+            drag(&ctx, &mut ws, from, to);
+            let after = ws.session.active_sketch().unwrap().entities.clone();
+            let d = shifts(&before, &after);
+            assert!(d[0].length() > 1.0, "it moved: {d:?}");
+            assert!(d.iter().all(|x| x.distance(d[0]) < 1e-6), "every point by the same offset: {d:?}");
+            assert_eq!(ws.session.selection.len(), n as usize, "{:?}", ws.session.selection);
+            ws.session.execute("undo", &json!({})).unwrap();
+            assert_eq!(ws.session.active_sketch().unwrap().entities, before, "one undo step");
+        }
+
+        #[test]
+        fn dragging_an_unselected_curve_still_reshapes_it_alone() {
+            let (mut ws, ctx) = rect_and_circle();
+            let sketch = ws.session.active_sketch.unwrap();
+            let sk = ws.session.active_sketch().unwrap();
+            let circle = sk.entities.iter().position(|e| matches!(e, SketchEntity::Circle { .. })).unwrap() as u32;
+            let right =
+                sk.entities.iter().position(|e| matches!(e, SketchEntity::Line { a, b } if a.x == 16.0 && b.x == 16.0)).unwrap() as u32;
+            let left =
+                sk.entities.iter().position(|e| matches!(e, SketchEntity::Line { a, b } if a.x == 4.0 && b.x == 4.0)).unwrap() as u32;
+            ws.session.selection = vec![Pick::SketchEntity { sketch, entity: circle }, Pick::SketchEntity { sketch, entity: left }];
+            let before = ws.session.active_sketch().unwrap().entities.clone();
+            let (from, to) = (screen(&ws, DVec2::new(16.0, 8.0)), screen(&ws, DVec2::new(20.0, 8.0)));
+            drag(&ctx, &mut ws, from, to);
+            let after = &ws.session.active_sketch().unwrap().entities;
+            assert_eq!(after[circle as usize], before[circle as usize], "the circle stays");
+            assert_eq!(after[left as usize], before[left as usize], "the left side stays");
+            assert!(matches!(after[right as usize], SketchEntity::Line { a, .. } if a.x > 17.0), "{:?}", after[right as usize]);
+            assert_eq!(ws.session.selection, vec![Pick::SketchEntity { sketch, entity: right }]);
         }
 
         #[test]
