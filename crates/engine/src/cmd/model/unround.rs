@@ -7,15 +7,23 @@ use shapecraft_kernel::{EdgeCurve, KernelError, Shape};
 
 use crate::{Result, Session};
 
-/// The rounds bordering the picked `edges` taken off `shape`, and the picked edges found again on what is left.
-/// `None` when no picked edge borders a round. A failure reads as `op`'s own ("This radius doesn't fit…").
-pub(super) fn unround(s: &Session, body: &Body, edges: &[u32], op: &'static str) -> Result<Option<(Shape, Vec<u32>)>> {
+/// Runs a fillet or chamfer (`run`, on a shape and its edges) on the picked `edges` of `body`, replacing the rounds
+/// that border them: one round at a time (it comes off, then `run` on the corner it leaves), then `run` once on the
+/// sharp edges. Rounds replaced together in one pass come out broken more often than one by one. `None` when no picked
+/// edge borders a round (the caller runs as before). A failure reads as `op`'s own ("This radius doesn't fit…").
+pub(super) fn rework(
+    s: &Session,
+    body: &Body,
+    edges: &[u32],
+    op: &'static str,
+    run: &dyn Fn(&Shape, &[u32]) -> Result<Shape>,
+) -> Result<Option<Shape>> {
     if edges.is_empty() {
         return Ok(None);
     }
-    let (k, shape) = (&s.kernel, &body.shape);
+    let k = &s.kernel;
     // The faces either side of each picked edge, from the body's mesh (the kernel would walk every face).
-    let faces_of = |e: u32| -> Vec<u32> {
+    let mesh_faces = |e: u32| -> Vec<u32> {
         let mut out: Vec<u32> = body
             .mesh
             .edge_ids
@@ -28,57 +36,127 @@ pub(super) fn unround(s: &Session, body: &Body, edges: &[u32], op: &'static str)
         out.dedup();
         out
     };
-    // Each picked edge's round: of its faces that read as rounds, the narrowest. A wall between two rounds meets both
-    // smoothly and reads as a (much wider) round itself; it stays. Only a round's side edges count: picking its end
-    // rounds the edge across it, as before.
-    let mut blends = Vec::new();
-    for e in edges {
-        let curve = k.edge_curve(shape, *e)?;
-        let mut round: Option<(f64, u32)> = None;
-        for f in faces_of(*e) {
-            if let Some((r, _)) = k.blend_of(shape, f)?
-                && is_side(&curve, r)
-                && round.is_none_or(|(best, _)| r < best)
-            {
-                round = Some((r, f));
-            }
-        }
-        if let Some((_, f)) = round
-            && !blends.contains(&f)
-        {
-            blends.push(f);
+    // Each round with the picked edges along it; the rest are sharp.
+    let mut rounds: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut sharp = Vec::new();
+    for &e in edges {
+        match round_of(s, &body.shape, e, &mesh_faces(e))? {
+            Some(f) => match rounds.iter_mut().find(|(r, _)| *r == f) {
+                Some((_, list)) => list.push(e),
+                None => rounds.push((f, vec![e])),
+            },
+            None => sharp.push(e),
         }
     }
-    if blends.is_empty() {
+    if rounds.is_empty() {
         return Ok(None);
     }
     let failed = |_| KernelError::Operation { op, message: format!("{op} failed: the old round couldn't be taken off") };
-    let healed = k.remove_faces(shape, &blends).map_err(failed)?;
-    let images = k.match_faces(shape, &healed).map_err(failed)?;
-    let mut out = Vec::with_capacity(edges.len());
+    // Where each picked edge lies, to find it again once the shape around it has changed.
+    let mut middles = Vec::with_capacity(edges.len());
     for &e in edges {
-        let kept: Vec<u32> = faces_of(e).into_iter().filter(|f| !blends.contains(f)).collect();
-        let mut candidates = Vec::new();
-        for (f, img) in (0u32..).zip(&images) {
-            if kept.is_empty() || img.is_some_and(|i| kept.contains(&i)) {
-                candidates.extend(k.face_edges(&healed, f)?);
+        middles.push((e, middle(k.edge_curve(&body.shape, e)?)));
+    }
+    let middles_of =
+        |list: &[u32]| -> Vec<DVec3> { list.iter().filter_map(|e| middles.iter().find(|(x, _)| x == e).map(|(_, p)| *p)).collect() };
+    let mut shape = body.shape.clone();
+    for (i, (round, picked)) in rounds.iter().enumerate() {
+        // The first pass works on the body as it is; later ones find the round's edges again on what the earlier made.
+        let (round, faces) = if i == 0 {
+            (*round, picked.iter().map(|e| (*e, mesh_faces(*e))).collect::<Vec<_>>())
+        } else {
+            let found = find_edges(s, &shape, &middles_of(picked), op)?;
+            let all = edge_faces(s, &shape)?;
+            let faces: Vec<(u32, Vec<u32>)> = found.iter().map(|e| (*e, all.get(*e as usize).cloned().unwrap_or_default())).collect();
+            let mut round = None;
+            for (e, fs) in &faces {
+                if round.is_none() {
+                    round = round_of(s, &shape, *e, fs)?;
+                }
             }
-        }
-        let at = middle(k.edge_curve(shape, e)?);
-        // ponytail: nearest middle next to the kept face; ambiguous only where a round is wider than half its edge.
-        let mut best: Option<(f64, u32)> = None;
-        for c in candidates {
-            let d = middle(k.edge_curve(&healed, c)?).distance(at);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, c));
+            (round.ok_or_else(|| failed(KernelError::InvalidInput(String::new())))?, faces)
+        };
+        let healed = k.remove_faces(&shape, &[round]).map_err(failed)?;
+        let images = k.match_faces(&shape, &healed).map_err(failed)?;
+        let mut corners = Vec::with_capacity(faces.len());
+        for (e, fs) in &faces {
+            let kept: Vec<u32> = fs.iter().copied().filter(|f| *f != round).collect();
+            let mut candidates = Vec::new();
+            for (f, img) in (0u32..).zip(&images) {
+                if kept.is_empty() || img.is_some_and(|i| kept.contains(&i)) {
+                    candidates.extend(k.face_edges(&healed, f)?);
+                }
             }
+            // ponytail: nearest middle next to the kept face; ambiguous only where a round is wider than half its edge.
+            let at = middle(k.edge_curve(&shape, *e)?);
+            corners.push(nearest(s, &healed, candidates, at)?.ok_or_else(|| failed(KernelError::InvalidInput(String::new())))?);
         }
-        let (_, found) = best.ok_or_else(|| failed(KernelError::InvalidInput(String::new())))?;
-        out.push(found);
+        corners.sort_unstable();
+        corners.dedup();
+        shape = run(&healed, &corners)?;
+    }
+    if !sharp.is_empty() {
+        let found = find_edges(s, &shape, &middles_of(&sharp), op)?;
+        shape = run(&shape, &found)?;
+    }
+    Ok(Some(shape))
+}
+
+/// The round a picked edge runs along: of its faces that read as rounds, the narrowest. A wall between two rounds meets
+/// both smoothly and reads as a (much wider) round itself; it stays. Only a round's side edges count: picking its end
+/// rounds the edge across it, as before.
+fn round_of(s: &Session, shape: &Shape, edge: u32, faces: &[u32]) -> Result<Option<u32>> {
+    let curve = s.kernel.edge_curve(shape, edge)?;
+    let mut round: Option<(f64, u32)> = None;
+    for &f in faces {
+        if let Some((r, _)) = s.kernel.blend_of(shape, f)?
+            && is_side(&curve, r)
+            && round.is_none_or(|(best, _)| r < best)
+        {
+            round = Some((r, f));
+        }
+    }
+    Ok(round.map(|(_, f)| f))
+}
+
+/// The edges of `shape` nearest where `middles` were: an earlier pass leaves them where they were, or (an edge running
+/// into a corner it re-rounded) a little longer or shorter.
+// ponytail: nearest middle over every edge; a picked edge that an earlier pass swallowed matches a neighbour.
+fn find_edges(s: &Session, shape: &Shape, middles: &[DVec3], op: &'static str) -> Result<Vec<u32>> {
+    let count = s.kernel.edge_count(shape)?;
+    let mut out = Vec::with_capacity(middles.len());
+    for p in middles {
+        let found = nearest(s, shape, 0..count, *p)?;
+        out.push(found.ok_or_else(|| KernelError::Operation { op, message: format!("{op} failed: a picked edge is gone") })?);
     }
     out.sort_unstable();
     out.dedup();
-    Ok(Some((healed, out)))
+    Ok(out)
+}
+
+/// The edge of `shape` among `candidates` whose middle is nearest `p`.
+fn nearest(s: &Session, shape: &Shape, candidates: impl IntoIterator<Item = u32>, p: DVec3) -> Result<Option<u32>> {
+    let mut best: Option<(f64, u32)> = None;
+    for c in candidates {
+        let d = middle(s.kernel.edge_curve(shape, c)?).distance(p);
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, c));
+        }
+    }
+    Ok(best.map(|(_, c)| c))
+}
+
+/// For each edge of `shape`, the faces it bounds (for a shape an earlier pass made, which has no mesh yet).
+fn edge_faces(s: &Session, shape: &Shape) -> Result<Vec<Vec<u32>>> {
+    let mut by_edge = vec![Vec::new(); s.kernel.edge_count(shape)? as usize];
+    for f in 0..s.kernel.face_count(shape)? {
+        for e in s.kernel.face_edges(shape, f)? {
+            if let Some(list) = by_edge.get_mut(e as usize).filter(|l: &&mut Vec<u32>| !l.contains(&f)) {
+                list.push(f);
+            }
+        }
+    }
+    Ok(by_edge)
 }
 
 /// Whether an edge of a round of radius `r` runs along it (a side) rather than across it (an end): an end is the

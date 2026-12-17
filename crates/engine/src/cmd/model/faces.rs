@@ -6,7 +6,7 @@ use shapecraft_doc::{ItemId, Pick};
 use shapecraft_kernel::{BoolOp, Shape};
 
 use super::sweep::{Profile, profile_face};
-use super::unround::unround;
+use super::unround::rework;
 use super::{face_frame, set_body_shape};
 use crate::{EngineError, Params, Result, Session};
 
@@ -53,12 +53,6 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         return Err(EngineError::BadParams("curvature runs from -1 (flat) to 1 (sharp)".into()));
     }
     let shaped = curvature.abs() > 1e-9;
-    // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
-    // ponytail: shaped and G2 rounds build on the body in the document, so they keep its rounds and edges; pass `start`
-    // into fillet_profile if they need it.
-    let profile = shaped || p.opt_str("continuity") == Some("g2");
-    let unrounded = if profile { None } else { unround(s, b, &edges, "fillet")? };
-    let (start, edges) = unrounded.unwrap_or_else(|| (b.shape.clone(), edges));
     // Include Tangent Edges (on by default): off rounds the picked edges only.
     let tangent = p.bool_or("tangent_edges", true);
     if chordal || setback {
@@ -75,8 +69,14 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         list.sort_unstable();
         list.dedup();
         // Shapr3D's setback distance isn't on its card; twice the radius reads like its pictures.
-        let shape = s.kernel.fillet_edges_ex(&start, &list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
-        let shape = if tangent { shape } else { picked_only(s, &start, &edges, shape, radius)? };
+        let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+            let shape = s.kernel.fillet_edges_ex(start, list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
+            if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius) }
+        };
+        let shape = match rework(s, b, &list, "fillet", &run)? {
+            Some(shape) => shape,
+            None => run(&b.shape, &list)?,
+        };
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
@@ -85,14 +85,30 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         (_, Some(_)) if shaped => return Err(EngineError::NotAvailable("a variable fillet keeps the curvature at 0".into())),
         (c @ ("g1" | "g2"), None) if shaped => fillet_profile(s, body, &edges, radius, c == "g2", curvature)?,
         ("g1", Some(_)) if edges.is_empty() => return Err(EngineError::NotAvailable("pick the edges for a variable fillet".into())),
-        ("g1", Some(r2)) => s.kernel.fillet_edges_variable(&start, &edges, radius, r2)?,
         ("g1", None) if edges.is_empty() => s.kernel.fillet_all_edges(&b.shape, radius)?,
-        ("g1", None) => s.kernel.fillet_edges(&start, &edges, radius)?,
+        ("g1", r2) => {
+            // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
+            // ponytail: shaped and G2 rounds build on the body in the document, so they keep its rounds and edges.
+            let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+                let shape = match r2 {
+                    Some(r2) => s.kernel.fillet_edges_variable(start, list, radius, r2)?,
+                    None => s.kernel.fillet_edges(start, list, radius)?,
+                };
+                if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius.max(r2.unwrap_or(0.0))) }
+            };
+            let shape = match rework(s, b, &edges, "fillet", &run)? {
+                Some(shape) => shape,
+                None => run(&b.shape, &edges)?,
+            };
+            set_body_shape(s, body, shape)?;
+            s.selection.clear();
+            return Ok(json!({ "body": body.0 }));
+        }
         ("g2", None) => fillet_profile(s, body, &edges, radius, true, 0.0)?,
         ("g2", Some(_)) => return Err(EngineError::NotAvailable("G2 fillets have one radius".into())),
         (other, _) => return Err(EngineError::BadParams(format!("continuity is g1 or g2, not {other:?}"))),
     };
-    let shape = if tangent { shape } else { picked_only(s, &start, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
+    let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))
@@ -233,31 +249,29 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     let distance = p.f64("distance")?;
     let (body, edges) = edge_target(s, p)?;
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
-    let (start, mut edges) = match unround(s, b, &edges, "chamfer")? {
-        Some(x) => x,
-        None => (b.shape.clone(), edges),
-    };
+    let mut edges = edges;
     if edges.is_empty() {
         edges = b.mesh.edge_ids.clone();
     }
-    let shape = if p.has("distance2") {
-        let d2 = p.f64("distance2")?;
-        if !(d2.is_finite() && d2 > 0.0) {
-            return Err(EngineError::BadParams("the second distance must be positive".into()));
-        }
-        // `face`: the face the first distance runs along (Two-Distance's first handle).
-        let face = if p.has("face") { Some(p.parse::<u32>("face")?) } else { None };
-        s.kernel.chamfer_edges_two(&start, &edges, distance, d2, face)?
-    } else {
-        s.kernel.chamfer_edges(&start, &edges, distance)?
-    };
+    let d2 = if p.has("distance2") { Some(p.f64("distance2")?) } else { None };
+    if d2.is_some_and(|d2| !(d2.is_finite() && d2 > 0.0)) {
+        return Err(EngineError::BadParams("the second distance must be positive".into()));
+    }
+    // `face`: the face the first distance runs along (Two-Distance's first handle).
+    let face = if p.has("face") { Some(p.parse::<u32>("face")?) } else { None };
     // Include Tangent Edges (on by default): off bevels the picked edges only.
-    let shape = if p.bool_or("tangent_edges", true) {
-        shape
-    } else {
-        let size = if p.has("distance2") { distance.max(p.f64("distance2")?) } else { distance };
-        picked_only(s, &start, &edges, shape, size)?
+    let tangent = p.bool_or("tangent_edges", true);
+    let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+        let shape = match d2 {
+            Some(d2) => s.kernel.chamfer_edges_two(start, list, distance, d2, face)?,
+            None => s.kernel.chamfer_edges(start, list, distance)?,
+        };
+        if tangent { Ok(shape) } else { picked_only(s, start, list, shape, distance.max(d2.unwrap_or(0.0))) }
+    };
+    // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
+    let shape = match rework(s, b, &edges, "chamfer", &run)? {
+        Some(shape) => shape,
+        None => run(&b.shape, &edges)?,
     };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
