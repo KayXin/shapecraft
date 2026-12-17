@@ -173,6 +173,17 @@ impl ExtrudeTool {
         })
     }
 
+    /// What a pull changes in the History step it has open: its draft while the draft handle is active, else its
+    /// distance.
+    pub fn step_params(&self) -> serde_json::Value {
+        let mut params = if self.draft_active { json!({ "draft": self.draft }) } else { json!({ "distance": self.distance }) };
+        // Two-Sided: its second arrow's length too (the tool holds the step's own, unless that arrow was pulled).
+        if let Some(d2) = self.two {
+            params["distance2"] = json!(d2);
+        }
+        params
+    }
+
     pub fn request(&self, distance: f64) -> (&'static str, serde_json::Value) {
         let mut v = match self.target {
             Target::Region { sketch, region } if !self.more.is_empty() => {
