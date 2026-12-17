@@ -15,12 +15,15 @@ pub(super) fn unround(s: &Session, shape: &Shape, edges: &[u32], op: &'static st
     let k = &s.kernel;
     let faces_of = edge_faces(s, shape)?;
     // Each picked edge's round: of its faces that read as rounds, the narrowest. A wall between two rounds meets both
-    // smoothly and reads as a (much wider) round itself; it stays.
+    // smoothly and reads as a (much wider) round itself; it stays. Only a round's side edges count: picking its end
+    // rounds the edge across it, as before.
     let mut blends = Vec::new();
     for e in edges {
+        let curve = k.edge_curve(shape, *e)?;
         let mut round: Option<(f64, u32)> = None;
         for &f in faces_of.get(*e as usize).into_iter().flatten() {
             if let Some((r, _)) = k.blend_of(shape, f)?
+                && is_side(&curve, r)
                 && round.is_none_or(|(best, _)| r < best)
             {
                 round = Some((r, f));
@@ -75,6 +78,25 @@ fn edge_faces(s: &Session, shape: &Shape) -> Result<Vec<Vec<u32>>> {
         }
     }
     Ok(by_edge)
+}
+
+/// Whether an edge of a round of radius `r` runs along it (a side) rather than across it (an end): an end is the
+/// round's cross-section, a circle of its own radius.
+// ponytail: a free-form edge counts as neither (the tool runs as before); a torus round swept at its own radius
+// would read its sides as ends.
+fn is_side(curve: &EdgeCurve, r: f64) -> bool {
+    let not_r = |x: f64| (x - r).abs() > 1e-6 * (1.0 + r);
+    match curve {
+        EdgeCurve::Line { .. } => true,
+        EdgeCurve::Circle { radius, .. } => not_r(*radius),
+        EdgeCurve::Arc { a, mid, b } => {
+            // The radius of the circle through three points: |ab| |bc| |ca| / (4 area).
+            let (ab, bc, ca) = (*mid - *a, *b - *mid, *a - *b);
+            let twice_area = ab.cross(bc).length();
+            twice_area > 1e-12 && not_r(ab.length() * bc.length() * ca.length() / (2.0 * twice_area))
+        }
+        EdgeCurve::Other { .. } => false,
+    }
 }
 
 /// A point in the middle of an edge (a full circle's centre).

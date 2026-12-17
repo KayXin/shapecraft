@@ -979,3 +979,40 @@ fn a_round_beside_a_wall_that_reads_as_a_round_refillets() {
     let v = volume(&mut s);
     assert!((v - want).abs() < 1e-3, "{v} against {want}");
 }
+
+/// Whether the first body still has a round of radius `r`.
+fn has_round(s: &Session, r: f64) -> bool {
+    let shape = &s.doc.bodies[0].shape;
+    (0..s.kernel.face_count(shape).unwrap()).any(|f| s.kernel.blend_of(shape, f).unwrap().is_some_and(|(x, _)| (x - r).abs() < 1e-6))
+}
+
+/// The arc where the round on the (0,0) corner meets the box's top.
+fn round_top_arc(s: &Session, r: f32) -> u32 {
+    let e = edges_where(s, 0, |p| {
+        (p[2] - 20.0).abs() < 1e-3 && p[0] <= r + 1e-3 && p[1] <= r + 1e-3 && ((p[0] - r).powi(2) + (p[1] - r).powi(2) - r * r).abs() < 1e-2
+    });
+    assert_eq!(e.len(), 1);
+    e[0]
+}
+
+#[test]
+fn filleting_the_end_of_a_round_keeps_the_round() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[]);
+    let corner = vertical_at(&s, 0.0, 0.0);
+    s.execute("fillet", &json!({"body": body, "edges": [corner], "radius": 2})).unwrap();
+    let arc = round_top_arc(&s, 2.0);
+    s.execute("fillet", &json!({"body": body, "edges": [arc], "radius": 1})).unwrap();
+    assert!(has_round(&s, 2.0), "the corner's 2 mm round is still there");
+}
+
+#[test]
+fn chamfering_the_end_of_a_round_keeps_the_round() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[]);
+    let corner = vertical_at(&s, 0.0, 0.0);
+    s.execute("fillet", &json!({"body": body, "edges": [corner], "radius": 2})).unwrap();
+    let arc = round_top_arc(&s, 2.0);
+    s.execute("chamfer", &json!({"body": body, "edges": [arc], "distance": 1})).unwrap();
+    assert!(has_round(&s, 2.0), "the corner's 2 mm round is still there");
+}
