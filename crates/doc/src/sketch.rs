@@ -722,27 +722,27 @@ impl Sketch {
     }
 
     /// The sketch's curves in world space, for the kernel.
-    /// Line and arc ends closer than [`JOIN_TOL`] to an end drawn earlier are moved onto it, so curves that meet
-    /// make one corner and not a sliver between two near-misses.
+    /// Line and arc ends closer than [`JOIN_TOL`] to an end of an earlier curve are moved onto it, so curves that
+    /// meet make one corner and not a sliver between two near-misses. A curve's own two ends never join each other.
     pub fn curves(&self) -> Vec<PlanarCurve> {
         let mut out = Vec::new();
         let mut seen: Vec<DVec2> = Vec::new();
-        let mut join = |p: DVec2| match seen.iter().find(|q| q.distance(p) < JOIN_TOL) {
-            Some(q) => *q,
-            None => {
-                seen.push(p);
-                p
-            }
-        };
         for (i, e) in self.entities.iter().enumerate() {
             if self.construction.contains(&(i as u32)) {
                 continue;
             }
+            let join = |p: DVec2| seen.iter().copied().find(|q| q.distance(p) < JOIN_TOL).unwrap_or(p);
             let joined = match *e {
                 SketchEntity::Line { a, b } => SketchEntity::Line { a: join(a), b: join(b) },
                 SketchEntity::Arc { a, mid, b } => SketchEntity::Arc { a: join(a), mid, b: join(b) },
-                _ => e.clone(),
+                _ => {
+                    self.push_curves(e, &mut out);
+                    continue;
+                }
             };
+            if let SketchEntity::Line { a, b } | SketchEntity::Arc { a, b, .. } = joined {
+                seen.extend([a, b]);
+            }
             self.push_curves(&joined, &mut out);
         }
         out
@@ -1003,5 +1003,19 @@ mod tests {
         let c = k.curves();
         let PlanarCurve::Arc { a: arc_start, .. } = c[2] else { panic!("{c:?}") };
         assert_eq!(arc_start, k.plane.to_world(DVec2::new(13.0, 26.999)));
+    }
+
+    #[test]
+    fn curves_keep_an_arc_whose_own_ends_are_a_hair_apart() {
+        // An almost-full arc closed by a 6e-5 mm line: the arc's ends join the line, not each other.
+        let mut k = Sketch::new(ItemId(1), "S".into(), SketchPlane::from_normal(DVec3::ZERO, DVec3::Z).unwrap(), None);
+        let v = DVec2::new;
+        k.entities = vec![
+            SketchEntity::Arc { a: v(10.0, 3e-5), mid: v(-10.0, 0.0), b: v(10.0, -3e-5) },
+            SketchEntity::Line { a: v(10.0, -3e-5), b: v(10.0, 3e-5) },
+        ];
+        let c = k.curves();
+        let PlanarCurve::Arc { a, b, .. } = c[0] else { panic!("{c:?}") };
+        assert!(a.distance(b) > 5e-5, "{a} {b}");
     }
 }
