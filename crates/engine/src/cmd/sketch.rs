@@ -1748,11 +1748,38 @@ fn trim(s: &mut Session, p: &Params) -> Result<Value> {
         .map_err(|m| EngineError::NotAvailable(m.into()))?;
     sketch.constraints = trimmed.constraints(&sketch.entities, &sketch.constraints);
     sketch.construction = trimmed.construction(&sketch.construction);
+    let kept = trimmed.kept();
     sketch.entities = trimmed.entities;
+    hold_cut_ends(sketch, kept);
     let count = sketch.entities.len();
     s.renumbered = Some(id);
     s.selection.retain(|pk| !matches!(pk, Pick::SketchEntity { sketch, .. } if *sketch == id));
     Ok(json!({ "sketch": id.0, "entities": count }))
+}
+
+/// Holds each end of what a trim left (`kept`) to the end of another drawn curve it lands on, so the two stay
+/// one corner when the sketch is solved again.
+fn hold_cut_ends(sketch: &mut shapecraft_doc::Sketch, kept: std::ops::Range<usize>) {
+    use shapecraft_doc::constraints::{Element, points};
+    use shapecraft_doc::sketch_ops::JOIN_TOL;
+    let ends = |e: &shapecraft_doc::SketchEntity| points(e).into_iter().take(2).collect::<Vec<_>>();
+    let mut held = Vec::new();
+    for piece in kept.clone() {
+        let Some(own) = sketch.entities.get(piece).map(ends) else { continue };
+        for (k, p) in own.into_iter().enumerate() {
+            let mut other =
+                sketch.entities.iter().enumerate().filter(|(j, _)| !kept.contains(j) && !sketch.construction.contains(&(*j as u32)));
+            let Some((j, i)) = other.find_map(|(j, e)| ends(e).iter().position(|q| q.distance(p) < JOIN_TOL).map(|i| (j, i))) else {
+                continue;
+            };
+            let (a, b) = (Element::Point { entity: piece as u32, index: k as u32 }, Element::Point { entity: j as u32, index: i as u32 });
+            let known = |c: &Constraint| matches!(*c, Constraint::Coincident { a: x, b: y } if (x == a && y == b) || (x == b && y == a));
+            if !sketch.constraints.iter().any(known) {
+                held.push(Constraint::Coincident { a, b });
+            }
+        }
+    }
+    sketch.constraints.extend(held);
 }
 
 /// Whether a corner cut off took the end that `c` links to a body off its edge.

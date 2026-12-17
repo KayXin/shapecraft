@@ -2636,3 +2636,30 @@ fn polygons_take_any_number_of_sides() {
     println!("5000 sides: edit {edited:?}, extruded {:?}", t.elapsed());
     assert_eq!(s.doc.bodies.len(), 1);
 }
+
+#[test]
+fn trim_at_tangent_lines_holds_the_arc_ends_to_the_lines() {
+    use shapecraft_doc::constraints::{Constraint, Element, points};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [13, 4], "b": [13, 27]})).unwrap();
+    s.execute("line", &json!({"a": [-13, 27], "b": [-13, 4]})).unwrap();
+    s.execute("circle", &json!({"center": [0, 27], "radius": 13})).unwrap();
+    s.execute("trim", &json!({"entity": 2, "at": [0, 14]})).unwrap();
+    let sk = &s.doc.sketches[0];
+    let at = |e: Element| match e {
+        Element::Point { entity, index } => points(&sk.entities[entity as usize]).get(index as usize).copied(),
+        _ => None,
+    };
+    let held = |line: u32| {
+        sk.constraints.iter().any(|c| match *c {
+            Constraint::Coincident { a, b } => {
+                let ents = [a, b].map(|e| if let Element::Point { entity, .. } = e { Some(entity) } else { None });
+                let pair = ents == [Some(2), Some(line)] || ents == [Some(line), Some(2)];
+                pair && matches!((at(a), at(b)), (Some(p), Some(q)) if p.distance(q) < 1e-9)
+            }
+            _ => false,
+        })
+    };
+    assert!(held(0) && held(1), "{:?}", sk.constraints);
+}
