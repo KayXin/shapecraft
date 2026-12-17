@@ -936,3 +936,46 @@ fn a_rounded_corner_takes_a_two_distance_chamfer() {
     let v = volume(&mut s);
     assert!((v - (8000.0 - 0.5 * 2.0 * 3.0 * 20.0)).abs() < 1e-3, "{v}");
 }
+
+/// A 20 mm tall round post (radius 10) with a flat cut at x = 5; its two vertical cut edges rounded at `r` when given.
+/// Between two rounds the post's own wall meets both smoothly, so it reads as a round as well.
+fn cut_post(s: &mut Session, r: Option<f64>) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap();
+    s.execute("rectangle", &json!({"corner": [5, -20], "opposite": [20, 20]})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    let region = s.doc.sketch(sk).unwrap().regions().iter().find(|g| (g.area - 252.7).abs() < 1.0).map(|g| g.index).unwrap();
+    s.execute("extrude", &json!({"sketch": sk.0, "region": region, "distance": 20})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    if let Some(r) = r {
+        let cut_edges = post_cut_edges(s);
+        s.execute("fillet", &json!({"body": body, "edges": cut_edges, "radius": r})).unwrap();
+    }
+    body
+}
+
+/// The two vertical edges where the post's flat cut meets its wall.
+fn post_cut_edges(s: &Session) -> Vec<u32> {
+    let at = |y: f32| edges_where(s, 0, |p| (p[0] - 5.0).abs() < 1e-3 && (p[1] - y).abs() < 1e-2);
+    let (a, b) = (at(8.660), at(-8.660));
+    assert_eq!((a.len(), b.len()), (1, 1));
+    vec![a[0], b[0]]
+}
+
+#[test]
+fn a_round_beside_a_wall_that_reads_as_a_round_refillets() {
+    let mut s = session();
+    let body = cut_post(&mut s, None);
+    let cut_edges = post_cut_edges(&s);
+    s.execute("fillet", &json!({"body": body, "edges": cut_edges, "radius": 2})).unwrap();
+    let want = volume(&mut s);
+
+    let mut s = session();
+    let body = cut_post(&mut s, Some(0.9));
+    // Each round's edge on the post's wall.
+    let side = edges_where(&s, 0, |p| p[1].abs() > 7.0 && p[0] > 0.0 && p[0] < 4.99 && ((p[0] * p[0] + p[1] * p[1]) - 100.0).abs() < 1e-2);
+    assert_eq!(side.len(), 2);
+    s.execute("fillet", &json!({"body": body, "edges": side, "radius": 2})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - want).abs() < 1e-3, "{v} against {want}");
+}

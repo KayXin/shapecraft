@@ -14,10 +14,22 @@ pub(super) fn unround(s: &Session, shape: &Shape, edges: &[u32], op: &'static st
     }
     let k = &s.kernel;
     let faces_of = edge_faces(s, shape)?;
+    // Each picked edge's round: of its faces that read as rounds, the narrowest. A wall between two rounds meets both
+    // smoothly and reads as a (much wider) round itself; it stays.
     let mut blends = Vec::new();
-    for f in edges.iter().flat_map(|e| faces_of.get(*e as usize).into_iter().flatten()) {
-        if !blends.contains(f) && k.blend_of(shape, *f)?.is_some() {
-            blends.push(*f);
+    for e in edges {
+        let mut round: Option<(f64, u32)> = None;
+        for &f in faces_of.get(*e as usize).into_iter().flatten() {
+            if let Some((r, _)) = k.blend_of(shape, f)?
+                && round.is_none_or(|(best, _)| r < best)
+            {
+                round = Some((r, f));
+            }
+        }
+        if let Some((_, f)) = round
+            && !blends.contains(&f)
+        {
+            blends.push(f);
         }
     }
     if blends.is_empty() {
