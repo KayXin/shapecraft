@@ -982,6 +982,101 @@ static bool read_step_file(STEPControl_Reader& reader, const char* path) {
   return true;
 }
 
+// OCCT's repair of a file's faces can set the two rims of a band a whole turn or two apart on its surface and bridge them
+// with edges of no length, where the surface is no point at all: the face then goes round twice, and its area and the
+// body's volume are off. Such a band gets its rims back on one turn.
+static void unwind_band(const TopoDS_Face& whole) {
+  const TopoDS_Face f = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+  TopLoc_Location loc;
+  Handle(Geom_Surface) s = BRep_Tool::Surface(f, loc);
+  if (s.IsNull() || !s->IsUPeriodic()) return;
+  const double turn = s->UPeriod();
+  struct Piece {
+    TopoDS_Edge edge;
+    Handle(Geom2d_Curve) on;
+    double first, last, shift;
+  };
+  std::vector<std::pair<TopoDS_Wire, std::vector<Piece>>> unwound;
+  for (TopoDS_Iterator w(f); w.More(); w.Next()) {
+    if (w.Value().ShapeType() != TopAbs_WIRE) continue;
+    std::vector<Piece> pieces;
+    bool bridged = false;
+    for (TopoDS_Iterator e(w.Value().Oriented(TopAbs_FORWARD)); e.More(); e.Next()) {
+      Piece p{TopoDS::Edge(e.Value()), {}, 0, 0, 0};
+      p.on = BRep_Tool::CurveOnSurface(p.edge, f, p.first, p.last);
+      if (p.on.IsNull()) return;
+      if (BRep_Tool::Degenerated(p.edge)) {
+        const gp_Pnt2d a = p.on->Value(p.first);
+        if (s->Value(a.X(), a.Y()).Distance(s->Value(a.X() + turn / 2, a.Y())) > 1e-4) {
+          bridged = true;
+          continue;
+        }
+      }
+      pieces.push_back(p);
+    }
+    if (!bridged) continue;
+    if (pieces.size() < 2) return;
+    // End to end, each piece starts where the one before it stopped, whole turns apart at most.
+    auto ends = [](const Piece& p) {
+      gp_Pnt2d a = p.on->Value(p.first), b = p.on->Value(p.last);
+      if (p.edge.Orientation() == TopAbs_REVERSED) std::swap(a, b);
+      return std::make_pair(a, b);
+    };
+    const double slack = 1e-3 * turn;
+    for (size_t i = 1; i <= pieces.size(); ++i) {
+      const Piece& before = pieces[i - 1];
+      const gp_Pnt2d from = ends(before).second;
+      const gp_Pnt2d to = ends(pieces[i % pieces.size()]).first;
+      const double gap = from.X() + before.shift - to.X(), turns = std::round(gap / turn) * turn;
+      if (std::fabs(gap - turns) > slack || std::fabs(from.Y() - to.Y()) > 1e-3 * std::max(1.0, std::fabs(from.Y()))) return;
+      if (i < pieces.size()) pieces[i].shift = turns;
+      else if (std::fabs(turns - pieces[0].shift) > slack) return;
+    }
+    double low = 1e300;
+    for (const Piece& p : pieces) low = std::min({low, ends(p).first.X() + p.shift, ends(p).second.X() + p.shift});
+    const double home = std::floor(low / turn + 1e-6) * turn;
+    for (Piece& p : pieces) p.shift -= home;
+    unwound.push_back({TopoDS::Wire(w.Value()), pieces});
+  }
+  BRep_Builder bb;
+  for (auto& [old, pieces] : unwound) {
+    TopoDS_Wire wire;
+    bb.MakeWire(wire);
+    for (size_t i = 0; i < pieces.size(); ++i) {
+      const Piece& p = pieces[i];
+      auto moved = [](const Piece& q) { return Handle(Geom2d_Curve)::DownCast(q.on->Translated(gp_Vec2d(q.shift, 0))); };
+      // A seam lies on the face twice, once each way.
+      const Piece* other = nullptr;
+      for (const Piece& q : pieces)
+        if (&q != &p && q.edge.IsSame(p.edge)) other = &q;
+      const double tol = BRep_Tool::Tolerance(p.edge);
+      if (other == nullptr) bb.UpdateEdge(p.edge, moved(p), s, loc, tol);
+      else if (p.edge.Orientation() == TopAbs_FORWARD) bb.UpdateEdge(p.edge, moved(p), moved(*other), s, loc, tol);
+      bb.Add(wire, p.edge);
+    }
+    wire.Closed(true);
+    wire.Orientation(old.Orientation());
+    TopoDS_Face open = f;
+    const bool was_free = open.Free();
+    open.Free(true);
+    bb.Remove(open, old);
+    bb.Add(open, wire);
+    open.Free(was_free);
+  }
+}
+
+static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(shape, TopAbs_FACE, faces);
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    try {
+      unwind_band(TopoDS::Face(faces(i)));
+    } catch (const Standard_Failure&) {
+    }
+  }
+  return shape;
+}
+
 extern "C" {
 
 // The surface's normal at each point of the mesh, as BRepLib_ToolTriangulatedShape::ComputeNormals gives it, but
@@ -1195,7 +1290,7 @@ int sk_read_step(const char* path, SkShape*** out, size_t* n) {
     for (TopExp_Explorer ex(root, TopAbs_SOLID); ex.More(); ex.Next()) parts.push_back(ex.Current());
     if (parts.empty()) parts.push_back(root);
     auto arr = new SkShape*[parts.size()];
-    for (size_t i = 0; i < parts.size(); ++i) arr[i] = new SkShape{parts[i]};
+    for (size_t i = 0; i < parts.size(); ++i) arr[i] = new SkShape{unwound(parts[i])};
     *out = arr;
     *n = parts.size();
     return 0;
@@ -1212,7 +1307,7 @@ int sk_read_step_roots(const char* path, SkShape*** out, size_t* n) {
     const int m = reader.NbShapes();
     if (m <= 0) return fail("STEP file has no shapes");
     auto arr = new SkShape*[static_cast<size_t>(m)];
-    for (int i = 1; i <= m; ++i) arr[i - 1] = new SkShape{reader.Shape(i)};
+    for (int i = 1; i <= m; ++i) arr[i - 1] = new SkShape{unwound(reader.Shape(i))};
     *out = arr;
     *n = static_cast<size_t>(m);
     return 0;
@@ -1364,7 +1459,7 @@ int sk_read_step_doc(const char* path, SkShape*** out, size_t* n) {
     auto arr = new SkShape*[parts.size()];
     std::string meta;
     for (size_t i = 0; i < parts.size(); ++i) {
-      arr[i] = new SkShape{parts[i].shape};
+      arr[i] = new SkShape{unwound(parts[i].shape)};
       meta += parts[i].name;
       meta += '\t';
       if (parts[i].colored) {

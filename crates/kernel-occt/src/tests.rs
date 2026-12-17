@@ -613,6 +613,69 @@ fn a_cap_at_the_pole_of_a_self_crossing_ring_stays_small() {
     }
 }
 
+/// A rod's end rounded by more than the flat it leaves: the round lies on a ring that crosses itself, but between two
+/// rims, away from the axis. It goes round once after a STEP file, not twice.
+#[test]
+fn a_round_bigger_than_the_flat_it_leaves_survives_step() {
+    use shapecraft_kernel::brep::*;
+    let kernel = k();
+    let (major, minor, long) = (0.2f64, 0.25f64, 3.0f64);
+    // Along x, the wide rim drawn the other way round, as rims often are.
+    let (along, up) = (DVec3::new(1.0, -1.9e-16, -1.2e-16), DVec3::Z);
+    let circle = |z: f64, radius: f64, normal: DVec3| Curve::Circle { center: DVec3::X * z, normal, x: up, radius };
+    let rim = |edge, forward| vec![Fin { edge, forward, pcurve: None }];
+    let face = |surface, loops| Face { surface, flip: false, loops, color: None };
+    let edge = |c| Edge { curve: Some(c), reversed: false, start: None, end: None, tolerance: None };
+    let rod = Brep {
+        kind: BodyKind::Solid,
+        surfaces: vec![
+            Surface::Torus { center: DVec3::X * long, axis: along, x: up, major, minor },
+            Surface::Cylinder { origin: DVec3::ZERO, axis: along, x: up, radius: major + minor },
+            Surface::Plane { origin: DVec3::ZERO, normal: -along, x: up },
+            Surface::Plane { origin: DVec3::X * (long + minor), normal: along, x: up },
+        ],
+        curves: vec![circle(long + minor, major, along), circle(long, major + minor, -along), circle(0.0, major + minor, along)],
+        edges: vec![edge(0), edge(1), edge(2)],
+        faces: vec![
+            face(0, vec![rim(1, false), rim(0, false)]),
+            face(1, vec![rim(2, true), rim(1, true)]),
+            face(2, vec![rim(2, false)]),
+            face(3, vec![rim(0, true)]),
+        ],
+        shells: vec![vec![0, 1, 2, 3]],
+        ..Brep::default()
+    };
+    let pi = std::f64::consts::PI;
+    let round = 2.0 * pi * minor * (major * pi / 2.0 + minor);
+    let area = round + 2.0 * pi * (major + minor) * long + pi * (major + minor).powi(2) + pi * major * major;
+    let shape = kernel.from_brep(&rod).unwrap();
+    let found = kernel.mass_props(&shape).unwrap();
+    assert!((found.area - area).abs() < 1e-5, "{} for {area}", found.area);
+    let path = std::env::temp_dir().join(format!("sc-step-round-{}.step", std::process::id()));
+    kernel.write_step(std::slice::from_ref(&shape), &path).unwrap();
+    // As other programs write it: a quarter arc, ending at the rims, turned round the axis.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let at = ["SURFACE_OF_REVOLUTION(", "TOROIDAL_SURFACE("].iter().find_map(|s| text.find(s)).unwrap();
+    let rest = at + text[at..].find(';').unwrap();
+    let end = text.rfind("ENDSEC;").unwrap();
+    let arc = format!(
+        "#90001 = ( BOUNDED_CURVE() B_SPLINE_CURVE(2,(#90002,#90003,#90004),.UNSPECIFIED.,.F.,.F.) \
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.PIECEWISE_BEZIER_KNOTS.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() \
+         RATIONAL_B_SPLINE_CURVE((1.,{:?},1.)) REPRESENTATION_ITEM('') );\n\
+         #90002 = CARTESIAN_POINT('',(3.,0.,0.45));\n#90003 = CARTESIAN_POINT('',(3.25,0.,0.45));\n\
+         #90004 = CARTESIAN_POINT('',(3.25,0.,0.2));\n#90005 = AXIS1_PLACEMENT('',#90006,#90007);\n\
+         #90006 = CARTESIAN_POINT('',(3.,0.,0.));\n#90007 = DIRECTION('',(1.,0.,0.));\n",
+        std::f64::consts::FRAC_1_SQRT_2
+    );
+    let turned = format!("{}SURFACE_OF_REVOLUTION('',#90001,#90005){}{arc}{}", &text[..at], &text[rest..end], &text[end..]);
+    std::fs::write(&path, turned).unwrap();
+    let back = kernel.read_step(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let again = kernel.mass_props(&back[0]).unwrap();
+    assert!((again.area - area).abs() < 1e-5, "{} for {area}", again.area);
+    assert!((again.volume - found.volume).abs() < 1e-6, "{} for {}", again.volume, found.volume);
+}
+
 /// A rim in two halves on one closed curve: one of them runs over the place where the curve starts.
 #[test]
 fn half_a_ring_can_run_over_its_start() {
