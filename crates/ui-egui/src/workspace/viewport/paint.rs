@@ -2,119 +2,132 @@
 //! badges.
 
 use egui::{Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
+use glam::DVec2;
 
-use super::dimensions::{ANGLE_RADIUS, AngleDim, format_degrees};
+use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
+use super::dimensions::{AngleDim, format_degrees};
 use crate::theme::{self, Tokens, radius};
-
-/// Where `dimension` puts its label for the edge a→b.
-pub(super) fn dim_label_pos(a: Pos2, b: Pos2, offset: f32) -> Pos2 {
-    let d = b - a;
-    if d.length() < 1e-3 {
-        return a;
-    }
-    let n = vec2(-d.y, d.x).normalized();
-    let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-    a + d * 0.5 + n * offset
-}
+use crate::workspace::Workspace;
 
 fn hex_text() -> Color32 {
     theme::c(0xd7d7d7)
 }
 
-/// `Dim::line` offset meaning "a radius from the first point to the second".
-pub(super) const RADIAL: f32 = -1.0;
-/// A value on a leader from outside: the arrow at `tip` (a corner), the line running on away from `from` (the
-/// center) with the boxed value at its end, turned along it.
-pub(super) fn leader_dim(painter: &egui::Painter, from: Pos2, tip: Pos2, text: &str, typed: Option<&str>, live: bool) {
-    let d = tip - from;
-    if d.length() < 2.0 {
-        typed_at_start(painter, from, typed);
-        return;
-    }
-    let u = d.normalized();
-    let pp = vec2(-u.y, u.x);
-    let white = Color32::WHITE;
-    let tail = tip + u * 48.0;
-    painter.line_segment([tip, tail], Stroke::new(1.0, white));
-    painter.add(egui::Shape::convex_polygon(vec![tip, tip + u * 9.0 + pp * 3.5, tip + u * 9.0 - pp * 3.5], white, Stroke::NONE));
-    match typed {
-        Some(t) => value_field(painter, tail + u * 40.0, t),
-        None => sketch_dimension_label(painter, leader_label(from, tip, text), u, text, live),
-    }
-}
-
-/// The middle of the value on a radius leader.
-pub(super) fn leader_label(from: Pos2, tip: Pos2, text: &str) -> Pos2 {
-    tip + (tip - from).normalized() * (48.0 + text.chars().count() as f32 * 3.6 + 5.0)
-}
-
-/// A radius drawn dashed from the center to `b`, its value beside the middle (a placed polygon, s11-066).
-pub(super) fn dashed_radius(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, typed: Option<&str>) {
-    let d = b - a;
-    if d.length() < 4.0 {
+pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpan, text: &str, typed: Option<&str>, live: bool) {
+    let [a, b] = span.ends;
+    let [p, q] = span.model;
+    let min = span_min_length(span.style);
+    if !span_shows_label(span) {
         typed_at_start(painter, a, typed);
         return;
     }
-    painter.add(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0, Color32::WHITE), 4.0, 3.0));
-    let u = d.normalized();
-    let pp = vec2(-u.y, u.x);
-    let side = if pp.y > 0.0 { -pp } else { pp };
-    match typed {
-        Some(t) => value_field(painter, a + d * 0.5, t),
-        None => sketch_dimension_label(painter, a + d * 0.5 + side * 9.0, u, text, false),
+    let Some(proj) = PlaneProjection::new(ws, span.plane, span.text.anchor) else { return };
+    let stroke = Stroke::new(1.0, Color32::WHITE);
+    let galley = span_galley(painter, span.style, text);
+    let dashed = |a, b| painter.add(egui::Shape::dashed_line(&[a, b], stroke, 4.0, 3.0));
+    match span.style {
+        SpanStyle::Diameter => {
+            let mm = proj.mm_per_point;
+            let gap = f64::from(galley.size().x / 2.0 + 5.0) * mm;
+            let (along, at) = (span.text.along, span.text.anchor);
+            // With the value past the rim at `q`, the line runs on to it and both arrowheads point in from outside.
+            let outside = (at - q).dot(along) > 0.0;
+            if a.distance(b) >= min {
+                if !live && typed.is_none() && (outside || gap * 2.0 < p.distance(q)) {
+                    // Room for the lock on the side the value reads towards.
+                    let reading = proj.reading(span.text).unwrap_or(along);
+                    let room = f64::from(span.room) * mm;
+                    let ahead = reading.dot(along) >= 0.0;
+                    let low = at - along * (gap + if ahead { 0.0 } else { room });
+                    let high = at + along * (gap + if ahead { room } else { 0.0 });
+                    for (from, to) in [(p, low), (high, q)] {
+                        if (to - from).dot(along) > 0.0
+                            && let (Some(from), Some(to)) = (proj.project(from), proj.project(to))
+                        {
+                            dashed(from, to);
+                        }
+                    }
+                    let half = f64::from(galley.size().x / 2.0) * mm;
+                    if outside
+                        && room > 0.0
+                        && let (Some(from), Some(to)) =
+                            (proj.project(at + reading * (half + 2.0 * mm)), proj.project(at + reading * (half + room)))
+                    {
+                        dashed(from, to);
+                    }
+                } else {
+                    dashed(a, b);
+                }
+                let inward = if outside { -1.0 } else { 1.0 };
+                paint_plane_arrow(painter, &proj, p, (q - p) * inward);
+                paint_plane_arrow(painter, &proj, q, (p - q) * inward);
+            }
+        }
+        SpanStyle::Radius | SpanStyle::Offset => {
+            if a.distance(b) >= min {
+                painter.line_segment([a, b], stroke);
+                paint_plane_arrow(painter, &proj, q, p - q);
+            }
+        }
+        SpanStyle::DashedRadius => {
+            dashed(a, b);
+        }
+        SpanStyle::Leader | SpanStyle::ArcLeader => {
+            if let Some(tail) = proj.project(span.tail) {
+                painter.line_segment([b, tail], stroke);
+                paint_plane_arrow(painter, &proj, q, q - p);
+            }
+        }
+    }
+    if let Some(t) = typed {
+        value_field(painter, span.label, t);
+    } else if let Some(label) = span.plain_label(&proj, live) {
+        plane_label(painter, &proj, label, galley, live, false);
     }
 }
 
-/// `Dim::line` offset meaning "a dashed radius from the center (first) to a corner (second)".
-pub(super) const DASHED_RADIUS: f32 = -3.0;
-
-/// `Dim::line` offset meaning "a diameter across from the first point to the second".
-pub(super) const DIAMETER: f32 = -2.0;
-/// An arc's radius, drawn by its own leader with the angle (`paint_arc_dims`).
-pub(super) const ARC_LEADER: f32 = -4.0;
-
-/// A circle's diameter as 26.200 shows it (s11-060/061): a dashed line across, arrowheads at the rim, the value
-/// turned along it at `at` (boxed while live). With the value past the rim at `b`, the line runs on to it and both
-/// arrowheads point in from outside.
-pub(super) fn diameter_dim(painter: &egui::Painter, a: Pos2, b: Pos2, at: Pos2, text: &str, typed: Option<&str>, live: bool, room: f32) {
-    let d = b - a;
-    if d.length() < 4.0 {
-        typed_at_start(painter, a.lerp(b, 0.5), typed);
+/// Extension lines, dimension line and arrowheads for a length on its owning plane.
+pub(super) fn sketch_dimension(ws: &Workspace, painter: &egui::Painter, line: LinearDim, text: &str, typed: Option<&str>, live: bool) {
+    let [a, b] = line.dim;
+    if a.distance(b) < 2.0 {
+        typed_at_start(painter, line.ends[0], typed);
         return;
     }
-    let u = d.normalized();
-    let pp = vec2(-u.y, u.x);
-    let white = Color32::WHITE;
-    let outside = (at - b).dot(u) > 0.0;
-    // The line stops for the value, or the dashes run through its digits.
-    let gap = match typed {
-        None if !live => value_size(painter.ctx(), text, true).x / 2.0 + 5.0,
-        _ => 0.0,
+    let label = line.plane_label();
+    let Some(projection) = PlaneProjection::new(ws, line.plane, label.anchor) else { return };
+    let [p, q] = line.model_dim;
+    for (tip, toward) in [(p, q - p), (q, p - q)] {
+        paint_plane_arrow(painter, &projection, tip, toward);
+    }
+    let stroke = Stroke::new(1.0, Color32::WHITE);
+    for (end, tip) in line.ends.into_iter().zip(line.dim) {
+        let out = (tip - end).normalized();
+        painter.line_segment([end + out * 3.0, tip + out * 5.0], stroke);
+    }
+    let galley = plain_dimension_galley(painter, text);
+    let half = f64::from(galley.size().x / 2.0 + 4.0) * projection.mm_per_point;
+    let under = line_under(line.model_dim, line.model_label, half);
+    match (projection.project(under[0]), projection.project(under[1])) {
+        (Some(from), Some(to)) if under != line.model_dim => painter.line_segment([from, to], stroke),
+        _ => painter.line_segment(line.dim, stroke),
     };
-    let gap = if outside || gap * 2.0 < d.length() { gap } else { 0.0 };
-    let along = Vec2::angled(upright(u));
-    let low = at - u * (gap + if along.dot(u) < 0.0 { room } else { 0.0 });
-    let high = at + u * (gap + if along.dot(u) >= 0.0 { room } else { 0.0 });
-    for (from, to) in [(a, low), (high, b)] {
-        if (to - from).dot(u) > 1.0 {
-            painter.add(egui::Shape::dashed_line(&[from, to], Stroke::new(1.0, white), 4.0, 3.0));
-        }
+    if let Some(t) = typed {
+        value_field(painter, line.label, t);
+    } else {
+        plane_label(painter, &projection, label, galley, live, true);
     }
-    if outside && room > 0.0 {
-        let half = value_size(painter.ctx(), text, true).x / 2.0;
-        painter.add(egui::Shape::dashed_line(&[at + along * (half + 2.0), at + along * (half + room)], Stroke::new(1.0, white), 4.0, 3.0));
-    }
-    let inward = if outside { -1.0f32 } else { 1.0 };
-    for (tip, s) in [(a, inward), (b, -inward)] {
-        painter.add(egui::Shape::convex_polygon(
-            vec![tip, tip + u * 9.0 * s + pp * 3.5, tip + u * 9.0 * s - pp * 3.5],
-            white,
-            Stroke::NONE,
-        ));
-    }
-    match typed {
-        Some(t) => value_field(painter, at, t),
-        None => sketch_dimension_label(painter, at, u, text, live),
+}
+
+/// The dimension line `dim` with its value at `mid`, `half` the value's length: it runs on under a value past its end.
+pub(super) fn line_under(dim: [DVec2; 2], mid: DVec2, half: f64) -> [DVec2; 2] {
+    let Some(u) = (dim[1] - dim[0]).try_normalize() else { return dim };
+    let at = (mid - dim[0]).dot(u);
+    if at < 0.0 {
+        [mid - u * half, dim[1]]
+    } else if at > dim[0].distance(dim[1]) {
+        [dim[0], mid + u * half]
+    } else {
+        dim
     }
 }
 
@@ -131,101 +144,171 @@ pub(super) fn clear_of_rim(radius: f32, at: f32, half: f32) -> f32 {
     }
 }
 
-/// A radius as observed on ellipses: a thin line from the center `a` to the rim `b`, an arrowhead at the rim, and
-/// the label running along the line beside its middle (the live one in the value box).
-pub(super) fn radius_dim(painter: &egui::Painter, a: Pos2, b: Pos2, text: &str, typed: Option<&str>, live: bool) {
-    let d = b - a;
-    if d.length() < 2.0 {
-        typed_at_start(painter, a, typed);
-        return;
-    }
-    // 26.200 (s11-063): a white line center→rim with an arrowhead at the rim; the live value boxed on the line, a
-    // settled one just beside it, both turned along it.
-    let col = Color32::WHITE;
-    let u = d.normalized();
-    let perp = vec2(-u.y, u.x);
-    painter.line_segment([a, b - u * 6.0], Stroke::new(1.0, col));
-    painter.add(egui::Shape::convex_polygon(vec![b, b - u * 9.0 + perp * 3.5, b - u * 9.0 - perp * 3.5], col, Stroke::NONE));
-    let mid = a + d * 0.5;
-    if let Some(t) = typed {
-        value_field(painter, mid, t);
-        return;
-    }
-    let side = if perp.y > 0.0 { -perp } else { perp };
-    sketch_dimension_label(painter, if live { mid } else { mid + side * 9.0 }, u, text, live);
+/// Where a value `size` points big is drawn on screen, as its text's four corners in reading order (the first two along
+/// its top): above its dimension line.
+pub(super) fn linear_quad(ws: &Workspace, line: LinearDim, size: Vec2) -> Option<[Pos2; 4]> {
+    let label = line.plane_label();
+    let projection = PlaneProjection::new(ws, line.plane, label.anchor)?;
+    projection.label_quad(projection.lifted_label(label, size.y * 0.5 + 2.0)?, size)
 }
 
-/// The dimension line `dim` with its value at `mid`, `half` the value's length: it runs on under a value past its end.
-pub(super) fn line_under(dim: [Pos2; 2], mid: Pos2, half: f32) -> [Pos2; 2] {
-    let u = (dim[1] - dim[0]).normalized();
-    let at = (mid - dim[0]).dot(u);
-    if at < 0.0 {
-        [mid - u * half, dim[1]]
-    } else if at > dim[0].distance(dim[1]) {
-        [dim[0], mid + u * half]
-    } else {
-        dim
+/// [`linear_quad`] for a span's value.
+pub(super) fn span_quad(ws: &Workspace, span: PlaneSpan, size: Vec2) -> Option<[Pos2; 4]> {
+    if !span_shows_label(span) {
+        return None;
+    }
+    let projection = PlaneProjection::new(ws, span.plane, span.text.anchor)?;
+    projection.label_quad(span.plain_label(&projection, false)?, size)
+}
+
+/// [`linear_quad`] for an angle's value.
+pub(super) fn angle_quad(ws: &Workspace, angle: &AngleDim, size: Vec2) -> Option<[Pos2; 4]> {
+    PlaneProjection::new(ws, angle.plane, angle.arc.center)?.label_quad(angle.text, size)
+}
+
+/// A value's corners as a box on screen: its middle, the way it reads, and half its length and height.
+pub(super) fn quad_box(q: [Pos2; 4]) -> (Pos2, Vec2, Vec2) {
+    let center = pos2((q[0].x + q[1].x + q[2].x + q[3].x) / 4.0, (q[0].y + q[1].y + q[2].y + q[3].y) / 4.0);
+    let (x, y) = (((q[1] - q[0]) + (q[2] - q[3])) / 2.0, ((q[3] - q[0]) + (q[2] - q[1])) / 2.0);
+    let along = x.normalized();
+    (center, along, vec2(x.length() / 2.0, y.dot(along.rot90()).abs() / 2.0))
+}
+
+pub(super) fn paint_plane_arrow(painter: &egui::Painter, projection: &PlaneProjection<'_>, tip: glam::DVec2, toward: glam::DVec2) {
+    if let Some(triangle) = projection.arrowhead(tip, toward) {
+        painter.add(egui::Shape::convex_polygon(triangle.into(), Color32::WHITE, Stroke::NONE));
     }
 }
 
-/// A sketch dimension as 26.200 draws it: extension lines from the ends `ends` out to `dim`, the dimension line
-/// with arrowheads, and the value at `mid` along it, upright. `live` puts the value in a black box with a blue rim;
-/// typing shows the value field instead.
-pub(super) fn sketch_dimension(
-    painter: &egui::Painter,
-    ends: [Pos2; 2],
-    dim: [Pos2; 2],
-    mid: Pos2,
-    text: &str,
-    typed: Option<&str>,
+pub(super) fn plain_dimension_galley(painter: &egui::Painter, text: &str) -> std::sync::Arc<egui::Galley> {
+    painter.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE)
+}
+
+fn span_min_length(style: SpanStyle) -> f32 {
+    if matches!(style, SpanStyle::Diameter | SpanStyle::DashedRadius) { 4.0 } else { 2.0 }
+}
+
+fn span_shows_label(span: PlaneSpan) -> bool {
+    matches!(span.style, SpanStyle::Radius | SpanStyle::Diameter) || span.ends[0].distance(span.ends[1]) >= span_min_length(span.style)
+}
+
+fn span_galley(painter: &egui::Painter, style: SpanStyle, text: &str) -> std::sync::Arc<egui::Galley> {
+    if style == SpanStyle::ArcLeader { plain_dimension_galley(painter, text) } else { sized_dimension_galley(painter, text) }
+}
+
+fn label_geometry(
+    projection: &PlaneProjection<'_>,
+    label: PlaneLabel,
+    galley: &egui::Galley,
     live: bool,
-) {
-    let d = dim[1] - dim[0];
-    if d.length() < 2.0 {
-        typed_at_start(painter, ends[0], typed);
-        return;
-    }
-    let col = Color32::WHITE;
-    let u = d.normalized();
-    for i in 0..2 {
-        let out = (dim[i] - ends[i]).normalized();
-        painter.line_segment([ends[i] + out * 3.0, dim[i] + out * 5.0], Stroke::new(1.0, col));
-    }
-    let galley = painter.layout_no_wrap(text.to_string(), theme::mono(12.0), col);
+    lift: bool,
+) -> Option<(PlaneLabel, egui::Vec2)> {
     let size = galley.size();
-    painter.line_segment(line_under(dim, mid, size.x / 2.0 + 4.0), Stroke::new(1.0, col));
-    let perp = vec2(-u.y, u.x);
-    for (p, s) in [(dim[0], 1.0f32), (dim[1], -1.0)] {
-        painter.add(egui::Shape::convex_polygon(vec![p, p + u * 9.0 * s + perp * 3.5, p + u * 9.0 * s - perp * 3.5], col, Stroke::NONE));
-    }
-    if let Some(t) = typed {
-        value_field(painter, mid, t);
-        return;
-    }
-    let angle = upright(u);
-    let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
-    if live {
-        let (hw, hh) = (size.x / 2.0 + 5.0, size.y / 2.0 + 2.0);
-        let corners = vec![mid - ax * hw - ay * hh, mid + ax * hw - ay * hh, mid + ax * hw + ay * hh, mid - ax * hw + ay * hh];
-        painter.add(egui::Shape::convex_polygon(corners, Color32::BLACK, Stroke::new(1.5, theme::c(0x3d55e0))));
-    }
-    // Plain (a placed line's) labels sit just above the dimension line; the live one covers it.
-    let lift = if live { 0.0 } else { size.y / 2.0 + 2.0 };
-    let pos = mid - ax * (size.x / 2.0) - ay * (size.y / 2.0 + lift);
-    painter.add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
+    let label = if lift && !live { projection.lifted_label(label, size.y * 0.5 + 2.0)? } else { label };
+    // Include glyph ink that extends beyond its layout, using the same center as tessellation.
+    let center = galley.rect.center();
+    let ink = (galley.mesh_bounds.min - center).abs().max((galley.mesh_bounds.max - center).abs());
+    let size = if galley.mesh_bounds.is_finite() { size.max(ink * 2.0) } else { size };
+    let size = if live { size + vec2(10.0, 4.0) } else { size };
+    projection.label_quad(label, size)?;
+    Some((label, size))
 }
 
-/// An offset's dimension: a plain line from the curve to its copy with an arrowhead there, and the value (or the field
-/// it's typed into) at `label`.
-pub(super) fn offset_dimension(painter: &egui::Painter, ends: [Pos2; 2], label: Pos2, text: &str, typed: Option<&str>) {
-    let [from, tip] = ends;
-    let u = (tip - from).normalized();
-    let side = u.rot90() * 3.5;
-    painter.line_segment(ends, Stroke::new(1.0, Color32::WHITE));
-    painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * 9.0 + side, tip - u * 9.0 - side], Color32::WHITE, Stroke::NONE));
-    match typed {
-        Some(t) => value_field(painter, label, t),
-        None => sketch_dimension_label(painter, label, u, text, false),
+pub(super) fn hit_linear(ws: &Workspace, painter: &egui::Painter, line: LinearDim, text: &str, cursor: Pos2) -> bool {
+    let label = line.plane_label();
+    if line.dim[0].distance(line.dim[1]) < 2.0 {
+        return false;
+    }
+    let Some(projection) = PlaneProjection::new(ws, line.plane, label.anchor) else { return false };
+    let galley = plain_dimension_galley(painter, text);
+    label_geometry(&projection, label, &galley, false, true).is_some_and(|(label, size)| projection.label_hit(label, size, cursor, 5.0))
+}
+
+pub(super) fn hit_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpan, text: &str, cursor: Pos2, live: bool) -> bool {
+    if !span_shows_label(span) {
+        return false;
+    }
+    let Some(projection) = PlaneProjection::new(ws, span.plane, span.text.anchor) else { return false };
+    let Some(label) = span.plain_label(&projection, live) else { return false };
+    let galley = span_galley(painter, span.style, text);
+    label_geometry(&projection, label, &galley, live, false).is_some_and(|(label, size)| projection.label_hit(label, size, cursor, 4.0))
+}
+
+pub(super) fn hit_angle(ws: &Workspace, painter: &egui::Painter, angle: &AngleDim, cursor: Pos2) -> bool {
+    let Some(projection) = PlaneProjection::new(ws, angle.plane, angle.arc.center) else { return false };
+    let galley = plain_dimension_galley(painter, &format_degrees(angle.degrees));
+    label_geometry(&projection, angle.text, &galley, false, false)
+        .is_some_and(|(label, size)| projection.label_hit(label, size, cursor, 5.0))
+}
+
+pub(super) fn plane_label(
+    painter: &egui::Painter,
+    projection: &PlaneProjection<'_>,
+    label: PlaneLabel,
+    galley: std::sync::Arc<egui::Galley>,
+    live: bool,
+    lift: bool,
+) {
+    let Some((label, size)) = label_geometry(projection, label, &galley, live, lift) else { return };
+    let Some(mesh) = projection.project_label(label, &galley, [1, 1]) else { return };
+    if live {
+        let Some(corners) = projection.label_quad(label, size) else { return };
+        painter.add(egui::Shape::convex_polygon(corners.into(), Color32::BLACK, Stroke::new(1.5, theme::c(0x3d55e0))));
+    }
+    let glyphs = painter.ctx().plugin_or_default::<DimensionGlyphs>();
+    let mut glyphs = glyphs.lock();
+    if glyphs.in_pass {
+        let idx = painter.add(egui::Shape::Noop);
+        glyphs.queued.push((painter.layer_id(), painter.clip_rect(), idx, mesh));
+    } else {
+        // The pass that registers the plugin ends without running it, so these labels take the atlas size as it is
+        // now. If later text grows the atlas in that one pass, they look wrong until the next frame.
+        let mut mesh = mesh;
+        to_atlas(&mut mesh, painter.ctx().fonts(|fonts| fonts.font_image_size()));
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn to_atlas(mesh: &mut egui::Mesh, [w, h]: [usize; 2]) {
+    for vertex in &mut mesh.vertices {
+        vertex.uv.x /= w as f32;
+        vertex.uv.y /= h as f32;
+    }
+}
+
+// The atlas can grow when later widgets lay out text. Normalize its pixel UVs
+// after the UI pass, at the same point in paint order where the label was drawn.
+#[derive(Default)]
+struct DimensionGlyphs {
+    /// Whether this pass started with the plugin registered, so its end will place the queued glyphs.
+    in_pass: bool,
+    queued: Vec<(egui::LayerId, Rect, egui::layers::ShapeIdx, egui::Mesh)>,
+}
+
+impl egui::Plugin for DimensionGlyphs {
+    fn debug_name(&self) -> &'static str {
+        "Dimension glyphs"
+    }
+
+    fn on_begin_pass(&mut self, _ui: &mut egui::Ui) {
+        self.in_pass = true;
+        self.queued.clear();
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        self.in_pass = false;
+        if self.queued.is_empty() {
+            return;
+        }
+        let size = ui.ctx().fonts(|fonts| fonts.font_image_size());
+        ui.ctx().graphics_mut(|layers| {
+            for (layer, clip, idx, mut mesh) in self.queued.drain(..) {
+                to_atlas(&mut mesh, size);
+                if let Some(list) = layers.get_mut(layer) {
+                    list.set(idx, clip, egui::Shape::mesh(mesh));
+                }
+            }
+        });
     }
 }
 
@@ -251,44 +334,16 @@ pub(super) fn padlock(painter: &egui::Painter, at: Pos2, along: egui::Vec2, open
     painter.line_segment([point(-2.3, -1.0), point(-2.3, if open { -3.0 } else { -1.0 })], Stroke::new(1.3, Color32::WHITE));
 }
 
-/// [`sketch_dimension`] for an edge a→b on screen, `offset` px out on the outside (up or right; negative: down or
-/// left), like the old screen-space dimensions.
-pub(super) fn screen_dim(painter: &egui::Painter, a: Pos2, b: Pos2, offset: f32, text: &str, typed: Option<&str>, live: bool) {
-    if (b - a).length() < 2.0 {
-        typed_at_start(painter, a, typed);
-        return;
-    }
-    let n = vec2(-(b - a).y, (b - a).x).normalized();
-    let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-    sketch_dimension(painter, [a, b], [a + n * offset, b + n * offset], a.lerp(b, 0.5) + n * offset, text, typed, live);
-}
-
-/// The angle a value running along `u` is drawn at, so it never stands on its head.
-pub(super) fn upright(u: egui::Vec2) -> f32 {
-    let mut angle = u.y.atan2(u.x);
-    let q = std::f32::consts::FRAC_PI_2;
-    if angle > q {
-        angle -= std::f32::consts::PI;
-    } else if angle < -q + 0.01 {
-        // Vertical values read top to bottom (s11-053).
-        angle += std::f32::consts::PI;
-    }
-    angle
-}
-
-/// How far above its dimension line the middle of a value sits (mono 12 px is 16 px high, with 2 px of room).
-pub(super) const LABEL_LIFT: f32 = 10.0;
-
 /// A dimension value measured exactly as its painter lays it out.
 pub(super) fn value_size(ctx: &egui::Context, text: &str, small_unit: bool) -> egui::Vec2 {
     value_galley(ctx, text, small_unit).size()
 }
 
+/// A value's text as [`plain_dimension_galley`] lays it out, or with `small_unit` as [`sized_dimension_galley`] does.
 fn value_galley(ctx: &egui::Context, text: &str, small_unit: bool) -> std::sync::Arc<egui::Galley> {
     if !small_unit {
         return ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE));
     }
-    // The number, then its unit smaller and close after it ("6.3246 mm").
     match text.rsplit_once(' ') {
         Some((num, unit)) if !unit.is_empty() && unit.chars().all(|c| c.is_alphabetic() || c == '"' || c == '\'') => {
             let mut job = egui::text::LayoutJob::default();
@@ -301,26 +356,25 @@ fn value_galley(ctx: &egui::Context, text: &str, small_unit: bool) -> std::sync:
     }
 }
 
-/// A dimension's value at `mid`, turned along `u` and kept upright; `live` boxes it (black, blue rim).
-pub(super) fn sketch_dimension_label(painter: &egui::Painter, mid: Pos2, u: egui::Vec2, text: &str, live: bool) {
-    let angle = upright(u);
-    let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
-    let galley = value_galley(painter.ctx(), text, true);
-    let size = galley.size();
-    if live {
-        let (hw, hh) = (size.x / 2.0 + 5.0, size.y / 2.0 + 2.0);
-        let corners = vec![mid - ax * hw - ay * hh, mid + ax * hw - ay * hh, mid + ax * hw + ay * hh, mid - ax * hw + ay * hh];
-        painter.add(egui::Shape::convex_polygon(corners, Color32::BLACK, Stroke::new(1.5, theme::c(0x3d55e0))));
+pub(super) fn sized_dimension_galley(painter: &egui::Painter, text: &str) -> std::sync::Arc<egui::Galley> {
+    // The number, then its unit smaller and close after it ("6.3246 mm").
+    match text.rsplit_once(' ') {
+        Some((num, unit)) if !unit.is_empty() && unit.chars().all(|c| c.is_alphabetic() || c == '"' || c == '\'') => {
+            let mut job = egui::text::LayoutJob::default();
+            let fmt = |font: egui::FontId| egui::TextFormat { font_id: font, color: Color32::WHITE, ..Default::default() };
+            job.append(num, 0.0, fmt(theme::mono(12.0)));
+            job.append(unit, 2.0, fmt(theme::body(9.0)));
+            painter.layout_job(job)
+        }
+        _ => painter.layout_no_wrap(text.to_string(), theme::mono(12.0), Color32::WHITE),
     }
-    let pos = mid - ax * (size.x / 2.0) - ay * (size.y / 2.0);
-    painter.add(egui::epaint::TextShape::new(pos, galley, Color32::WHITE).with_angle(angle));
 }
 
 /// The value field opened by typing: a dark rounded panel holding a blue-rimmed field with the
 /// text, an "x+" variable glyph at its right end, and a "123" keypad key beside it.
 /// A value typed before the pointer has moved off where the shape starts (a circle's center just placed): there is
 /// no line yet to put it on, so the field shows beside that point instead of nowhere (#32).
-fn typed_at_start(painter: &egui::Painter, at: Pos2, typed: Option<&str>) {
+pub(super) fn typed_at_start(painter: &egui::Painter, at: Pos2, typed: Option<&str>) {
     if let Some(t) = typed {
         value_field(painter, at + vec2(0.0, -40.0), t);
     }
@@ -798,41 +852,49 @@ pub(super) fn target_badge(painter: &egui::Painter, c: Pos2) {
     }
 }
 
-/// An angle dimension as observed (s15-006): a thin white arc between the two lines with arrowheads pointing into
-/// them, the value outside the arc's middle, turned along it (or the value field while it's typed).
-pub(super) fn angle_dim(painter: &egui::Painter, a: &AngleDim, typed: Option<&str>) {
-    let white = Color32::WHITE;
-    let arc: Vec<Pos2> = (0..=32).map(|i| a.at(ANGLE_RADIUS, i as f32 / 32.0)).collect();
-    painter.add(egui::Shape::line(arc.clone(), Stroke::new(1.0, white)));
-    for (tip, prev) in [(arc[0], arc[1]), (arc[32], arc[31])] {
-        let u = (prev - tip).normalized();
-        let pp = vec2(-u.y, u.x);
-        painter.add(egui::Shape::convex_polygon(vec![tip, tip + u * 9.0 + pp * 3.5, tip + u * 9.0 - pp * 3.5], white, Stroke::NONE));
+pub(super) fn paint_plane_arc(painter: &egui::Painter, projection: &PlaneProjection<'_>, arc: PlaneArc, path: Vec<Pos2>) {
+    painter.add(egui::Shape::line(path, Stroke::new(1.0, Color32::WHITE)));
+    for (t, sign) in [(0.0, 1.0), (1.0, -1.0)] {
+        let tip = arc.at(t);
+        let tangent = (tip - arc.center).perp() * (arc.sweep.signum() * sign);
+        paint_plane_arrow(painter, projection, tip, tangent);
     }
+}
+
+pub(super) fn angle_dim(ws: &Workspace, painter: &egui::Painter, angle: AngleDim, typed: Option<&str>) {
+    let Some(projection) = PlaneProjection::new(ws, angle.plane, angle.arc.center) else { return };
+    paint_plane_arc(painter, &projection, angle.arc, angle.path);
     if let Some(t) = typed {
-        value_field(painter, a.label, t);
+        value_field(painter, angle.label, t);
     } else {
-        let u = a.along();
-        sketch_dimension_label(painter, a.label, u, &format_degrees(a.degrees), false);
+        plane_label(painter, &projection, angle.text, plain_dimension_galley(painter, &format_degrees(angle.degrees)), false, false);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// A diameter's value past the rim, wearing its lock: the line runs on past the value to make room for the lock.
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn an_outside_diameter_line_reaches_past_its_lock() {
-        let ctx = egui::Context::default();
-        let mut end = 0.0_f32;
+        use super::super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
+        use super::super::in_app::{look_from, sketch_with};
+        use glam::DVec2;
+
+        let (mut ws, ctx) = sketch_with(&[serde_json::json!(["circle", {"center": [0, 0], "radius": 10}])]);
+        look_from(&ctx, &mut ws, shapecraft_render::StandardView::Top);
+        let plane = ws.sketch_plane().unwrap();
+        let mut span = PlaneSpan::new(&ws, plane, [DVec2::new(-10.0, 0.0), DVec2::new(10.0, 0.0)], SpanStyle::Diameter, 0).unwrap();
+        let at = DVec2::new(16.0, 0.0);
+        (span.text.anchor, span.label, span.room) = (at, PlaneProjection::new(&ws, plane, at).unwrap().project(at).unwrap(), 20.0);
+        let text = "Ø 20 mm";
+        let end = span.label.x + super::value_size(&ctx, text, true).x / 2.0 + 20.0;
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
                 ..Default::default()
             },
-            |ui| {
-                let at = egui::pos2(300.0, 200.0);
-                super::diameter_dim(ui.painter(), egui::pos2(40.0, 200.0), egui::pos2(240.0, 200.0), at, "Ø 12 mm", None, false, 20.0);
-                end = at.x + super::value_size(&ctx, "Ø 12 mm", true).x / 2.0 + 20.0;
-            },
+            |ui| super::paint_span(&ws, ui.painter(), span, text, None, false),
         );
         output.textures_delta.clear();
         fn farthest(s: &egui::Shape) -> f32 {

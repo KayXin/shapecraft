@@ -23,6 +23,7 @@ mod clicks;
 mod curve_drag;
 pub(crate) mod detail;
 mod dim_lock;
+mod dimension_plane;
 mod dimensions;
 mod gizmo;
 mod gpu;

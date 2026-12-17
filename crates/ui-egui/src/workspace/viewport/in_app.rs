@@ -48,6 +48,42 @@ pub(super) fn painted(ctx: &egui::Context, ws: &mut Workspace) -> Vec<(String, P
     out
 }
 
+/// The dimension values one frame draws in their sketch's plane: each one's glyph corners on screen.
+pub(super) fn painted_values(ctx: &egui::Context, ws: &mut Workspace) -> Vec<Vec<Pos2>> {
+    fn meshes(shape: &egui::Shape, out: &mut Vec<Vec<Pos2>>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| meshes(s, out)),
+            egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() && !m.vertices.is_empty() => {
+                out.push(m.vertices.iter().map(|v| v.pos).collect());
+            }
+            _ => {}
+        }
+    }
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+    let mut shown = ctx.run_ui(input, |ui| ws.ui(ui, None));
+    shown.textures_delta.clear();
+    let mut out = Vec::new();
+    shown.shapes.iter().for_each(|s| meshes(&s.shape, &mut out));
+    out
+}
+
+/// The middle of glyph corners on screen.
+pub(super) fn middle(glyphs: &[Pos2]) -> Pos2 {
+    Rect::from_points(glyphs).center()
+}
+
+/// Puts the open sketch on a plane turned away from every axis, seen at a slant around `middle` (in the sketch).
+pub(super) fn tilt(ctx: &egui::Context, ws: &mut Workspace, middle: DVec2) {
+    let Some(plane) = shapecraft_doc::SketchPlane::from_normal(glam::DVec3::ZERO, glam::DVec3::new(1.0, -2.0, 3.0)) else { return };
+    let Some(sketch) = ws.session.active_sketch else { return };
+    if let Some(sk) = ws.session.doc.sketch_mut(sketch) {
+        sk.plane = plane;
+    }
+    ws.camera.target = plane.to_world(middle);
+    (ws.camera.pitch, ws.camera.yaw, ws.camera.distance, ws.camera.ortho) = (0.45, 0.8, 140.0, 0.0);
+    frame(ctx, ws, Vec::new());
+}
+
 /// The primary button going down or up.
 pub(super) fn button(at: Pos2, pressed: bool) -> Event {
     Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
