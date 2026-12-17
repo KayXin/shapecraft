@@ -1020,6 +1020,20 @@ fn step_writes_every_placement_of_a_shared_shape() {
     }
 }
 
+/// A body joined with one that lies apart keeps its very faces, and so does one cut by a body that doesn't reach it: no
+/// geometry is worked out, so a face the kernel can't intersect is no reason to refuse.
+#[test]
+fn bodies_apart_are_joined_and_cut_as_they_are() {
+    let k = k();
+    let block = k.extrude_polygon(&rect(20.0, 10.0), DVec3::new(0.0, 0.0, 8.0)).unwrap();
+    let away = k.translate(&block, DVec3::new(50.0, 0.0, 0.0)).unwrap();
+    let tools = std::slice::from_ref(&away);
+    assert!(k.same_faces(&block, &k.boolean_many(BoolOp::Subtract, &block, tools).unwrap()).unwrap());
+    let both = k.boolean_many(BoolOp::Union, &block, tools).unwrap();
+    assert_eq!(k.face_count(&both).unwrap(), 12);
+    assert!((k.mass_props(&both).unwrap().volume - 3200.0).abs() < 1e-6);
+}
+
 /// A repaired shape's faces are traced back to the faces they came from, even when every face was made anew.
 #[test]
 fn match_faces_traces_rebuilt_faces_back() {

@@ -331,7 +331,7 @@ impl Kernel for OcctKernel {
             BoolOp::Subtract => 1,
             BoolOp::Intersect => 2,
         };
-        if code < 2 && tools.len() > 1 {
+        if code < 2 && !tools.is_empty() {
             let a = raw(target)?;
             let list = tools.iter().map(|t| Ok(raw(t)? as *const _)).collect::<Result<Vec<*const ffi::SkShape>>>()?;
             // SAFETY: the shapes and the list of them are alive for the call.
