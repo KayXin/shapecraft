@@ -20,6 +20,14 @@ pub(super) const SECTION_PILL: f32 = 58.0;
 pub(super) const SECTION_TURN: f64 = 48.0;
 /// How big the ring is that Extrude's draft handle swings on, in points: the same at any zoom, as observed.
 const DRAFT_RING: f64 = 170.0;
+/// Half the length of a fillet or chamfer arrow, in points.
+pub(super) const FILLET_ARROW_HALF: f32 = 16.0;
+/// How far from a fillet or chamfer arrow a press still grabs it, in points.
+const FILLET_ARROW_HIT_SLOP: f32 = 14.0;
+/// How far from its center a fillet or chamfer arrow reaches, its grab area included, in points.
+pub(super) const FILLET_ARROW_REACH: f32 = FILLET_ARROW_HALF + FILLET_ARROW_HIT_SLOP;
+/// How far from the profile slider's knob a press still grabs it, in points.
+const FILLET_SLIDER_HIT_RADIUS: f32 = 9.0;
 
 /// Extrude's draft ring: the handle swings around the end of the extrude, in a plane facing the viewer.
 #[derive(Clone, Copy, Debug)]
@@ -377,7 +385,10 @@ impl Workspace {
                         (true, false) => v.max(0.0),
                         _ => v,
                     };
-                    t.chamfer = v < 0.0;
+                    t.pulled |= v != 0.0 || v0 != 0.0;
+                    if v != 0.0 {
+                        t.chamfer = v < 0.0;
+                    }
                     if self.pull_limit.chamfer != t.chamfer {
                         self.pull_limit = crate::workspace::PullLimit { chamfer: t.chamfer, ..Default::default() };
                     }
@@ -444,18 +455,37 @@ impl Workspace {
         }
     }
 
-    /// The fillet's profile slider (s29-016/017, manual "Profile slider"): the dashed dimension from the edge to the
-    /// arrow carries a knob, in the middle at curvature 0, toward the edge sharper, toward the arrow flatter. Returns
-    /// the edge's and the arrow's screen points and the knob.
-    pub(super) fn fillet_slider(&self) -> Option<(Pos2, Pos2, Pos2)> {
+    /// The single fillet or chamfer arrow's screen center and pull axis.
+    pub(in crate::workspace) fn fillet_handle_frame(&self) -> Option<(Pos2, egui::Vec2)> {
         let Tool::Fillet(t) = &self.tool else { return None };
-        if t.chamfer || t.radius.abs() < 1e-9 || t.chordal || t.setback {
+        if t.two.is_some() {
             return None;
         }
-        let (arrow, ..) = self.arrow_handle()?;
-        let (s0, e) = (self.to_screen(arrow)?, self.to_screen(t.anchor)?);
-        ((e - s0).length() > 30.0).then_some(())?;
-        Some((e, s0, e + (s0 - e) * (0.5 - 0.4 * t.curvature as f32)))
+        let (base, dir, ..) = self.arrow_handle()?;
+        self.handle_frame(base, dir).map(|(center, axis, _)| (center, axis))
+    }
+
+    /// The profile knob runs from the edge (sharper) toward the arrow (flatter).
+    pub(super) fn fillet_slider(&self) -> Option<(Pos2, Pos2, Pos2)> {
+        let Tool::Fillet(t) = &self.tool else { return None };
+        if t.chamfer || t.radius.abs() < 1e-9 || t.chordal || t.setback || t.dragging.is_some() {
+            return None;
+        }
+        let (arrow, _) = self.fillet_handle_frame()?;
+        let edge = self.to_screen(t.anchor)?;
+        let lead = edge - arrow;
+        let span = lead.length();
+        if span <= FILLET_ARROW_REACH {
+            return None;
+        }
+        let along = lead / span;
+        let distance = span * (0.5 + 0.4 * t.curvature as f32);
+        // Give each control its own grab area, even at the flatter end of the slider.
+        let past_tip = (distance - FILLET_ARROW_HALF).max(0.0);
+        let clearance = FILLET_ARROW_HIT_SLOP + FILLET_SLIDER_HIT_RADIUS + 1.0;
+        let aside = (clearance * clearance - past_tip * past_tip).max(0.0).sqrt();
+        let knob = arrow + along * distance + vec2(-along.y, along.x) * aside;
+        Some((edge, arrow, knob))
     }
 
     /// Dragging the profile slider's knob sets the curvature; released, the fillet is applied with it.
@@ -463,7 +493,7 @@ impl Workspace {
         let Some((e, s0, knob)) = self.fillet_slider() else { return false };
         if pressed
             && let Some(p) = pointer
-            && p.distance(knob) < 9.0
+            && p.distance(knob) < FILLET_SLIDER_HIT_RADIUS
             && let Tool::Fillet(t) = &mut self.tool
         {
             t.slider = Some((p, t.curvature));
@@ -485,12 +515,22 @@ impl Workspace {
         true
     }
 
-    /// Two-Distance chamfer's second arrow: where it sits on screen and the screen direction it pulls along.
+    /// Screen center of a Two-Distance handle, beyond the measured endpoint.
+    pub(in crate::workspace) fn chamfer_side_handle_center(end: Pos2, axis: egui::Vec2) -> Pos2 {
+        end + axis * (FILLET_ARROW_HALF + 6.0)
+    }
+
+    fn chamfer_side_handle_hit(p: Pos2, end: Pos2, axis: egui::Vec2) -> bool {
+        let center = Self::chamfer_side_handle_center(end, axis);
+        let half = axis * FILLET_ARROW_HALF;
+        (p - end).dot(axis) > 0.0 && seg_dist(to_d(p), to_d(center - half), to_d(center + half)).0 < f64::from(FILLET_ARROW_HIT_SLOP)
+    }
+
+    /// Two-Distance chamfer's second endpoint, the direction it pulls along, and points per millimeter.
     pub(super) fn chamfer2_handle(&self) -> Option<(Pos2, egui::Vec2, f64)> {
         let Tool::Fillet(t) = &self.tool else { return None };
         let two = t.two.as_ref()?;
-        let (s0, sdir, px_per_mm) = self.handle_frame(t.anchor + two.dirs[1] * two.d2, two.dirs[1])?;
-        Some((s0, sdir, px_per_mm))
+        self.handle_frame(t.anchor + two.dirs[1] * two.d2, two.dirs[1])
     }
 
     /// Pulling Two-Distance's second arrow sets the other face's distance; released, the chamfer is applied.
@@ -498,7 +538,11 @@ impl Workspace {
         let Some((s0, sdir, px_per_mm)) = self.chamfer2_handle() else { return false };
         if pressed
             && let Some(p) = pointer
-            && seg_dist(to_d(p), to_d(s0 - sdir * 40.0), to_d(s0)).0 < 14.0
+            && Self::chamfer_side_handle_hit(p, s0, sdir)
+            && (!self.single_arrow_hit(p)
+                || self.arrow_handle().and_then(|(base, dir, ..)| self.handle_frame(base, dir)).is_none_or(|(end, axis, _)| {
+                    p.distance(Self::chamfer_side_handle_center(s0, sdir)) < p.distance(Self::chamfer_side_handle_center(end, axis))
+                }))
             && let Tool::Fillet(t) = &mut self.tool
             && let Some(two) = &mut t.two
         {
@@ -726,14 +770,17 @@ impl Workspace {
 
     /// Whether `p` is on the running tool's single arrow (Extrude, Chamfer/Fillet, Shell, the offsets, Revolve).
     pub(super) fn single_arrow_hit(&self, p: Pos2) -> bool {
+        if let Some((center, axis)) = self.fillet_handle_frame() {
+            let half = axis * FILLET_ARROW_HALF;
+            return seg_dist(to_d(p), to_d(center - half), to_d(center + half)).0 < f64::from(FILLET_ARROW_HIT_SLOP);
+        }
         let Some((base, dir, ..)) = self.arrow_handle() else { return false };
         let Some((s0, sdir, _)) = self.handle_frame(base, dir) else {
             // Revolve's circle seen edge-on: the handle moves straight at the viewer, so it has no way along the screen.
             return matches!(self.tool, Tool::Revolve(_)) && self.to_screen(base).is_some_and(|s| s.distance(p) < 14.0);
         };
-        // The fillet's ↔ sits just outside its point (it points into the part); the others reach forward.
         let (from, tip) = match self.tool {
-            Tool::Fillet(_) => (s0 - sdir * 40.0, s0),
+            Tool::Fillet(_) => return Self::chamfer_side_handle_hit(p, s0, sdir),
             // Revolve's ↔ is centred on its spot.
             Tool::Revolve(_) => (s0 - sdir * 16.0, s0 + sdir * 16.0),
             _ => (s0, s0 + sdir * 46.0),
@@ -1331,24 +1378,176 @@ mod drag_tests {
     }
 
     #[test]
+    fn fillet_value_stays_clear_of_its_handle() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+        ws.start_tool(ToolKind::Fillet);
+        let (base, dir, ..) = ws.arrow_handle().unwrap();
+        let (anchor, _, points_per_mm) = ws.handle_frame(base, dir).unwrap();
+        for span in [0.0_f32, 40.0, 59.0, 61.0, 85.0] {
+            let mut radius = f64::from(span) / points_per_mm;
+            if span > 0.0 {
+                for _ in 0..5 {
+                    let projected = ws.to_screen(base + dir * radius).unwrap().distance(anchor);
+                    radius *= f64::from(span / projected);
+                }
+            }
+            let Tool::Fillet(t) = &mut ws.tool else { panic!("expected Fillet") };
+            t.radius = radius;
+            settle(&ctx, &mut ws);
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            assert!((glyph.distance(anchor) - span).abs() < 0.5);
+            let (pill, text) = super::super::paint::value_pills(&ctx).into_iter().next().unwrap();
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let half = super::super::paint::axis_pill_half_width(&painter, &text);
+            let clearance = (pill.center() - glyph).dot(axis) - half;
+            // The value's gap past the arrow's reach, plus the pill's outer margin.
+            let expected = super::FILLET_ARROW_REACH + 4.0 + 1.8;
+            assert!((clearance - expected).abs() < 0.5, "{text}: the value should clear the arrow at {span} points, got {clearance}");
+            assert!(!ws.single_arrow_hit(pill.center()));
+        }
+    }
+
+    #[test]
+    fn chamfer_value_uses_the_face_measurement_and_leaves_the_handle_clear() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+        ws.start_tool(ToolKind::Chamfer);
+        for (distance, inline) in [(0.5, false), (8.0, true)] {
+            let Tool::Fillet(t) = &mut ws.tool else { panic!("expected Chamfer") };
+            assert!(t.chamfer);
+            t.radius = distance;
+            settle(&ctx, &mut ws);
+            let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+            let [edge, boundary] = ws.chamfer_dimension(t).unwrap();
+            assert_eq!(Some(edge), ws.to_screen(t.anchor));
+            let (_, sides) = t.sides.unwrap();
+            assert!(sides.iter().any(|side| ws.to_screen(t.anchor + side * distance) == Some(boundary)));
+            let (pill, text) = super::super::paint::value_pills(&ctx).into_iter().next().unwrap();
+            let axis = (boundary - edge).normalized();
+            let offset = pill.center() - edge;
+            assert_eq!(offset.dot(axis.rot90()).abs() < 0.5, inline, "{text}: the label should follow the available span");
+            if inline {
+                assert!(offset.dot(axis) > 10.0 && (boundary - pill.center()).dot(axis) > 10.0);
+            }
+            assert!(!ws.single_arrow_hit(pill.center()));
+        }
+    }
+
+    #[test]
+    fn a_fillet_handle_can_be_grabbed_again() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+        ws.start_tool(ToolKind::Fillet);
+        settle(&ctx, &mut ws);
+        let before = view(&ws);
+        let mut radius = 0.0;
+        for pull in [45.0, 24.0] {
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            assert!(!drag(&ctx, &mut ws, &[glyph, glyph + axis * pull]), "no selection box");
+            let Tool::Fillet(t) = &ws.tool else { panic!("expected Fillet") };
+            assert!(t.radius > radius && t.dragging.is_none());
+            assert_eq!(t.curvature, 0.0);
+            radius = t.radius;
+        }
+        assert_eq!(view(&ws), before);
+    }
+
+    #[test]
+    fn returning_a_live_fillet_or_chamfer_to_zero_restores_the_edge() {
+        for kind in [ToolKind::Fillet, ToolKind::Chamfer] {
+            let (mut ws, ctx) = block();
+            let body = ws.session.doc.bodies[0].id;
+            let faces = ws.session.doc.bodies[0].mesh.triangle_faces.len();
+            let chamfer = matches!(kind, ToolKind::Chamfer);
+            let sign = if chamfer { -1.0 } else { 1.0 };
+            ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+            ws.start_tool(kind);
+            settle(&ctx, &mut ws);
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            drag(&ctx, &mut ws, &[glyph, glyph + axis * sign * 45.0]);
+            assert!(ws.is_live());
+            assert_ne!(ws.session.doc.body(body).unwrap().mesh.triangle_faces.len(), faces);
+
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            let past_zero = glyph - axis * sign * 65.0;
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(glyph)]);
+            frame(&ctx, &mut ws, vec![button(glyph, true)]);
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(past_zero)]);
+            frame(&ctx, &mut ws, Vec::new());
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius == 0.0 && t.chamfer == chamfer && t.dragging.is_some()));
+            assert_eq!(ws.shown_doc().body(body).unwrap().mesh.triangle_faces.len(), faces);
+            let (_, text) = super::super::paint::value_pills(&ctx).into_iter().next().unwrap();
+            assert_eq!(text, "0 mm");
+
+            frame(&ctx, &mut ws, vec![button(past_zero, false)]);
+            settle(&ctx, &mut ws);
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius == 0.0 && t.chamfer == chamfer && t.dragging.is_none()));
+            assert!(!ws.is_live());
+            assert_eq!(ws.session.doc.body(body).unwrap().mesh.triangle_faces.len(), faces);
+            assert_eq!(ws.session.selection, vec![Pick::Edge { body, edge: 0 }]);
+
+            let (glyph, axis) = ws.fillet_handle_frame().unwrap();
+            drag(&ctx, &mut ws, &[glyph, glyph + axis * sign * 36.0]);
+            assert!(matches!(&ws.tool, Tool::Fillet(t) if t.radius > 0.0 && t.chamfer == chamfer));
+        }
+    }
+
+    #[test]
+    fn two_distance_chamfer_handles_drag_independently_beyond_their_measurements() {
+        let (mut ws, ctx) = block();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Edge { body, edge: 0 }];
+        ws.start_tool(ToolKind::Chamfer);
+        let Tool::Fillet(t) = &mut ws.tool else { panic!("expected Chamfer") };
+        t.radius = 2.0;
+        t.two = t.two_distance(3.0);
+        settle(&ctx, &mut ws);
+
+        let (base, dir, ..) = ws.arrow_handle().unwrap();
+        let (end, axis, _) = ws.handle_frame(base, dir).unwrap();
+        let first = Workspace::chamfer_side_handle_center(end, axis);
+        assert!((first - end).dot(axis) > super::FILLET_ARROW_HALF);
+        assert!(!ws.single_arrow_hit(end));
+        assert!(!drag(&ctx, &mut ws, &[first, first + axis * 25.0]));
+        let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+        assert!(t.radius > 2.0);
+        assert_eq!(t.two.as_ref().unwrap().d2, 3.0);
+        let first_distance = t.radius;
+
+        let (end, axis, _) = ws.chamfer2_handle().unwrap();
+        let second = Workspace::chamfer_side_handle_center(end, axis);
+        assert!((second - end).dot(axis) > super::FILLET_ARROW_HALF);
+        assert!(!drag(&ctx, &mut ws, &[second, second + axis * 25.0]));
+        let Tool::Fillet(t) = &ws.tool else { panic!("expected Chamfer") };
+        assert_eq!(t.radius, first_distance);
+        assert!(t.two.as_ref().unwrap().d2 > 3.0);
+    }
+
+    #[test]
     fn dragging_the_fillet_slider_leaves_the_camera() {
         let (mut ws, ctx) = block();
         let body = ws.session.doc.bodies[0].id;
         // Any edge whose slider has room on screen.
-        let (knob, arrow) = (0..12)
+        let (edge, arrow, knob) = (0..12)
             .find_map(|edge| {
                 ws.tool = Tool::Idle;
                 ws.session.selection = vec![Pick::Edge { body, edge }];
                 ws.start_tool(ToolKind::Fillet);
                 let Tool::Fillet(t) = &mut ws.tool else { return None };
                 t.radius = 6.0;
-                ws.fillet_slider().map(|(_, arrow, knob)| (knob, arrow))
+                t.curvature = -0.9;
+                ws.fillet_slider()
             })
             .unwrap();
         let before = view(&ws);
-        assert!(!drag(&ctx, &mut ws, &[knob, knob + (arrow - knob).normalized() * 20.0]), "no selection box");
+        assert!(!ws.single_arrow_hit(knob));
+        assert!(!drag(&ctx, &mut ws, &[knob, knob + (edge - arrow).normalized() * 20.0]), "no selection box");
         let Tool::Fillet(t) = &ws.tool else { panic!("{:?}", ws.tool) };
-        assert!(t.curvature != 0.0, "the slider moved");
+        assert!(t.curvature > -0.9, "the slider moved");
         assert_eq!(view(&ws), before);
     }
 

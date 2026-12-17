@@ -402,6 +402,7 @@ impl FilletTool {
             dir,
             dragging: None,
             chamfer: false,
+            pulled: false,
             two: None,
             sides: None,
             g2: false,
@@ -436,6 +437,11 @@ impl FilletTool {
             .filter(|(e, _)| self.edges.contains(e))
             .map(|(_, line)| line.iter().map(|p| v3(*p)).collect())
             .collect()
+    }
+
+    /// A single-distance pull back at zero, outside a History step: the edge shows as it was.
+    pub fn is_single_at_zero(&self) -> bool {
+        self.two.is_none() && self.step.is_none() && self.radius <= 1e-9
     }
 
     /// A Two-Distance chamfer whose second distance starts at `d2`; `None` for an edge without two faces.
