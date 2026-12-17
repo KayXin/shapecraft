@@ -2075,8 +2075,18 @@ mod moved_tests {
         ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 2 }];
         let DimLine::Span(span) = radius(&ws).unwrap().line else { panic!() };
         let at = PlaneProjection::new(&ws, span.plane, DVec2::ZERO).unwrap().project(span.badge.unwrap().anchor).unwrap();
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), ws.view_rect);
+        let before = ws.polygon_type_at(&painter, at);
         tap(&ctx, &mut ws, at);
-        assert_eq!(ws.badge_menu.map(|m| m.0), Some(badge));
+        assert_eq!(
+            ws.badge_menu.map(|m| m.0),
+            Some(badge),
+            "Type at {at:?} in {:?}, hit before the tap: {before:?}; then picked {:?}, editing {}, context menu {}",
+            ws.view_rect,
+            ws.session.selection,
+            ws.dim_edit.is_some(),
+            ws.context_menu.is_some()
+        );
         assert_eq!(ws.badge_current(badge), Some(0));
         ws.badge_menu = None;
         ws.badge_pick(badge, 1);
