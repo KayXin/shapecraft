@@ -73,10 +73,7 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
             let shape = s.kernel.fillet_edges_ex(start, list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
             if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius) }
         };
-        let shape = match rework(s, b, &list, "fillet", &run)? {
-            Some(shape) => shape,
-            None => run(&b.shape, &list)?,
-        };
+        let shape = rework(s, b, &list, "fillet", &run)?;
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
@@ -96,10 +93,7 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
                 };
                 if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius.max(r2.unwrap_or(0.0))) }
             };
-            let shape = match rework(s, b, &edges, "fillet", &run)? {
-                Some(shape) => shape,
-                None => run(&b.shape, &edges)?,
-            };
+            let shape = rework(s, b, &edges, "fillet", &run)?;
             set_body_shape(s, body, shape)?;
             s.selection.clear();
             return Ok(json!({ "body": body.0 }));
@@ -269,10 +263,7 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         if tangent { Ok(shape) } else { picked_only(s, start, list, shape, distance.max(d2.unwrap_or(0.0))) }
     };
     // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
-    let shape = match rework(s, b, &edges, "chamfer", &run)? {
-        Some(shape) => shape,
-        None => run(&b.shape, &edges)?,
-    };
+    let shape = rework(s, b, &edges, "chamfer", &run)?;
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))

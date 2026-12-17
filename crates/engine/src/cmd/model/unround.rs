@@ -1,5 +1,5 @@
-//! Rounding or bevelling an edge of an existing round: the round comes off first, then the tool runs on the corner
-//! it leaves.
+//! Rounding or bevelling several edges, or an edge of an existing round: the round comes off first, then the tool
+//! runs on the corner it leaves; edges the kernel can't do in one go are done one after the other.
 
 use glam::DVec3;
 use shapecraft_doc::Body;
@@ -9,18 +9,15 @@ use crate::{Result, Session};
 
 /// Runs a fillet or chamfer (`run`, on a shape and its edges) on the picked `edges` of `body`, replacing the rounds
 /// that border them: one round at a time (it comes off, then `run` on the corner it leaves), then `run` once on the
-/// sharp edges. Rounds replaced together in one pass come out broken more often than one by one. `None` when no picked
-/// edge borders a round (the caller runs as before). A failure reads as `op`'s own ("This radius doesn't fit…").
+/// sharp edges. Rounds replaced together in one pass come out broken more often than one by one. Edges that won't
+/// go in one `run` go one at a time (`together_or_apart`). A failure reads as `op`'s own ("This radius doesn't fit…").
 pub(super) fn rework(
     s: &Session,
     body: &Body,
     edges: &[u32],
     op: &'static str,
     run: &dyn Fn(&Shape, &[u32]) -> Result<Shape>,
-) -> Result<Option<Shape>> {
-    if edges.is_empty() {
-        return Ok(None);
-    }
+) -> Result<Shape> {
     let k = &s.kernel;
     // The faces either side of each picked edge, from the body's mesh (the kernel would walk every face).
     let mesh_faces = |e: u32| -> Vec<u32> {
@@ -49,7 +46,7 @@ pub(super) fn rework(
         }
     }
     if rounds.is_empty() {
-        return Ok(None);
+        return together_or_apart(s, &body.shape, edges, run);
     }
     let failed = |_| KernelError::Operation { op, message: format!("{op} failed: the old round couldn't be taken off") };
     // Where each picked edge lies, to find it again once the shape around it has changed.
@@ -93,13 +90,57 @@ pub(super) fn rework(
         }
         corners.sort_unstable();
         corners.dedup();
-        shape = run(&healed, &corners)?;
+        shape = together_or_apart(s, &healed, &corners, run)?;
     }
     if !sharp.is_empty() {
         let found = find_edges(s, &shape, &middles_of(&sharp), op)?;
-        shape = run(&shape, &found)?;
+        shape = together_or_apart(s, &shape, &found, run)?;
     }
-    Ok(Some(shape))
+    Ok(shape)
+}
+
+/// `run` on all of `edges` at once; when that fails on several, on one edge at a time, each on what the last made, as
+/// done by hand. The kernel can't always round several edges in one go where each works alone (the corners either side
+/// of a narrow tab). An edge an earlier one took along (its tangent run) is left to it. Any failure on the way gives
+/// the first one's error.
+fn together_or_apart(s: &Session, shape: &Shape, edges: &[u32], run: &dyn Fn(&Shape, &[u32]) -> Result<Shape>) -> Result<Shape> {
+    let first = match run(shape, edges) {
+        Ok(done) => return Ok(done),
+        Err(e) if edges.len() < 2 => return Err(e),
+        Err(e) => e,
+    };
+    // Where each edge lies, and how far its middle may move as the rounds before it trim its ends.
+    let mut spots = Vec::with_capacity(edges.len());
+    for &e in edges {
+        let curve = s.kernel.edge_curve(shape, e)?;
+        spots.push((reach(&curve), middle(curve)));
+    }
+    let mut out = shape.clone();
+    for (i, (reach, at)) in spots.into_iter().enumerate() {
+        let edge = if i == 0 {
+            edges[0]
+        } else {
+            match nearest(s, &out, 0..s.kernel.edge_count(&out)?, at)? {
+                Some(e) if middle(s.kernel.edge_curve(&out, e)?).distance(at) <= reach => e,
+                _ => continue,
+            }
+        };
+        match run(&out, &[edge]) {
+            Ok(done) => out = done,
+            Err(_) => return Err(first),
+        }
+    }
+    Ok(out)
+}
+
+/// How far an edge's middle may move and still be that edge: a quarter of its length (a full circle's, its radius).
+fn reach(c: &EdgeCurve) -> f64 {
+    match c {
+        EdgeCurve::Line { a, b } => a.distance(*b) / 4.0,
+        EdgeCurve::Arc { a, mid, b } => (a.distance(*mid) + mid.distance(*b)) / 4.0,
+        EdgeCurve::Circle { radius, .. } => *radius,
+        EdgeCurve::Other { points } => points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() / 4.0,
+    }
 }
 
 /// The round a picked edge runs along: of its faces that read as rounds, the narrowest. A wall between two rounds meets

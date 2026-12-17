@@ -5,6 +5,7 @@ use shapecraft_doc::Pick;
 
 use super::{edges_where, holed_block, session, top_face, volume};
 use crate::Session;
+use shapecraft_kernel::EdgeCurve;
 
 #[test]
 fn shell_revolve_mirror_chamfer() {
@@ -1061,4 +1062,46 @@ fn a_g2_fillet_with_a_rounded_edge_picked_leaves_the_body_as_it_was() {
     let _ = s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 1, "curvature": -0.5}));
     assert!(has_round(&s, 0.9), "the corner's round is still there");
     assert!(volume(&mut s) <= v0 + 1e-6);
+}
+
+/// A 41 mm disc 13 mm tall whose top slopes from radius 33 down to 6 mm at the rim, with a groove cut from 3 mm up,
+/// between radius 32 and the rim, all round but for a 15° tab. Returns the two vertical corner edges where the tab's
+/// sides meet the groove's back wall.
+fn tabbed_disc(s: &mut Session) -> [u32; 2] {
+    s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+    let outline = [[0.0, 0.0], [41.0, 0.0], [41.0, 6.0], [33.0, 13.0], [0.0, 13.0], [0.0, 0.0]];
+    for w in outline.windows(2) {
+        s.execute("line", &json!({"a": w[0], "b": w[1]})).unwrap();
+    }
+    let sketch = s.active_sketch.unwrap().0;
+    let axis = json!({"origin": [0, 0, 0], "dir": [0, 0, 1]});
+    s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": axis, "angle": 360})).unwrap();
+    s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [-45, 3], "opposite": [-32, 20]})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": axis, "angle": 345, "result": "subtract"})).unwrap();
+    let on_back_wall = |p: [f32; 3]| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 32.0).abs() < 1e-3;
+    let shape = &s.doc.bodies[0].shape;
+    let corners: Vec<u32> = edges_where(s, 0, on_back_wall)
+        .into_iter()
+        .filter(|e| matches!(s.kernel.edge_curve(shape, *e).unwrap(), EdgeCurve::Line { a, b } if (a.z - b.z).abs() > 5.0))
+        .collect();
+    assert_eq!(corners.len(), 2, "{corners:?}");
+    [corners[0], corners[1]]
+}
+
+#[test]
+fn the_corners_either_side_of_a_tab_fillet_in_one_step_as_one_after_the_other() {
+    let mut apart = session();
+    let [a, b] = tabbed_disc(&mut apart);
+    let body = apart.doc.bodies[0].id.0;
+    let EdgeCurve::Line { a: b0, b: b1 } = apart.kernel.edge_curve(&apart.doc.bodies[0].shape, b).unwrap() else { panic!() };
+    apart.execute("fillet", &json!({"body": body, "edges": [a], "radius": 4})).unwrap();
+    let b = edges_where(&apart, 0, |p| (p[0] as f64 - b0.x).hypot(p[1] as f64 - b0.y) < 1e-3 && (b0 - b1).z.abs() > 5.0);
+    apart.execute("fillet", &json!({"body": body, "edges": b, "radius": 4})).unwrap();
+    let mut together = session();
+    let corners = tabbed_disc(&mut together);
+    together.execute("fillet", &json!({"body": body, "edges": corners, "radius": 4})).unwrap();
+    let (v1, v2) = (volume(&mut apart), volume(&mut together));
+    assert!((v1 - v2).abs() < 1e-6 * v1, "{v1} {v2}");
 }
