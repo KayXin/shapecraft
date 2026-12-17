@@ -1370,7 +1370,9 @@ impl Workspace {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         self.popup_had_keys = self.popup_takes_keys();
-        self.field_had_keys = ui.ctx().text_edit_focused();
+        // (A running tool's card is the exception: its Return applies the value and finishes the tool.)
+        let running = self.is_live() && self.tool.opened_step().is_none();
+        self.field_had_keys = !running && ui.ctx().text_edit_focused();
         self.poll_import(ui.ctx());
         self.poll_working(ui.ctx());
         if self.preview_pending() {
