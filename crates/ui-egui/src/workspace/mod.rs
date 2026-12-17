@@ -64,7 +64,7 @@ pub(crate) use viewport::unmix;
 
 use crate::theme::Tokens;
 
-/// A camera move in progress (view changes and sketch-plane focus animate like the reference app).
+/// A camera move in progress (view changes and sketch-plane focus animate).
 #[derive(Clone, Copy)]
 pub(crate) struct Anim {
     from: Camera,
@@ -219,6 +219,8 @@ pub struct Workspace {
     /// How far the fillet or chamfer being pulled can go.
     pull_limit: PullLimit,
     pub(crate) preview_job: Option<working::PreviewJob>,
+    /// A pulled History step's next rebuild waits for its gap: frames keep coming until it starts.
+    pub(crate) step_preview_due: bool,
     /// How long a heavy step may hold the window before it goes on in the background (tests set it to zero).
     pub(crate) heavy_wait: std::time::Duration,
     /// Set when Export was pressed: the app asks where to save, then writes each format.
@@ -320,7 +322,7 @@ pub struct Workspace {
     pub(crate) selection_box: std::cell::Cell<camera::KeptBox>,
     /// The key points of what lies on a sketch plane, with what they were found for ([`Workspace::body_points_on`]).
     pub(crate) plane_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
-    plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_doc::SketchEntity>>)>>,
+    plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
     pub(crate) anim: Option<Anim>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
@@ -405,6 +407,9 @@ pub struct Workspace {
     pub(crate) side_drag: Option<(ItemId, u32, Vec<shapecraft_doc::SketchEntity>, Pos2)>,
     /// A sketch curve being dragged straight in the view (a side, a rectangle's corner, a circle's rim…): #87.
     pub(crate) curve_drag: Option<viewport::CurveDrag>,
+    /// The last drag couldn't move what it held, because its dimensions or a lock keep it in place: the banner says so
+    /// while the project stays at this revision.
+    pub(crate) held_note: Option<u64>,
     /// A dimension's value being dragged out of the way.
     pub(crate) dim_lock: viewport::DimLock,
     pub(crate) label_drag: Option<viewport::LabelDrag>,
@@ -506,7 +511,7 @@ pub struct Workspace {
     pub(crate) display_menu_at: Pos2,
     /// The view's pixels per point, from the last frame (the Screenshot tool's Actual size).
     pub(crate) ppp: f32,
-    /// Digits typed while a tool is running (the reference app opens a value box as soon as you type).
+    /// Digits typed while a tool is running (a value box opens as soon as you type).
     pub numeric: Option<String>,
     /// `numeric` was filled from a clicked value pill and shows selected: the first key typed replaces it.
     pub numeric_fresh: bool,
@@ -610,6 +615,8 @@ pub struct Workspace {
     pub keys_blocked: bool,
     /// A popup that takes the keyboard was open when this frame began (its closing key isn't ours too).
     popup_had_keys: bool,
+    /// A text field had the keyboard when this frame began: its Return (or Escape) isn't ours too, even once it lets go.
+    field_had_keys: bool,
     pub(crate) now: f64,
     /// What the running tool would produce, shown in place while you drag or type (live geometry).
     pub(crate) preview: Option<Preview>,
@@ -663,6 +670,8 @@ pub(crate) struct PullLimit {
     pub good: f64,
     pub bad: Option<f64>,
     doc: Option<shapecraft_doc::Document>,
+    /// A History step's look at the biggest size that worked.
+    look: Option<(usize, history::StepLook)>,
     key: String,
 }
 
@@ -686,11 +695,13 @@ impl PullLimit {
             Some(doc) if size >= self.good => {
                 self.good = size;
                 self.doc = Some(doc.clone());
+                self.look.clone_from(&preview.look);
             }
             Some(_) => {}
             None => {
                 self.bad = Some(self.bad.map_or(size, |b| b.min(size)));
                 preview.doc = self.doc.clone();
+                preview.look = self.look.clone();
             }
         }
     }
@@ -702,6 +713,8 @@ pub(crate) struct Preview {
     pub doc: Option<shapecraft_doc::Document>,
     /// Why there's nothing to show.
     pub error: Option<String>,
+    /// A pulled History step and its look, worked out from this preview's rebuild.
+    pub look: Option<(usize, history::StepLook)>,
 }
 
 impl Workspace {
@@ -714,7 +727,7 @@ impl Workspace {
 impl Preview {
     fn new(key: String, now: f64, made: std::result::Result<shapecraft_doc::Document, shapecraft_engine::EngineError>) -> Self {
         let error = made.as_ref().err().map(ToString::to_string);
-        Preview { key, computed_at: now, doc: made.ok(), error }
+        Preview { key, computed_at: now, doc: made.ok(), error, look: None }
     }
 }
 
@@ -765,6 +778,19 @@ impl Workspace {
         self.preview = None;
         self.predicted = false;
         self.tool = tools::Tool::Idle;
+    }
+
+    /// A History step's card open: keeps its edits (a valid typed value too) and closes the card, as Done does.
+    pub(crate) fn accept_open_step(&mut self) {
+        if self.tool.opened_step().is_some() {
+            if self.numeric.is_some() && self.typed_ok() {
+                self.commit_tool();
+            }
+            self.finish_live();
+        } else {
+            self.history.open = None;
+            self.history.editing = None;
+        }
     }
 
     /// Done on a live result: the tool ends and, outside sketches, nothing stays picked (Offset Face, Fillet, Move on
@@ -881,6 +907,7 @@ impl Workspace {
             importing: None,
             working: None,
             preview_job: None,
+            step_preview_due: false,
             pull_limit: PullLimit::default(),
             // SHAPECRAFT_HEAVY_WAIT_MS: how long a heavy step holds the window first (0 shows the card at once).
             heavy_wait: std::env::var("SHAPECRAFT_HEAVY_WAIT_MS")
@@ -988,6 +1015,7 @@ impl Workspace {
             pen_stroke: viewport::PenStroke::default(),
             side_drag: None,
             curve_drag: None,
+            held_note: None,
             dim_lock: viewport::DimLock::default(),
             label_drag: None,
             trim_drag: None,
@@ -1097,6 +1125,7 @@ impl Workspace {
             clip_out: None,
             keys_blocked: false,
             popup_had_keys: false,
+            field_had_keys: false,
             now: 0.0,
             preview: None,
         }
@@ -1279,6 +1308,7 @@ impl Workspace {
     pub(crate) fn open_history_step(&mut self, step: usize) {
         self.show_history = true;
         self.history.open = Some(step);
+        self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
     }
 
@@ -1340,6 +1370,9 @@ impl Workspace {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         self.popup_had_keys = self.popup_takes_keys();
+        // (A running tool's card is the exception: its Return applies the value and finishes the tool.)
+        let running = self.is_live() && self.tool.opened_step().is_none();
+        self.field_had_keys = !running && ui.ctx().text_edit_focused();
         self.poll_import(ui.ctx());
         self.poll_working(ui.ctx());
         if self.preview_pending() {
@@ -1614,6 +1647,21 @@ impl Workspace {
 mod pull_limit {
     use super::*;
 
+    /// A History step pulled past the limit keeps the green of the biggest that worked, with its shape.
+    #[test]
+    fn a_pull_past_the_limit_keeps_its_green() {
+        let mut l = PullLimit::default();
+        let look = history::StepLook { made: vec![[glam::DVec3::splat(2.0); 3]], ..Default::default() };
+        let mut good = Preview::new("2".into(), 0.0, Ok(shapecraft_doc::Document::default()));
+        good.look = Some((3, look));
+        l.learn(2.0, &mut good);
+        let mut failed = Preview::new("3".into(), 0.0, Err(shapecraft_engine::EngineError::BadParams("no".into())));
+        l.learn(3.0, &mut failed);
+        assert!(failed.doc.is_some());
+        let kept = failed.look.as_ref().map(|(s, l)| (*s, l.made.len()));
+        assert_eq!(kept, Some((3, 1)), "the green at the limit stays with it");
+    }
+
     /// A fillet pulled past what the part can take finds the limit and stays there, showing the biggest that worked.
     #[test]
     fn a_pull_past_the_limit_stays_at_it() {
@@ -1623,7 +1671,7 @@ mod pull_limit {
             // Pulled to 10 at once; sizes up to 2.97 work.
             size = l.reach(if step == 0 { 1.0 } else { 10.0 });
             let doc = (size <= 2.97).then(shapecraft_doc::Document::default);
-            let mut p = Preview { key: format!("{size}"), computed_at: 0.0, doc, error: None };
+            let mut p = Preview { key: format!("{size}"), computed_at: 0.0, doc, error: None, look: None };
             l.learn(size, &mut p);
             assert!(p.doc.is_some(), "something rounded shows all the way ({size})");
         }

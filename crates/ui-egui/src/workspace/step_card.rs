@@ -689,17 +689,55 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     let all = ws.session.all_steps();
     let step = all.get(i)?;
     if step.kind == "extrude" {
-        let (rows, sub) = extrude_rows(&step_extrude(ws, i)?);
+        let mut e = step_extrude(ws, i)?;
+        // Its distance or draft handle held on the canvas: the card shows the pull, as the handle's label does.
+        if let Tool::Extrude(t) = &ws.tool
+            && t.step.is_some_and(|(s, _)| s == i)
+        {
+            if t.dragging.is_some() {
+                e.distance = t.distance;
+                e.exprs[0] = None;
+            }
+            if t.drafting.is_some() {
+                e.draft = t.draft;
+                e.exprs[1] = None;
+            }
+            if t.two_dragging.is_some() {
+                e.two = t.two;
+            }
+        }
+        let (rows, sub) = extrude_rows(&e);
         return Some((step.label.clone(), rows, sub));
     }
+    // Its arrow or profile slider held on the canvas: the card shows that value, as the handle's label does.
+    let held = match &ws.tool {
+        Tool::Fillet(t) if t.step.is_some_and(|(s, _)| s == i) => Some(t),
+        _ => None,
+    };
     if step.kind == "fillet" {
-        return Some((step.label.clone(), fillet_rows(&step_fillet(ws, i)?), String::new()));
+        let mut f = step_fillet(ws, i)?;
+        if let Some(t) = held {
+            if t.dragging.is_some() {
+                f.radius = t.radius;
+                f.expr = None;
+            }
+            if t.slider.is_some() {
+                f.curvature = t.curvature;
+            }
+        }
+        return Some((step.label.clone(), fillet_rows(&f), String::new()));
     }
     if step.kind == "chamfer" {
         let e = step.entries.first()?;
         let edges = e.params.get("edges").and_then(Value::as_array).map_or(1, Vec::len);
-        let d1 = e.params.get("distance").and_then(Value::as_f64)?;
-        let d2 = e.params.get("distance2").and_then(Value::as_f64);
+        let mut d1 = e.params.get("distance").and_then(Value::as_f64)?;
+        if let Some(t) = held.filter(|t| t.dragging.is_some()) {
+            d1 = t.radius;
+        }
+        let mut d2 = e.params.get("distance2").and_then(Value::as_f64);
+        if let Some(two) = held.and_then(|t| t.two.as_ref()).filter(|w| w.dragging.is_some()) {
+            d2 = Some(two.d2);
+        }
         let tangent = e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
         return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance", tangent), String::new()));
     }
@@ -728,7 +766,11 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let field = history::feature("shell")?.fields.first()?;
         let faces = e.params.get("faces").and_then(Value::as_array).map_or(0, Vec::len);
         let round = e.params.get("corners").and_then(Value::as_str) == Some("round");
-        let (th, expr) = (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string));
+        let (th, expr) = match &ws.tool {
+            // Its arrow held on the canvas: the card shows the pull.
+            Tool::Shell(t) if t.step.is_some_and(|(s, _)| s == i) && t.dragging.is_some() => (t.thickness, None),
+            _ => (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string)),
+        };
         return Some((step.label.clone(), shell_rows(faces, th, expr, round), String::new()));
     }
     // A primitive's card from History: its sizes and Result (the article: Base Center isn't changed here).
@@ -1236,6 +1278,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             if esc {
                                 ws.card.editing = None;
                             } else if enter || resp.lost_focus() {
+                                // A History step opened on the canvas: Return here finishes the field only, not the
+                                // step's tool (it would put the tool's old value back). A running tool's card still
+                                // applies and finishes with one Return.
+                                if enter && ws.tool.opened_step().is_some() {
+                                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                                }
                                 if let Some(v) = super::history::parse_value(*kind, text, units, &ws.session.doc.variables) {
                                     change = Some((key, v));
                                 }
@@ -1770,6 +1818,7 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 /// stay picked; Done in its card applies), anything else says what to do.
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
     ws.history.open = Some(step);
+    ws.history.open_depth = Some((step, ws.session.undo_depth()));
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);
@@ -1862,6 +1911,9 @@ pub(super) fn edge_begin(ws: &mut Workspace, step: usize) {
     }
     let rolled = plain + 1;
     ws.history.open = Some(rolled);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = rolled;
+    }
     ws.history.editing = None;
     ws.profile_edit = None;
     ws.cut_edit = None;
@@ -1884,6 +1936,9 @@ pub(super) fn edge_end(ws: &mut Workspace, apply: bool) {
     }
     ws.session.selection.clear();
     ws.history.open = Some(ed.orig);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = ed.orig;
+    }
     if apply {
         let _ = ws.run("edit_step", json!({ "step": ed.orig, "params": { "body": ed.body.0, "edges": ed.edges } }));
     }
@@ -1899,14 +1954,68 @@ fn step_tool(ws: &mut Workspace) {
         ws.tool = Tool::Idle;
         return;
     }
-    // An opened Extrude's draft handle stays where its step is: after the card's edit, one that landed late or didn't
-    // work, or an undo.
+    // An opened Extrude's handles stay where its step is: after the card's edit, one that landed late or didn't work,
+    // or an undo. A handle being dragged keeps its own value until it's let go.
     if ws.working.is_none()
-        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), drafting: None, .. }) = ws.tool
+        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), .. }) = ws.tool
         && let Some(e) = step_extrude(ws, i)
         && let Tool::Extrude(t) = &mut ws.tool
     {
-        t.draft = e.draft;
+        if t.drafting.is_none() {
+            t.draft = e.draft;
+        }
+        if t.dragging.is_none() {
+            t.distance = e.distance;
+        }
+        // Two-Sided's second arrow comes and goes with the card's Sides.
+        if t.two_dragging.is_none() {
+            t.two = e.two;
+        }
+    }
+    // The same for an opened Fillet's or Chamfer's arrow, a Fillet's profile slider and Two-Distance's second arrow
+    // (which comes and goes with the card's Type).
+    if ws.working.is_none()
+        && let Tool::Fillet(FilletTool { step: Some((i, _)), .. }) = ws.tool
+    {
+        let f = step_fillet(ws, i);
+        let all = ws.session.all_steps();
+        // The step's kind, not the tool's flag: an arrow pulled out past the edge clears that flag.
+        let chamfer = all.get(i).is_some_and(|h| h.kind == "chamfer");
+        let chamfer_param = |k: &str| all.get(i).and_then(|h| h.entries.first()).and_then(|e| e.params.get(k)).and_then(Value::as_f64);
+        let (size, d2) =
+            if chamfer { (chamfer_param("distance"), chamfer_param("distance2")) } else { (f.as_ref().map(|f| f.radius), None) };
+        if let Tool::Fillet(t) = &mut ws.tool {
+            if t.dragging.is_none() {
+                t.chamfer = chamfer;
+            }
+            if chamfer && !t.two.as_ref().is_some_and(|w| w.dragging.is_some()) {
+                if let (Some(w), Some(d2)) = (t.two.as_mut(), d2) {
+                    w.d2 = d2;
+                } else {
+                    t.two = d2.and_then(|d2| t.two_distance(d2));
+                }
+            }
+            if t.dragging.is_none()
+                && let Some(size) = size
+            {
+                t.radius = size;
+            }
+            if t.slider.is_none()
+                && !chamfer
+                && let Some(f) = f
+            {
+                t.curvature = f.curvature;
+            }
+        }
+    }
+    // And an opened Shell's thickness arrow.
+    if ws.working.is_none()
+        && let Tool::Shell(super::tools::ShellTool { step: Some((i, _)), dragging: None, .. }) = ws.tool
+        && let Some(field) = history::feature("shell").and_then(|f| f.fields.first())
+        && let Some(th) = ws.session.all_steps().get(i).map(|h| history::value(h, field, &ws.session.doc.variables))
+        && let Tool::Shell(t) = &mut ws.tool
+    {
+        t.thickness = th;
     }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
@@ -2198,6 +2307,102 @@ mod cut_tests {
     }
 
     #[test]
+    fn return_keeps_a_pull_and_closes_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let t = ExtrudeTool { distance: 15.0, draft_active: false, ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(pull_of(&ws, step), (15.0, 5.0));
+        assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none());
+    }
+
+    #[test]
+    fn return_on_a_typed_value_applies_it_and_keeps_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.numeric = Some("12".into());
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(pull_of(&ws, step).0, 12.0);
+        assert_eq!(ws.history.open, Some(step), "the first Return only takes the value");
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ws.history.open.is_none(), "the second closes the card");
+    }
+
+    /// Return typed into a card field saves the field; the same Return doesn't also close the card.
+    #[test]
+    fn return_in_a_card_field_saves_it_and_keeps_the_card() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let ctx = egui::Context::default();
+        let frame = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        frame(&mut ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        frame(&mut ws, Vec::new());
+        frame(&mut ws, vec![egui::Event::Text("12".into())]);
+        let enter =
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut ws, vec![enter]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step).0, 12.0);
+        assert_eq!(ws.history.open, Some(step), "the card stays");
+        assert!(ws.search.is_none());
+    }
+
+    /// A value typed in the card and saved with Return, then Escape: the step goes back to how it was opened.
+    #[test]
+    fn escape_after_return_in_a_card_field_takes_the_value_back() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        let ctx = egui::Context::default();
+        let frame = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        frame(&mut ws, Vec::new());
+        frame(&mut ws, vec![egui::Event::Text("12".into())]);
+        frame(&mut ws, vec![key(egui::Key::Enter)]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step).0, 12.0, "Return saved it");
+        frame(&mut ws, vec![key(egui::Key::Escape)]);
+        frame(&mut ws, Vec::new());
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None, "the card closes");
+    }
+
+    /// A step that opens as a card only (no tool on the canvas): Escape takes its card edits back too.
+    #[test]
+    fn escape_takes_back_a_card_only_steps_edits() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.tool = Tool::Idle;
+        ws.card.step_tool_for = Some((step, u64::MAX));
+        apply(&mut ws, Source::Step(step), "distance", json!(12));
+        apply(&mut ws, Source::Step(step), "draft", json!(2));
+        assert_eq!(pull_of(&ws, step), (12.0, 2.0));
+        ws.escape();
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None);
+    }
+
+    /// The canvas tool lets go and comes back while the card is open (picking the profile again takes over from it):
+    /// Escape still goes back to how the step was opened.
+    #[test]
+    fn escape_takes_back_edits_from_before_the_tool_came_back() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        apply(&mut ws, Source::Step(step), "distance", json!(12));
+        ws.tool = Tool::Idle;
+        step_tool(&mut ws);
+        assert!(ws.tool.opened_step().is_some(), "the tool is back");
+        ws.escape();
+        assert_eq!(pull_of(&ws, step), (10.0, 5.0));
+        assert_eq!(ws.history.open, None);
+    }
+
+    #[test]
     fn a_draft_typed_as_an_expression_still_opens_the_step() {
         let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
         apply(&mut ws, Source::Step(step), "draft", json!("4 + 3"));
@@ -2269,6 +2474,12 @@ mod cut_tests {
         apply(&mut ws, Source::Step(step), "draft", json!(12));
         land(&mut ws);
         assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (12.0, 12.0), "the card's too");
+        apply(&mut ws, Source::Step(step), "distance", json!(14));
+        land(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (14.0, 14.0), "and the card's distance");
+        ws.commit_tool();
+        land(&mut ws);
+        assert_eq!(pull_of(&ws, step).0, 14.0, "Return keeps it");
     }
 
     /// The running tool's card: a draft that can't be built leaves the handle, so the next pull works.
@@ -2302,6 +2513,144 @@ mod cut_tests {
         assert_eq!((extrude_tool(&ws).draft, pull_of(&ws, step).1), (8.0, 8.0), "one that can't be built moves nothing");
     }
 
+    /// The number the step's card shows for `key`.
+    fn card_value(ws: &Workspace, step: usize, key: &str) -> Option<f64> {
+        step_rows(ws, step)?.1.into_iter().find_map(|r| match r {
+            Row::Number(_, k, _, v, _) if k == key => Some(v),
+            _ => None,
+        })
+    }
+
+    /// While an opened Extrude's distance handle is held, the card's Distance shows the pull.
+    #[test]
+    fn the_cards_distance_follows_a_held_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        step_tool(&mut ws);
+        let start = extrude_tool(&ws).distance;
+        ws.tool = Tool::Extrude(ExtrudeTool { distance: 23.0, dragging: Some((egui::pos2(0.0, 0.0), start)), ..extrude_tool(&ws) });
+        assert_eq!(card_value(&ws, step, "distance"), Some(23.0), "the pull shows while held");
+        assert_eq!(pull_of(&ws, step).0, start, "nothing committed while held");
+    }
+
+    /// While an opened Extrude's draft handle is held, the card's Draft Angle shows it.
+    #[test]
+    fn the_cards_draft_follows_a_held_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        step_tool(&mut ws);
+        let start = extrude_tool(&ws).draft;
+        ws.tool = Tool::Extrude(ExtrudeTool { draft: 12.0, drafting: Some((egui::pos2(0.0, 0.0), start)), ..extrude_tool(&ws) });
+        assert_eq!(card_value(&ws, step, "draft"), Some(12.0), "the draft shows while held");
+        assert_eq!(pull_of(&ws, step).1, start, "nothing committed while held");
+    }
+
+    #[test]
+    fn the_cards_distance_moves_the_handle() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        apply(&mut ws, Source::Step(step), "distance", json!(15));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (15.0, 15.0));
+        apply(&mut ws, Source::Step(step), "distance", json!(0));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (15.0, 15.0), "one that can't be built moves nothing");
+    }
+
+    /// A distance typed into the card and finished with Return stays: Return doesn't also finish the canvas tool with
+    /// the value it had.
+    #[test]
+    fn a_distance_typed_in_the_card_stays_after_return() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+            let ctx = egui::Context::default();
+            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            };
+            run(&mut ws, Vec::new());
+            ws.card.editing = Some(("distance", "15".into(), true));
+            run(&mut ws, Vec::new());
+            let enter = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            run(&mut ws, enter);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while ws.poll_working(&ctx) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            run(&mut ws, Vec::new());
+            let _ = tx.send((pull_of(&ws, step).0, extrude_tool(&ws).distance));
+        });
+        let (pulled, handle) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("frames kept running");
+        assert_eq!(pulled, 15.0, "the step keeps the typed distance");
+        assert_eq!(handle, 15.0, "and the handle shows it");
+    }
+
+    /// A running Extrude's card: a distance typed and finished with Return applies it and finishes the tool, as Done.
+    #[test]
+    fn return_in_a_running_tools_card_applies_and_finishes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Running card");
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+            let sketch = s.active_sketch.take().unwrap();
+            s.selection = vec![shapecraft_doc::Pick::Region { sketch, region: 0 }];
+            let t = ExtrudeTool { distance: 10.0, ..ExtrudeTool::from_selection(&s, None).unwrap() };
+            let mut ws = Workspace::new(s, crate::settings::Settings::default());
+            ws.tool = Tool::Extrude(t.clone());
+            assert!(ws.apply_extrude(&t));
+            ws.options_menu = Some(egui::pos2(400.0, 300.0));
+            let ctx = egui::Context::default();
+            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+                out.textures_delta.clear();
+            };
+            run(&mut ws, Vec::new());
+            ws.card.editing = Some(("distance", "12".into(), true));
+            run(&mut ws, Vec::new());
+            let enter = [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec();
+            run(&mut ws, enter);
+            run(&mut ws, Vec::new());
+            let last = ws.session.all_steps().last().map(|h| h.entries[0].params["distance"].as_f64());
+            let _ = tx.send((matches!(ws.tool, Tool::Idle), last));
+        });
+        let (idle, last) = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the frame thread finished");
+        assert_eq!(last, Some(Some(12.0)), "Return applied the typed distance");
+        assert!(idle, "and finished the tool");
+    }
+
+    #[test]
+    fn a_dragged_arrow_keeps_its_distance() {
+        let (mut ws, step) = opened_with_draft(shapecraft_kernels::make("rust").unwrap());
+        ws.tool = Tool::Extrude(ExtrudeTool { distance: 13.0, dragging: Some((egui::pos2(0.0, 0.0), 10.0)), ..extrude_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).distance, pull_of(&ws, step).0), (13.0, 10.0), "the drag isn't pulled back");
+    }
+
     /// #115 (follow-up): while an Extrude step is open, the view shows each pull as it lands, and after a Cancel the
     /// next step opened (a Fillet) comes up on the canvas too.
     #[test]
@@ -2330,6 +2679,245 @@ mod cut_tests {
         ws.open_history_step(fillet);
         step_tool(&mut ws);
         assert!(matches!(&ws.tool, Tool::Fillet(f) if f.step.map(|s| s.0) == Some(fillet)), "the fillet opens: {:?}", ws.tool);
+    }
+
+    /// A 20×20 box extruded 10 with a fillet after it; the Extrude opened from History. Returns its step.
+    fn extrude_opened() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pull");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("fillet", &json!({"body": body.0, "edges": [0], "radius": 2})).unwrap();
+        s.selection.clear();
+        let extrude = s.all_steps().len() - 2;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(extrude);
+        step_tool(&mut ws);
+        (ws, extrude)
+    }
+
+    fn top(d: &shapecraft_doc::Document) -> f32 {
+        d.bodies[0].mesh.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max)
+    }
+
+    fn body_volume(ws: &Workspace, d: &shapecraft_doc::Document) -> f64 {
+        ws.session.kernel.mass_props(&d.bodies[0].shape).unwrap().volume
+    }
+
+    /// Frames go by until no step preview is still being worked out.
+    fn settle(ws: &mut Workspace) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            ws.now += 0.1;
+            ws.update_preview();
+            if !ws.preview_pending() || std::time::Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn finish_working(ws: &mut Workspace) {
+        let ctx = egui::Context::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while ws.poll_working(&ctx) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn hold(t: ExtrudeTool, distance: f64) -> Tool {
+        Tool::Extrude(ExtrudeTool { distance, dragging: Some((pos2(0.0, 0.0), 10.0)), ..t })
+    }
+
+    #[test]
+    fn step_edit_sends_what_release_sends() {
+        let (mut ws, extrude) = extrude_opened();
+        let t = ExtrudeTool { distance: 15.0, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert_eq!(ws.tool.step_edit(), Some((extrude, json!({"distance": 15.0}))));
+        ws.tool = Tool::Extrude(ExtrudeTool { draft_active: true, draft: 5.0, ..t });
+        assert_eq!(ws.tool.step_edit(), Some((extrude, json!({"draft": 5.0}))));
+        ws.tool = Tool::Idle;
+        assert_eq!(ws.tool.step_edit(), None);
+    }
+
+    /// Pulling an Extrude opened from History shows the pull before release; release is one undo step.
+    #[test]
+    fn a_held_history_extrude_shows_the_pull_before_release() {
+        let (mut ws, _) = extrude_opened();
+        let undo = ws.session.undo_depth();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "the pull shows: {}", top(&ws.shown_doc()));
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4, "nothing committed while held");
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        settle(&mut ws);
+        assert!((top(&ws.shown_doc()) - 16.0).abs() < 1e-4, "the next pull shows: {}", top(&ws.shown_doc()));
+        assert_eq!(ws.session.undo_depth(), undo);
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert!(ws.apply_extrude(&t));
+        finish_working(&mut ws);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "the whole pull is one undo step");
+        assert!((top(&ws.session.doc) - 16.0).abs() < 1e-4);
+        ws.session.execute("undo", &json!({})).unwrap();
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4);
+    }
+
+    /// The highest point of the green the view would draw.
+    fn green_top(ws: &Workspace) -> Option<f64> {
+        ws.shown_look().map(|(_, l)| l.made.iter().flatten().fold(f64::MIN, |h, p| h.max(p.z)))
+    }
+
+    /// The opened Extrude in History, its look worked out, held at 15.
+    fn held_at_15() -> (Workspace, usize) {
+        let (mut ws, extrude) = extrude_opened();
+        ws.show_history = true;
+        ws.refresh_step_look(&egui::Context::default());
+        assert!((green_top(&ws).unwrap() - 10.0).abs() < 1e-3, "green before the pull: {:?}", green_top(&ws));
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        (ws, extrude)
+    }
+
+    /// Pulling an Extrude opened from History: its green follows the pull before release.
+    #[test]
+    fn a_held_history_extrude_tints_the_pull_green() {
+        let (ws, extrude) = held_at_15();
+        assert_eq!(ws.shown_look().map(|(s, _)| s), Some(extrude));
+        assert!((green_top(&ws).unwrap() - 15.0).abs() < 1e-3, "the green follows the pull: {:?}", green_top(&ws));
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4, "nothing committed while held");
+    }
+
+    /// A pull whose rebuild fails keeps the green from before it.
+    #[test]
+    fn a_failed_pull_keeps_the_green_from_before() {
+        let (mut ws, _) = held_at_15();
+        let p = ws.preview.take().unwrap();
+        ws.preview =
+            Some(crate::workspace::Preview::new(p.key, p.computed_at, Err(shapecraft_engine::EngineError::BadParams("no".into()))));
+        assert!((green_top(&ws).unwrap() - 10.0).abs() < 1e-3, "the green from before: {:?}", green_top(&ws));
+    }
+
+    /// Another History row hovered mid-pull shows that row, not the pulled step.
+    #[test]
+    fn hovering_another_step_mid_pull_shows_that_step() {
+        let (mut ws, extrude) = held_at_15();
+        ws.history.hovered = Some((extrude + 1, ws.now));
+        ws.refresh_step_look(&egui::Context::default());
+        assert_ne!(ws.shown_look().map(|(s, _)| s), Some(extrude));
+    }
+
+    /// A new step preview waits 80 ms after the last one landed.
+    #[test]
+    fn step_previews_wait_80_ms() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        let landed = ws.now;
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        ws.now = landed + 0.05;
+        ws.update_preview();
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "too soon: {}", top(&ws.shown_doc()));
+        ws.now = landed + 0.09;
+        ws.update_preview();
+        while ws.preview_pending() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ws.update_preview();
+        }
+        assert!((top(&ws.shown_doc()) - 16.0).abs() < 1e-4, "after 80 ms: {}", top(&ws.shown_doc()));
+    }
+
+    /// A pull held back by the 80 ms gap keeps frames coming, so the model catches up while the pointer rests.
+    #[test]
+    fn a_held_back_step_preview_keeps_frames_coming() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        let landed = ws.now;
+        ws.tool = hold(extrude_tool(&ws), 16.0);
+        ws.now = landed + 0.05;
+        ws.update_preview();
+        assert!(ws.preview_pending(), "a frame is asked for once the gap is over");
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t);
+        ws.update_preview();
+        assert!(!ws.preview_pending(), "let go, nothing is due");
+    }
+
+    #[test]
+    fn a_held_history_fillet_and_shell_show_the_pull() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pull");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("fillet", &json!({"body": body.0, "edges": [0], "radius": 2})).unwrap();
+        let top_face = (0..s.kernel.face_count(&s.doc.bodies[0].shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&s.doc.bodies[0].shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        s.execute("shell", &json!({"body": body.0, "faces": [top_face], "thickness": 1})).unwrap();
+        s.selection.clear();
+        let steps = s.all_steps().len();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+
+        ws.open_history_step(steps - 2);
+        step_tool(&mut ws);
+        let Tool::Fillet(f) = ws.tool.clone() else { panic!("no fillet tool: {:?}", ws.tool) };
+        ws.tool = Tool::Fillet(FilletTool { radius: 3.0, dragging: Some((pos2(0.0, 0.0), 2.0)), ..f.clone() });
+        settle(&mut ws);
+        let (shown, now) = (body_volume(&ws, &ws.shown_doc()), body_volume(&ws, &ws.session.doc));
+        assert!(shown < now - 1e-3, "a bigger fillet shows: {shown} vs {now}");
+        ws.tool = Tool::Fillet(FilletTool { radius: 50.0, dragging: Some((pos2(0.0, 0.0), 2.0)), ..f });
+        settle(&mut ws);
+        assert!(ws.has_live_preview(), "past the limit, the biggest that worked shows");
+        ws.escape();
+
+        ws.open_history_step(steps - 1);
+        step_tool(&mut ws);
+        let Tool::Shell(sh) = ws.tool.clone() else { panic!("no shell tool: {:?}", ws.tool) };
+        ws.tool = Tool::Shell(crate::workspace::tools::ShellTool { thickness: 2.0, dragging: Some((pos2(0.0, 0.0), 1.0)), ..sh });
+        settle(&mut ws);
+        let (shown, now) = (body_volume(&ws, &ws.shown_doc()), body_volume(&ws, &ws.session.doc));
+        assert!(shown > now + 1e-3, "a thicker shell shows: {shown} vs {now}");
+    }
+
+    /// A release that rebuilds in the background keeps the pull on screen until it lands, and grabbing the handle
+    /// meanwhile starts no other rebuild.
+    #[test]
+    fn a_release_rebuilding_keeps_the_pull_shown() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        ws.heavy_wait = std::time::Duration::ZERO;
+        let t = ExtrudeTool { dragging: None, ..extrude_tool(&ws) };
+        ws.tool = Tool::Extrude(t.clone());
+        assert!(ws.apply_extrude(&t));
+        assert!(ws.working.is_some(), "the release rebuilds in the background");
+        ws.update_preview();
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "the pull stays shown: {}", top(&ws.shown_doc()));
+        ws.tool = hold(extrude_tool(&ws), 17.0);
+        ws.now += 1.0;
+        ws.update_preview();
+        assert!(!ws.preview_pending(), "no rebuild starts meanwhile");
+        assert!((top(&ws.shown_doc()) - 15.0).abs() < 1e-4, "{}", top(&ws.shown_doc()));
+        finish_working(&mut ws);
+        ws.tool = Tool::Extrude(ExtrudeTool { dragging: None, ..extrude_tool(&ws) });
+        ws.update_preview();
+        assert!(ws.preview.is_none());
+        assert!((top(&ws.session.doc) - 15.0).abs() < 1e-4, "{}", top(&ws.session.doc));
+    }
+
+    #[test]
+    fn cancel_mid_pull_shows_the_step_as_it_was() {
+        let (mut ws, _) = extrude_opened();
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        ws.update_preview();
+        ws.escape();
+        settle(&mut ws);
+        assert!(ws.preview.is_none() && ws.preview_job.is_none());
+        assert!((top(&ws.shown_doc()) - 10.0).abs() < 1e-4, "{}", top(&ws.shown_doc()));
     }
 
     /// #115: in a project just opened (nothing rebuilt yet this session), Fillet and Shell steps still come up on
@@ -2608,5 +3196,249 @@ mod cut_tests {
         step_picks::end(&mut ws, true);
         assert!(no_offset_row(&step_rows(&ws, step).unwrap().1));
         assert!(ws.session.all_steps()[step].entries[0].params.get("start_offset").is_none_or(Value::is_null));
+    }
+
+    /// A 20 mm box with a `kind` ("fillet" at radius 2 or "chamfer" at distance 2) on edge 0, its step opened.
+    fn opened_edge_step(kind: &str) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Edge step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let size = if kind == "chamfer" { "distance" } else { "radius" };
+        s.execute(kind, &json!({"body": body.0, "edges": [0], size: 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    fn fillet_tool(ws: &Workspace) -> FilletTool {
+        let Tool::Fillet(t) = &ws.tool else { panic!("no fillet tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    fn step_param(ws: &Workspace, step: usize, key: &str) -> Option<f64> {
+        ws.session.all_steps()[step].entries[0].params.get(key).and_then(Value::as_f64)
+    }
+
+    #[test]
+    fn the_cards_radius_moves_the_fillet_handle() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "radius", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, step_param(&ws, step, "radius")), (3.0, Some(3.0)));
+        apply(&mut ws, Source::Step(step), "radius", json!(50));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "radius"), Some(3.0), "the step can't take 50");
+        assert_eq!(fillet_tool(&ws).radius, 3.0, "one the step can't take moves nothing");
+        let _ = ws.run("undo", json!({}));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).radius, 2.0, "undo takes the handle back");
+    }
+
+    #[test]
+    fn the_cards_chamfer_distance_moves_the_handle() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "distance", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, step_param(&ws, step, "distance")), (3.0, Some(3.0)));
+        apply(&mut ws, Source::Step(step), "distance", json!(25));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "distance"), Some(3.0), "the step can't take 25");
+        assert_eq!(fillet_tool(&ws).radius, 3.0, "one the step can't take moves nothing");
+    }
+
+    #[test]
+    fn return_on_the_canvas_keeps_the_cards_radius() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "radius", json!(3));
+        step_tool(&mut ws);
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "radius"), Some(3.0));
+    }
+
+    #[test]
+    fn the_cards_curvature_moves_the_profile_slider() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        apply(&mut ws, Source::Step(step), "curvature", json!(0.5));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).curvature, 0.5);
+    }
+
+    #[test]
+    fn a_held_fillet_handle_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("fillet");
+        let held = egui::pos2(0.0, 0.0);
+        ws.tool = Tool::Fillet(FilletTool {
+            radius: 4.0,
+            dragging: Some((held, 2.0)),
+            curvature: 0.3,
+            slider: Some((held, 0.0)),
+            ..fillet_tool(&ws)
+        });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, fillet_tool(&ws).curvature), (4.0, 0.3), "the drags aren't pulled back");
+        assert_eq!((card_value(&ws, step, "radius"), card_value(&ws, step, "curvature")), (Some(4.0), Some(0.3)));
+        assert_eq!(step_param(&ws, step, "radius"), Some(2.0), "nothing committed while held");
+    }
+
+    #[test]
+    fn a_held_chamfer_handle_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        ws.tool = Tool::Fillet(FilletTool { radius: 4.0, dragging: Some((egui::pos2(0.0, 0.0), 2.0)), ..fillet_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).radius, card_value(&ws, step, "distance")), (4.0, Some(4.0)));
+    }
+
+    #[test]
+    fn the_cards_second_distance_moves_the_second_arrow() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "type", json!("two"));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(2.0), "Two-Distance in the card brings the second arrow");
+        apply(&mut ws, Source::Step(step), "distance2", json!(3));
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(3.0));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "distance2"), Some(3.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "distance2", json!(25));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "distance2"), Some(3.0), "the step can't take 25");
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(3.0), "one the step can't take moves nothing");
+        apply(&mut ws, Source::Step(step), "type", json!("equal"));
+        step_tool(&mut ws);
+        assert!(fillet_tool(&ws).two.is_none(), "Equal Distance takes the second arrow away");
+    }
+
+    #[test]
+    fn a_held_second_arrow_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        apply(&mut ws, Source::Step(step), "type", json!("two"));
+        step_tool(&mut ws);
+        let mut t = fillet_tool(&ws);
+        let two = t.two.as_mut().expect("Two-Distance's second arrow");
+        two.d2 = 4.0;
+        two.dragging = Some((egui::pos2(0.0, 0.0), 2.0));
+        ws.tool = Tool::Fillet(t);
+        step_tool(&mut ws);
+        assert_eq!(fillet_tool(&ws).two.map(|w| w.d2), Some(4.0));
+        assert_eq!(card_value(&ws, step, "distance2"), Some(4.0));
+    }
+
+    /// A 20 mm box shelled 2 thick with its top open, its step opened.
+    fn opened_shell() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Shell step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": "new"})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let top = s.execute("inspect", &json!({})).unwrap().value["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["normal"][2].as_f64() == Some(1.0))
+            .unwrap()["face"]
+            .clone();
+        s.execute("shell", &json!({"body": body.0, "faces": [top], "thickness": 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    fn shell_tool(ws: &Workspace) -> super::super::tools::ShellTool {
+        let Tool::Shell(t) = &ws.tool else { panic!("no shell tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    #[test]
+    fn the_cards_thickness_moves_the_shell_handle() {
+        let (mut ws, step) = opened_shell();
+        apply(&mut ws, Source::Step(step), "thickness", json!(3));
+        step_tool(&mut ws);
+        assert_eq!((shell_tool(&ws).thickness, step_param(&ws, step, "thickness")), (3.0, Some(3.0)));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "thickness"), Some(3.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "thickness", json!(12));
+        step_tool(&mut ws);
+        assert_eq!(step_param(&ws, step, "thickness"), Some(3.0), "the step can't take 12");
+        assert_eq!(shell_tool(&ws).thickness, 3.0, "one the step can't take moves nothing");
+    }
+
+    #[test]
+    fn a_held_shell_handle_isnt_pulled_back_and_shows_in_the_card() {
+        let (mut ws, step) = opened_shell();
+        ws.tool =
+            Tool::Shell(super::super::tools::ShellTool { thickness: 4.0, dragging: Some((egui::pos2(0.0, 0.0), 2.0)), ..shell_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((shell_tool(&ws).thickness, card_value(&ws, step, "thickness")), (4.0, Some(4.0)));
+    }
+
+    /// A 20 × 20 profile pulled 10 one way and 4 the other (Two-Sided), its step opened.
+    fn opened_two_sided() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(shapecraft_kernels::make("rust").unwrap(), "Two-Sided step");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 10, "sides": "two", "distance2": 4, "result": "new"}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    #[test]
+    fn the_cards_distance_2_moves_the_second_arrow() {
+        let (mut ws, step) = opened_two_sided();
+        assert_eq!(extrude_tool(&ws).two, Some(4.0));
+        apply(&mut ws, Source::Step(step), "distance2", json!(6));
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).two, step_param(&ws, step, "distance2")), (Some(6.0), Some(6.0)));
+        ws.commit_tool();
+        assert_eq!(step_param(&ws, step, "distance2"), Some(6.0), "Return on the canvas keeps it");
+        apply(&mut ws, Source::Step(step), "sides", json!("one"));
+        step_tool(&mut ws);
+        assert_eq!(extrude_tool(&ws).two, None, "One Side takes the second arrow away");
+        apply(&mut ws, Source::Step(step), "sides", json!("two"));
+        step_tool(&mut ws);
+        assert!(extrude_tool(&ws).two.is_some(), "Two-Sided brings it back");
+    }
+
+    #[test]
+    fn a_held_second_extrude_arrow_shows_in_the_card() {
+        let (mut ws, step) = opened_two_sided();
+        ws.tool = Tool::Extrude(ExtrudeTool { two: Some(7.0), two_dragging: Some((egui::pos2(0.0, 0.0), 4.0)), ..extrude_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((extrude_tool(&ws).two, card_value(&ws, step, "distance2")), (Some(7.0), Some(7.0)));
+    }
+
+    /// Two-Sided's second arrow let go at 7 sets the step's Distance 2 to 7, and stays there.
+    #[test]
+    fn a_dragged_second_extrude_arrow_sets_distance_2() {
+        let (mut ws, step) = opened_two_sided();
+        let t = ExtrudeTool { two: Some(7.0), ..extrude_tool(&ws) };
+        assert!(ws.apply_extrude(&t));
+        step_tool(&mut ws);
+        assert_eq!((step_param(&ws, step, "distance2"), extrude_tool(&ws).two), (Some(7.0), Some(7.0)));
+    }
+
+    /// A chamfer's arrow pulled out past its edge and let go stays a chamfer's: back on the step's distance, and
+    /// Return writes no fillet radius into the step.
+    #[test]
+    fn a_chamfer_arrow_pulled_past_its_edge_stays_a_chamfer() {
+        let (mut ws, step) = opened_edge_step("chamfer");
+        ws.tool = Tool::Fillet(FilletTool { chamfer: false, radius: 0.0, ..fillet_tool(&ws) });
+        step_tool(&mut ws);
+        assert_eq!((fillet_tool(&ws).chamfer, fillet_tool(&ws).radius), (true, 2.0));
+        ws.commit_tool();
+        assert_eq!((step_param(&ws, step, "distance"), step_param(&ws, step, "radius")), (Some(2.0), None));
     }
 }

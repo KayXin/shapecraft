@@ -1,4 +1,4 @@
-//! ShapeCraft's desktop UI. The look and flow follow the reference app closely (see AGENTS.md, golden rule);
+//! ShapeCraft's desktop UI. The look and flow follow AGENTS.md, golden rule;
 //! everything acts through the engine's commands.
 
 #![forbid(unsafe_code)]

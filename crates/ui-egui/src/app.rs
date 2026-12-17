@@ -469,7 +469,7 @@ impl ShapeCraftApp {
         })
     }
 
-    /// Projects save themselves, like the reference app; ours go to a folder on disk.
+    /// Projects save themselves, to a folder on disk.
     fn save(&mut self) {
         // One writer at a time: an autosave still being written is waited for, and may already be this save.
         if self.finish_saving(true) {

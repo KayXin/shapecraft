@@ -13,10 +13,12 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// The newest version, which only a project too large for one bodies file is saved as ([`PARTS_DIR`]). Each project gets
-/// the lowest version that can hold it, so earlier versions keep opening it, and one they would misread says it was made
-/// by a newer ShapeCraft instead.
-pub const FILE_VERSION: u32 = 5;
+/// The newest version, which only a project with a polygon of more than 64 sides is saved as. Each project gets the
+/// lowest version that can hold it, so earlier versions keep opening it, and one they would misread says it was made by a
+/// newer ShapeCraft instead.
+pub const FILE_VERSION: u32 = 6;
+/// Projects too large for one bodies file ([`PARTS_DIR`]).
+const FILE_VERSION_PARTS: u32 = 5;
 /// Projects with an offset dimension.
 const FILE_VERSION_OFFSETS: u32 = 4;
 /// Projects with mesh bodies.
@@ -229,7 +231,9 @@ pub fn save_split(doc: &Document, kernel: &dyn Kernel, dir: &Path, parts_from: u
 fn version_of(doc: &Document) -> u32 {
     // Its step counts too: a replay makes the dimension again.
     let makes_offset = |e: &crate::LogEntry| e.command == "offset_edge" && e.params["dimension"] == true;
-    if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
+    if doc.sketches.iter().flat_map(|s| &s.entities).any(|e| matches!(e, SketchEntity::Polygon { sides: 65.., .. })) {
+        FILE_VERSION
+    } else if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
         || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(makes_offset)
     {
         FILE_VERSION_OFFSETS
@@ -532,7 +536,7 @@ fn save_file(doc: &Document, mut file: ProjectFile, kernel: &dyn Kernel, dir: &P
     if split {
         (file.parts, file.copies) = write_parts(doc, kernel, dir)?;
         keep_parts(doc, kernel, &file.parts);
-        file.version = FILE_VERSION;
+        file.version = file.version.max(FILE_VERSION_PARTS);
     } else if exact {
         let step_path = dir.join(&file.bodies_file);
         let step_tmp = tmp_name(&step_path);

@@ -9308,6 +9308,14 @@ msgstr "✓ Názov"
 msgid "Default ({})"
 msgstr "Predvolené ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "Kopírovanie ZAPNUTÉ"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "Kopírovanie VYPNUTÉ"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "Režim izolácie ZAPNUTÝ"
@@ -9323,3 +9331,27 @@ msgstr "Odstrániť priečinok aj obsah"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "Vyberte položky na izolovanie"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "Držia ho jeho kóty"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "Na mieste ho držia kóty alebo zámok. Ak chcete zmeniť veľkosť, zmeňte alebo odstráňte kótu"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "Strany: {#}"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Typ polomeru"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Vonkajší polomer"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Vnútorný polomer"

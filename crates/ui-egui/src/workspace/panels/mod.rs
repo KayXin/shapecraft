@@ -31,6 +31,8 @@ pub(super) use command_search::run_command_id;
 pub(crate) use command_search::select_all;
 pub(super) use items::{icon_button, items_sidebar, picked_folder};
 pub(super) use popups::popups;
+#[cfg(test)]
+pub(super) use popups::sketch_hint;
 pub(super) use titlebar::{titlebar, touch_title, viewer_welcome};
 
 /// A sidebar's search field ("Search Items", "Search Steps"): a dark rounded box with a magnifier, the

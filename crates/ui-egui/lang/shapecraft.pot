@@ -9307,6 +9307,14 @@ msgstr ""
 msgid "Default ({})"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr ""
@@ -9321,4 +9329,28 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
 msgstr ""

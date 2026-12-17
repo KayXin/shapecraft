@@ -5,7 +5,8 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use glam::DVec2;
 use shapecraft_doc::{SketchEntity, format_length};
 
-use super::paint::{axis_pill, leader_dim};
+use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
+use super::paint::{axis_pill, hit_span, paint_span};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
@@ -295,15 +296,24 @@ impl Workspace {
                 } else {
                     format!("R {}", format_length(r, self.session.doc.units))
                 };
-                leader_dim(&painter, sm + n * 40.0, sm + n * 14.0, &text, self.numeric.as_deref(), true);
-                // Where leader_dim puts the label: past the leader's tail, along it.
-                let label = sm + n * 14.0 - n * 48.0 - n * (text.chars().count() as f32 * 3.6 + 5.0);
                 let (pressed, down, released) =
                     ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released()));
-                // A click on "R …" opens its value to type (#125, as observed), with the numpad beside it on touch.
-                if pressed && self.numeric.is_none() && self.cursor.is_some_and(|c| c.distance(label) < 30.0) {
-                    self.numeric = Some(String::new());
-                    self.numpad_at = Some(label);
+                if let Some(projection) = PlaneProjection::new(self, pl, mid)
+                    && let Some(side) = projection.side([mid + bis, mid], -1.0, false).and_then(DVec2::try_normalize)
+                {
+                    let step = side * projection.mm_per_point;
+                    if let Some(span) =
+                        PlaneSpan::new(self, pl, [mid + step * 40.0, mid + step * 14.0], SpanStyle::Leader, text.chars().count())
+                    {
+                        paint_span(self, &painter, span, &text, self.numeric.as_deref(), true);
+                        if pressed
+                            && self.numeric.is_none()
+                            && self.cursor.is_some_and(|c| c.distance(sm) >= 14.0 && hit_span(self, &painter, span, &text, c, true))
+                        {
+                            self.numeric = Some(String::new());
+                            self.numpad_at = Some(span.label);
+                        }
+                    }
                 }
                 if pressed && self.cursor.is_some_and(|c| c.distance(sm) < 14.0) {
                     self.fillet_drag = true;

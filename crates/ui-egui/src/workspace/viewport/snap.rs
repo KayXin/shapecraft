@@ -69,19 +69,14 @@ impl Workspace {
     }
 
     /// The visible bodies' edges on the sketch plane, kept while the geometry is unchanged.
-    fn body_edges_on(&self, plane: &SketchPlane) -> Arc<Vec<SketchEntity>> {
+    pub(super) fn body_edges_on(&self, plane: &SketchPlane) -> Arc<Vec<shapecraft_engine::links::BodyEdgeOn>> {
         let key = self.plane_snap_key(plane);
         if let Some((was, edges)) = self.plane_edges.borrow().as_ref()
             && *was == key
         {
             return edges.clone();
         }
-        let edges = Arc::new(
-            shapecraft_engine::links::body_edges_on(&self.session, &self.session.doc.bodies, plane)
-                .into_iter()
-                .map(|e| e.curve)
-                .collect::<Vec<_>>(),
-        );
+        let edges = Arc::new(shapecraft_engine::links::body_edges_on(&self.session, &self.session.doc.bodies, plane));
         *self.plane_edges.borrow_mut() = Some((key, edges.clone()));
         edges
     }
@@ -281,13 +276,13 @@ impl Workspace {
             let on = edges
                 .iter()
                 .filter_map(|edge| {
-                    let p = nearest_on(edge, local)?;
+                    let p = nearest_on(&edge.curve, local)?;
                     let d = screen_dist(p)?;
                     (d < snap_px * 0.8).then_some((d, p, edge))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, p, edge)) = on {
-                return Some(Snap { p, point: true, guides: Vec::new(), name: None, curve: None, body_edge: Some(edge.clone()) });
+                return Some(Snap { p, point: true, guides: Vec::new(), name: None, curve: None, body_edge: Some(edge.curve.clone()) });
             }
         }
         if !self.snap_opts.guide_lines {
@@ -579,7 +574,7 @@ fn key_points(e: &SketchEntity) -> Vec<DVec2> {
             ]
         }
         SketchEntity::Circle { center, .. } => vec![center],
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => {
             let mut v = SketchEntity::polygon_points(center, radius, sides, angle);
             v.push(center);
             v

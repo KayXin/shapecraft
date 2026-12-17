@@ -13,7 +13,7 @@ mod sketch;
 mod visual;
 
 pub use sketch::{body_edge_entities, face_offset, offset_body_edges, offset_entities};
-pub(crate) use sketch::{edge_entity, edge_on_plane, keep_sizes};
+pub(crate) use sketch::{edge_entity, keep_sizes};
 
 pub use model::{
     FillSide, ThreadFace, ThreadSpec, body_box, extrude_auto_body, fill_sides, revolve_auto, set_body_shape, thread_face, to_object_level,
@@ -27,7 +27,7 @@ pub struct CommandSpec {
     pub id: &'static str,
     /// What the user sees ("Extrude - One-Sided").
     pub label: &'static str,
-    /// Menu path in the reference app's menu bar ("Tools/Extrude").
+    /// Menu path in the menu bar ("Tools/Extrude").
     pub menu: &'static str,
     /// Shortcut glyphs as shown in menus ("E", "⌘Z", "⇧⌘A").
     pub shortcut: Option<&'static str>,

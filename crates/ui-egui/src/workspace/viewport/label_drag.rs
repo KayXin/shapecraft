@@ -7,8 +7,8 @@ use egui::{Pos2, Ui, Vec2, vec2};
 use serde_json::json;
 use shapecraft_doc::{Along, Constraint, ItemId, format_length};
 
-use super::dimensions::{DimEdit, DimKind};
-use super::paint::{LABEL_LIFT, upright};
+use super::dimensions::{DimEdit, DimKind, DimLine};
+use super::paint::quad_box;
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
 
@@ -23,6 +23,8 @@ pub(super) struct MovableLabel {
     pub opens: DimEdit,
     /// Its place on the dimension line.
     pub at: Pos2,
+    /// The dimension line it is drawn on.
+    pub line: DimLine,
     /// The middle of its text.
     pub center: Pos2,
     /// Which way its text runs.
@@ -65,33 +67,38 @@ impl Workspace {
     /// The open sketch's drawn values that can be dragged, in the order a click tries them.
     pub(super) fn movable_labels(&self) -> Vec<MovableLabel> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
-        let label = |dimension: Constraint, kept, opens: DimEdit, line: [Pos2; 2], at: Pos2, value: f64| {
-            let d = line[1] - line[0];
+        let label = |dimension: Constraint, kept, opens: DimEdit, line: DimLine, value: f64| {
             let round = matches!(dimension, Constraint::Radius { .. });
+            let (dim, at) = match line {
+                DimLine::Linear(l) => (l.dim, l.label),
+                DimLine::Span(s) => (s.ends, s.label),
+            };
             // Too short on screen to be drawn.
-            if d.length() < if round { 4.0 } else { 2.0 } {
+            if dim[0].distance(dim[1]) < if round { 4.0 } else { 2.0 } {
                 return None;
             }
-            let along = Vec2::angled(upright(d));
-            // Mono 12 px: about 7.2 px a character, 16 px high. A diameter's value sits in its line, the others above it.
+            // Mono 12 px: about 7.2 points a character, 16 high. A diameter's value sits in its line, the others above it,
+            // turned and foreshortened with the sketch's plane.
             let chars = format_length(value, self.session.doc.units).chars().count() + if round { 2 } else { 0 };
-            let center = if round { at } else { at + along.rot90() * LABEL_LIFT };
-            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, center, along, half: vec2(chars as f32 * 3.6, 8.0) })
+            let (center, along, half) = quad_box(self.value_quad(&line, vec2(chars as f32 * 7.2, 16.0))?);
+            Some(MovableLabel { sketch: sk.id, dimension, kept, opens, at, line, center, along, half })
         };
         let opens = |entity, kind, pair| DimEdit { sketch: sk.id, entity, kind, other: None, pair };
         let mut out = Vec::new();
         // An arc's radius stays on its leader.
         for d in self.driving_dims().0.into_iter().filter(|d| d.kind != DimKind::Radius) {
-            out.extend(label(d.dimension, true, opens(d.entity, d.kind, None), d.dim, d.label, d.value));
+            if let Some(dimension) = d.dimension {
+                out.extend(label(dimension, true, opens(d.entity, d.kind, None), d.line, d.value));
+            }
         }
         for d in self.point_dims() {
             let dimension = Constraint::PointDistance { a: d.a, b: d.b, value: d.value, spot: None };
             let opens = opens(u32::MAX, DimKind::PointDistance, Some((d.a, d.b)));
-            out.extend(label(dimension, !d.live, opens, d.dim, d.label, d.value));
+            out.extend(label(dimension, !d.live, opens, DimLine::Linear(d.linear), d.value));
         }
         for d in self.shown_entity_dims() {
-            if let (Some(dimension), Some((a, b, _))) = (d.dimension, d.line) {
-                out.extend(label(dimension, false, opens(d.entity, d.kind, None), [a, b], d.label, d.value));
+            if let Some(dimension) = d.dimension {
+                out.extend(label(dimension, false, opens(d.entity, d.kind, None), d.line, d.value));
             }
         }
         out
@@ -107,7 +114,7 @@ impl Workspace {
             && !self.touch_drag
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            self.label_drag = self.grab_label(origin);
+            self.label_drag = self.grab_label(ui.ctx(), origin);
         }
         let Some(mut drag) = self.label_drag.take() else { return false };
         drag.idle |= !self.movable_labels().iter().any(|l| l.is(&drag));
@@ -136,14 +143,14 @@ impl Workspace {
     }
 
     /// What a press at `p` would drag: the value there, unless the ↕ arrow or a point lies over it.
-    fn grab_label(&mut self, p: Pos2) -> Option<LabelDrag> {
+    fn grab_label(&mut self, ctx: &egui::Context, p: Pos2) -> Option<LabelDrag> {
         let pressed = self.pressed_dimension();
         let was_pressed = |l: &MovableLabel| {
             l.kept && pressed.is_some_and(|(sketch, dimension)| l.sketch == sketch && l.dimension.same_dimension(dimension))
         };
         let mut held: Vec<_> = self.movable_labels().into_iter().filter(|l| l.holds(p) || was_pressed(l)).collect();
         // Of values drawn over each other, the one a click opens.
-        let opens = self.value_at(p);
+        let opens = self.value_at(ctx, p);
         let k = held.iter().position(was_pressed).or_else(|| held.iter().position(|l| Some(l.opens) == opens)).unwrap_or(0);
         let label = (k < held.len()).then(|| held.swap_remove(k))?;
         if self.side_handle().is_some_and(|h| p.distance(h.2) < 14.0) || self.grabs_point(p) {
@@ -182,7 +189,7 @@ impl Workspace {
             let mut shown: Vec<Constraint> = self.shown_entity_dims().into_iter().filter_map(|d| d.dimension).collect();
             shown.extend(self.picked_distance().map(|(_, a, b)| Constraint::PointDistance { a, b, value: 0.0, spot: None }));
             // Behind the eye nothing can be told, so it waits.
-            let unseen = |c: &Constraint| self.moved_on_screen(sk, c).is_none();
+            let unseen = |c: &Constraint| self.moved_line(sk, c).is_none() && self.moved_span(sk, c).is_none();
             spots.retain(|(id, c)| *id == sk.id && (shown.iter().any(|s| s.same_dimension(c)) || unseen(c)));
         } else {
             spots.clear();
@@ -236,7 +243,9 @@ mod tests {
     use shapecraft_doc::Pick;
     use shapecraft_render::StandardView;
 
-    use super::super::in_app::{button, drag, frame, frame_after, look_from, painted, screen, sketch_with, tap, watch};
+    use super::super::in_app::{
+        button, drag, frame, frame_after, look_from, middle, painted_values, screen, sketch_with, tap, tilt, watch,
+    };
     use super::*;
 
     const PULL: Vec2 = vec2(12.0, -25.0);
@@ -369,14 +378,58 @@ mod tests {
             for view in [StandardView::Top, StandardView::Bottom] {
                 let (mut ws, ctx) = sketch(steps);
                 look_from(&ctx, &mut ws, view);
-                let all = painted(&ctx, &mut ws);
-                let shown: Vec<_> = all.iter().filter(|t| t.0 == *text).collect();
-                let [(_, middle, half)] = shown[..] else { panic!("{k} {view:?}: {all:?}") };
                 let label = label(&ws, 0);
-                assert!(label.center.distance(*middle) < 2.0, "{k} {view:?}: {:?} is not {middle:?}", label.center);
-                assert!((label.half.x - half.x).abs() < 6.0 && (label.half.y - half.y).abs() < 2.0, "{k}: {:?} {half:?}", label.half);
+                // The view cube's and the scale's texts are drawn the same way, away from the sketch.
+                let shown = painted_values(&ctx, &mut ws);
+                let nearest = shown.iter().min_by(|a, b| middle(a).distance(label.center).total_cmp(&middle(b).distance(label.center)));
+                let Some(glyphs) = nearest else { panic!("{k} {view:?} {text}: nothing drawn") };
+                let at = middle(glyphs);
+                assert!(label.center.distance(at) < 3.0, "{k} {view:?}: {:?} is not {at:?}", label.center);
+                assert!(glyphs.iter().all(|p| label.holds(*p)), "{k} {view:?}: its text reaches past where it is grabbed");
+                // Its length as drawn, along the way it reads.
+                let reach = glyphs.iter().map(|p| (*p - at).dot(label.along).abs()).fold(0.0_f32, f32::max);
+                assert!((label.half.x - reach).abs() < 6.0, "{k}: {:?} {reach}", label.half);
             }
         }
+    }
+
+    /// A line kept 20 long with its value moved a quarter of the way along, 6 out, on a tilted plane seen at a slant.
+    fn held_on_a_tilted_plane() -> (Workspace, Context) {
+        let place = json!(["place_dimension", {"kind": "distance", "elements": [side(0)], "along": 0.25, "out": 6}]);
+        let (mut ws, ctx) = sketch(&[line([-10.0, 0.0], [10.0, 0.0]), keep_length(0, 20.0), place]);
+        tilt(&ctx, &mut ws, DVec2::ZERO);
+        (ws, ctx)
+    }
+
+    /// The drawn value nearest `p`.
+    fn drawn_near(ctx: &Context, ws: &mut Workspace, p: Pos2) -> Vec<Pos2> {
+        let shown = painted_values(ctx, ws);
+        shown.into_iter().min_by(|a, b| middle(a).distance(p).total_cmp(&middle(b).distance(p))).unwrap()
+    }
+
+    #[test]
+    fn a_held_value_on_a_tilted_plane_is_drawn_in_the_plane() {
+        let (mut ws, ctx) = held_on_a_tilted_plane();
+        let l = label(&ws, 0);
+        near(l.at, screen(&ws, DVec2::new(-5.0, 6.0)), "the value");
+        let DimLine::Linear(dim) = l.line else { panic!("a length's line") };
+        near(dim.dim[0], screen(&ws, DVec2::new(-10.0, 6.0)), "the line's start");
+        near(dim.dim[1], screen(&ws, DVec2::new(10.0, 6.0)), "the line's end");
+        // Its text is drawn there, turned and foreshortened with the plane, within where it is grabbed.
+        let glyphs = drawn_near(&ctx, &mut ws, l.center);
+        assert!(middle(&glyphs).distance(l.center) < 3.0, "{:?} {:?}", middle(&glyphs), l.center);
+        assert!(glyphs.iter().all(|p| l.holds(*p)), "its text reaches past where it is grabbed");
+        assert!(l.along.x.abs() < 0.999, "seen at a slant, the value runs aslant too: {:?}", l.along);
+    }
+
+    #[test]
+    fn a_held_value_on_a_tilted_plane_opens_where_it_is_drawn() {
+        let (mut ws, ctx) = held_on_a_tilted_plane();
+        let place = screen(&ws, DVec2::new(-5.0, 6.0));
+        let at = middle(&drawn_near(&ctx, &mut ws, place));
+        assert!(at.distance(place) < 25.0, "drawn by where it was put: {at:?} {place:?}");
+        tap(&ctx, &mut ws, at);
+        assert!(matches!(ws.dim_edit, Some(DimEdit { entity: 0, kind: DimKind::Length, .. })), "{:?}", ws.dim_edit);
     }
 
     #[test]
@@ -686,19 +739,24 @@ mod tests {
     }
 
     #[test]
-    fn a_free_circles_typed_size_keeps_the_label_for_now() {
+    /// A free circle's value moved, then a size typed on it: the size is kept, with the value where it was moved.
+    fn a_free_circles_typed_size_is_kept_where_its_value_was_moved() {
         let (mut ws, ctx) = sketch(&[json!(["circle", {"center": [3, 2], "radius": 10}])]);
         ws.session.selection = vec![curve(&ws, 0)];
         frame(&ctx, &mut ws, Vec::new());
         let from = label(&ws, 0).center;
         drag(&ctx, &mut ws, from, from + PULL);
-        let (was, kept) = (ws.label_spots.clone(), unplaced(&ws));
         tap(&ctx, &mut ws, from + PULL);
         frame(&ctx, &mut ws, vec![Event::Text("24".into())]);
         ws.commit_dim_edit();
         frame(&ctx, &mut ws, Vec::new());
         assert!(matches!(entities(&ws)[0], shapecraft_doc::SketchEntity::Circle { radius, .. } if (radius - 12.0).abs() < 1e-9));
-        assert_eq!((unplaced(&ws), &ws.label_spots), (kept, &was));
+        let cs = &ws.session.active_sketch().unwrap().constraints;
+        assert!(
+            matches!(cs[..], [Constraint::Radius { value, spot: Some(_), .. }] if (value - 12.0).abs() < 1e-9),
+            "kept, with its place: {cs:?}"
+        );
+        assert!(ws.label_spots.is_empty(), "the place went with the dimension");
         assert!(label(&ws, 0).at.distance(from) > 5.0);
     }
 
@@ -715,10 +773,10 @@ mod tests {
                 place(1, alongs[1], -5.0),
             ]);
             let was = ws.movable_labels();
-            // On both texts, but within a click's reach of the second value only.
+            // On both texts, where a click opens one of them.
             let c = was[0].center;
-            let on_both = (-400..=400).map(|k| c + vec2(k as f32 / 8.0, -11.9)).filter(|p| was.iter().all(|l| l.holds(*p)));
-            let p = on_both.into_iter().find(|p| was[0].at.distance(*p) > 30.1 && was[1].at.distance(*p) < 29.9);
+            let on_both = (-400..=400).map(|k| c + vec2(k as f32 / 8.0, 0.0)).filter(|p| was.iter().all(|l| l.holds(*p)));
+            let p = on_both.into_iter().find(|p| ws.value_at(&ctx, *p).is_some());
             let Some(p) = p else { panic!("{:?} {:?}", was[0].at, was[1].at) };
             tap(&ctx, &mut ws, p);
             let opened = ws.dim_edit.unwrap();

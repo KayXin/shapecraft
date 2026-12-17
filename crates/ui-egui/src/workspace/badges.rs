@@ -36,6 +36,8 @@ pub enum Badge {
     FillSide(u16),
     /// Fill: every edge at once.
     FillAll,
+    /// A polygon's radius to its corners or to the middles of its sides.
+    RadiusType { sketch: shapecraft_doc::ItemId, entity: u32 },
 }
 
 /// What a badge shows: the chosen option's icon, or a short text.
@@ -368,6 +370,10 @@ impl Workspace {
                 Tool::Fill(t) => t.marks.get(usize::from(i)).map(|m| CONTINUITIES.iter().position(|c| *c == m.1).unwrap_or(0)),
                 _ => None,
             },
+            Badge::RadiusType { sketch, entity } => match self.session.doc.sketch(sketch)?.entities.get(entity as usize)? {
+                shapecraft_doc::SketchEntity::Polygon { inner, .. } => Some(usize::from(*inner)),
+                _ => None,
+            },
             // Nothing checked unless every edge agrees.
             Badge::FillAll => match &self.tool {
                 Tool::Fill(t) => {
@@ -400,6 +406,7 @@ impl Workspace {
             Badge::FillSide(_) | Badge::FillAll => {
                 ("Continuity", vec![("G0 - Positional", None, true), ("G1 - Tangent", None, true), ("G2 - Curvature", None, true)])
             }
+            Badge::RadiusType { .. } => ("Radius Type", vec![("R - Outer Radius", None, true), ("r - Inner Radius", None, true)]),
             Badge::DistanceType => ("Distance Type", DISTANCE_TYPES.iter().map(|d| (d.0, Some(d.1), true)).collect()),
         }
     }
@@ -424,6 +431,16 @@ impl Workspace {
                 self.toast(format!("The line has no {} size", d.0.to_lowercase()));
             }
             self.numeric = Some(String::new());
+            return;
+        }
+        if let Badge::RadiusType { sketch, entity } = b {
+            let polygon = self.session.doc.sketch(sketch).and_then(|s| s.entities.get(entity as usize)).cloned();
+            if let Some(shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle, inner }) = polygon
+                && inner != (i == 1)
+            {
+                let value = shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle, inner: i == 1 };
+                let _ = self.run("set_entity", serde_json::json!({ "sketch": sketch.0, "entity": entity, "value": value }));
+            }
             return;
         }
         // Two-Distance: a second arrow on the edge's other face, starting at the first distance (an edge without two

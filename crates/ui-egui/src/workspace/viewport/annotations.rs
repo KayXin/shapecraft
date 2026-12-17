@@ -4,17 +4,17 @@ use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec2, DVec3};
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
 
+use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
 use super::handle_look;
-use super::handles::{DraftRing, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
+use super::handles::{DraftRing, FILLET_ARROW_HALF, FILLET_ARROW_REACH, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
-    DASHED_RADIUS, DIAMETER, PILL_INK, RADIAL, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, dashed_radius, diameter_dim,
-    double_arrow, face_arrow, lead_cone, lead_drop, leader_dim, link_pill, padlock, paint_arrow, pill, radius_dim, screen_dim,
-    sketch_dimension, target_badge, value_box, value_field,
+    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, double_arrow, face_arrow, lead_cone, lead_drop, link_pill, padlock,
+    paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box, value_field,
 };
-use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
+use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{Handle, Tool};
+use crate::workspace::tools::{FilletTool, Handle, Tool};
 
 impl Workspace {
     /// Dimension labels, handles and the value box, drawn in screen space over the 3D view.
@@ -38,49 +38,59 @@ impl Workspace {
         let typed = self.numeric.as_deref();
         let plane = self.sketch_plane();
         let cursor = self.sketch_cursor();
+        let measure = |plane, ends: [DVec2; 2], style, text: String, typed, live| {
+            if let Some(span) = PlaneSpan::new(self, plane, ends, style, text.chars().count()) {
+                paint_span(self, &painter, span, &text, typed, live);
+            } else if ends[0].distance_squared(ends[1]) <= 1e-18
+                && let Some(at) = PlaneProjection::new(self, plane, ends[0]).and_then(|p| p.project(ends[0]))
+            {
+                typed_at_start(&painter, at, typed);
+            }
+        };
         match (&self.tool, plane, cursor) {
             (Tool::Rectangle { first: Some(f) }, Some(pl), Some(c)) => {
                 let c = self.rect_cursor(*f, c);
                 let a = self.rect_corner(*f, c);
                 let min = a.min(c);
                 let max = a.max(c);
-                let (Some(tl), Some(tr), Some(br)) = (
-                    self.to_screen(pl.to_world(DVec2::new(min.x, max.y))),
-                    self.to_screen(pl.to_world(max)),
-                    self.to_screen(pl.to_world(DVec2::new(max.x, min.y))),
-                ) else {
-                    return;
-                };
-                // The width is the live field (it takes typed values); after Tab it's fixed and the height is live.
+                let tl = DVec2::new(min.x, max.y);
+                let br = DVec2::new(max.x, min.y);
                 let (w, h) = (format_length(max.x - min.x, units), format_length(max.y - min.y, units));
-                // 26.200 (s11-053): ~70 px out, the live one boxed (typing opens the field), the other plain.
                 let width_live = self.rect_width.is_none();
-                screen_dim(&painter, tl, tr, 70.0, &w, typed.filter(|_| width_live), width_live);
-                screen_dim(&painter, tr, br, 70.0, &h, typed.filter(|_| !width_live), !width_live);
+                for (ends, n, text, live) in [([tl, max], DVec2::Y, w, width_live), ([max, br], DVec2::X, h, !width_live)] {
+                    let typed = typed.filter(|_| live);
+                    if let Some(projection) = PlaneProjection::new(self, pl, ends[0].midpoint(ends[1])) {
+                        if let Some(line) = projection.linear_ends(ends, n * (70.0 * projection.mm_per_point)) {
+                            sketch_dimension(self, &painter, line, &text, typed, live);
+                        } else if let Some(at) = projection.project(ends[0]) {
+                            typed_at_start(&painter, at, typed);
+                        }
+                    }
+                }
             }
             // As observed: a circle being drawn is measured across, "Ø 20 mm" on a line through the center, and a
             // typed value is that diameter (unless Preferences ask for radius everywhere).
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some(c)) if self.settings.circular_annotations != "Always Radius" => {
                 let opposite = *ctr * 2.0 - c;
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(opposite)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
-                    diameter_dim(&painter, a, b, a.lerp(b, 0.775), &text, typed, true, 0.0);
-                }
+                let text = format!("Ø {}", format_length(ctr.distance(c) * 2.0, units));
+                measure(pl, [opposite, c], SpanStyle::Diameter, text, typed, true);
             }
             // A slot: its center line's length, then (boxed, live) its radius, pointing in at the second end's side.
             (Tool::Slot { middle, a: Some(a), b, length, radius }, Some(pl), Some(c)) => {
                 let s = |p: DVec2| self.to_screen(pl.to_world(p));
                 let (p, q) = slot_ends(*middle, *a, b.unwrap_or_else(|| slot_end(*middle, *a, c, *length)));
-                if let (Some(sp), Some(sq)) = (s(p), s(q)) {
+                if let Some(projection) = PlaneProjection::new(self, pl, p.midpoint(q)) {
                     let (text, live) = (format_length(p.distance(q), units), b.is_none() || radius.is_some());
-                    screen_dim(&painter, sp, sq, 60.0, &text, typed.filter(|_| live), live);
-                    // A fixed length wears a padlock while it is the live value, like a line's.
-                    if live && length.is_some() && typed.is_none() && sp.distance(sq) >= 2.0 {
-                        let u = (sq - sp).normalized();
-                        let n = vec2(-u.y, u.x);
-                        let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-                        let u = if u.x < 0.0 { -u } else { u };
-                        padlock(&painter, sp + (sq - sp) * 0.5 + n * 60.0 + u * (text.len() as f32 * 3.6 + 16.0), u, false);
+                    if let Some(line) = projection.side([p, q], 60.0, true).and_then(|off| projection.linear_ends([p, q], off)) {
+                        sketch_dimension(self, &painter, line, &text, typed.filter(|_| live), live);
+                        let dim = line.dim;
+                        if live && length.is_some() && typed.is_none() && dim[0].distance(dim[1]) >= 2.0 {
+                            let u = (dim[1] - dim[0]).normalized();
+                            let u = if u.x < 0.0 { -u } else { u };
+                            padlock(&painter, dim[0].lerp(dim[1], 0.5) + u * (text.len() as f32 * 3.6 + 16.0), u, false);
+                        }
+                    } else if let Some(at) = projection.project(p) {
+                        typed_at_start(&painter, at, typed.filter(|_| live));
                     }
                 }
                 if let Some(b) = b {
@@ -91,42 +101,29 @@ impl Workspace {
                         (Some(x), Some(y)) if y.y < x.y => -n,
                         _ => n,
                     };
-                    if let (Some(from), Some(tip)) = (s(q), s(q + up)) {
-                        let live = radius.is_none();
-                        leader_dim(&painter, from, tip, &format!("R {}", format_length(r, units)), typed.filter(|_| live), live);
-                    }
+                    let live = radius.is_none();
+                    let text = format!("R {}", format_length(r, units));
+                    measure(pl, [q, q + up], SpanStyle::Leader, text, typed.filter(|_| live), live);
                 }
             }
-            // A polygon (or a circle with radius labels) is measured from the center to the cursor: "R 20 mm".
-            // A polygon's R is a leader pointing in at the corner under the pointer, its value boxed out past it
-            // (s11-065).
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some(c)) => {
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(*ctr)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("R {}", format_length(ctr.distance(c), units));
-                    leader_dim(&painter, a, b, &text, typed, true);
-                }
+                let text = format!("R {}", format_length(ctr.distance(c), units));
+                measure(pl, [*ctr, c], SpanStyle::Polygon, text, typed, true);
             }
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some(c)) => {
-                if let (Some(a), Some(b)) = (self.to_screen(pl.to_world(*ctr)), self.to_screen(pl.to_world(c))) {
-                    let text = format!("R {}", format_length(ctr.distance(c), units));
-                    radius_dim(&painter, a, b, &text, typed, true);
-                }
+                let text = format!("R {}", format_length(ctr.distance(c), units));
+                measure(pl, [*ctr, c], SpanStyle::Radius, text, typed, true);
             }
             (Tool::Ellipse { center: Some(ctr), major }, Some(pl), Some(c)) => {
-                let s = |p: DVec2| self.to_screen(pl.to_world(p));
                 match major {
                     // The first axis: a dimension beside the line, the live field.
                     None => {
-                        if let (Some(a), Some(b)) = (s(*ctr), s(c)) {
-                            // Like a line's: on the left of center→pointer, boxed while live (s11-062).
-                            let text = format_length(ctr.distance(c), units);
-                            let d = b - a;
-                            if d.length() > 2.0 {
-                                let n = vec2(d.y, -d.x).normalized() * 45.0;
-                                sketch_dimension(&painter, [a, b], [a + n, b + n], a.lerp(b, 0.5) + n, &text, typed, true);
-                            } else {
-                                // Still on the center: the typed value shows there (#32).
-                                sketch_dimension(&painter, [a, a], [a, a], a, &text, typed, true);
+                        if let Some(projection) = PlaneProjection::new(self, pl, ctr.midpoint(c)) {
+                            let ends = [*ctr, c];
+                            if let Some(line) = projection.side(ends, 45.0, false).and_then(|off| projection.linear_ends(ends, off)) {
+                                sketch_dimension(self, &painter, line, &format_length(ctr.distance(c), units), typed, true);
+                            } else if let Some(at) = projection.project(*ctr) {
+                                typed_at_start(&painter, at, typed);
                             }
                         }
                     }
@@ -135,11 +132,10 @@ impl Workspace {
                         let ry = ellipse_minor(*ctr, *m, c);
                         let v = (*m - *ctr).normalize_or_zero().perp();
                         let rim = *ctr + v * ry * if (c - *ctr).dot(v) < 0.0 { -1.0 } else { 1.0 };
-                        if let (Some(a), Some(b), Some(r)) = (s(*ctr), s(*m), s(rim)) {
-                            radius_dim(&painter, a, b, &format!("R {}", format_length(ctr.distance(*m), units)), None, false);
-                            let text = format!("R {}", format_length(ry, units));
-                            radius_dim(&painter, a, r, &text, typed, true);
-                        }
+                        let major_text = format!("R {}", format_length(ctr.distance(*m), units));
+                        measure(pl, [*ctr, *m], SpanStyle::Radius, major_text, None, false);
+                        let text = format!("R {}", format_length(ry, units));
+                        measure(pl, [*ctr, rim], SpanStyle::Radius, text, typed, true);
                     }
                 }
             }
@@ -154,27 +150,16 @@ impl Workspace {
             // turned along it; typing swaps the box for the value field (s11-009, s11-014).
             (Tool::Line { last: Some(l), .. }, Some(pl), Some(c)) if l.distance(c) > 1e-9 => {
                 let c = self.line_end(*l, c);
-                let side = (c - *l).normalize().perp();
-                let k = self.camera.world_per_pixel(self.size().y) * 45.0;
-                // On the left of the drawing direction as seen on screen (s11-009, s11-030).
-                let toward = |s: f64| match (
-                    self.to_screen(pl.to_world(*l)),
-                    self.to_screen(pl.to_world(c)),
-                    self.to_screen(pl.to_world((*l + c) * 0.5 + side * k * s)),
-                ) {
-                    (Some(a), Some(b), Some(m)) => {
-                        let d = b - a;
-                        (m - (a + d * 0.5)).dot(vec2(d.y, -d.x))
-                    }
-                    _ => 0.0,
-                };
-                let off = side * k * if toward(1.0) >= toward(-1.0) { 1.0 } else { -1.0 };
-                let s = |p: DVec2| self.to_screen(pl.to_world(p));
-                if let (Some(a), Some(b), Some(a2), Some(b2)) = (s(*l), s(c), s(*l + off), s(c + off)) {
-                    sketch_dimension(&painter, [a, b], [a2, b2], a2.lerp(b2, 0.5), &format_length(l.distance(c), units), typed, true);
+                let ends = [*l, c];
+                if let Some(projection) = PlaneProjection::new(self, pl, l.midpoint(c))
+                    && let Some(off) = projection.side(ends, 45.0, false)
+                    && let Some(line) = projection.linear_ends(ends, off)
+                {
+                    sketch_dimension(self, &painter, line, &format_length(l.distance(c), units), typed, true);
                     // A fixed length wears a padlock beside its label (s11-035).
                     if self.line_len.is_some() && typed.is_none() {
-                        let m = a2 + (b2 - a2) * 0.5;
+                        let [a2, b2] = line.dim;
+                        let m = line.label;
                         let u = (b2 - a2).normalized();
                         let u = if u.x < 0.0 { -u } else { u };
                         let w = format_length(l.distance(c), units).len() as f32 * 3.6 + 16.0;
@@ -303,11 +288,11 @@ impl Workspace {
                         // The field is a wide, low box: how far along the axis until its edge, plus a gap.
                         Some(_) => (124.0 / dir.x.abs().max(1e-3)).min(26.0 / dir.y.abs().max(1e-3)) + 18.0,
                     };
-                    if !t.items.is_empty() {
+                    if t.copies() {
                         let pr = axis_copy_pill(&painter, tip + dir * (30.0 + step), dir, t.copy);
                         ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("move-copy-pill"), pr));
-                        // The Link badge rides along the arrow after Copy (s29-023).
-                        if t.copy {
+                        // The Link badge rides along the arrow after Copy (s29-023); copied faces have nothing to link.
+                        if t.copy && t.faces.is_none() {
                             let lr = link_pill(&painter, tip + dir * (30.0 + step + pr.width().max(pr.height()) / 2.0 + 14.0), !t.unlinked);
                             ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("move-link-pill"), lr));
                         }
@@ -315,13 +300,13 @@ impl Workspace {
                     if let Some(typed) = typed {
                         value_field(&painter, tip + dir * 30.0 - vec2(13.0, 0.0), typed);
                     }
-                } else if !t.items.is_empty() {
+                } else if t.copies() {
                     let at = c + vec2(0.0, 64.0);
                     copy_pill(&painter, at, t.copy);
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(ui.scope_id().with("move-copy-pill"), Rect::from_center_size(at, vec2(46.0, 20.0))));
                     // Copy lit: the Link badge right of it (s29-019).
-                    if t.copy {
+                    if t.copy && t.faces.is_none() {
                         let lr = link_pill(&painter, at + vec2(34.0, 0.0), !t.unlinked);
                         ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("move-link-pill"), lr));
                     }
@@ -396,7 +381,7 @@ impl Workspace {
                 };
                 ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("rotaxis-copy-pill"), pr));
                 // The Link badge after a lit Copy, as on Move's gizmo (s29-019).
-                if t.copy {
+                if t.copy && t.faces.is_none() {
                     let at = if shown.abs() > 1e-9 {
                         pr.center() + out * (pr.width().max(pr.height()) / 2.0 + 14.0)
                     } else {
@@ -1021,6 +1006,10 @@ impl Workspace {
                     axis_pill(&painter, at, out, &shown, true);
                 }
             }
+        } else if let Tool::Fillet(t) = &self.tool
+            && t.two.is_none()
+        {
+            self.draw_fillet_handle(ui, &painter, t, typed);
         } else if let Some((base, dir, value, _)) = handle
             && !matches!(self.tool, Tool::Revolve(_))
             && let Some((s0, sdir, _)) = self.handle_frame(base, dir)
@@ -1033,8 +1022,6 @@ impl Workspace {
                 Tool::Shell(t) => Some((t.anchor, t.thickness)),
                 Tool::OffsetPlane(t) => Some((t.anchor, t.distance)),
                 Tool::OffsetEdge(t) => Some((t.anchor, t.distance)),
-                // A fillet's lead runs from the edge out to its handle.
-                Tool::Fillet(t) if t.two.is_none() => Some((t.anchor, t.radius)),
                 _ => None,
             } && d0.abs() > 1e-9
                 && let Some(b0) = self.to_screen(anchor)
@@ -1049,8 +1036,8 @@ impl Workspace {
                 }
             }
             if matches!(self.tool, Tool::Fillet(_)) {
-                // As observed (280): a bold blue ↔ starting at the edge and pointing out of the part.
-                double_arrow(&painter, s0 - sdir * 20.0, sdir, 16.0, blue, theme::c(0x5a5d66));
+                let center = Self::chamfer_side_handle_center(s0, sdir);
+                double_arrow(&painter, center, sdir, FILLET_ARROW_HALF, blue, theme::c(0x5a5d66));
             } else if let Tool::OffsetFace(t) = &self.tool {
                 face_arrow(&painter, s0, sdir, t.dragging.is_some());
             } else {
@@ -1200,41 +1187,22 @@ impl Workspace {
                     label_at = at + label_dir * (along + 5.0 + half);
                 }
             }
-            // Fillet, as observed: before a pull, "Fillet ⌄" out past the handle and the value capsule after it;
-            // once pulled, a dashed dimension from the edge to the handle (arrowheads both ends) carries the value.
             if let Tool::Fillet(t) = &self.tool {
-                // The arrow points out of the part (pulled out it rounds), so "out past the handle" is along it.
-                let out = sdir;
+                let half = super::paint::axis_pill_half_width(&painter, &shown);
+                let past_handle = Self::chamfer_side_handle_center(s0, sdir) + sdir * (FILLET_ARROW_REACH + 6.0 + half);
                 if t.radius.abs() < 1e-9 && typed.is_none() {
-                    // 26.200: the value waits past the handle, its badge (G1, or the chamfer Type) beyond it.
-                    label_at = s0 + out * (26.0 + shown.chars().count() as f32 * 3.3 + 6.0);
-                    label_dir = out;
+                    label_at = past_handle;
                 } else if let Some(e) = self.to_screen(t.anchor) {
-                    let ink = Color32::from_white_alpha(235);
-                    painter.add(egui::Shape::dashed_line(&[s0, e], Stroke::new(1.3, ink), 5.0, 4.0));
-                    if (e - s0).length() > 2.0 {
-                        let ldir = (e - s0).normalized();
-                        let lp = vec2(-ldir.y, ldir.x);
-                        for (tip, d) in [(s0, -ldir), (e, ldir)] {
-                            painter.add(egui::Shape::convex_polygon(
-                                vec![tip, tip - d * 11.0 + lp * 4.0, tip - d * 11.0 - lp * 4.0],
-                                ink,
-                                Stroke::NONE,
-                            ));
-                        }
-                    }
-                    label_at = s0 + (e - s0) * 0.5 - vec2(-sdir.y, sdir.x) * 14.0;
-                    label_dir = sdir;
-                    // A lead too short to carry it (the fillet seen end-on): the value goes on past the handle's
-                    // arrow along the lead, glyph then pill, rather than over the arrow (as observed).
-                    if (e - s0).length() < 60.0 {
-                        label_at = s0 + out * (26.0 + shown.chars().count() as f32 * 3.3 + 6.0);
-                    }
+                    draw_chamfer_measurement(&painter, e, s0);
+                    label_at = if e.distance(s0) >= 60.0 { s0.lerp(e, 0.5) - sdir.rot90() * 14.0 } else { past_handle };
                 }
-                // The profile slider's knob on that dimension (black, as observed s29-016).
-                if let Some((_, _, knob)) = self.fillet_slider() {
-                    painter.circle_filled(knob, 5.0, theme::c(0x101010));
-                    painter.circle_stroke(knob, 5.0, Stroke::new(1.2, Color32::WHITE));
+                if typed.is_some() {
+                    let center = Self::chamfer_side_handle_center(s0, sdir);
+                    let panel = super::paint::value_field_rect(painter.ctx(), label_at - vec2(13.0, 0.0));
+                    if panel.expand(FILLET_ARROW_HALF).contains(center) {
+                        let reach = sdir.abs().dot(panel.size() / 2.0) + FILLET_ARROW_REACH + 4.0;
+                        label_at += center + sdir * reach - panel.center();
+                    }
                 }
             }
             // Offset Face's plain Offset shows no value until it's pulled (as observed, s37).
@@ -1262,11 +1230,12 @@ impl Workspace {
             && let Tool::Fillet(t) = &self.tool
             && let Some(two) = &t.two
         {
-            double_arrow(&painter, s1 - sdir1 * 20.0, sdir1, 16.0, Tokens::accent(), theme::c(0x5a5d66));
+            let center = Self::chamfer_side_handle_center(s1, sdir1);
+            double_arrow(&painter, center, sdir1, FILLET_ARROW_HALF, Tokens::accent(), theme::c(0x5a5d66));
             let label = format_length(if two.d2 > 1e-9 { two.d2 } else { t.radius }, units);
             match self.to_screen(t.anchor) {
                 Some(e) if (e - s1).length() > 2.0 && two.d2 > 1e-9 => {
-                    painter.add(egui::Shape::dashed_line(&[s1, e], Stroke::new(1.3, Color32::from_white_alpha(235)), 5.0, 4.0));
+                    draw_chamfer_measurement(&painter, e, s1);
                     axis_pill(&painter, s1 + (e - s1) * 0.5 + vec2(-sdir1.y, sdir1.x) * 14.0, sdir1, &label, true);
                 }
                 _ => {
@@ -1276,33 +1245,13 @@ impl Workspace {
         }
         // Selected sketch elements keep their dimensions up, like the reference; click one to type a new value.
         let editing = self.dim_edit;
-        // Drawing the next segment of a chain hides the last one's dimension (it shows until the pointer moves).
-        let chaining = match (&self.tool, self.sketch_cursor()) {
-            (Tool::Line { last: Some(l), .. }, Some(c)) => l.distance(c) > 1e-9,
-            // Transforming (or rounding) picked curves hides their dimensions (s11-088, s11-093, s11-095).
-            _ => self.sketch_transform().is_some() || matches!(self.tool, Tool::SketchFillet { .. }),
-        };
+        let chaining = self.dimensions_chaining();
         // Driving dimensions (typed values kept, s11-037/056/061) stay up on every shown sketch: plain values on
         // their lines (left of start→end), circles as a dashed diameter.
-        let driven = self.paint_driving_dims(&painter, chaining || matches!(self.tool, Tool::Text { .. }));
+        self.paint_driving_dims(&painter, chaining || matches!(self.tool, Tool::Text { .. }));
         for d in self.shown_entity_dims().into_iter().filter(|_| !chaining) {
             let is_edit = editing.is_some_and(|e| e.sketch == d.sketch && e.entity == d.entity && e.kind == d.kind);
-            let text = format_length(d.value, units);
-            let typed_here = if is_edit { Some(typed.unwrap_or("")) } else { None };
-            match d.line {
-                Some((a, b, RADIAL)) => radius_dim(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here, false),
-                Some((a, b, DASHED_RADIUS)) => dashed_radius(&painter, a, b, &format!("{}{}", d.prefix, text), typed_here),
-                Some((a, b, DIAMETER)) => diameter_dim(&painter, a, b, d.label, &format!("{}{}", d.prefix, text), typed_here, false, 0.0),
-                Some((a, b, off)) if (b - a).length() > 2.0 => {
-                    // Same placement rule as before (outside: up or right), drawn the 26.200 way.
-                    let n = vec2(-(b - a).y, (b - a).x).normalized();
-                    let n = if n.y > 0.0 || (n.y == 0.0 && n.x < 0.0) { -n } else { n };
-                    let dim = d.moved.unwrap_or([a + n * off, b + n * off]);
-                    sketch_dimension(&painter, [a, b], dim, d.label, &text, typed_here, false);
-                }
-                Some(_) => {}
-                None => value_box(&painter, d.label, &format!("{}{}", d.prefix, text), typed_here),
-            }
+            self.paint_entity_dim(&painter, d, is_edit.then(|| typed.unwrap_or("")));
         }
         // An opened line dimension's Distance Type badge sits just left of its value field (the panel reaches 94 px left of the value).
         if let Some((sketch, entity, ..)) = self.opened_line() {
@@ -1318,23 +1267,13 @@ impl Workspace {
             }
         }
         // A picked arc keeps its angle and radius up, as it showed while drawn (s11-043).
-        if let (Some(sk), false) = (self.session.active_sketch(), chaining) {
+        if let (Some(sk), false) = (self.session.active_sketch().filter(|s| s.visible && self.session.doc.item_shown(s.id)), chaining) {
             for pick in &self.session.selection {
                 if let Pick::SketchEntity { sketch, entity } = *pick
                     && sketch == sk.id
                     && let Some(SketchEntity::Arc { a, mid, b }) = sk.entities.get(entity as usize)
                 {
-                    // Its radius as a field while it's being typed; none when a kept radius shows instead.
-                    let radius = if driven.contains(&(sketch, entity)) {
-                        None
-                    } else if editing
-                        .is_some_and(|e| e.sketch == sketch && e.entity == entity && e.kind == super::dimensions::DimKind::Radius)
-                    {
-                        Some(Some(typed.unwrap_or("")))
-                    } else {
-                        Some(None)
-                    };
-                    self.paint_arc_dims(&painter, &sk.plane, *a, *mid, *b, false, None, false, radius);
+                    self.paint_arc_dims(&painter, &sk.plane, *a, *mid, *b, false, None, false, None);
                 }
             }
         }
@@ -1346,6 +1285,88 @@ impl Workspace {
         self.paint_constraint_badges(&painter, self.cursor.filter(|_| !self.over_lock(ui.ctx())));
         self.paint_point_label(&painter);
         self.paint_dimension_lock(&painter);
+    }
+
+    fn draw_fillet_handle(&self, ui: &Ui, painter: &egui::Painter, t: &FilletTool, typed: Option<&str>) {
+        let Some((glyph, pull_axis)) = self.fillet_handle_frame() else { return };
+        let has_value = t.radius.abs() >= 1e-9;
+        let dimension = if t.chamfer && has_value { self.chamfer_dimension(t) } else { None };
+        let label_axis = if let Some([start, end]) = dimension {
+            (end - start).normalized()
+        } else if t.chamfer && has_value {
+            -pull_axis
+        } else {
+            pull_axis
+        };
+        let length = format_length(if has_value { t.radius } else { 0.0 }, self.session.doc.units);
+        let shown = if has_value && !t.chamfer { format!("R{length}") } else { length };
+        let gap = FILLET_ARROW_REACH + 4.0;
+        let guide_gap = FILLET_ARROW_HALF + 2.0;
+        let ink = Color32::from_white_alpha(235);
+        let stroke = Stroke::new(1.3, ink);
+        if has_value
+            && let Some(edge) = self.to_screen(t.anchor)
+            && edge.distance(glyph) > guide_gap + 2.0
+        {
+            let end = glyph + (edge - glyph).normalized() * guide_gap;
+            painter.add(egui::Shape::dashed_line(&[edge, end], stroke, 5.0, 4.0));
+        }
+        if let Some([start, end]) = dimension {
+            draw_chamfer_measurement(painter, start, end);
+        }
+        let direction_chosen = t.pulled || t.chamfer || has_value || !self.predicted;
+        let arrow = if direction_chosen { super::paint::single_arrow } else { double_arrow };
+        let arrow_axis = if t.chamfer { -pull_axis } else { pull_axis };
+        arrow(painter, glyph, arrow_axis, FILLET_ARROW_HALF, Tokens::accent(), theme::c(0x5a5d66));
+        if let Some((_, _, knob)) = self.fillet_slider() {
+            painter.circle_filled(knob, 5.0, theme::c(0x101010));
+            painter.circle_stroke(knob, 5.0, Stroke::new(1.2, Color32::WHITE));
+        }
+
+        if let Some(typed) = typed {
+            let panel = super::paint::value_field_rect(painter.ctx(), glyph);
+            let half = label_axis.abs().dot(panel.size() / 2.0);
+            let center = if let Some(ends) = dimension {
+                let across = label_axis.rot90().abs().dot(panel.size() / 2.0);
+                chamfer_label_center(ends, label_axis, glyph, half, half, across)
+            } else {
+                glyph + label_axis * (gap + half)
+            };
+            value_field(painter, center - (panel.center() - glyph), typed);
+        } else {
+            let half = super::paint::axis_pill_half_width(painter, &shown);
+            let show_badge = direction_chosen && (t.dragging.is_none() || !has_value);
+            let at = if let Some(ends) = dimension {
+                let pill_end = half + 1.8;
+                // The Type badge is 19 × 18 points and stays upright.
+                let badge_half = vec2(9.5, 9.0);
+                let (row_end, across) = if show_badge {
+                    (half + 17.0 + label_axis.abs().dot(badge_half), label_axis.rot90().abs().dot(badge_half).max(10.3))
+                } else {
+                    (pill_end, 10.3)
+                };
+                chamfer_label_center(ends, label_axis, glyph, pill_end, row_end, across)
+            } else {
+                glyph + label_axis * (gap + half + 1.8)
+            };
+            axis_pill(painter, at, label_axis, &shown, true);
+            if show_badge {
+                crate::workspace::badges::paint_row(self, ui, painter, at + label_axis * (half + 17.0), label_axis);
+            }
+        }
+    }
+
+    /// The equal-distance chamfer measures the setback on an adjacent face: of the two, the one that runs up the
+    /// screen from the edge, so the dimension can switch faces as the view turns.
+    pub(super) fn chamfer_dimension(&self, t: &FilletTool) -> Option<[Pos2; 2]> {
+        let edge = self.to_screen(t.anchor)?;
+        let (_, sides) = t.sides?;
+        let boundary = sides
+            .into_iter()
+            .filter_map(|side| self.to_screen(t.anchor + side * t.radius))
+            .filter(|end| end.distance(edge) > 2.0)
+            .min_by(|a, b| (*a - edge).normalized().y.total_cmp(&(*b - edge).normalized().y))?;
+        Some([edge, boundary])
     }
 
     /// Where a rectangle was started, while it's being drawn or dragged by its middle (as observed: no X otherwise).
@@ -1574,6 +1595,35 @@ fn row_inward(line: f32, row: f32, handle: f32) -> bool {
 fn line_tip(painter: &egui::Painter, at: Pos2, way: egui::Vec2, size: egui::Vec2, ink: Color32) {
     let (back, side) = (at - way * size.x, way.rot90() * (size.y / 2.0));
     painter.add(egui::Shape::convex_polygon(vec![at, back + side, back - side], ink, Stroke::NONE));
+}
+
+fn draw_chamfer_measurement(painter: &egui::Painter, edge: Pos2, end: Pos2) {
+    let span = end - edge;
+    let length = span.length();
+    if length <= 2.0 {
+        return;
+    }
+    let ink = Color32::from_white_alpha(235);
+    let axis = span / length;
+    let head = vec2((length / 2.0).min(10.0), 7.0);
+    painter.add(egui::Shape::dashed_line(&[edge, end], Stroke::new(1.3, ink), 5.0, 4.0));
+    line_tip(painter, edge, -axis, head, ink);
+    line_tip(painter, end, axis, head, ink);
+}
+
+fn chamfer_label_center([start, end]: [Pos2; 2], axis: egui::Vec2, glyph: Pos2, left: f32, right: f32, across: f32) -> Pos2 {
+    let center = start.lerp(end, 0.5) + axis * ((left - right) / 2.0);
+    let row = [center - axis * left, center + axis * right].map(to_d);
+    let clear = seg_dist(to_d(glyph), row[0], row[1]).0 > f64::from(FILLET_ARROW_REACH + across);
+    if clear && start.distance(end) >= left + right + 24.0 {
+        return center;
+    }
+    // A short line still shows both endpoints. Put the row on the side away from the handle.
+    let side = axis.rot90();
+    let to_handle = (glyph - start).dot(side);
+    let away = if to_handle > 0.0 { -side } else { side };
+    let gap = if clear { 6.0 } else { (FILLET_ARROW_REACH + 4.0 - to_handle.abs()).max(6.0) };
+    center + away * (across + gap)
 }
 
 #[cfg(test)]

@@ -9308,6 +9308,14 @@ msgstr "✓ 이름"
 msgid "Default ({})"
 msgstr "기본값 ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "복사 켜짐"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "복사 꺼짐"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "분리 모드 켜짐"
@@ -9323,3 +9331,27 @@ msgstr "폴더와 내용 삭제"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "격리할 항목을 선택하세요"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "치수로 고정됨"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "치수나 잠금이 제자리에 고정하고 있습니다. 크기를 바꾸려면 치수를 변경하거나 삭제하세요"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "변 {#}개"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "반지름 유형"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - 바깥 반지름"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - 안쪽 반지름"

@@ -20,8 +20,11 @@ use crate::workspace::tools::Tool;
 type QuickTarget = (Rect, crate::workspace::measure::Measured, Option<(glam::DVec3, glam::DVec3)>);
 
 /// A tool's banner words. Center and Diagonal rectangles are the same tool, so the picked type tells them apart.
-fn sketch_hint(ws: &Workspace, tool: &Tool) -> Option<(&'static str, &'static str)> {
+pub(in crate::workspace) fn sketch_hint(ws: &Workspace, tool: &Tool) -> Option<(&'static str, &'static str)> {
     match tool {
+        Tool::Idle if ws.held_note == Some(ws.session.revision) && ws.session.active_sketch.is_some() => {
+            Some(("Held by its dimensions", "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"))
+        }
         Tool::Rectangle { .. } if ws.variant("Rectangle") == 0 => {
             Some(("Rectangle (R)", "Click the center, then a corner. Type to set the size"))
         }
@@ -56,7 +59,9 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         (Tool::Idle, SelectionKind::Regions | SelectionKind::Faces) => {
             Some(("Extrude - One-Sided (E)", "Press E or pick Extrude to pull it into a solid"))
         }
-        (Tool::Idle, SelectionKind::Edges) => Some(("Chamfer/Fillet (F)", "Press F to round the selected edges")),
+        (Tool::Idle, SelectionKind::Edges) if ws.session.active_sketch.is_none() => {
+            Some(("Chamfer/Fillet (F)", "Press F to round the selected edges"))
+        }
         // Waiting for a plane, the banner already explains the tool that will start on it; after the
         // Sketch button no tool waits and there is no banner (s23 L-flyout).
         (Tool::PickPlane { .. }, _) => ws.pending_tool.and_then(|k| sketch_hint(ws, &ws.sketch_tool(k))),

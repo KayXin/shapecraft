@@ -5,7 +5,7 @@ use serde_json::json;
 use shapecraft_doc::{Constraint, ItemId, format_length};
 
 use super::dimensions::{DimEdit, DimKind, format_degrees};
-use super::paint::{leader_label, upright, value_size};
+use super::paint::{angle_quad, quad_box, value_size};
 use crate::workspace::{Workspace, tools::Tool};
 
 const SHOW_AFTER: f64 = 0.2;
@@ -73,39 +73,35 @@ impl Workspace {
                 _ => continue,
             };
             let small_unit = matches!(l.dimension, Constraint::Radius { .. });
-            let half = value_size(ctx, &text, small_unit) / 2.0;
-            let center = if small_unit { l.at } else { l.at + l.along.rot90() * (half.y + 2.0) };
-            labels.push(KeptLabel { sketch: l.sketch, dimension: l.dimension, center, along: l.along, half, lock: None });
+            // A length's value steps back along its line for its lock, as it is drawn.
+            let mut line = l.line;
+            if !small_unit && self.wears_lock(l.sketch, |c| c.same_dimension(&l.dimension)) {
+                self.room_for_lock(&mut line);
+            }
+            let Some(quad) = self.value_quad(&line, value_size(ctx, &text, small_unit)) else { continue };
+            let (center, along, half) = quad_box(quad);
+            labels.push(KeptLabel { sketch: l.sketch, dimension: l.dimension, center, along, half, lock: None });
         }
         // Arc radii use a leader; angles use the tangent at the arc's middle.
         for d in self.driving_dims().0.into_iter().filter(|d| d.kind == DimKind::Radius) {
-            if d.ends[0].distance(d.ends[1]) < 2.0 {
-                continue;
-            }
             let text = format!("R {}", format_length(d.value, units));
-            labels.push(KeptLabel {
-                sketch: d.sketch,
-                dimension: d.dimension,
-                center: leader_label(d.ends[0], d.ends[1], &text),
-                along: Vec2::angled(upright(d.ends[1] - d.ends[0])),
-                half: value_size(ctx, &text, true) / 2.0,
-                lock: None,
-            });
+            if let Some(dimension) = d.dimension
+                && let Some(quad) = self.value_quad(&d.line, value_size(ctx, &text, true))
+            {
+                let (center, along, half) = quad_box(quad);
+                labels.push(KeptLabel { sketch: d.sketch, dimension, center, along, half, lock: None });
+            }
         }
         for a in self.angle_dims() {
             let dimension = sketch
                 .constraints
                 .iter()
                 .find(|c| matches!(c, Constraint::Angle { a: x, b: y, .. } if (x.entity(), y.entity()) == (a.first, a.second)));
-            if let Some(dimension) = dimension {
-                labels.push(KeptLabel {
-                    sketch: a.sketch,
-                    dimension: dimension.clone(),
-                    center: a.label,
-                    along: Vec2::angled(upright(a.along())),
-                    half: value_size(ctx, &format_degrees(a.degrees), true) / 2.0,
-                    lock: None,
-                });
+            if let Some(dimension) = dimension
+                && let Some(quad) = angle_quad(self, &a, value_size(ctx, &format_degrees(a.degrees), true))
+            {
+                let (center, along, half) = quad_box(quad);
+                labels.push(KeptLabel { sketch: a.sketch, dimension: dimension.clone(), center, along, half, lock: None });
             }
         }
         labels.sort_by_key(|l| match l.dimension {
@@ -116,9 +112,6 @@ impl Workspace {
         });
         for l in &mut labels {
             if self.wears_lock(l.sketch, |c| c.same_dimension(&l.dimension)) {
-                if matches!(l.dimension, Constraint::Distance { .. } | Constraint::PointDistance { .. }) {
-                    l.center -= l.along * (LOCK_ROOM / 2.0);
-                }
                 l.lock = Some(l.center + l.along * (l.half.x + 12.0));
             }
         }
@@ -314,7 +307,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::in_app::{button, frame, frame_after, look_from, painted, pass, screen, sketch_with, tap};
+    use super::super::in_app::{
+        button, frame, frame_after, look_from, middle, painted, painted_values, pass, screen, sketch_with, tap, tilt,
+    };
     use super::*;
     use glam::DVec2;
     use serde_json::json;
@@ -414,7 +409,7 @@ mod tests {
         }
         .replace(' ', "");
         assert!(
-            painted(ctx, ws).iter().any(|(t, center, _)| t == &text && center.distance(l.center) < 0.5),
+            painted_values(ctx, ws).iter().any(|glyphs| middle(glyphs).distance(l.center) < 3.0 && glyphs.iter().all(|p| l.holds(*p))),
             "{text} is not painted at {:?}",
             l.center
         );
@@ -487,6 +482,18 @@ mod tests {
         look_from(&ctx, &mut ws, shapecraft_render::StandardView::Top);
         let dim = ws.session.active_sketch().unwrap().constraints.last().unwrap().clone();
         delete_and_undo(&mut ws, &ctx, &dim);
+    }
+
+    #[test]
+    fn the_lock_on_a_tilted_plane_deletes_only_its_dimension() {
+        for (case, moved) in [(0, false), (0, true), (1, false), (3, false)] {
+            let (mut ws, ctx, dim) = setup(case);
+            if moved {
+                ws.run("place_dimension", json!({"kind": "distance", "elements": [segment(0)], "along": 0.25, "out": -8})).unwrap();
+            }
+            tilt(&ctx, &mut ws, glam::DVec2::new(30.0, 25.0));
+            delete_and_undo(&mut ws, &ctx, &dim);
+        }
     }
 
     #[test]
@@ -568,7 +575,7 @@ mod tests {
             json!(["offset_edge", {"entities": [0,1,2,3], "distance": 3, "dimension": true}]),
         ]);
         look_from(&ctx, &mut ws, shapecraft_render::StandardView::Top);
-        let at = ws.offset_dims()[0].label;
+        let at = ws.offset_dims()[0].span.label;
         rest(&mut ws, &ctx, at);
         assert!(ws.dim_lock.shown.is_none());
         let (mut ws, ctx, dim) = setup(0);
@@ -600,7 +607,13 @@ mod tests {
                 let sk = ws.session.active_sketch().unwrap();
                 let current = ws.on_sketch(l.center).unwrap();
                 let target = ws.on_sketch(lock).unwrap();
-                let at = ws.driving_dims().0.into_iter().find(|d| d.dimension.same_dimension(&second)).unwrap().label;
+                let at = ws
+                    .driving_dims()
+                    .0
+                    .into_iter()
+                    .find(|d| d.dimension.as_ref().is_some_and(|c| c.same_dimension(&second)))
+                    .unwrap()
+                    .label;
                 let at = ws.on_sketch(at).unwrap();
                 let placed = second.placed_at(&sk.entities, at + (target - current)).unwrap();
                 let Constraint::Distance { spot: Some(spot), .. } = placed else { panic!("line spot") };

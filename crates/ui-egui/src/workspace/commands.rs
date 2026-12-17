@@ -196,6 +196,7 @@ impl Workspace {
 
     /// Recomputes the live result of the running tool when its value changed (at most every 30 ms).
     pub(super) fn update_preview(&mut self) {
+        self.step_preview_due = false;
         match &self.tool {
             // A History step opened on the canvas shows the model as it is: each pull rebuilds it (#115), so a
             // picture of the part from when the tool started would go stale.
@@ -211,9 +212,20 @@ impl Workspace {
         // keep the part as it was while the field is open).
         // A pattern keeps showing its copies while a value is typed.
         let patterning = matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_));
-        // A History step opened on the canvas changes the step itself when let go: no preview on top of it.
-        if self.tool.opened_step().is_some() {
-            self.preview = None;
+        // A History step opened on the canvas shows the step rebuilt while its handle is held, and changes the step
+        // itself when let go.
+        let held = match &self.tool {
+            Tool::Extrude(t) => t.dragging.is_some() || t.drafting.is_some(),
+            Tool::Fillet(t) => t.dragging.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()),
+            Tool::Shell(t) => t.dragging.is_some(),
+            _ => false,
+        };
+        if self.tool.opened_step().is_some() && !held {
+            // Let go while the History still rebuilds: the pull stays shown until it lands.
+            if self.working.is_none() {
+                self.preview = None;
+            }
+            self.preview_job = None;
             return;
         }
         if (self.is_live() || self.numeric.is_some() && !patterning) && !self.dragging_handle() {
@@ -269,13 +281,18 @@ impl Workspace {
             Tool::EdgePlane(t) => Some(t.request(t.value)),
             _ => None,
         };
+        // An opened step's pull rebuilds the History from that step.
+        let request = match self.tool.step_edit() {
+            Some((step, p)) if request.is_some() => Some(("edit_step", serde_json::json!({ "step": step, "params": p }))),
+            _ => request,
+        };
         let Some((id, params)) = request else {
             self.preview = None;
             self.preview_job = None;
             return;
         };
         let key = format!("{id}{params}");
-        if super::working::HEAVY.contains(&id) {
+        if super::working::HEAVY.contains(&id) || id == "edit_step" {
             if self.working.is_none() {
                 self.heavy_preview(id, &params, key.clone());
                 if let Tool::Fillet(t) = &self.tool
@@ -358,7 +375,9 @@ impl Workspace {
             }
             return std::borrow::Cow::Owned(d);
         }
-        let base = self.preview.as_ref().and_then(|p| p.doc.as_ref()).unwrap_or(&self.session.doc);
+        let at_unmodified_edge = self.is_live() && matches!(&self.tool, Tool::Fillet(t) if t.is_single_at_zero());
+        let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
+        let base = preview.unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
         let base: std::borrow::Cow<'_, shapecraft_doc::Document> = match &self.cut_base {
             Some(before)

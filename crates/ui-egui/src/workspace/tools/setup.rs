@@ -173,6 +173,17 @@ impl ExtrudeTool {
         })
     }
 
+    /// What a pull changes in the History step it has open: its draft while the draft handle is active, else its
+    /// distance.
+    pub fn step_params(&self) -> serde_json::Value {
+        let mut params = if self.draft_active { json!({ "draft": self.draft }) } else { json!({ "distance": self.distance }) };
+        // Two-Sided: its second arrow's length too (the tool holds the step's own, unless that arrow was pulled).
+        if let Some(d2) = self.two {
+            params["distance2"] = json!(d2);
+        }
+        params
+    }
+
     pub fn request(&self, distance: f64) -> (&'static str, serde_json::Value) {
         let mut v = match self.target {
             Target::Region { sketch, region } if !self.more.is_empty() => {
@@ -402,6 +413,7 @@ impl FilletTool {
             dir,
             dragging: None,
             chamfer: false,
+            pulled: false,
             two: None,
             sides: None,
             g2: false,
@@ -436,6 +448,11 @@ impl FilletTool {
             .filter(|(e, _)| self.edges.contains(e))
             .map(|(_, line)| line.iter().map(|p| v3(*p)).collect())
             .collect()
+    }
+
+    /// A single-distance pull back at zero, outside a History step: the edge shows as it was.
+    pub fn is_single_at_zero(&self) -> bool {
+        self.two.is_none() && self.step.is_none() && self.radius <= 1e-9
     }
 
     /// A Two-Distance chamfer whose second distance starts at `d2`; `None` for an edge without two faces.
@@ -696,11 +713,14 @@ impl MoveTool {
                 Handle::Plane(_) => self.planar,
                 Handle::Ring(_) => DVec3::ZERO,
             };
-            return ("set_entity", json!({ "sketch": pm.sketch.0, "entities": pm.edits(by) }));
+            return ("set_entity", json!({ "sketch": pm.sketch.0, "entities": pm.edits(by), "keep_sizes": true }));
         }
         if let Some((body, faces)) = &self.faces {
             v["body"] = json!(body.0);
             v["faces"] = json!(faces);
+            if self.copy {
+                v["copy"] = json!(true);
+            }
             return ("move_faces", v);
         }
         with_items(&mut v, &self.items);
@@ -711,6 +731,11 @@ impl MoveTool {
             }
         }
         (if matches!(self.handle, Handle::Ring(_)) { "rotate" } else { "translate" }, v)
+    }
+
+    /// Whether the gizmo offers Copy: bodies, and faces (copied into the same body).
+    pub fn copies(&self) -> bool {
+        !self.items.is_empty() || self.faces.is_some()
     }
 
     /// Where the gizmo sits: it moves with the items while the step is live (`pivot` is where it started).
@@ -999,8 +1024,9 @@ impl OffsetFaceTool {
             }),
             _ => None,
         };
-        // Several faces just offset: a plain "0 mm" pill, no Total / Radius choice.
-        let kinds = (flat || radius.is_some()) && faces.len() == 1;
+        // Several faces just offset: a plain "0 mm" pill, no Total / Radius choice. Nor is there a Total where no
+        // parallel face lies opposite (a panel's end whose other end is mitred, #162).
+        let kinds = (thickness.is_some() || radius.is_some()) && faces.len() == 1;
         Some(Self { body, faces, distance: 0.0, anchor, dir, dragging: None, thickness, radius, fillet, kinds, whole: false })
     }
 

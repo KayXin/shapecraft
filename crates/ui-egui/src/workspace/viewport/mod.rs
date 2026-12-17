@@ -23,6 +23,7 @@ mod clicks;
 mod curve_drag;
 pub(crate) mod detail;
 mod dim_lock;
+mod dimension_plane;
 mod dimensions;
 mod gizmo;
 mod gpu;
@@ -106,6 +107,7 @@ impl Workspace {
 
     /// Draws the 3D view and handles input over it.
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;
         self.confirm_seen = self.confirm.take();
         self.seen_bottom.clear();
@@ -276,9 +278,7 @@ impl Workspace {
             // On the printer's plate the build volume stands in for the axes.
             show_axes: (self.settings.show_axes || self.grid_flashing()) && !self.printing,
             show_edges: self.view_opts.edges,
-            // A History step under the pointer: the model goes see-through, its hidden edges showing, so what the
-            // step made shows wherever it is (#118).
-            show_hidden_edges: self.view_opts.hidden_edges || self.step_hovered(),
+            show_hidden_edges: self.view_opts.hidden_edges,
             show_decals: self.view_opts.decals || self.printing,
             grid,
             display: if self.printing {
@@ -287,8 +287,6 @@ impl Workspace {
                 } else {
                     shapecraft_render::DisplayMode::Shaded
                 }
-            } else if self.step_hovered() {
-                shapecraft_render::DisplayMode::XRay
             } else {
                 self.display
             },
@@ -351,60 +349,19 @@ impl Workspace {
                 && let Tool::Move(t) = &mut self.tool
             {
                 t.copy = !t.copy;
+                let on = t.copy;
+                self.copy_note(on);
             }
         }
         self.sketch_fillet_handle(ui);
         // A tool whose pull applied live (Extrude, Chamfer/Fillet, Shell, Offset Face…): Cancel takes the step back,
         // Done keeps it.
         let live = self.is_live() && !matches!(self.tool, Tool::Idle);
-        // Booleans apply on Done (shown from the start, s11-112).
-        // Union offers Done at once; Subtract and Intersect once they have what they need (s11-112/113); the
-        // others once they'd change something.
-        let boolean = match &self.tool {
-            Tool::Boolean(t) => t.op == "union" || t.ready(),
-            Tool::Pattern(t) => t.spacing.abs() > 1e-9,
-            Tool::Translate { to, .. } => to.is_some(),
-            Tool::Align { to, .. } => to.is_some(),
-            Tool::Onto(_) => self.is_live(),
-            Tool::CircularPattern(t) => t.ready(),
-            Tool::RotateAxis(t) => t.angle.abs() > 1e-9,
-            Tool::BodyEdgeOffset(t) => t.distance.abs() > 1e-9,
-            Tool::OffsetFace(t) => t.whole,
-            // Ready to make: without Done only Return would (no way on for a mouse or a finger).
-            // Pulled back to 0° there's nothing to make, unless an angle is being typed.
-            Tool::Revolve(t) => t.params(t.angle).is_some() && (t.angle.abs() > 1e-9 || self.numeric.is_some()),
-            // Not while the picks make nothing (only Cancel then, as observed).
-            Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
-            Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),
-            Tool::Fill(t) => t.request().is_some() && !self.preview_failed(),
-            Tool::Mirror(t) => t.across_request().is_some(),
-            Tool::Shell(t) => t.thickness.abs() > 1e-9,
-            Tool::OffsetPlane(t) => t.distance.abs() > 1e-9,
-            // A History step opened on the canvas: Done from the start (as observed).
-            Tool::Extrude(t) => t.step.is_some(),
-            Tool::Fillet(t) => t.step.is_some(),
-            _ => false,
-        };
+        let boolean = self.done_ready();
         if (live || self.picked_modify_tool()) && self.sketch_transform().is_none() && !self.offsetting_region() {
             match self.bottom_actions(ui, live || boolean) {
                 Some("Cancel") => self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel),
-                // Nothing pulled yet: Done just ends it.
-                Some(_) if !live && matches!(self.tool, Tool::OffsetFace(_)) => {
-                    self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel)
-                }
-                Some(_) if self.tool.opened_step().is_some() => {
-                    if self.numeric.is_some() && self.typed_ok() {
-                        self.commit_tool();
-                    }
-                    self.finish_live();
-                }
-                // A value that doesn't work keeps its box open with the reason, as Return does.
-                Some(_) if boolean && !live => {
-                    if self.typed_ok() {
-                        self.commit_tool();
-                    }
-                }
-                Some(_) => self.finish_live(),
+                Some(_) => self.press_done(),
                 None => {}
             }
         }
@@ -432,9 +389,7 @@ impl Workspace {
         if let Some(changed) = self.sketch_transform() {
             match self.bottom_actions(ui, changed) {
                 Some("Cancel") => self.escape(),
-                // A move is already applied (live): Done ends it, as Return does.
-                Some(_) if matches!(self.tool, Tool::Move(_)) && self.is_live() => self.finish_live(),
-                Some(_) => self.commit_tool(),
+                Some(_) => self.press_sketch_done(),
                 None => {}
             }
         }
@@ -444,9 +399,84 @@ impl Workspace {
             let pulled = matches!(&self.tool, Tool::OffsetEdge(t) if t.distance.abs() > 1e-9);
             match self.bottom_actions(ui, pulled) {
                 Some("Cancel") => self.escape(),
-                Some(_) => self.commit_tool(),
+                Some(_) => self.press_sketch_done(),
                 None => {}
             }
+        }
+    }
+    /// Whether a sketch tool's Done is up and would apply it: a sketch transform that changed something, or Offset
+    /// Edge once pulled.
+    pub(super) fn sketch_done_ready(&self) -> bool {
+        self.session.active_sketch.is_some()
+            && (self.sketch_transform() == Some(true) || matches!(&self.tool, Tool::OffsetEdge(t) if t.distance.abs() > 1e-9))
+    }
+
+    /// A sketch tool's Done (and Offset Edge's).
+    pub(super) fn press_sketch_done(&mut self) {
+        // A move or a turn applies live and stays up for more: Done applies it if it isn't yet (or a value typed
+        // since), then ends it. A value that doesn't work keeps its box open with the reason, as Return does.
+        if !self.is_live() || self.numeric.is_some() {
+            if !self.typed_ok() {
+                return;
+            }
+            self.commit_tool();
+        }
+        if self.is_live() {
+            self.finish_live();
+        }
+    }
+
+    /// Whether Done does something now (the tools that apply on Done, once they have what they need).
+    pub(super) fn done_ready(&self) -> bool {
+        // Booleans apply on Done (shown from the start, s11-112).
+        // Union offers Done at once; Subtract and Intersect once they have what they need (s11-112/113); the
+        // others once they'd change something.
+        match &self.tool {
+            Tool::Boolean(t) => t.op == "union" && !t.targets.is_empty() || t.ready(),
+            Tool::Pattern(t) => t.spacing.abs() > 1e-9,
+            Tool::Translate { to, .. } => to.is_some(),
+            Tool::Align { to, .. } => to.is_some(),
+            Tool::Onto(_) => self.is_live(),
+            Tool::CircularPattern(t) => t.ready(),
+            Tool::RotateAxis(t) => t.angle.abs() > 1e-9,
+            Tool::BodyEdgeOffset(t) => t.distance.abs() > 1e-9,
+            Tool::OffsetFace(t) => t.whole,
+            // Ready to make: without Done only Return would (no way on for a mouse or a finger).
+            // Pulled back to 0° there's nothing to make, unless an angle is being typed.
+            Tool::Revolve(t) => t.params(t.angle).is_some() && (t.angle.abs() > 1e-9 || self.numeric.is_some()),
+            // Not while the picks make nothing (only Cancel then, as observed).
+            Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
+            Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),
+            Tool::Fill(t) => t.request().is_some() && !self.preview_failed(),
+            Tool::Mirror(t) => t.across_request().is_some(),
+            Tool::Shell(t) => t.thickness.abs() > 1e-9,
+            Tool::OffsetPlane(t) => t.distance.abs() > 1e-9,
+            // A History step opened on the canvas: Done from the start (as observed).
+            Tool::Extrude(t) => t.step.is_some(),
+            Tool::Fillet(t) => t.step.is_some(),
+            _ => false,
+        }
+    }
+
+    /// What Done at the bottom does.
+    pub(super) fn press_done(&mut self) {
+        let live = self.is_live() && !matches!(self.tool, Tool::Idle);
+        let boolean = self.done_ready();
+        // Nothing pulled yet: Done just ends it.
+        if !live && matches!(self.tool, Tool::OffsetFace(_)) {
+            self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        } else if self.tool.opened_step().is_some() {
+            if self.numeric.is_some() && self.typed_ok() {
+                self.commit_tool();
+            }
+            self.finish_live();
+        } else if boolean && !live {
+            // A value that doesn't work keeps its box open with the reason, as Return does.
+            if self.typed_ok() {
+                self.commit_tool();
+            }
+        } else {
+            self.finish_live();
         }
     }
 }

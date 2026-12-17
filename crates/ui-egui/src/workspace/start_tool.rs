@@ -337,13 +337,10 @@ impl Workspace {
                 // Subtract: the first selected body is cut from; any others selected with it are what's cut away.
                 let (targets, tools) =
                     if op == "subtract" && bodies.len() > 1 { (bodies[..1].to_vec(), bodies[1..].to_vec()) } else { (bodies, Vec::new()) };
-                if targets.is_empty() {
-                    self.toast("Select a body first");
-                } else {
-                    self.remember(op);
-                    self.session.selection = targets.iter().chain(&tools).map(|&body| Pick::Body { body }).collect();
-                    self.tool = Tool::Boolean(tools::BooleanTool { op, targets, tools, keep: 0 });
-                }
+                // With nothing picked it waits for the bodies to be clicked.
+                self.remember(op);
+                self.session.selection = targets.iter().chain(&tools).map(|&body| Pick::Body { body }).collect();
+                self.tool = Tool::Boolean(tools::BooleanTool { op, targets, tools, keep: 0 });
             }
             ToolKind::Translate => {
                 let mut items: Vec<ItemId> = Vec::new();

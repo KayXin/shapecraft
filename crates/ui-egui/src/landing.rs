@@ -1,4 +1,4 @@
-//! The projects screen. Same shape as the reference app's, but it browses a folder on your disk.
+//! The projects screen: it browses a folder on your disk.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1545,7 +1545,7 @@ pub(crate) fn shorten_home(p: &Path) -> String {
     }
 }
 
-/// "9/22/26", the way the reference app dates projects.
+/// "9/22/26": how projects are dated.
 /// The computer's menus a phone shows as pages, from its sections menu.
 const PHONE_MENUS: [&str; 2] = ["File", "Help"];
 

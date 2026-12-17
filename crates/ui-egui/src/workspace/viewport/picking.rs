@@ -18,7 +18,8 @@ const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
 const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
 
 impl Workspace {
-    /// Two picked lines of the open sketch that meet at a corner, in the order picked (s15-006).
+    /// Two picked lines of the open sketch that aren't parallel, in the order picked: their angle shows, at their
+    /// corner or where they would meet (s15-006, #171).
     pub(in crate::workspace) fn picked_corner(&self) -> Option<(ItemId, u32, u32)> {
         let sk = self.session.active_sketch()?;
         let [Pick::SketchEntity { sketch: s1, entity: e1 }, Pick::SketchEntity { sketch: s2, entity: e2 }] = self.session.selection[..]
@@ -33,24 +34,51 @@ impl Workspace {
         else {
             return None;
         };
-        let (c, _, _) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
-        let other = if r.distance(c) <= t.distance(c) { *r } else { *t };
-        let size = 1.0 + p.length().max(q.length()).max(r.length()).max(t.length());
-        (c.distance(other) < 1e-6 * size).then_some((sk.id, e1, e2))
+        let (u, v) = ((*q - *p).try_normalize()?, (*t - *r).try_normalize()?);
+        let parallel = u.perp_dot(v).abs() < 1e-6 && !shapecraft_doc::constraints::share_corner((*p, *q), (*r, *t));
+        (!parallel).then_some((sk.id, e1, e2))
     }
 
-    /// Two picked parallel lines of the open sketch with a gap between them, in the order picked.
+    /// Edge `edge` of `body` as an element of the open sketch, when it lies on the sketch's plane.
+    fn body_edge_on_sketch(&self, body: ItemId, edge: u32) -> Option<Element> {
+        let sk = self.session.active_sketch()?;
+        let edges = self.body_edges_on(&sk.plane);
+        let picked = edges.iter().find(|e| e.body == body && e.edge == edge)?;
+        let shape = shapecraft_doc::EdgeShape::of(&picked.curve)?;
+        Some(Element::BodyEdge { body, edge, shape })
+    }
+
+    /// The one picked body edge, when it lies on the open sketch's plane.
+    pub(in crate::workspace) fn picked_body_edge(&self) -> Option<Element> {
+        let mut edges = self.session.selection.iter().filter_map(|p| match *p {
+            Pick::Edge { body, edge } => Some((body, edge)),
+            _ => None,
+        });
+        let (body, edge) = edges.next()?;
+        if edges.next().is_some() {
+            return None;
+        }
+        self.body_edge_on_sketch(body, edge)
+    }
+
+    /// The picked parallel lines with a gap between them. A body edge is the fixed side of the gap.
     pub(in crate::workspace) fn picked_gap(&self) -> Option<(ItemId, Element, Element)> {
         let sk = self.session.active_sketch()?;
-        let [Pick::SketchEntity { sketch: s1, entity: e1 }, Pick::SketchEntity { sketch: s2, entity: e2 }] = self.session.selection[..]
-        else {
-            return None;
+        let [first, second] = self.session.selection[..] else { return None };
+        let line = |pick| match pick {
+            Pick::SketchEntity { sketch, entity }
+                if sketch == sk.id && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })) =>
+            {
+                Some(Element::Segment { entity, index: 0 })
+            }
+            Pick::Edge { body, edge } => self.body_edge_on_sketch(body, edge),
+            _ => None,
         };
-        let line = |entity: u32| {
-            matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })).then_some(Element::Segment { entity, index: 0 })
-        };
-        let (a, b) = (line(e1)?, line(e2)?);
-        (s1 == sk.id && s2 == sk.id && constraints::line_gap(&sk.entities, a, b)? > 1e-6).then_some((sk.id, a, b))
+        let (mut a, mut b) = (line(first)?, line(second)?);
+        if a.on_body() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        (matches!(a, Element::Segment { .. }) && constraints::line_gap(&sk.entities, a, b)? > 1e-6).then_some((sk.id, a, b))
     }
 
     /// The angle between the two picked lines (degrees), for the pill's chip.
@@ -71,7 +99,7 @@ impl Workspace {
         else {
             return None;
         };
-        let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+        let (_, d1, d2) = shapecraft_doc::constraints::angle_rays((*p, *q), (*r, *t), None);
         Some(shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees())
     }
 
@@ -372,7 +400,12 @@ impl Workspace {
             slop: self.pick_slop as f64,
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
         };
-        let hit = pick(&ctx, self.local(cursor))?;
+        let local = self.local(cursor);
+        let hit = if matches!(self.tool, Tool::Idle) && matches!(self.pick_filter, "all" | "edges") {
+            shapecraft_render::pick_with_sketch_edges(&ctx, local)
+        } else {
+            pick(&ctx, local)
+        }?;
         // Selection filter: a body for anything on it, or the nearest face or edge under the point.
         let wanted = |p: &Pick| match self.pick_filter {
             "faces" => matches!(p, Pick::Face { .. }),

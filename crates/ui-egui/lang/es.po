@@ -9308,6 +9308,14 @@ msgstr "✓ Nombre"
 msgid "Default ({})"
 msgstr "Predeterminado ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "Copiar ACTIVADO"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "Copiar DESACTIVADO"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "Modo de aislamiento ACTIVADO"
@@ -9323,3 +9331,27 @@ msgstr "Eliminar carpeta y contenido"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "Selecciona elementos que aislar"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "Sujeto por sus cotas"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "Sus cotas o un bloqueo lo mantienen en su sitio. Cambia o elimina una cota para cambiar su tamaño"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "{#} lados"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Tipo de radio"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Radio exterior"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Radio interior"

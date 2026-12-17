@@ -1,4 +1,4 @@
-//! Design tokens. Colors and sizes are measured from the reference app (plan/shapr3d/01-observed-ui.md);
+//! Design tokens. Colors and sizes are measured, not guessed;
 //! every panel reads from here.
 
 mod fonts;

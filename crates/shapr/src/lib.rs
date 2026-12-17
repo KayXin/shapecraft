@@ -463,12 +463,14 @@ pub enum SketchConstraint {
         b: usize,
         value: f64,
     },
-    /// Between rays leaving the lines' shared corner: `a_end` / `b_end` say the corner is the line's end.
+    /// Between rays leaving the lines' shared corner: `a_end` / `b_end` say the corner is the line's end. Lines that
+    /// share none (`shared` false) make the angle where they would cross.
     Angle {
         a: usize,
         b: usize,
         a_end: bool,
         b_end: bool,
+        shared: bool,
         value: f64,
     },
     /// Two points mirrored about a line.
@@ -1384,11 +1386,12 @@ fn sketch_constraints(
         let pt = |k: &str| j[k].as_i64().and_then(|id| points.get(&id).copied());
         let made = (|| {
             Some(match j["type"].as_i64()? {
-                0 if j["hasShared"].as_bool() == Some(true) => SketchConstraint::Angle {
+                0 => SketchConstraint::Angle {
                     a: cu("curve1")?,
                     b: cu("curve2")?,
                     a_end: j["p1End"].as_bool()?,
                     b_end: j["p2End"].as_bool()?,
+                    shared: j["hasShared"].as_bool()?,
                     value: num(&j["angle"])?,
                 },
                 2 | 21 => SketchConstraint::Radius { curve: cu("curve").or_else(|| cu("circle"))?, value: num(&j["radius"])? * MM },

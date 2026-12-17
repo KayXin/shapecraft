@@ -765,6 +765,10 @@ fn shapr_sketch_constraints_go_out_and_come_back() {
     s.execute("line", &json!({"a": [0, 0], "b": [30, 0]})).unwrap();
     s.execute("line", &json!({"a": [30, 0], "b": [30, 20]})).unwrap();
     s.execute("circle", &json!({"center": [60, 10], "radius": 6})).unwrap();
+    // Two lines that don't touch: 30° where they would cross, kept as the other angle they make there.
+    s.execute("line", &json!({"a": [100, 0], "b": [120, 0]})).unwrap();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    s.execute("line", &json!({"a": [130.0, 10.0 * sin / cos], "b": [130.0 + 20.0 * cos, 10.0 * sin / cos + 20.0 * sin]})).unwrap();
     let sk = s.active_sketch.unwrap();
     let k = s.doc.sketch(sk).unwrap();
     let want = vec![
@@ -776,6 +780,7 @@ fn shapr_sketch_constraints_go_out_and_come_back() {
         C::Distance { a: E::Segment { entity: 0, index: 0 }, value: 30.0, along: shapecraft_doc::Along::Absolute, spot: None },
         C::Radius { a: E::Curve { entity: 2 }, value: 6.0, spot: None },
         C::Angle { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 90.0 },
+        C::Angle { a: E::Segment { entity: 3, index: 0 }, b: E::Segment { entity: 4, index: 0 }, value: 150.0 },
     ];
     let mut k = k.clone();
     k.constraints = want.clone();

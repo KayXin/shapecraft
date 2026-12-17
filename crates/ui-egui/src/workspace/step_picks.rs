@@ -323,6 +323,9 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     }
     let rolled = plain + 1;
     ws.history.open = Some(rolled);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = rolled;
+    }
     ws.history.editing = None;
     ws.profile_edit = None;
     ws.cut_edit = None;
@@ -365,6 +368,9 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
     }
     ws.session.selection.clear();
     ws.history.open = Some(ed.orig);
+    if let Some(d) = ws.history.open_depth.as_mut() {
+        d.0 = ed.orig;
+    }
     if apply {
         let mut m = params(&ed.slot, &ed.picks);
         m.extend(ed.extra);

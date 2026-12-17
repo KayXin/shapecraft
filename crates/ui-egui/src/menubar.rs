@@ -1,4 +1,4 @@
-//! The native menu bar (macOS), laid out like the reference app's (plan/shapr3d/04-menu-tree-workspace.txt)
+//! The native menu bar (macOS), laid out to a fixed plan
 //! and wired to the same actions as the toolbar and shortcuts.
 //!
 //! Only shortcuts with a modifier are registered with the menu. Bare-key tools (L, R, E…) stay with the

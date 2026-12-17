@@ -1712,8 +1712,8 @@ fn constraint_json(
         }
         K::PointLine { point: p, line, value } => json!({ "type": 4, "point": point(p)?, "line": curve(line)?, "distance": m(value) }),
         K::LineLine { a, b, value } => json!({ "type": 16, "line1": curve(a)?, "line2": curve(b)?, "distance": m(value) }),
-        K::Angle { a, b, a_end, b_end, value } => {
-            json!({ "type": 0, "curve1": curve(a)?, "curve2": curve(b)?, "p1End": a_end, "p2End": b_end, "hasShared": true, "angle": value })
+        K::Angle { a, b, a_end, b_end, shared, value } => {
+            json!({ "type": 0, "curve1": curve(a)?, "curve2": curve(b)?, "p1End": a_end, "p2End": b_end, "hasShared": shared, "angle": value })
         }
         K::Symmetric { a, b, axis } => json!({ "type": 15, "point1": point(a)?, "point2": point(b)?, "axis": curve(axis)? }),
     })

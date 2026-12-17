@@ -533,6 +533,29 @@ fn regions_split_by_a_line_extrude_as_one_solid() {
     assert_eq!(s.kernel.face_count(&b.shape).unwrap(), 3);
 }
 
+/// Two lines that don't touch: the angle is the one where they would meet, and the second line turns about its own
+/// middle, its length kept (#171).
+#[test]
+#[allow(clippy::panic)]
+fn an_angle_between_lines_apart_turns_the_second_about_its_middle() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [10, 0], "b": [40, 0]})).unwrap();
+    s.execute("line", &json!({"a": [30, 5], "b": [60, 10]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 50, "entities": [0, 1]})).unwrap();
+    let sk = s.doc.sketch(id).unwrap().clone();
+    assert_eq!(sk.entities[0], SketchEntity::Line { a: glam::DVec2::new(10.0, 0.0), b: glam::DVec2::new(40.0, 0.0) });
+    let SketchEntity::Line { a, b } = sk.entities[1] else { panic!("still a line") };
+    assert!(a.midpoint(b).distance(glam::DVec2::new(45.0, 7.5)) < 1e-6, "about its middle: {a} {b}");
+    assert!((a.distance(b) - 925f64.sqrt()).abs() < 1e-6, "its length kept: {a} {b}");
+    assert!(((b - a).to_angle().to_degrees() - 50.0).abs() < 1e-6, "{a} {b}");
+    assert!(shapecraft_doc::constraints::error(&sk.entities, &sk.constraints) < 1e-6);
+    s.execute("constrain", &json!({"kind": "angle", "value": 70, "entities": [0, 1]})).unwrap();
+    assert_eq!(s.doc.sketch(id).unwrap().constraints.len(), 1, "typed again, it's the same dimension");
+}
+
 #[test]
 #[allow(clippy::panic)]
 fn an_angle_dimension_turns_the_second_line_about_the_corner() {
@@ -2502,4 +2525,114 @@ fn a_closed_sketchs_curves_change_in_its_own_step() {
     s.execute("translate", &json!({"by": [0, 0, 7]})).unwrap();
     assert_eq!(labels(&s).len(), steps.len() + 1);
     assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+}
+
+/// A rectangle 20 × 10 at (10, 10) with its top (line 2) kept at 20, and its right side pulled out 5 by `extra`.
+fn top_kept_and_right_pulled(extra: serde_json::Value) -> Session {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [10, 10], "opposite": [30, 20]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "value": 20, "entities": [2]})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    let mut p = json!({"sketch": sketch, "entities": [
+        [0, {"type": "line", "a": [10, 10], "b": [35, 10]}],
+        [1, {"type": "line", "a": [35, 10], "b": [35, 20]}],
+        [2, {"type": "line", "a": [35, 20], "b": [10, 20]}],
+    ]});
+    if let (Some(p), Some(extra)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(extra.clone());
+    }
+    s.execute("set_entity", &p).unwrap();
+    s
+}
+
+/// The value of the distance on `entity` in sketch `sketch`, and that line's length.
+fn kept_length(s: &Session, sketch: crate::ItemId, entity: u32) -> (f64, f64) {
+    use shapecraft_doc::{Constraint, SketchEntity};
+    let sk = s.doc.sketch(sketch).unwrap();
+    let value = sk.constraints.iter().find_map(|c| match c {
+        Constraint::Distance { a, value, .. } if a.entity() == entity => Some(*value),
+        _ => None,
+    });
+    let SketchEntity::Line { a, b } = sk.entities[entity as usize] else { panic!("{entity} is no line") };
+    (value.unwrap(), a.distance(b))
+}
+
+#[test]
+fn an_edit_that_keeps_sizes_leaves_a_kept_length_alone() {
+    let s = top_kept_and_right_pulled(json!({"keep_sizes": true}));
+    let (value, length) = kept_length(&s, s.active_sketch.unwrap(), 2);
+    assert_eq!(value, 20.0);
+    assert!((length - 20.0).abs() < 1e-6, "{length}");
+}
+
+#[test]
+fn an_edit_without_keep_sizes_still_takes_the_new_length() {
+    let s = top_kept_and_right_pulled(json!({}));
+    let (value, length) = kept_length(&s, s.active_sketch.unwrap(), 2);
+    assert!((value - 25.0).abs() < 1e-9 && (length - 25.0).abs() < 1e-6, "{value} {length}");
+}
+
+#[test]
+fn a_saved_edit_that_kept_sizes_replays_the_same() {
+    let mut s = top_kept_and_right_pulled(json!({"keep_sizes": true}));
+    let sketch = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    assert!(serde_json::to_string(&s.doc.history).unwrap().contains("\"keep_sizes\":true"), "the step keeps the flag");
+    s.replay(s.doc.history.clone()).unwrap();
+    let (value, length) = kept_length(&s, sketch, 2);
+    assert_eq!(value, 20.0);
+    assert!((length - 20.0).abs() < 1e-6, "{length}");
+}
+
+#[test]
+fn a_kept_radius_holds_when_the_circle_is_edited_with_keep_sizes() {
+    use shapecraft_doc::{Constraint, SketchEntity};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [40, 40], "radius": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "radius", "value": 10, "entities": [0]})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    let value = json!({"type": "circle", "center": [40, 40], "radius": 15});
+    s.execute("set_entity", &json!({"sketch": sketch, "entity": 0, "value": value, "keep_sizes": true})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    let SketchEntity::Circle { radius, .. } = sk.entities[0] else { panic!("no circle") };
+    let kept = sk.constraints.iter().find_map(|c| match c {
+        Constraint::Radius { value, .. } => Some(*value),
+        _ => None,
+    });
+    assert_eq!(kept, Some(10.0));
+    assert!((radius - 10.0).abs() < 1e-6, "{radius}");
+}
+
+/// Any number of sides, quickly; what was tied to a side a polygon no longer has lets go (#169).
+#[test]
+fn polygons_take_any_number_of_sides() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("polygon", &json!({"center": [3, 2], "radius": 20, "sides": 100})).unwrap();
+    s.execute("line", &json!({"a": [30, 0], "b": [50, 10]})).unwrap();
+    let tie = |index: u32| json!({"kind": "point_distance", "value": 25, "elements": [{"kind": "point", "entity": 1, "index": 0}, {"kind": "point", "entity": 0, "index": index}]});
+    s.execute("constrain", &tie(90)).unwrap();
+    s.execute("constrain", &tie(2)).unwrap();
+    let sides = |s: &mut Session, sides: u32| {
+        let Some(SketchEntity::Polygon { center, radius, angle, .. }) = s.doc.sketch(id).unwrap().entities.first().cloned() else {
+            return false;
+        };
+        let value = SketchEntity::Polygon { center, radius, sides, angle, inner: false };
+        s.execute("set_entity", &json!({"sketch": id.0, "entity": 0, "value": value})).is_ok()
+    };
+    assert!(sides(&mut s, 12));
+    assert_eq!(s.doc.sketch(id).unwrap().constraints.len(), 1, "the one to corner 2 stays");
+    assert!(!sides(&mut s, 2) && !sides(&mut s, SketchEntity::MAX_SIDES + 1));
+    let t = std::time::Instant::now();
+    assert!(sides(&mut s, SketchEntity::MAX_SIDES));
+    let edited = t.elapsed();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.selection = vec![shapecraft_doc::Pick::Region { sketch: id, region: 0 }];
+    s.execute("extrude", &json!({"distance": 5})).unwrap();
+    println!("5000 sides: edit {edited:?}, extruded {:?}", t.elapsed());
+    assert_eq!(s.doc.bodies.len(), 1);
 }

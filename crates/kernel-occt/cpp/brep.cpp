@@ -66,7 +66,10 @@
 #include <ShapeFix_Shape.hxx>
 #include <StepData_Factors.hxx>
 #include <StepData_StepModel.hxx>
+#include <StepGeom_Circle.hxx>
 #include <StepGeom_OffsetSurface.hxx>
+#include <StepGeom_SurfaceOfRevolution.hxx>
+#include <StepGeom_ToroidalSurface.hxx>
 #include <StepShape_FaceSurface.hxx>
 #include <StepToGeom.hxx>
 #include <gp.hxx>
@@ -2545,6 +2548,109 @@ static bool creased_faces_in_range(const TopoDS_Shape& shape) {
     }
   }
   return true;
+}
+
+// A circle turned round an axis that cuts it in two: each arc makes a surface of its own, closed where it meets the axis
+// (an apple and the lemon inside it). Written as the whole circle, nothing but the face's corners tells which one is meant.
+struct CrossedTurn {
+  gp_Ax1 axis;
+  Handle(Geom_Circle) circle;
+  double pole = 0;  // the arc on the center's side of the axis runs from -pole to pole, the other one on from there
+};
+
+static bool crossed_turn(const Handle(StepGeom_Surface)& step, const StepData_Factors& units, CrossedTurn& out) {
+  if (step.IsNull() || !(step->IsKind(STANDARD_TYPE(StepGeom_SurfaceOfRevolution)) || step->IsKind(STANDARD_TYPE(StepGeom_ToroidalSurface))))
+    return false;
+  if (Handle(StepGeom_ToroidalSurface) t = Handle(StepGeom_ToroidalSurface)::DownCast(step); !t.IsNull() && !(t->MajorRadius() < t->MinorRadius()))
+    return false;
+  Handle(Geom_Surface) s = StepToGeom::MakeSurface(step, units);
+  if (Handle(Geom_ToroidalSurface) torus = Handle(Geom_ToroidalSurface)::DownCast(s); !torus.IsNull()) {
+    out.axis = torus->Axis();
+    out.circle = Handle(Geom_Circle)::DownCast(torus->UIso(0));
+  } else if (Handle(Geom_SurfaceOfRevolution) rev = Handle(Geom_SurfaceOfRevolution)::DownCast(s); !rev.IsNull()) {
+    out.axis = rev->Axis();
+    out.circle = Handle(Geom_Circle)::DownCast(rev->BasisCurve());
+  }
+  if (out.circle.IsNull()) return false;
+  const double r = out.circle->Radius(), slack = 1e-6 * r;
+  const gp_Vec along(out.axis.Direction()), from(out.axis.Location(), out.circle->Location());
+  const gp_Vec away = from - along * from.Dot(along);
+  const double d = away.Magnitude();
+  // The axis runs through the circle, off its center, in its plane.
+  if (!(d > slack && d < r - slack)) return false;
+  if (std::fabs(along.Dot(gp_Vec(out.circle->Axis().Direction()))) > 1e-7 || std::fabs(away.Dot(gp_Vec(out.circle->Axis().Direction()))) > slack) return false;
+  out.pole = M_PI - std::acos(d / r);
+  // Measured from the direction away from the axis.
+  const gp_Ax2 at = out.circle->Position();
+  out.circle = new Geom_Circle(gp_Ax2(at.Location(), at.Direction(), gp_Dir(away)), r);
+  return true;
+}
+
+// Which arc the face's corners lie on: 1 the one on the center's side, -1 the other, 0 when they don't say.
+static int arc_of_face(const CrossedTurn& c, const Handle(StepShape_FaceSurface)& face, double mm_per_unit) {
+  const double r = c.circle->Radius();
+  const gp_Vec along(c.axis.Direction()), from(c.axis.Location(), c.circle->Location());
+  const double z0 = from.Dot(along), d = (from - along * z0).Magnitude();
+  int votes[2] = {0, 0};
+  for (int b = 1; b <= face->NbBounds(); ++b) {
+    Handle(StepShape_EdgeLoop) loop = Handle(StepShape_EdgeLoop)::DownCast(face->BoundsValue(b)->Bound());
+    for (int e = 1; !loop.IsNull() && e <= loop->NbEdgeList(); ++e) {
+      Handle(StepShape_Edge) edge = loop->EdgeListValue(e)->EdgeElement();
+      for (const Handle(StepShape_Vertex)& end : {edge->EdgeStart(), edge->EdgeEnd()}) {
+        Handle(StepShape_VertexPoint) v = Handle(StepShape_VertexPoint)::DownCast(end);
+        Handle(StepGeom_CartesianPoint) p = v.IsNull() ? nullptr : Handle(StepGeom_CartesianPoint)::DownCast(v->VertexGeometry());
+        if (p.IsNull() || p->NbCoordinates() != 3) continue;
+        const gp_Pnt q = gp_Pnt(p->CoordinatesValue(1), p->CoordinatesValue(2), p->CoordinatesValue(3)).Scaled(gp::Origin(), mm_per_unit);
+        const gp_Vec w(c.axis.Location(), q);
+        const double z = w.Dot(along), rho = (w - along * z).Magnitude();
+        const double off_outer = std::fabs(std::hypot(rho - d, z - z0) - r), off_inner = std::fabs(std::hypot(rho + d, z - z0) - r);
+        // On the axis it is on both.
+        if (std::min(off_outer, off_inner) < 1e-3 * r && std::fabs(off_outer - off_inner) > 4 * std::min(off_outer, off_inner) + 1e-9 * r) ++votes[off_outer < off_inner ? 0 : 1];
+      }
+    }
+  }
+  return votes[0] > 0 && votes[1] == 0 ? 1 : votes[1] > 0 && votes[0] == 0 ? -1 : 0;
+}
+
+// Whether a face of the STEP file may lie on such a surface.
+bool sk_has_step_crossed_turns(const Handle(StepData_StepModel)& model) {
+  for (int i = 1; !model.IsNull() && i <= model->NbEntities(); ++i) {
+    const Handle(Standard_Transient)& e = model->Value(i);
+    if (Handle(StepGeom_ToroidalSurface) t = Handle(StepGeom_ToroidalSurface)::DownCast(e); !t.IsNull() && t->MajorRadius() < t->MinorRadius()) return true;
+    if (Handle(StepGeom_SurfaceOfRevolution) s = Handle(StepGeom_SurfaceOfRevolution)::DownCast(e);
+        !s.IsNull() && !s->SweptCurve().IsNull() && s->SweptCurve()->IsKind(STANDARD_TYPE(StepGeom_Circle)))
+      return true;
+  }
+  return false;
+}
+
+// Faces on a circle turned round an axis that crosses it get only the arc they lie on, as an exact spline: with the
+// whole circle OCCT takes the wrong side of the point where the surface meets the axis, and the part swells or shrinks.
+void sk_cut_step_crossed_turns(const Handle(StepData_StepModel)& model, double mm_per_unit, double radians_per_unit) {
+  if (model.IsNull()) return;
+  StepData_Factors units;
+  units.InitializeFactors(mm_per_unit, radians_per_unit, 1.0);
+  std::map<std::pair<const Standard_Transient*, int>, Handle(StepGeom_Surface)> made;
+  for (int i = 1; i <= model->NbEntities(); ++i) {
+    Handle(StepShape_FaceSurface) face = Handle(StepShape_FaceSurface)::DownCast(model->Value(i));
+    if (face.IsNull()) continue;
+    try {
+      const Handle(StepGeom_Surface) was = face->FaceGeometry();
+      CrossedTurn c;
+      if (!crossed_turn(was, units, c)) continue;
+      const int side = arc_of_face(c, face, mm_per_unit);
+      if (side == 0) continue;
+      auto at = made.find({was.get(), side});
+      if (at == made.end()) {
+        const double a = side > 0 ? -c.pole : c.pole, z = side > 0 ? c.pole : 2 * M_PI - c.pole;
+        Handle(Geom_Curve) arc = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(c.circle, a, z, true, false), Convert_QuasiAngular);
+        GeomToStep_MakeSurface step(new Geom_SurfaceOfRevolution(arc, c.axis), units);
+        at = made.emplace(std::make_pair((const Standard_Transient*)was.get(), side), step.IsDone() ? step.Value() : Handle(StepGeom_Surface)()).first;
+      }
+      if (!at->second.IsNull()) face->SetFaceGeometry(at->second);
+    } catch (const Standard_Failure&) {
+    }
+  }
 }
 
 // Whether a face of the STEP file lies on an offset surface.

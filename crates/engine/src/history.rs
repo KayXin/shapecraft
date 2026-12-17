@@ -967,6 +967,10 @@ impl Session {
 /// Steps a rebuild keeps the model after (from the first): a long history's later steps run again each time.
 const REPLAYS_KEPT: usize = 256;
 
+/// The models after each step, made on another thread by [`Session::models_rebuilt`].
+#[derive(Clone)]
+pub struct KeptModels(std::sync::Arc<Vec<Replayed>>);
+
 /// The model as it stood after one step of a rebuild, and what the step came out as.
 #[derive(Clone)]
 pub(crate) struct Replayed {
@@ -1237,6 +1241,43 @@ impl Session {
         Some(fork.doc)
     }
 
+    /// The models kept after each step, made again in a fork: a project just opened keeps none. Slow on a long
+    /// history, so it's meant for another thread; [`Session::keep_models`] takes the answer. `None` while a sketch
+    /// is edited in the past or when the history can't be replayed.
+    pub fn models_rebuilt(&self) -> Option<KeptModels> {
+        if self.editing_past() || self.doc.history.is_empty() {
+            return None;
+        }
+        let mut fork = self.fork();
+        fork.replay(self.doc.history.clone()).ok()?;
+        Some(KeptModels(fork.replayed))
+    }
+
+    /// Keeps models made by [`Session::models_rebuilt`] when more of them, from the first step on, fit the history
+    /// as it is now than of the ones kept now (models made before a step was deleted fit only up to it). Returns
+    /// whether they were kept.
+    pub fn keep_models(&mut self, kept: KeptModels) -> bool {
+        let take = self.models_fitting(&kept.0) > self.models_fitting(&self.replayed);
+        if take {
+            self.replayed = kept.0;
+        }
+        take
+    }
+
+    /// How many of `kept`, from the first, are the models after this history's steps (their keys match).
+    fn models_fitting(&self, kept: &[Replayed]) -> usize {
+        let mut key = replay_root(&self.doc);
+        self.doc
+            .history
+            .iter()
+            .zip(kept)
+            .take_while(|(step, was)| {
+                key = step_key(key, step);
+                key == was.key
+            })
+            .count()
+    }
+
     /// What the step at `index` took away (#118): each body it changed, as it was before minus as it is after (a
     /// chamfer's sliver, a cut's hole). Moves and copies take nothing away; `None` when the models after each step
     /// aren't kept for this history as it is, or a body is too big to work out quickly.
@@ -1250,6 +1291,43 @@ impl Session {
         self.step_change(index, true)
     }
 
+    /// The solid the step at `index` made on its own, before it was joined to or cut from anything: an extrude
+    /// that runs through a body, all of its length. `None` when the models kept don't fit the history, the step
+    /// isn't one that makes a solid (extrude, revolve, loft, sweep, fill), or running it again fails.
+    pub fn step_made(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
+        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill"];
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let mut step = self.doc.history[index].clone();
+        if !step.entries.iter().any(|e| MAKERS.contains(&e.command.as_str())) {
+            return None;
+        }
+        for e in &mut step.entries {
+            if let (true, Some(params)) = (MAKERS.contains(&e.command.as_str()), e.params.as_object_mut()) {
+                params.insert("result".into(), serde_json::json!("new"));
+            }
+        }
+        let before = &self.replayed[index - 1].doc;
+        let mut fork = self.fork();
+        fork.doc = before.clone();
+        fork.run_step(&mut step).ok()?;
+        Some(fork.doc.bodies.iter().filter(|b| !before.bodies.iter().any(|o| o.id == b.id)).map(|b| b.mesh.clone()).collect())
+    }
+
+    /// The models kept for the steps up to `index` are those of the history as it is now.
+    fn kept_fit(&self, index: usize) -> bool {
+        let steps = &self.doc.history;
+        if index == 0 || index >= steps.len() || self.replayed.len() <= index {
+            return false;
+        }
+        let mut key = replay_root(&self.doc);
+        steps.iter().zip(self.replayed.iter()).take(index + 1).all(|(step, kept)| {
+            key = step_key(key, step);
+            key == kept.key
+        })
+    }
+
     fn step_change(&self, index: usize, added: bool) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
         const MOVES: &[&str] = &["move", "rotate", "translate", "scale", "align", "mirror", "pattern", "circular_pattern", "transform"];
         let steps = &self.doc.history;
@@ -1259,12 +1337,8 @@ impl Session {
         if steps[index].entries.iter().any(|e| MOVES.iter().any(|m| e.command.starts_with(m))) {
             return Some(Vec::new());
         }
-        let mut key = replay_root(&self.doc);
-        for (step, kept) in steps.iter().zip(self.replayed.iter()).take(index + 1) {
-            key = step_key(key, step);
-            if key != kept.key {
-                return None;
-            }
+        if !self.kept_fit(index) {
+            return None;
         }
         let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
         let mut out = Vec::new();

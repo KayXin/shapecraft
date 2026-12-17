@@ -325,6 +325,33 @@ impl Kernel for OcctKernel {
         shape_out("boolean", |out| unsafe { ffi::sk_boolean(code, a, b, out) })
     }
 
+    fn boolean_many(&self, op: BoolOp, target: &Shape, tools: &[Shape]) -> Result<Shape> {
+        let code = match op {
+            BoolOp::Union => 0,
+            BoolOp::Subtract => 1,
+            BoolOp::Intersect => 2,
+        };
+        if code < 2 && !tools.is_empty() {
+            let a = raw(target)?;
+            let list = tools.iter().map(|t| Ok(raw(t)? as *const _)).collect::<Result<Vec<*const ffi::SkShape>>>()?;
+            // SAFETY: the shapes and the list of them are alive for the call.
+            match shape_out("boolean", |out| unsafe { ffi::sk_boolean_many(code, a, list.as_ptr(), list.len(), out) }) {
+                Err(e) if !(e.to_string().contains("time limit") || e.to_string().contains("canceled")) => {}
+                done => return done,
+            }
+        }
+        // One after another: what's left when they can't all be done at once.
+        tools.iter().try_fold(target.clone(), |acc, t| self.boolean(op, &acc, t))
+    }
+
+    fn same_faces(&self, a: &Shape, b: &Shape) -> Result<bool> {
+        let (a, b) = (raw(a)?, raw(b)?);
+        let mut same = 0;
+        // SAFETY: both shapes are alive for the call; `same` is a valid place to write.
+        check("compare", unsafe { ffi::sk_same_faces(a, b, &mut same) })?;
+        Ok(same != 0)
+    }
+
     fn fillet_all_edges(&self, shape: &Shape, radius: f64) -> Result<Shape> {
         finite("fillet", &[radius])?;
         if radius <= 0.0 {
@@ -749,14 +776,24 @@ impl Kernel for OcctKernel {
             let b = self.bounds(&self.placed(s, &turn).ok()??).ok()?;
             Some((b.min.z, b.max.z))
         };
+        let mut loose = 0.0;
+        // SAFETY: the shape outlives the call; `loose` is a valid place to write.
+        check("offset", unsafe { ffi::sk_max_tolerance(s, &mut loose) })?;
         let believable = |r: &Shape| -> Result<bool> {
             let after = (self.volume_of(r)?, self.bounds(r)?);
-            Ok(offset_check::plausible(before, &levels, distance, after, |n| Some([reach(shape, n)?, reach(r, n)?])))
+            Ok(offset_check::plausible(before, &levels, distance, after, loose, |n| Some([reach(shape, n)?, reach(r, n)?])))
         };
+        let mut spare = None;
         // Flat faces between walls along their normal: a prism added or taken away, nothing else touched (#141).
         // SAFETY: `faces` outlives the call.
         match shape_out("offset", |out| unsafe { ffi::sk_offset_planar_walls(s, faces.as_ptr(), faces.len(), distance, out) }) {
-            Ok(r) if believable(&r)? => return Ok(r),
+            Ok(r) if believable(&r)? => {
+                if self.face_count(&r)? <= self.face_count(shape)? {
+                    return Ok(r);
+                }
+                // The walls didn't grow in one piece (a seam where the prism starts): the other ways may do better.
+                spare = Some(r);
+            }
             Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
             _ => {}
         }
@@ -766,14 +803,23 @@ impl Kernel for OcctKernel {
             {
                 Ok(r) => r,
                 // Stopped (Cancel or the time limit): the other ways would only be stopped too.
-                Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
+                Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => {
+                    return match spare {
+                        Some(r) if !e.to_string().contains("canceled") => Ok(r),
+                        _ => Err(e),
+                    };
+                }
                 Err(_) => continue,
             };
-            if believable(&r)? {
+            let seams = match &spare {
+                Some(_) => self.face_count(&r)? > self.face_count(shape)?,
+                None => false,
+            };
+            if !seams && believable(&r)? {
                 return Ok(r);
             }
         }
-        Err(KernelError::Operation { op: "offset", message: "offset failed for this distance".into() })
+        spare.ok_or(KernelError::Operation { op: "offset", message: "offset failed for this distance".into() })
     }
 
     fn remove_faces(&self, shape: &Shape, faces: &[u32]) -> Result<Shape> {

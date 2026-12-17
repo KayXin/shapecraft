@@ -27,6 +27,7 @@ pub mod progress;
 mod refs;
 pub mod thread;
 pub use cmd::{CommandSpec, body_edge_entities, face_offset, offset_body_edges, offset_entities, registry};
+pub use history::KeptModels;
 pub use params::Params;
 
 #[derive(Debug, thiserror::Error)]
@@ -809,6 +810,8 @@ impl Session {
             SelectionKind::Planes => "plane",
             SelectionKind::Axes => "axis",
             SelectionKind::Images => "image",
+            // A sketch's curves and body edges picked together are all edges.
+            SelectionKind::Mixed if self.selection.iter().all(|p| matches!(p, Pick::Edge { .. } | Pick::SketchEntity { .. })) => "edge",
             SelectionKind::Mixed => "item",
         };
         Some(match (n, noun) {

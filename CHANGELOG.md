@@ -2,6 +2,48 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.16-alpha
+**History steps you can pull and see change as you go, dimensions that lie in their sketch, holes you can copy, and Offset
+Face that works on imported panels.** Most of this version comes from @jmtscaff: thank you!
+### New
+- **Copy a hole.** With faces picked, Move/Rotate offers Copy as it does for parts: pick a hole's wall (and its floor, if it
+  has one), turn Copy on and pull, and the same part gets another hole (thanks @jgjd691995, #161).
+- **Polygons with any number of sides.** Right after drawing one, click "6 sides" and type the number you want. Its radius
+  can be typed on the polygon too, measured to the corners (Outer) or to the sides (Inner) (thanks @Gmayuso, #169).
+- **Use a part's edges in a sketch on its face.** They can be picked and take Parallel, Perpendicular, Equal, Concentric,
+  Tangent and Coincident, and a line can be dimensioned from an edge parallel to it (thanks @jmtscaff, #163 and #178).
+### Changed
+- **Dimensions lie in the plane of their sketch** and stay there when the view turns, so they no longer look as if they
+  float off it (thanks @jmtscaff, #154).
+- **Pulling the handle of a step opened from History shows the part changing while you pull,** not only when you let go
+  (thanks @jmtscaff, #166).
+- **A step you hover or open tints only what it made,** follows your changes, and leaves the display mode alone (thanks
+  @jmtscaff, #165 and #168).
+- **A step's card and its handles always show the same values** (thanks @jmtscaff, #164).
+- **Return or a click away keeps a step's edits, Esc drops them** (thanks @jmtscaff, #170).
+- **A click on empty space finishes the running tool,** as Done does, in sketches too. With nothing to make yet it leaves the
+  tool, and a number you're typing is taken first (thanks @jmtscaff, #174).
+- **Union, Subtract and Intersect wait for you to click the parts** when you start them with nothing picked.
+- **Fillet and Chamfer: after a pull, click more edges to add them to the same step,** and the arrow can always be grabbed
+  again (thanks @jmtscaff, #175 and #177).
+- **Union and Subtract with many parts are much faster.** Joining the 50 parts of a detailed drone took almost two minutes
+  and now takes 18 seconds on the same computer.
+### Fixed
+- **Dragging a shape keeps the sizes you gave it.** A typed length, radius or angle used to be overwritten by the drag; now
+  the shape moves instead, and a note says so when its dimensions hold it in place (thanks @jmtscaff, #173).
+- **Offset Face works on imported panels.** Parts from STEP files whose corners are slightly rounded off were refused with
+  "The face can't move that far", and some longer walls kept a seam line (thanks @jgjd691995, #162).
+- **Rounded tips and dimples keep their shape** in saved projects and STEP files. Parts with a lens-like end or the dimple
+  of a drill could come back swollen or cut short; projects saved with such parts open right again.
+- **Volumes and areas of large parts are exact** instead of an estimate marked with ≈, and come up about twice as fast.
+- **Parts that don't touch can always be joined.** Union refused some of them.
+- **STEP export writes every repeated part.** In projects with repeated parts, the first of each kind could be missing
+  from the file.
+- **Some rounded ends came back from STEP files wrapped twice,** which threw off the part's volume and area.
+- **Angles between lines that don't touch** are drawn where the lines would cross and keep their value (thanks @Rafita3D,
+  #171). Angles like that now also come in with projects and go out with them.
+- **A Union no longer leaves a loose line in a face** (thanks @jmtscaff, #167).
+
 ## 0.14.15-alpha
 **Trim works on any sketch you can see, and parts in projects from earlier versions come in where they belong, with their
 names, folders and colours.**

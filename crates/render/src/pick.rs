@@ -1,5 +1,5 @@
 use glam::{DVec2, DVec3};
-use shapecraft_doc::{Body, Document, ItemId, Pick, Sketch};
+use shapecraft_doc::{Body, Document, ItemId, Pick, Sketch, SketchPlane};
 
 use crate::Camera;
 
@@ -152,51 +152,15 @@ fn along(ctx: &PickContext, za: f64, zb: f64, t: f64) -> f64 {
     if ctx.camera.is_ortho() || za <= 0.0 || zb <= 0.0 || w <= 1e-9 { t } else { (t * za / w).clamp(0.0, 1.0) }
 }
 
-/// What's under the cursor, and the world point there.
-pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
-    let (o, d) = ctx.camera.ray(cursor, ctx.size);
-
-    // In sketch mode the sketch wins: its elements, then its regions.
-    if let Some(sketch) = ctx.active_sketch.and_then(|id| ctx.doc.sketch(id)) {
-        let hit = sketch.plane.intersect_ray(o, d);
-        if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
-            return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit.unwrap_or(o)));
-        }
-        if let Some(hit) = hit {
-            let local = sketch.plane.to_local(hit);
-            // Regions don't overlap (the kernel splits them), so at most one contains the point.
-            if let Some(r) = sketch.regions().iter().find(|r| r.contains(local)) {
-                return Some((Pick::Region { sketch: sketch.id, region: r.index }, hit));
-            }
-        }
-    }
-
-    // Construction axes, by screen distance like edges.
-    for ax in ctx.doc.axes.iter().filter(|a| ctx.doc.item_shown(a.id)) {
-        let (a, b) = ax.ends();
-        if let (Some((sa, _)), Some((sb, _))) = (ctx.camera.project(a, ctx.size), ctx.camera.project(b, ctx.size)) {
-            let (d, t) = segment_distance(cursor, sa, sb);
-            if d < ctx.reach(SKETCH_PX, Pick::Axis { axis: ax.id }).0 {
-                return Some((Pick::Axis { axis: ax.id }, a.lerp(b, t.clamp(0.0, 1.0))));
-            }
-        }
-    }
-
-    // Curves of other visible sketches stay pickable (a sweep path, a revolve axis), like edges are.
-    for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) != ctx.active_sketch && ctx.doc.item_shown(s.id)) {
-        if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
-            let hit = sketch.plane.intersect_ray(o, d).unwrap_or(o);
-            return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit));
-        }
-    }
-
-    let face_hit = nearest_face(ctx, o, d);
-
-    // Nearest visible edge within a few pixels.
+/// The nearest visible body edge within a few pixels, optionally restricted to a sketch plane.
+fn nearest_edge(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -> Option<(Pick, DVec3)> {
     let mut edge_hit: Option<(f64, ItemId, u32, DVec3)> = None;
     let widest = EDGE_PX * ctx.slop * if ctx.slop > 1.0 { STICK } else { 1.0 };
     for body in ctx.doc.bodies.iter().filter(|b| b.visible && near_on_screen(ctx, b, cursor, widest)) {
         for (k, (line, &edge)) in body.mesh.edges.iter().zip(&body.mesh.edge_ids).enumerate() {
+            if plane.is_some_and(|p| !p.contains_mesh_edge(line)) {
+                continue;
+            }
             let own = body.mesh.edge_faces.get(k).copied().unwrap_or([u32::MAX; 2]);
             let (reach, weight) = ctx.reach(EDGE_PX, Pick::Edge { body: body.id, edge });
             for w in line.windows(2) {
@@ -230,8 +194,63 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
             }
         }
     }
-    if let Some((_, body, edge, world)) = edge_hit {
-        return Some((Pick::Edge { body, edge }, world));
+    edge_hit.map(|(_, body, edge, point)| (Pick::Edge { body, edge }, point))
+}
+
+/// What's under the cursor, and the world point there.
+pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
+    pick_impl(ctx, cursor, false)
+}
+
+/// Picks active sketch curves first, then visible body edges on that sketch's plane.
+pub fn pick_with_sketch_edges(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
+    pick_impl(ctx, cursor, true)
+}
+
+fn pick_impl(ctx: &PickContext, cursor: DVec2, sketch_edges: bool) -> Option<(Pick, DVec3)> {
+    let (o, d) = ctx.camera.ray(cursor, ctx.size);
+
+    // The active sketch's curves win over every other pick.
+    if let Some(sketch) = ctx.active_sketch.and_then(|id| ctx.doc.sketch(id)) {
+        let hit = sketch.plane.intersect_ray(o, d);
+        if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
+            return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit.unwrap_or(o)));
+        }
+        if sketch_edges && let Some(edge) = nearest_edge(ctx, cursor, Some(&sketch.plane)) {
+            return Some(edge);
+        }
+        if let Some(hit) = hit {
+            let local = sketch.plane.to_local(hit);
+            // Regions don't overlap (the kernel splits them), so at most one contains the point.
+            if let Some(r) = sketch.regions().iter().find(|r| r.contains(local)) {
+                return Some((Pick::Region { sketch: sketch.id, region: r.index }, hit));
+            }
+        }
+    }
+
+    // Construction axes, by screen distance like edges.
+    for ax in ctx.doc.axes.iter().filter(|a| ctx.doc.item_shown(a.id)) {
+        let (a, b) = ax.ends();
+        if let (Some((sa, _)), Some((sb, _))) = (ctx.camera.project(a, ctx.size), ctx.camera.project(b, ctx.size)) {
+            let (d, t) = segment_distance(cursor, sa, sb);
+            if d < ctx.reach(SKETCH_PX, Pick::Axis { axis: ax.id }).0 {
+                return Some((Pick::Axis { axis: ax.id }, a.lerp(b, t.clamp(0.0, 1.0))));
+            }
+        }
+    }
+
+    // Curves of other visible sketches stay pickable (a sweep path, a revolve axis), like edges are.
+    for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) != ctx.active_sketch && ctx.doc.item_shown(s.id)) {
+        if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
+            let hit = sketch.plane.intersect_ray(o, d).unwrap_or(o);
+            return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit));
+        }
+    }
+
+    let face_hit = nearest_face(ctx, o, d);
+
+    if let Some(hit) = nearest_edge(ctx, cursor, None) {
+        return Some(hit);
     }
 
     // Regions of other visible sketches, if nearer than any face.

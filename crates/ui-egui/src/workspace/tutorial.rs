@@ -319,8 +319,10 @@ impl Workspace {
     fn tutorial_pull(&self, mm: f64) -> Option<Gesture> {
         let (base, dir, _, gain) = self.arrow_handle()?;
         let (s0, sdir, per_mm) = self.handle_frame(base, dir)?;
-        // (The fillet's ↕ sits just outside its point; the others' on it.)
-        let from = if matches!(self.tool, Tool::Fillet(_)) { s0 - sdir * 20.0 } else { s0 };
+        let from = match self.tool {
+            Tool::Fillet(_) => self.fillet_handle_frame().map_or_else(|| Self::chamfer_side_handle_center(s0, sdir), |(center, _)| center),
+            _ => s0,
+        };
         let by = (mm * per_mm / gain.max(1e-9)) as f32;
         let by = if by.abs() < 18.0 { 18.0 * by.signum() } else { by };
         Some(Gesture::Drag(from, from + sdir * by))

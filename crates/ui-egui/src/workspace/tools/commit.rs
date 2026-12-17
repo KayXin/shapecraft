@@ -284,6 +284,10 @@ impl Workspace {
                         self.tool = Tool::Idle;
                         self.session.selection.clear();
                     }
+                } else if t.op == "union" && !t.targets.is_empty() {
+                    // One body has nothing to join with: Done just ends it.
+                    self.tool = Tool::Idle;
+                    self.session.selection.clear();
                 }
             }
             Tool::BodyEdgeOffset(t) => {
@@ -493,6 +497,7 @@ impl Workspace {
                 if let Some(r) = typed {
                     let angle = self.sketch_cursor().map(|p| (p - c).to_angle()).unwrap_or(std::f64::consts::FRAC_PI_2);
                     self.add_polygon(c, r, angle);
+                    self.drive("radius", r.abs(), |_| 0.0);
                 }
             }
             // Applied live already: Return is Done (Replace Face, Project as Edge, Split Body).
@@ -629,7 +634,7 @@ impl Workspace {
     pub(in crate::workspace) fn apply_extrude(&mut self, t: &ExtrudeTool) -> bool {
         // A History step opened on the canvas: the handle worked on changes that step's distance or its draft.
         if let Some((i, _)) = t.step {
-            let params = if t.draft_active { json!({ "draft": t.draft }) } else { json!({ "distance": t.distance }) };
+            let params = t.step_params();
             let ok = t.distance.abs() > 1e-9 && self.run("edit_step", json!({ "step": i, "params": params })).is_some();
             self.tool = Tool::Extrude(ExtrudeTool { dragging: None, drafting: None, ..t.clone() });
             return ok || self.working.is_some();
@@ -659,6 +664,11 @@ impl Workspace {
 
     pub(in crate::workspace) fn apply_fillet(&mut self, t: &FilletTool) {
         if t.radius <= 1e-9 {
+            if t.is_single_at_zero() && self.is_live() {
+                self.session.drop_last_step();
+                self.live_step = None;
+                self.session.selection = t.edges.iter().map(|&edge| Pick::Edge { body: t.body, edge }).collect();
+            }
             return;
         }
         // A History step opened on the canvas: the pull changes that step.
@@ -670,6 +680,8 @@ impl Workspace {
         }
         let (id, params) = fillet_request(t, t.radius);
         if self.run_live(id, params, false) {
+            // Pulled, the tool is the one in use: Cancel and Done show, and clicks add edges to it.
+            self.predicted = false;
             // The rounded body isn't shown selected afterwards, as observed (307).
             self.session.selection.clear();
             self.tool = Tool::Fillet(FilletTool { dragging: None, ..t.clone() });

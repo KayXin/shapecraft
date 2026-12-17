@@ -724,10 +724,12 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
                     out.sketch_dot(plane.to_world(p), point_color, size, ring, c);
                 }
                 out.sketch_dot(plane.to_world((a + b) / 2.0), Rgba::hex(0xb266ff), MIDDLE, 0.0, c);
-            } else if let shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle } = *e {
+            } else if let shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle, .. } = *e {
                 // Corners join two sides: rings, like joined line ends; the middle a dot.
-                for p in shapecraft_doc::SketchEntity::polygon_points(center, radius, sides, angle).into_iter().take(sides as usize) {
-                    out.sketch_dot(plane.to_world(p), point_color, JOINED.0, JOINED.1, c);
+                let corners = shapecraft_doc::SketchEntity::polygon_points(center, radius, sides, angle);
+                for (p, q) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+                    out.sketch_dot(plane.to_world(*p), point_color, JOINED.0, JOINED.1, c);
+                    out.sketch_dot(plane.to_world(p.midpoint(*q)), Rgba::hex(0xb266ff), MIDDLE, 0.0, c);
                 }
                 out.sketch_dot(plane.to_world(center), point_color, POINT, 0.0, c);
             } else {
@@ -782,7 +784,7 @@ fn key_points(e: &shapecraft_doc::SketchEntity) -> Vec<DVec2> {
             ]
         }
         Circle { center, .. } => vec![center],
-        Polygon { center, radius, sides, angle } => {
+        Polygon { center, radius, sides, angle, .. } => {
             let mut v = shapecraft_doc::SketchEntity::polygon_points(center, radius, sides, angle);
             v.push(center);
             v

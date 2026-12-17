@@ -344,7 +344,8 @@ impl BooleanTool {
         if self.op == "subtract" && self.targets.contains(&body) {
             return;
         }
-        let list = if self.op == "subtract" { &mut self.tools } else { &mut self.targets };
+        // The first body clicked is the one cut from.
+        let list = if self.op == "subtract" && !self.targets.is_empty() { &mut self.tools } else { &mut self.targets };
         match list.iter().position(|b| *b == body) {
             Some(i) => {
                 list.remove(i);
@@ -1612,7 +1613,7 @@ impl RotateAxisTool {
             let (o, d) = self.axis?;
             return Some((
                 "move_faces",
-                json!({ "body": body.0, "faces": faces, "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle }),
+                json!({ "body": body.0, "faces": faces, "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy }),
             ));
         }
         if self.items.is_empty() {
@@ -1695,6 +1696,8 @@ pub struct FilletTool {
     pub dragging: Option<(egui::Pos2, f64)>,
     /// Bevel instead of round (the tool's Fillet / Chamfer switch).
     pub chamfer: bool,
+    /// The pull has chosen a direction, even if it is back at zero.
+    pub pulled: bool,
     /// A Two-Distance chamfer (its Type badge): `radius` runs along the first face, this along the other.
     pub two: Option<TwoDistance>,
     /// The first edge's two faces and the way along each from the anchor, for Two-Distance.
@@ -1729,6 +1732,50 @@ pub struct TwoDistance {
 }
 
 impl Tool {
+    /// Tools that finish on a click on empty canvas themselves, or take empty space as a target (Translate's end
+    /// point, Align's world planes): the shared empty-click Done leaves them alone.
+    pub fn keeps_own_empty_click(&self) -> bool {
+        match self {
+            Tool::Mirror(t) => !t.split,
+            _ => matches!(
+                self,
+                Tool::Translate { .. }
+                    | Tool::Align { .. }
+                    | Tool::Extrude(_)
+                    | Tool::Fillet(_)
+                    | Tool::Shell(_)
+                    | Tool::Move(_)
+                    | Tool::OffsetFace(_)
+                    | Tool::Scale(_)
+                    | Tool::Loft(_)
+                    | Tool::Sweep(_)
+                    | Tool::Fill(_)
+                    | Tool::Primitive(_)
+                    | Tool::Thread(_)
+            ),
+        }
+    }
+
+    /// Tools a click on empty canvas cancels while they have nothing to make yet.
+    pub fn empty_click_cancels(&self) -> bool {
+        match self {
+            Tool::Mirror(t) => t.split,
+            _ => matches!(
+                self,
+                Tool::Await { .. }
+                    | Tool::Revolve(_)
+                    | Tool::RotateAxis(_)
+                    | Tool::Pattern(_)
+                    | Tool::CircularPattern(_)
+                    | Tool::Boolean(_)
+                    | Tool::Onto(_)
+                    | Tool::OffsetPlane(_)
+                    | Tool::OffsetEdge(_)
+                    | Tool::BodyEdgeOffset(_)
+            ),
+        }
+    }
+
     /// The History step this tool has open on the canvas, and the undo depth when it opened.
     pub fn opened_step(&self) -> Option<(usize, usize)> {
         match self {
@@ -1737,6 +1784,19 @@ impl Tool {
             Tool::Shell(t) => t.step,
             _ => None,
         }
+    }
+
+    /// The History step this tool has open and the parameters a pull changes it with (its distance or draft, a
+    /// fillet's size, a shell's thickness).
+    pub fn step_edit(&self) -> Option<(usize, serde_json::Value)> {
+        let (step, _) = self.opened_step()?;
+        let params = match self {
+            Tool::Extrude(t) => t.step_params(),
+            Tool::Fillet(t) => fillet_request(t, t.radius).1,
+            Tool::Shell(t) => t.request(t.thickness).1,
+            _ => return None,
+        };
+        Some((step, params))
     }
 
     pub fn for_sketch_kind(kind: ToolKind) -> Tool {
@@ -1989,7 +2049,7 @@ impl Workspace {
     /// length.
     pub fn typed_kind(&self) -> VarKind {
         if let Some(edit) = &self.dim_edit {
-            return if edit.kind == super::viewport::DimKind::Angle { VarKind::Angle } else { VarKind::Length };
+            return edit.kind.typed();
         }
         match &self.tool {
             Tool::Scale(_) => VarKind::Number,

@@ -1,6 +1,6 @@
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3, Mat4};
 
-/// An orbit camera around `target`. Z is up, like the reference app.
+/// An orbit camera around `target`. Z is up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub target: DVec3,

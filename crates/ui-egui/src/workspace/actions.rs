@@ -145,6 +145,7 @@ impl Workspace {
                         }
                     }
                 }
+                self.undo_open_step();
                 self.numeric = None;
                 self.tool = Tool::Idle;
                 self.history.open = None;
@@ -502,6 +503,19 @@ impl Workspace {
     }
 
     /// Escape: leaves the running tool, then clears the selection.
+    /// Takes the open History step back to how it was when its card opened: card edits and pulls alike.
+    fn undo_open_step(&mut self) {
+        let Some((step, depth)) = self.history.open_depth.take() else { return };
+        if self.history.open != Some(step) {
+            return;
+        }
+        while self.session.undo_depth() > depth {
+            if self.run("undo", json!({})).is_none() {
+                break;
+            }
+        }
+    }
+
     pub fn escape(&mut self) {
         if self.section_pick.take().is_some() {
             return;
@@ -558,6 +572,7 @@ impl Workspace {
             return;
         }
         if self.history.open.is_some() && matches!(self.tool, Tool::Idle) && self.session.active_sketch.is_none() {
+            self.undo_open_step();
             self.history.open = None;
             self.history.editing = None;
             return;

@@ -53,7 +53,8 @@ fn boolean(s: &mut Session, p: &Params, op: BoolOp) -> Result<Value> {
         return mesh_boolean(s, p, op, target, &tools);
     }
     let tool_shapes = tools.iter().filter(|t| **t != target).map(|t| working_shape(s, *t, true)).collect::<Result<Vec<_>>>()?;
-    let shape = s.kernel.boolean_many(op, &working_shape(s, target, true)?, &tool_shapes)?;
+    let whole = working_shape(s, target, true)?;
+    let shape = s.kernel.boolean_many(op, &whole, &tool_shapes)?;
     // Keep Originals (observed 380, 383): "target" and/or "tools" stay as they were and the result is a new body.
     let keep = p.opt_str("keep").unwrap_or(if p.bool_or("keep", false) { "all" } else { "none" }).to_string();
     let (keep_target, keep_tools) = match keep.as_str() {
@@ -69,13 +70,9 @@ fn boolean(s: &mut Session, p: &Params, op: BoolOp) -> Result<Value> {
     }
     let mut whose = vec![None; pieces.len()];
     if op == BoolOp::Union && pieces.len() > 1 {
-        let mut measures = pieces.iter().map(|p| exact_measure(s, p)).collect::<Result<Vec<_>>>()?;
-        let mut wholes = Vec::new();
-        for id in std::iter::once(&target).chain(tools.iter().filter(|t| **t != target)) {
-            let (bounds, volume) = exact_measure(s, &working_shape(s, *id, true)?)?;
-            wholes.push(Whole { id: *id, bounds, volume });
-        }
-        whose = untouched(&mut pieces, &mut measures, &wholes, target);
+        let ids = std::iter::once(target).chain(tools.iter().copied().filter(|t| *t != target));
+        whose = untouched_exact(s, &pieces, ids.zip(std::iter::once(&whole).chain(&tool_shapes)).collect())?;
+        target_first(&mut pieces, &mut whose, target);
     }
     let note = apart_note(s, &whose, 1 + tool_shapes.len());
     let name = joined_name(s, &whose, target, tools.as_slice());
@@ -139,16 +136,13 @@ struct Whole {
 
 impl Whole {
     fn is(&self, bounds: (DVec3, DVec3), volume: f64) -> bool {
-        let tol = 1e-6 * (self.bounds.1 - self.bounds.0).length().max(1.0);
-        bounds.0.distance(self.bounds.0) < tol
-            && bounds.1.distance(self.bounds.1) < tol
-            && (volume - self.volume).abs() < 1e-6 * self.volume.abs().max(1e-9)
+        self.sized(bounds) && (volume - self.volume).abs() < 1e-6 * self.volume.abs().max(1e-9)
     }
-}
 
-fn exact_measure(s: &Session, shape: &Shape) -> Result<((DVec3, DVec3), f64)> {
-    let b = s.kernel.bounds(shape)?;
-    Ok(((b.min, b.max), s.kernel.mass_props(shape)?.volume))
+    fn sized(&self, bounds: (DVec3, DVec3)) -> bool {
+        let tol = 1e-6 * (self.bounds.1 - self.bounds.0).length().max(1.0);
+        bounds.0.distance(self.bounds.0) < tol && bounds.1.distance(self.bounds.1) < tol
+    }
 }
 
 fn mesh_measure(f: &Facets) -> ((DVec3, DVec3), f64) {
@@ -165,19 +159,60 @@ fn mesh_measure(f: &Facets) -> ((DVec3, DVec3), f64) {
     (bounds, volume)
 }
 
-/// Which of the bodies that went into a Union came out untouched (they met none of the others), by piece. The
-/// target's piece comes first: its own, or else the first joined one. Such a piece stays a body under its own name, as observed (the step still
-/// counts: edit the bodies until they meet and it joins them).
-fn untouched<T>(pieces: &mut [T], measures: &mut [((DVec3, DVec3), f64)], wholes: &[Whole], target: ItemId) -> Vec<Option<ItemId>> {
+/// Which of the bodies that went into a Union came out untouched (they met none of the others), by piece. Such a
+/// piece stays a body under its own name, as observed (the step still counts: edit the bodies until they meet and it
+/// joins them).
+fn untouched(measures: &[((DVec3, DVec3), f64)], wholes: &[Whole]) -> Vec<Option<ItemId>> {
     let mut left: Vec<&Whole> = wholes.iter().collect();
-    let mut out: Vec<Option<ItemId>> =
-        measures.iter().map(|(b, v)| left.iter().position(|w| w.is(*b, *v)).map(|i| left.remove(i).id)).collect();
-    if let Some(i) = out.iter().position(|o| *o == Some(target)).or_else(|| out.iter().position(Option::is_none)) {
-        pieces[..=i].rotate_right(1);
-        measures[..=i].rotate_right(1);
-        out[..=i].rotate_right(1);
+    measures.iter().map(|(b, v)| left.iter().position(|w| w.is(*b, *v)).map(|i| left.remove(i).id)).collect()
+}
+
+/// `untouched` for exact bodies. Most come out with the very faces they went in with; only the others are measured,
+/// and their volumes only where the sizes agree (exact volumes of 50 detailed bodies took a minute, #162).
+fn untouched_exact(s: &Session, pieces: &[Shape], mut left: Vec<(ItemId, &Shape)>) -> Result<Vec<Option<ItemId>>> {
+    let mut out = vec![None; pieces.len()];
+    for (piece, whose) in pieces.iter().zip(&mut out) {
+        for i in 0..left.len() {
+            if s.kernel.same_faces(left[i].1, piece)? {
+                *whose = Some(left.remove(i).0);
+                break;
+            }
+        }
     }
-    out
+    if left.is_empty() || out.iter().all(Option::is_some) {
+        return Ok(out);
+    }
+    let boxes = left.iter().map(|(_, shape)| s.kernel.bounds(shape)).collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut taken = vec![false; left.len()];
+    for (piece, whose) in pieces.iter().zip(&mut out).filter(|(_, o)| o.is_none()) {
+        let bounds = s.kernel.bounds(piece)?;
+        let mut volume = None;
+        for (i, (id, shape)) in left.iter().enumerate() {
+            let whole = Whole { id: *id, bounds: (boxes[i].min, boxes[i].max), volume: 0.0 };
+            if taken[i] || !whole.sized((bounds.min, bounds.max)) {
+                continue;
+            }
+            let v = match volume {
+                Some(v) => v,
+                None => *volume.insert(s.kernel.mass_props(piece)?.volume),
+            };
+            let whole = Whole { volume: s.kernel.mass_props(shape)?.volume, ..whole };
+            if whole.is((bounds.min, bounds.max), v) {
+                taken[i] = true;
+                *whose = Some(*id);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Puts the target's piece first: its own, or else the first joined one.
+fn target_first<T>(pieces: &mut [T], whose: &mut [Option<ItemId>], target: ItemId) {
+    if let Some(i) = whose.iter().position(|o| *o == Some(target)).or_else(|| whose.iter().position(Option::is_none)) {
+        pieces[..=i].rotate_right(1);
+        whose[..=i].rotate_right(1);
+    }
 }
 
 /// What a Union says when some of its bodies met nothing (#92).
@@ -224,7 +259,7 @@ fn mesh_boolean(s: &mut Session, p: &Params, op: BoolOp, target: ItemId, tools: 
     let mut pieces = pieces;
     let mut whose = vec![None; pieces.len()];
     if op == BoolOp::Union && pieces.len() > 1 {
-        let mut measures: Vec<_> = pieces.iter().map(mesh_measure).collect();
+        let measures: Vec<_> = pieces.iter().map(mesh_measure).collect();
         let ids = std::iter::once(target).chain(tools.iter().copied().filter(|t| *t != target));
         let wholes: Vec<Whole> = ids
             .zip(std::iter::once(&target_facets).chain(&tool_facets))
@@ -233,7 +268,8 @@ fn mesh_boolean(s: &mut Session, p: &Params, op: BoolOp, target: ItemId, tools: 
                 Whole { id, bounds, volume }
             })
             .collect();
-        whose = untouched(&mut pieces, &mut measures, &wholes, target);
+        whose = untouched(&measures, &wholes);
+        target_first(&mut pieces, &mut whose, target);
     }
     let note = apart_note(s, &whose, 1 + tool_facets.len());
     let name = joined_name(s, &whose, target, tools);

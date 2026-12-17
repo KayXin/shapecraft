@@ -762,7 +762,9 @@ pub fn with_params(e: &SketchEntity, v: &[f64]) -> SketchEntity {
         SketchEntity::Line { .. } => SketchEntity::Line { a: p(0), b: p(2) },
         SketchEntity::Rectangle { .. } => SketchEntity::Rectangle { min: p(0), max: p(2) },
         SketchEntity::Circle { .. } => SketchEntity::Circle { center: p(0), radius: s(2) },
-        SketchEntity::Polygon { sides, .. } => SketchEntity::Polygon { center: p(0), radius: s(2), sides: *sides, angle: s(3) },
+        SketchEntity::Polygon { sides, inner, .. } => {
+            SketchEntity::Polygon { center: p(0), radius: s(2), sides: *sides, angle: s(3), inner: *inner }
+        }
         SketchEntity::Arc { .. } => SketchEntity::Arc { a: p(0), mid: p(2), b: p(4) },
         SketchEntity::Ellipse { .. } => SketchEntity::Ellipse { center: p(0), rx: s(2), ry: s(3), angle: s(4) },
         SketchEntity::Spline { points } => SketchEntity::Spline { points: (0..points.len()).map(|i| p(i * 2)).collect() },
@@ -785,7 +787,7 @@ pub fn points(e: &SketchEntity) -> Vec<DVec2> {
         SketchEntity::Line { a, b } => vec![*a, *b],
         SketchEntity::Rectangle { min, max } => vec![*min, DVec2::new(max.x, min.y), *max, DVec2::new(min.x, max.y), (*min + *max) / 2.0],
         SketchEntity::Circle { center, .. } | SketchEntity::Ellipse { center, .. } => vec![*center],
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => {
             std::iter::once(*center).chain((0..*sides).map(|i| polygon_corner(*center, *radius, *sides, *angle, i))).collect()
         }
         SketchEntity::Arc { a, mid, b } => {
@@ -816,17 +818,17 @@ pub fn with_point(e: &SketchEntity, index: usize, to: DVec2) -> Option<SketchEnt
         }
         SketchEntity::Circle { center, radius } => SketchEntity::Circle { center: *center + by, radius: *radius },
         SketchEntity::Ellipse { center, rx, ry, angle } => SketchEntity::Ellipse { center: *center + by, rx: *rx, ry: *ry, angle: *angle },
-        SketchEntity::Polygon { center, radius, sides, angle } if index == 0 => {
-            SketchEntity::Polygon { center: *center + by, radius: *radius, sides: *sides, angle: *angle }
+        SketchEntity::Polygon { center, radius, sides, angle, inner } if index == 0 => {
+            SketchEntity::Polygon { center: *center + by, radius: *radius, sides: *sides, angle: *angle, inner: *inner }
         }
-        SketchEntity::Polygon { center, sides, .. } => {
+        SketchEntity::Polygon { center, sides, inner, .. } => {
             let d = to - *center;
             let radius = d.length();
             if radius < 1e-9 {
                 return None;
             }
             let angle = d.y.atan2(d.x) - std::f64::consts::TAU * (index - 1) as f64 / (*sides).max(3) as f64;
-            SketchEntity::Polygon { center: *center, radius, sides: *sides, angle }
+            SketchEntity::Polygon { center: *center, radius, sides: *sides, angle, inner: *inner }
         }
         SketchEntity::Arc { a, mid, b } => match index {
             0 => SketchEntity::Arc { a: to, mid: *mid, b: *b },
@@ -857,7 +859,7 @@ pub fn segments(e: &SketchEntity) -> Vec<(DVec2, DVec2)> {
             let c = points(e);
             (0..4).map(|i| (c[i], c[(i + 1) % 4])).collect()
         }
-        SketchEntity::Polygon { center, radius, sides, angle } => (0..*sides)
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => (0..*sides)
             .map(|i| (polygon_corner(*center, *radius, *sides, *angle, i), polygon_corner(*center, *radius, *sides, *angle, i + 1)))
             .collect(),
         _ => Vec::new(),
@@ -901,16 +903,23 @@ pub fn point_of(es: &[SketchEntity], el: Element) -> Option<DVec2> {
     }
 }
 
-fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
+/// The endpoints of a straight sketch segment or body edge.
+pub fn segment_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, DVec2)> {
     match el {
         Element::Segment { entity, index } => segments(es.get(entity as usize)?).get(index as usize).copied(),
+        Element::BodyEdge { shape: shape @ EdgeShape::Line(_), .. } => match shape.entity() {
+            SketchEntity::Line { a, b } => Some((a, b)),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-fn curve_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
+/// The center and radius of a round sketch curve or body edge.
+pub fn curve_of(es: &[SketchEntity], el: Element) -> Option<(DVec2, f64)> {
     match el {
         Element::Curve { entity } => curve(es.get(entity as usize)?),
+        Element::BodyEdge { shape: shape @ (EdgeShape::Circle(_) | EdgeShape::Arc(_)), .. } => curve(&shape.entity()),
         _ => None,
     }
 }
@@ -1020,6 +1029,8 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         Constraint::Tangent { a, b, inside } => match (segment_of(es, a), curve_of(es, b)) {
             // The line touches the circle at its own end (the one nearer the touching point):
             // its length follows the circle (#120).
+            // A body's edge can't change length: the curve touches it anywhere along.
+            (Some(s), Some((c, r))) if a.on_body() => vec![line_distance(c, s).abs() - r],
             (Some(s), Some((c, r))) => {
                 // Second residual: the end is the foot of the perpendicular from the center (well conditioned,
                 // unlike "the end lies on the circle", which is flat where the line touches).
@@ -1062,6 +1073,12 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         Constraint::PointDistance { a, b, value, .. } => {
             let p = point_of(es, a)?;
             match b {
+                Element::BodyEdge { .. } => {
+                    let (start, end) = segment_of(es, a)?;
+                    let edge = segment_of(es, b)?;
+                    let (d0, d1) = (line_distance(start, edge), line_distance(end, edge));
+                    vec![((d0 + d1) / 2.0).abs() - value, d1 - d0]
+                }
                 Element::Segment { .. } => vec![line_distance(p, segment_of(es, b)?).abs() - value],
                 _ => vec![p.distance(point_of(es, b)?) - value],
             }
@@ -1075,7 +1092,7 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         }
         Constraint::Angle { a, b, value } => {
             let (s, t) = (segment_of(es, a)?, segment_of(es, b)?);
-            let (_, d1, d2) = corner_rays(s, t);
+            let (_, d1, d2) = angle_rays(s, t, Some(value));
             let scale = (s.0.distance(s.1) + t.0.distance(t.1)) / 2.0;
             vec![(ray_angle(d1, d2) - value.to_radians()) * scale]
         }
@@ -1088,6 +1105,35 @@ pub fn corner_rays(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> (DVec2, DVec2, DVec2
     let pairs = [(s.0, s.1, t.0, t.1), (s.0, s.1, t.1, t.0), (s.1, s.0, t.0, t.1), (s.1, s.0, t.1, t.0)];
     let (c, sf, tc, tf) = pairs.into_iter().min_by(|p, q| p.0.distance(p.2).total_cmp(&q.0.distance(q.2))).unwrap_or(pairs[0]);
     (c, sf - c, tf - tc)
+}
+
+/// Whether two straight sides touch at an end.
+pub fn share_corner(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> bool {
+    let size = 1.0 + [s.0, s.1, t.0, t.1].into_iter().map(DVec2::length).fold(0.0, f64::max);
+    [s.0, s.1].into_iter().any(|p| [t.0, t.1].into_iter().any(|q| p.distance(q) < 1e-6 * size))
+}
+
+/// Where the lines two straight sides lie on cross; `None` when they are parallel.
+fn crossing(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> Option<DVec2> {
+    let (u, v) = ((s.1 - s.0).try_normalize()?, (t.1 - t.0).try_normalize()?);
+    let sin = cross(u, v);
+    (sin.abs() > 1e-9).then(|| s.0 + u * (cross(t.0 - s.0, v) / sin)).filter(|p| p.is_finite())
+}
+
+/// The corner an angle between two straight sides is measured at, and the rays along them. Sides that touch meet at
+/// their shared end ([`corner_rays`]); the others where they would if they ran on, each ray towards its side's far
+/// end. Two lines make two angles where they cross: a kept one (`value`, in degrees) is read as the one nearer to it,
+/// so it holds while the sides slide past each other.
+pub fn angle_rays(s: (DVec2, DVec2), t: (DVec2, DVec2), value: Option<f64>) -> (DVec2, DVec2, DVec2) {
+    let ends = corner_rays(s, t);
+    if share_corner(s, t) {
+        return ends;
+    }
+    let Some(at) = crossing(s, t) else { return ends };
+    let ray = |(a, b): (DVec2, DVec2)| if a.distance(at) <= b.distance(at) { b - a } else { a - b };
+    let (d1, d2) = (ray(s), ray(t));
+    let off = |d1| value.map_or(0.0, |v| (ray_angle(d1, d2) - v.to_radians()).abs());
+    (at, if off(-d1) < off(d1) { -d1 } else { d1 }, d2)
 }
 
 /// The unsigned angle between two rays, 0..π.
@@ -1928,7 +1974,7 @@ mod tests {
             with_point(&rect, 4, DVec2::new(3.0, 1.0)),
             Some(SketchEntity::Rectangle { min: DVec2::new(1.0, 0.0), max: DVec2::new(5.0, 2.0) })
         );
-        let poly = SketchEntity::Polygon { center: DVec2::ZERO, radius: 1.0, sides: 4, angle: 0.0 };
+        let poly = SketchEntity::Polygon { center: DVec2::ZERO, radius: 1.0, sides: 4, angle: 0.0, inner: false };
         let Some(SketchEntity::Polygon { radius, angle, .. }) = with_point(&poly, 1, DVec2::new(0.0, 2.0)) else { panic!() };
         assert!((radius - 2.0).abs() < 1e-12 && (angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(with_point(&line, 7, DVec2::ZERO), None);
@@ -2175,7 +2221,7 @@ pub(crate) mod offset_tests {
     #[test]
     fn an_offset_holds_at_its_distance() {
         let arc = |r: f64| SketchEntity::Arc { a: DVec2::new(r, 0.0), mid: DVec2::from_angle(0.7) * r, b: DVec2::new(0.0, r) };
-        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::new(3.0, 1.0), radius, sides: 6, angle: 0.2 };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::new(3.0, 1.0), radius, sides: 6, angle: 0.2, inner: false };
         let arcs = vec![arc(10.0), arc(8.0)];
         let hexagons = vec![hexagon(10.0), hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos())];
         let cases = [
@@ -2195,7 +2241,7 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn a_polygons_side_pairs_with_a_line() {
-        let hexagon = SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides: 6, angle: 0.0 };
+        let hexagon = SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides: 6, angle: 0.0, inner: false };
         let (a, b) = segments(&hexagon)[2];
         let n = (b - a).normalize().perp() * -2.0;
         let es = vec![hexagon, SketchEntity::Line { a: b + n, b: a + n }];
@@ -2221,7 +2267,7 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn a_polygon_without_sides_has_no_offset_ends() {
-        let polygon = |radius: f64, sides| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides, angle: 0.0 };
+        let polygon = |radius: f64, sides| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides, angle: 0.0, inner: false };
         let pair = OffsetPair { source: Element::Curve { entity: 0 }, copy: Element::Curve { entity: 1 }, side: 1 };
         let c = Constraint::Offset { pairs: vec![pair], value: 2.0, at: OffsetSpot::default() };
         assert_eq!(offset_ends(&[polygon(10.0, 0), polygon(12.0, 6)], &c), None);
@@ -2315,7 +2361,7 @@ pub(crate) mod offset_tests {
     fn a_spot_on_an_arc_or_a_polygon_comes_back() {
         let arc = SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::from_angle(-0.7) * 10.0, b: DVec2::new(0.0, -10.0) };
         let out = SketchEntity::Arc { a: DVec2::new(12.0, 0.0), mid: DVec2::from_angle(-0.7) * 12.0, b: DVec2::new(0.0, -12.0) };
-        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides: 6, angle: 0.0 };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides: 6, angle: 0.0, inner: false };
         let grown = hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos());
         let corners = segments(&hexagon(10.0))[4];
         for (es, p) in [(vec![arc, out], DVec2::from_angle(-0.3) * 10.0), (vec![hexagon(10.0), grown], corners.0.lerp(corners.1, 0.3))] {
@@ -2507,5 +2553,78 @@ mod placing_tests {
         assert_ne!(plain, placed);
         assert_eq!(residuals(&es, &plain), residuals(&es, &placed));
         assert_eq!(solve(&es, &[plain], &BTreeSet::new()), solve(&es, &[placed], &BTreeSet::new()));
+    }
+
+    #[test]
+    fn round_and_straight_body_edges_meet_the_constraints() {
+        let rim = Element::BodyEdge {
+            body: ItemId(1),
+            edge: 3,
+            shape: EdgeShape::of(&SketchEntity::Circle { center: DVec2::new(50.0, 0.0), radius: 5.0 }).unwrap(),
+        };
+        let side = Element::BodyEdge {
+            body: ItemId(1),
+            edge: 4,
+            shape: EdgeShape::of(&SketchEntity::Line { a: DVec2::new(-200.0, -100.0), b: DVec2::new(200.0, -100.0) }).unwrap(),
+        };
+        let es = vec![
+            SketchEntity::Circle { center: DVec2::new(60.0, 10.0), radius: 20.0 },
+            SketchEntity::Line { a: DVec2::new(0.0, 0.0), b: DVec2::new(10.0, 30.0) },
+        ];
+        let circle = Element::Curve { entity: 0 };
+        let line = Element::Segment { entity: 1, index: 0 };
+        for c in [
+            Constraint::Concentric { a: circle, b: rim },
+            Constraint::Equal { a: circle, b: rim },
+            Constraint::Parallel { a: line, b: side },
+        ] {
+            let all = vec![c.clone()];
+            let solved = solve(&es, &all, &BTreeSet::new()).unwrap_or_else(|| panic!("{c:?}"));
+            assert!(residuals(&solved, &c).unwrap().iter().all(|r| r.abs() < 1e-6), "{c:?}");
+        }
+        let concentric = solve(&es, &[Constraint::Concentric { a: circle, b: rim }], &BTreeSet::new()).unwrap();
+        assert!(
+            matches!(concentric[0], SketchEntity::Circle { center, radius } if center.distance(DVec2::new(50.0, 0.0)) < 1e-6 && (radius - 20.0).abs() < 1e-6)
+        );
+    }
+}
+
+#[cfg(test)]
+mod angle_tests {
+    use super::*;
+
+    fn seg(a: (f64, f64), b: (f64, f64)) -> (DVec2, DVec2) {
+        (DVec2::new(a.0, a.1), DVec2::new(b.0, b.1))
+    }
+
+    #[test]
+    fn lines_apart_are_measured_where_they_would_meet() {
+        // Along x, and up at 45 degrees from the origin: they'd meet there, whichever way each was drawn.
+        let s = seg((5.0, 0.0), (20.0, 0.0));
+        for t in [seg((8.0, 8.0), (12.0, 12.0)), seg((12.0, 12.0), (8.0, 8.0))] {
+            let (at, d1, d2) = angle_rays(s, t, None);
+            assert!(at.length() < 1e-9, "{at}");
+            assert!((ray_angle(d1, d2).to_degrees() - 45.0).abs() < 1e-9);
+        }
+        // Parallel ones never meet: read from their ends.
+        let t = seg((5.0, 3.0), (20.0, 3.0));
+        assert_eq!(angle_rays(s, t, None), corner_rays(s, t));
+    }
+
+    #[test]
+    fn a_shared_corner_stays_the_corner() {
+        let (s, t) = (seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 5.0)));
+        assert_eq!(angle_rays(s, t, Some(90.0)), corner_rays(s, t));
+    }
+
+    /// An angle kept from the ends nearest each other, as earlier versions read it, still holds.
+    #[test]
+    fn a_kept_angle_keeps_its_reading() {
+        let (s, t) = (seg((0.0, 0.0), (10.0, 0.0)), seg((9.0, 1.0), (30.0, 3.0)));
+        let before = ray_angle(corner_rays(s, t).1, corner_rays(s, t).2).to_degrees();
+        let (_, d1, d2) = angle_rays(s, t, Some(before));
+        assert!(before > 170.0 && (ray_angle(d1, d2).to_degrees() - before).abs() < 1e-9, "{before}");
+        let (_, d1, d2) = angle_rays(s, t, None);
+        assert!(ray_angle(d1, d2).to_degrees() < 10.0);
     }
 }

@@ -570,7 +570,110 @@ fn a_cap_at_the_pole_of_a_self_crossing_ring_stays_small() {
         }
         let found = kernel.mass_props(&shape).unwrap().volume;
         assert!((found - volume).abs() < 1e-5, "{major}: {found} for {volume}");
+        // Out to a STEP file and back, the surface written as its arc; then as the whole circle (older files) and as a
+        // plain ring (other programs), where only the corners of the face tell which side of the axis is meant.
+        let path = std::env::temp_dir().join(format!("sc-step-cap-{}-{major}.step", std::process::id()));
+        kernel.write_step(std::slice::from_ref(&shape), &path).unwrap();
+        let ours = std::fs::read_to_string(&path).unwrap();
+        let at = ours.find("SURFACE_OF_REVOLUTION('',#").unwrap();
+        let (head, rest) = ours.split_at(at);
+        let rest = &rest[rest.find(';').unwrap()..];
+        let axes = |x: f64, n: &str| {
+            format!(
+                "#90002 = AXIS2_PLACEMENT_3D('',#90003,#90004,#90005);\n#90003 = CARTESIAN_POINT('',({x:?},0.,0.));\n\
+                 #90004 = DIRECTION('',({n}));\n#90005 = DIRECTION('',(1.,0.,0.));\n"
+            )
+        };
+        let more = |text: String, extra: String| {
+            let end = text.rfind("ENDSEC;").unwrap();
+            format!("{}{extra}{}", &text[..end], &text[end..])
+        };
+        let circle = more(
+            format!("{head}SURFACE_OF_REVOLUTION('',#90001,#90006){rest}"),
+            format!(
+                "#90001 = CIRCLE('',#90002,5.);\n{}#90006 = AXIS1_PLACEMENT('',#90007,#90008);\n\
+                 #90007 = CARTESIAN_POINT('',(0.,0.,0.));\n#90008 = DIRECTION('',(0.,0.,1.));\n",
+                axes(major, "0.,-1.,0.")
+            ),
+        );
+        let mut files = vec![ours.clone(), circle];
+        if major > 0.0 {
+            files.push(more(format!("{head}TOROIDAL_SURFACE('',#90002,2.,5.){rest}"), axes(0.0, "0.,0.,1.")));
+        }
+        for (i, text) in files.iter().enumerate() {
+            std::fs::write(&path, text).unwrap();
+            let back = kernel.read_step(&path).unwrap();
+            assert_eq!(back.len(), 1);
+            let found = kernel.mass_props(&back[0]).unwrap().volume;
+            assert!((found - volume).abs() < 1e-5, "{major}, file {i}: {found} for {volume}");
+            let (lo, hi) = kernel.tessellate(&back[0], 0.02).unwrap().bounds().unwrap();
+            assert!(lo[2] > -1e-4 && f64::from(hi[2]) < top(r).max(top(0.0)) + 1e-4, "{major}, file {i}: {lo:?} {hi:?}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
+}
+
+/// A rod's end rounded by more than the flat it leaves: the round lies on a ring that crosses itself, but between two
+/// rims, away from the axis. It goes round once after a STEP file, not twice.
+#[test]
+fn a_round_bigger_than_the_flat_it_leaves_survives_step() {
+    use shapecraft_kernel::brep::*;
+    let kernel = k();
+    let (major, minor, long) = (0.2f64, 0.25f64, 3.0f64);
+    // Along x, the wide rim drawn the other way round, as rims often are.
+    let (along, up) = (DVec3::new(1.0, -1.9e-16, -1.2e-16), DVec3::Z);
+    let circle = |z: f64, radius: f64, normal: DVec3| Curve::Circle { center: DVec3::X * z, normal, x: up, radius };
+    let rim = |edge, forward| vec![Fin { edge, forward, pcurve: None }];
+    let face = |surface, loops| Face { surface, flip: false, loops, color: None };
+    let edge = |c| Edge { curve: Some(c), reversed: false, start: None, end: None, tolerance: None };
+    let rod = Brep {
+        kind: BodyKind::Solid,
+        surfaces: vec![
+            Surface::Torus { center: DVec3::X * long, axis: along, x: up, major, minor },
+            Surface::Cylinder { origin: DVec3::ZERO, axis: along, x: up, radius: major + minor },
+            Surface::Plane { origin: DVec3::ZERO, normal: -along, x: up },
+            Surface::Plane { origin: DVec3::X * (long + minor), normal: along, x: up },
+        ],
+        curves: vec![circle(long + minor, major, along), circle(long, major + minor, -along), circle(0.0, major + minor, along)],
+        edges: vec![edge(0), edge(1), edge(2)],
+        faces: vec![
+            face(0, vec![rim(1, false), rim(0, false)]),
+            face(1, vec![rim(2, true), rim(1, true)]),
+            face(2, vec![rim(2, false)]),
+            face(3, vec![rim(0, true)]),
+        ],
+        shells: vec![vec![0, 1, 2, 3]],
+        ..Brep::default()
+    };
+    let pi = std::f64::consts::PI;
+    let round = 2.0 * pi * minor * (major * pi / 2.0 + minor);
+    let area = round + 2.0 * pi * (major + minor) * long + pi * (major + minor).powi(2) + pi * major * major;
+    let shape = kernel.from_brep(&rod).unwrap();
+    let found = kernel.mass_props(&shape).unwrap();
+    assert!((found.area - area).abs() < 1e-5, "{} for {area}", found.area);
+    let path = std::env::temp_dir().join(format!("sc-step-round-{}.step", std::process::id()));
+    kernel.write_step(std::slice::from_ref(&shape), &path).unwrap();
+    // As other programs write it: a quarter arc, ending at the rims, turned round the axis.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let at = ["SURFACE_OF_REVOLUTION(", "TOROIDAL_SURFACE("].iter().find_map(|s| text.find(s)).unwrap();
+    let rest = at + text[at..].find(';').unwrap();
+    let end = text.rfind("ENDSEC;").unwrap();
+    let arc = format!(
+        "#90001 = ( BOUNDED_CURVE() B_SPLINE_CURVE(2,(#90002,#90003,#90004),.UNSPECIFIED.,.F.,.F.) \
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.PIECEWISE_BEZIER_KNOTS.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() \
+         RATIONAL_B_SPLINE_CURVE((1.,{:?},1.)) REPRESENTATION_ITEM('') );\n\
+         #90002 = CARTESIAN_POINT('',(3.,0.,0.45));\n#90003 = CARTESIAN_POINT('',(3.25,0.,0.45));\n\
+         #90004 = CARTESIAN_POINT('',(3.25,0.,0.2));\n#90005 = AXIS1_PLACEMENT('',#90006,#90007);\n\
+         #90006 = CARTESIAN_POINT('',(3.,0.,0.));\n#90007 = DIRECTION('',(1.,0.,0.));\n",
+        std::f64::consts::FRAC_1_SQRT_2
+    );
+    let turned = format!("{}SURFACE_OF_REVOLUTION('',#90001,#90005){}{arc}{}", &text[..at], &text[rest..end], &text[end..]);
+    std::fs::write(&path, turned).unwrap();
+    let back = kernel.read_step(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let again = kernel.mass_props(&back[0]).unwrap();
+    assert!((again.area - area).abs() < 1e-5, "{} for {area}", again.area);
+    assert!((again.volume - found.volume).abs() < 1e-6, "{} for {}", again.volume, found.volume);
 }
 
 /// A rim in two halves on one closed curve: one of them runs over the place where the curve starts.
@@ -943,6 +1046,55 @@ fn step_keeps_colours_set_on_single_faces() {
         let (face, got) = read.face_colors.iter().find(|(f, _)| normal(shape, *f).dot(normal(&block, want_face)) > 0.999).unwrap();
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "face {face}: {got:?}");
     }
+}
+
+/// Parts that are placements of one shape all go out in a STEP file: the one it was made from, one in the same place as
+/// another and one with a painted face too, inside assemblies or not.
+#[test]
+fn step_writes_every_placement_of_a_shared_shape() {
+    let k = k();
+    let block = k.extrude_polygon(&rect(20.0, 10.0), DVec3::new(0.0, 0.0, 8.0)).unwrap();
+    let at =
+        |x: f64| k.placed(&block, &Place { rot: shapecraft_kernel::DMat3::IDENTITY, shift: DVec3::new(x, 0.0, 0.0) }).unwrap().unwrap();
+    for folder in [vec![], vec!["Frame".to_string()]] {
+        let part = |shape: Shape, name: &str, face_colors| {
+            (shape, PartInfo { name: Some(name.into()), color: None, path: folder.clone(), face_colors })
+        };
+        let parts = [
+            part(block.clone(), "First", vec![]),
+            part(at(50.0), "Moved", vec![]),
+            part(at(50.0), "Same place", vec![]),
+            part(at(100.0), "Painted", vec![(0, [1.0, 0.0, 0.0])]),
+            (at(150.0), PartInfo { name: Some("Blue".into()), color: Some([0.0, 0.0, 1.0]), path: folder.clone(), face_colors: vec![] }),
+        ];
+        let path = std::env::temp_dir().join(format!("sc-step-placements-{}-{}.step", std::process::id(), folder.len()));
+        k.write_step_parts(&parts, &path, 214).unwrap();
+        let back = k.read_step_parts(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(back.len(), 5, "{folder:?}");
+        for (shape, want) in &parts {
+            let (got, info) = back.iter().find(|(_, i)| i.name == want.name).unwrap();
+            let (a, b) = (k.bounds(shape).unwrap(), k.bounds(got).unwrap());
+            assert!((a.min - b.min).length() < 1e-6 && (a.max - b.max).length() < 1e-6, "{:?}: {b:?}", want.name);
+            assert_eq!(info.face_colors.len(), want.face_colors.len(), "{:?}", want.name);
+            assert_eq!(info.path, folder);
+            assert_eq!(info.color.is_some(), want.color.is_some(), "{:?}", want.name);
+        }
+    }
+}
+
+/// A body joined with one that lies apart keeps its very faces, and so does one cut by a body that doesn't reach it: no
+/// geometry is worked out, so a face the kernel can't intersect is no reason to refuse.
+#[test]
+fn bodies_apart_are_joined_and_cut_as_they_are() {
+    let k = k();
+    let block = k.extrude_polygon(&rect(20.0, 10.0), DVec3::new(0.0, 0.0, 8.0)).unwrap();
+    let away = k.translate(&block, DVec3::new(50.0, 0.0, 0.0)).unwrap();
+    let tools = std::slice::from_ref(&away);
+    assert!(k.same_faces(&block, &k.boolean_many(BoolOp::Subtract, &block, tools).unwrap()).unwrap());
+    let both = k.boolean_many(BoolOp::Union, &block, tools).unwrap();
+    assert_eq!(k.face_count(&both).unwrap(), 12);
+    assert!((k.mass_props(&both).unwrap().volume - 3200.0).abs() < 1e-6);
 }
 
 /// A repaired shape's faces are traced back to the faces they came from, even when every face was made anew.
@@ -1920,5 +2072,76 @@ fn faces_of_a_turned_body_offset_both_ways() {
             let (a, b) = (volume(&body), volume(&turned));
             assert!((a - b).abs() < 1e-6 * a, "face {face} by {d}: {a} {b}");
         }
+    }
+}
+
+#[test]
+fn a_wedge_run_into_a_notched_block_leaves_no_loose_edge() {
+    // 100×60×20 block with a 20×20 notch through its height at x 40..60 on the front.
+    let block = k().make_box(DVec3::ZERO, DVec3::new(100.0, 60.0, 20.0)).unwrap();
+    let notch = k().make_box(DVec3::new(40.0, 0.0, 0.0), DVec3::new(20.0, 20.0, 20.0)).unwrap();
+    let notched = k().boolean(BoolOp::Subtract, &block, &notch).unwrap();
+    // A triangle on the notch's right wall pulled 30 mm across the notch and 10 mm into the block: its top edge
+    // lies in the block's top face for those 10 mm.
+    let tri = [DVec3::new(60.0, 20.0, 20.0), DVec3::new(60.0, 20.0, 0.0), DVec3::new(60.0, 0.0, 0.0)];
+    let wedge = k().extrude_polygon(&tri, DVec3::new(-30.0, 0.0, 0.0)).unwrap();
+    let joined = k().boolean(BoolOp::Union, &notched, &wedge).unwrap();
+    assert!((k().mass_props(&joined).unwrap().volume - 116_000.0).abs() < 1e-3);
+    assert_eq!(k().face_count(&joined).unwrap(), 10);
+    assert_eq!(k().edge_count(&joined).unwrap(), 22);
+}
+
+#[test]
+fn a_projected_line_survives_a_boolean_elsewhere() {
+    let block = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let top = (0..k().face_count(&block).unwrap()).find(|&f| k().face_plane(&block, f).unwrap().is_some_and(|p| p.normal.z > 0.9)).unwrap();
+    // One 8 mm edge along X above the top, projected: a line inside the top face that splits nothing.
+    let above = k().make_box(DVec3::new(4.0, 6.0, 15.0), DVec3::new(8.0, 2.0, 1.0)).unwrap();
+    let along_x = (0..k().edge_count(&above).unwrap())
+        .find(|&e| matches!(k().edge_curve(&above, e), Ok(EdgeCurve::Line { a, b }) if (b - a).x.abs() > 7.0))
+        .unwrap();
+    let lined = k().imprint(&block, top, &[(above, Some(along_x))]).unwrap();
+    assert_eq!(k().edge_count(&lined).unwrap(), 13);
+    let plain = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let side = k().make_box(DVec3::new(20.0, 14.0, 0.0), DVec3::new(5.0, 4.0, 4.0)).unwrap();
+    let hole = k().extrude_circle(DVec3::new(17.0, 17.0, 0.0), 1.0, DVec3::new(0.0, 0.0, 10.0)).unwrap();
+    for (op, tool) in [(BoolOp::Union, &side), (BoolOp::Subtract, &hole)] {
+        let with_line = k().boolean(op, &lined, tool).unwrap();
+        let without = k().boolean(op, &plain, tool).unwrap();
+        assert_eq!(k().edge_count(&with_line).unwrap(), k().edge_count(&without).unwrap() + 1, "{op:?}");
+    }
+}
+
+#[test]
+fn a_cylinder_on_a_box_keeps_its_seam() {
+    let body = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let cyl = k().extrude_circle(DVec3::new(10.0, 10.0, 10.0), 5.0, DVec3::new(0.0, 0.0, 10.0)).unwrap();
+    let joined = k().boolean(BoolOp::Union, &body, &cyl).unwrap();
+    // The box's 12 edges plus every edge of the cylinder (its base circle becomes the rim on the box's top).
+    assert_eq!(k().edge_count(&joined).unwrap(), 12 + k().edge_count(&cyl).unwrap());
+    assert_eq!(k().face_count(&joined).unwrap(), 8);
+}
+
+/// Many bodies joined or cut in one operation come out as one after another does; the ones that meet nothing are in the
+/// result with the very faces they had (#162).
+#[test]
+fn many_bodies_at_once_match_one_after_another() {
+    let kk = k();
+    let pin = |x: f64, y: f64| kk.extrude_circle(DVec3::new(x, y, -1.0), 2.0, DVec3::new(0.0, 0.0, 12.0)).unwrap();
+    let plate = kk.make_box(DVec3::ZERO, DVec3::new(60.0, 20.0, 5.0)).unwrap();
+    let far = kk.make_box(DVec3::new(200.0, 0.0, 0.0), DVec3::splat(10.0)).unwrap();
+    // Flush with the plate's end; two pins that overlap each other; one through the block's corner; one far away.
+    let block = kk.make_box(DVec3::new(60.0, 0.0, 0.0), DVec3::new(15.0, 20.0, 5.0)).unwrap();
+    let tools = vec![pin(10.0, 10.0), pin(12.0, 10.0), block, pin(75.0, 20.0), far.clone()];
+    let volume = |s: &Shape| kk.mass_props(s).unwrap().volume;
+    for op in [BoolOp::Union, BoolOp::Subtract] {
+        let at_once = kk.boolean_many(op, &plate, &tools).unwrap();
+        let in_turn = tools.iter().fold(plate.clone(), |a, t| kk.boolean(op, &a, t).unwrap());
+        assert!((volume(&at_once) - volume(&in_turn)).abs() < 1e-6, "{op:?}: {} {}", volume(&at_once), volume(&in_turn));
+        assert_eq!(kk.face_count(&at_once).unwrap(), kk.face_count(&in_turn).unwrap(), "{op:?}: no seams");
+        let pieces = kk.solids(&at_once).unwrap();
+        assert_eq!(pieces.len(), if op == BoolOp::Union { 2 } else { 1 });
+        assert_eq!(pieces.iter().filter(|p| kk.same_faces(&far, p).unwrap()).count(), pieces.len() - 1);
+        assert!(!pieces.iter().any(|p| kk.same_faces(&plate, p).unwrap()), "the plate was changed");
     }
 }

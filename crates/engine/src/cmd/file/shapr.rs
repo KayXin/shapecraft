@@ -1103,7 +1103,7 @@ fn shapr_sketch(sk: &Sketch) -> shapecraft_shapr::Sketch {
                 SketchEntity::Rectangle { min, max } => {
                     sides(&[*min, glam::DVec2::new(max.x, min.y), *max, glam::DVec2::new(min.x, max.y)]);
                 }
-                SketchEntity::Polygon { center, radius, sides: n, angle } => {
+                SketchEntity::Polygon { center, radius, sides: n, angle, .. } => {
                     let n = (*n).clamp(3, 1000);
                     let corners: Vec<glam::DVec2> = (0..n)
                         .map(|k| *center + glam::DVec2::from_angle(angle + std::f64::consts::TAU * k as f64 / n as f64) * *radius)
@@ -1358,7 +1358,7 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
                 }
                 C::PointDistance { a, b, value, .. } => K::PointLine { point: point(a)?, line: curve(b)?, value },
                 C::Angle { a, b, value } => {
-                    // The corner the two lines share, by their ends.
+                    // The corner the two lines share, by their ends; if they share none, the angle is where they'd cross.
                     let ends = |el: E| {
                         shapecraft_doc::constraints::segments(sk.entities.get(el.entity() as usize)?)
                             .get(match el {
@@ -1369,10 +1369,11 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
                     };
                     let (s, t) = (ends(a)?, ends(b)?);
                     let near = |p: glam::DVec2, q: glam::DVec2| p.distance(q) < 1e-6;
-                    let (a_end, b_end) = [(false, false), (false, true), (true, false), (true, true)]
+                    let corner = [(false, false), (false, true), (true, false), (true, true)]
                         .into_iter()
-                        .find(|&(x, y)| near(if x { s.1 } else { s.0 }, if y { t.1 } else { t.0 }))?;
-                    K::Angle { a: curve(a)?, b: curve(b)?, a_end, b_end, value: value.to_radians() }
+                        .find(|&(x, y)| near(if x { s.1 } else { s.0 }, if y { t.1 } else { t.0 }));
+                    let (a_end, b_end) = corner.unwrap_or_default();
+                    K::Angle { a: curve(a)?, b: curve(b)?, a_end, b_end, shared: corner.is_some(), value: value.to_radians() }
                 }
                 _ => return None,
             })

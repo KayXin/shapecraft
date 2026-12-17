@@ -20,11 +20,6 @@ const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
 
 impl Workspace {
-    /// A History step is under the pointer and its look is up (the model then draws see-through, #118).
-    pub(in crate::workspace) fn step_hovered(&self) -> bool {
-        !self.visualizing && self.history.hovered.is_some_and(|(_, seen)| self.now - seen < 0.1)
-    }
-
     pub(super) fn overlays(&self) -> Vec<Overlay> {
         let mut out = Vec::new();
         if self.view_opts.combs {
@@ -50,22 +45,17 @@ impl Workspace {
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba(120, 200, 240, 110) });
         }
-        // A History step under the pointer: what it made, as it was then, tinted green over everything (as observed).
-        // A step that took material away (a fillet, a cut): the faces it made green, what it took a dark see-through
-        // ghost (as observed; #118).
-        let look = self.history.hovered.and_then(|(step, _)| {
-            self.history
-                .removed
-                .as_ref()
-                .filter(|(s, r, l)| *s == step && *r == self.session.revision && !(l.gone.is_empty() && l.made.is_empty()))
-        });
-        if let (Some((_, seen)), Some((_, _, look))) = (self.history.hovered, look)
-            && self.now - seen < 0.1
+        // A History step under the pointer or open: what it made, as it was then, tinted green over everything. A
+        // step that took material away (a fillet, a cut): the faces it made green, what it took a dark see-through
+        // ghost (#118). Its look is worked out before the view draws (refresh_step_look).
+        let look = self.shown_look();
+        if let Some((_, look)) = look
+            && !(look.gone.is_empty() && look.made.is_empty())
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
-        } else if let Some((step, seen)) = self.history.hovered
-            && self.now - seen < 0.1
+            out.extend(look.outline.iter().map(|[a, b]| Overlay::Line { a: *a, b: *b, color: Rgba::hex(0x000000), width: 1.0 }));
+        } else if let Some((step, _)) = look
             && let Some(meshes) = self.session.step_result(step).or_else(|| self.history.touched_now(step, &self.session.doc))
         {
             const MAX_TRIANGLES: usize = 400_000;
@@ -435,7 +425,13 @@ impl Workspace {
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some((c, _))) => {
                 let r = ctr.distance(c);
                 if r > 0.0 {
-                    let e = SketchEntity::Polygon { center: *ctr, radius: r, sides: self.polygon_sides(), angle: (c - *ctr).to_angle() };
+                    let e = SketchEntity::Polygon {
+                        center: *ctr,
+                        radius: r,
+                        sides: self.polygon_sides(),
+                        angle: (c - *ctr).to_angle(),
+                        inner: false,
+                    };
                     for w in e.outline().windows(2) {
                         out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }

@@ -528,6 +528,12 @@ pub trait Kernel: Send + Sync {
         tools.iter().try_fold(target.clone(), |acc, t| self.boolean(op, &acc, t))
     }
 
+    /// Whether `b` has exactly the faces `a` has (the very same ones, as a body that came through a boolean untouched
+    /// does): quick where measuring both isn't. A kernel that can't tell says no.
+    fn same_faces(&self, _a: &Shape, _b: &Shape) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Rounds every edge of the shape. Per-edge selection comes with topology naming.
     fn fillet_all_edges(&self, shape: &Shape, radius: f64) -> Result<Shape>;
 
