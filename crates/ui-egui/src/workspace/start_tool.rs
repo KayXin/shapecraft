@@ -648,41 +648,17 @@ impl Workspace {
                     self.tool = Tool::Text { at: None, text: String::new(), size: 10.0, align: 0, angle: 0.0 };
                 }
             }
+            // Both reach the curves of every shown sketch, with or without one open (#176).
             ToolKind::Trim => {
-                // Outside a sketch: a picked sketch curve opens its sketch; nothing picked, it waits for one.
-                let curve = self.session.selection.iter().find_map(|p| match *p {
-                    Pick::SketchEntity { sketch, .. } => Some(sketch),
-                    _ => None,
-                });
-                if self.session.active_sketch.is_none()
-                    && let Some(sk) = curve
-                {
-                    self.open_sketch_in_place(sk);
-                }
-                if self.session.active_sketch.is_some() {
-                    self.remember("trim");
-                    self.tool = Tool::Trim { target: None };
-                } else {
-                    self.await_selection(ToolKind::Trim, "Select the parts of sketch curves between crossings to trim them away");
-                }
+                self.remember("trim");
+                self.session.selection.clear();
+                self.tool = Tool::Trim { target: None };
             }
+            ToolKind::Extend if self.session.doc.sketches.is_empty() => self.toast("Open a sketch to extend its lines and arcs"),
             ToolKind::Extend => {
-                let curve = self.session.selection.iter().find_map(|p| match *p {
-                    Pick::SketchEntity { sketch, .. } => Some(sketch),
-                    _ => None,
-                });
-                if self.session.active_sketch.is_none()
-                    && let Some(sk) = curve
-                {
-                    self.open_sketch_in_place(sk);
-                }
-                if self.session.active_sketch.is_some() {
-                    self.remember("extend");
-                    self.session.selection.clear();
-                    self.tool = Tool::Extend { target: None, from: self.session.undo_depth() };
-                } else {
-                    self.toast("Open a sketch to extend its lines and arcs");
-                }
+                self.remember("extend");
+                self.session.selection.clear();
+                self.tool = Tool::Extend { target: None, from: self.session.undo_depth() };
             }
             ToolKind::OffsetEdge
                 if self.session.active_sketch.is_none() && matches!(self.session.selection.as_slice(), [Pick::Edge { .. }]) =>

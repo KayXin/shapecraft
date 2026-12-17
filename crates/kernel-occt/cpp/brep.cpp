@@ -431,6 +431,29 @@ static thread_local int g_creased_mode = 0;  // 0: fitted B-spline, 1: the offse
 // The creased offsets made for the body being built, to check the faces on them afterwards.
 static thread_local std::vector<Handle(Geom_Surface)> g_creased;
 
+// A fit of a surface that runs round into itself only nearly meets its own start, and ends there: an edge the file
+// takes on past it would run off along the fit's last piece. The two end rows become one, and the fit goes round too.
+static void close_up(const Handle(Geom_BSplineSurface)& fit, bool u, bool v) {
+  if (fit->IsURational() || fit->IsVRational()) return;
+  const int nu = fit->NbUPoles(), nv = fit->NbVPoles();
+  if (u) {
+    for (int j = 1; j <= nv; ++j) {
+      const gp_Pnt m((fit->Pole(1, j).XYZ() + fit->Pole(nu, j).XYZ()) * 0.5);
+      fit->SetPole(1, j, m);
+      fit->SetPole(nu, j, m);
+    }
+  }
+  if (v) {
+    for (int i = 1; i <= nu; ++i) {
+      const gp_Pnt m((fit->Pole(i, 1).XYZ() + fit->Pole(i, nv).XYZ()) * 0.5);
+      fit->SetPole(i, 1, m);
+      fit->SetPole(i, nv, m);
+    }
+  }
+  if (u) fit->SetUPeriodic();
+  if (v) fit->SetVPeriodic();
+}
+
 static Handle(Geom_Surface) approx_offset(const Handle(Geom_Surface)& base, double distance) {
   if (g_creased_mode == 2) return Handle(Geom_Surface)();
   Handle(Geom_OffsetSurface) off = new Geom_OffsetSurface(base, distance, Standard_True);
@@ -469,6 +492,7 @@ static Handle(Geom_Surface) approx_offset(const Handle(Geom_Surface)& base, doub
       if (seen.IsOut(fit->Pole(i, j))) return Handle(Geom_Surface)();
     }
   }
+  close_up(fit, off->IsUPeriodic(), off->IsVPeriodic());
   g_creased.push_back(fit);
   return fit;
 }
@@ -934,6 +958,8 @@ Handle(Geom_Curve) read_curve3(Rd& r, size_t kind) {
       if (!periodic && (m.front() <= deg || m.back() <= deg)) {
         try {
           bc->Segment(bc->FirstParameter(), bc->LastParameter());
+          // Cut to its range, a ring's two ends are a rounding error apart; closed counts only when they're the same.
+          if (const gp_Pnt start = bc->Pole(1); start.Distance(bc->Pole(bc->NbPoles())) < 1e-7) bc->SetPole(bc->NbPoles(), start);
         } catch (Standard_Failure&) {
         }
       }
@@ -1350,6 +1376,189 @@ bool seam_band(BRep_Builder& bb, const TopoDS_Face& given, bool own_surface, con
   return true;
 }
 
+// Moves an edge's curve in a face's (u, v).
+void shift_curve(BRep_Builder& bb, const TopoDS_Edge& edge, const TopoDS_Face& face, double du, double dv) {
+  const TopoDS_Edge e = TopoDS::Edge(edge.Oriented(TopAbs_FORWARD));
+  auto moved = [&](const TopoDS_Edge& side) {
+    double a, b;
+    Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(side, face, a, b);
+    if (c.IsNull()) return c;
+    c = Handle(Geom2d_Curve)::DownCast(c->Copy());
+    c->Translate(gp_Vec2d(du, dv));
+    return c;
+  };
+  Handle(Geom2d_Curve) one = moved(e);
+  if (one.IsNull()) return;
+  const double tol = BRep_Tool::Tolerance(e);
+  if (BRep_Tool::IsClosed(e, face)) {
+    bb.UpdateEdge(e, one, moved(TopoDS::Edge(e.Reversed())), face, tol);
+  } else {
+    bb.UpdateEdge(e, one, face, tol);
+  }
+}
+
+// How many of the shape's faces lie on each surface. An edge's curve in (u, v) belongs to the surface, so one on a
+// surface other faces share has to stay where it is.
+std::map<const Geom_Surface*, int> surface_uses(const TopTools_IndexedMapOfShape& faces) {
+  std::map<const Geom_Surface*, int> uses;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    TopLoc_Location loc;
+    ++uses[BRep_Tool::Surface(TopoDS::Face(faces(i)), loc).get()];
+  }
+  return uses;
+}
+
+// The repair moves each loop of a face on a periodic surface into the first turn by itself. An outline that runs over
+// the start of a turn and a hole in it then end up a turn apart, and the hole is taken for an outline and turned round:
+// the hole is put back inside, going round the other way than its outline.
+void gather_loops(BRep_Builder& bb, const TopoDS_Shape& shape) {
+  struct Loop {
+    TopoDS_Wire wire;
+    double area = 0, u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300;
+  };
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(shape, TopAbs_FACE, faces);
+  auto uses = surface_uses(faces);
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    TopoDS_Face face = TopoDS::Face(faces(i).Oriented(TopAbs_FORWARD));
+    TopLoc_Location loc;
+    Handle(Geom_Surface) s = BRep_Tool::Surface(face, loc);
+    const double pu = s->IsUPeriodic() ? s->UPeriod() : 0, pv = s->IsVPeriodic() ? s->VPeriod() : 0;
+    if ((pu == 0 && pv == 0) || uses[s.get()] > 1) continue;
+    std::vector<Loop> loops;
+    bool whole = true;
+    for (TopoDS_Iterator it(face); it.More() && whole; it.Next()) {
+      if (it.Value().ShapeType() != TopAbs_WIRE) continue;
+      Loop l;
+      l.wire = TopoDS::Wire(it.Value());
+      gp_Pnt2d first, was;
+      bool any = false;
+      for (BRepTools_WireExplorer we(l.wire, face); we.More() && whole; we.Next()) {
+        double a, b;
+        Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(we.Current(), face, a, b);
+        if (c.IsNull()) {
+          whole = false;
+          break;
+        }
+        if (we.Current().Orientation() == TopAbs_REVERSED) std::swap(a, b);
+        for (int k = 0; k <= 32; ++k) {
+          const gp_Pnt2d p = c->Value(a + (b - a) * k / 32);
+          if (any) {
+            // The loop has to run on from edge to edge, and not round the surface.
+            if (k == 0 && was.Distance(p) > 1e-3) whole = false;
+            l.area += 0.5 * (was.X() * p.Y() - was.Y() * p.X());
+          } else {
+            first = p;
+          }
+          any = true;
+          was = p;
+          l.u0 = std::min(l.u0, p.X()), l.u1 = std::max(l.u1, p.X());
+          l.v0 = std::min(l.v0, p.Y()), l.v1 = std::max(l.v1, p.Y());
+        }
+      }
+      whole = whole && any && first.Distance(was) < 1e-3;
+      loops.push_back(l);
+    }
+    if (!whole || loops.size() < 2) continue;
+    const Loop outer = *std::max_element(loops.begin(), loops.end(), [](const Loop& a, const Loop& b) { return std::fabs(a.area) < std::fabs(b.area); });
+    if (!(outer.area > 0)) continue;
+    for (const Loop& l : loops) {
+      if (l.wire.IsSame(outer.wire)) continue;
+      auto within = [&](double& by, double period, double lo, double hi, double olo, double ohi) {
+        const double closest = period > 0 ? std::round((olo + ohi - lo - hi) * 0.5 / period) : 0;
+        for (double k : {closest, closest - 1, closest + 1}) {
+          by = k * period;
+          if (lo + by > olo - 1e-6 && hi + by < ohi + 1e-6) return true;
+          if (period == 0) break;
+        }
+        return false;
+      };
+      double du = 0, dv = 0;
+      if (!within(du, pu, l.u0, l.u1, outer.u0, outer.u1) || !within(dv, pv, l.v0, l.v1, outer.v0, outer.v1)) continue;
+      if (du != 0 || dv != 0)
+        for (TopExp_Explorer ex(l.wire, TopAbs_EDGE); ex.More(); ex.Next()) shift_curve(bb, TopoDS::Edge(ex.Current()), face, du, dv);
+      if (l.area > 0) {
+        const bool was_free = face.Free();
+        face.Free(true);
+        bb.Remove(face, l.wire);
+        bb.Add(face, l.wire.Reversed());
+        face.Free(was_free);
+      }
+    }
+  }
+}
+
+// Faces trimmed whole turns away from where their spline surface starts, brought back to its first turn. They are the
+// same faces, but the kernel meshes and measures a spline by its knots, and those it only looks for in the first turn:
+// the inner wall of a coiled pipe, one turn on, was meshed along its rims and hardly between them.
+void bring_home(BRep_Builder& bb, const TopoDS_Shape& shape) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(shape, TopAbs_FACE, faces);
+  auto uses = surface_uses(faces);
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const TopoDS_Face face = TopoDS::Face(faces(i).Oriented(TopAbs_FORWARD));
+    TopLoc_Location loc;
+    Handle(Geom_Surface) s = BRep_Tool::Surface(face, loc), base = s;
+    while (base->IsKind(STANDARD_TYPE(Geom_OffsetSurface))) base = Handle(Geom_OffsetSurface)::DownCast(base)->BasisSurface();
+    if (!base->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) || uses[s.get()] > 1) continue;
+    double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
+    s->Bounds(u0, u1, v0, v1);
+    BRepTools::UVBounds(face, fu0, fu1, fv0, fv1);
+    const double du = s->IsUPeriodic() ? -s->UPeriod() * std::floor((0.5 * (fu0 + fu1) - u0) / s->UPeriod()) : 0;
+    const double dv = s->IsVPeriodic() ? -s->VPeriod() * std::floor((0.5 * (fv0 + fv1) - v0) / s->VPeriod()) : 0;
+    if (du == 0 && dv == 0) continue;
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(face, TopAbs_EDGE, edges);
+    for (int k = 1; k <= edges.Extent(); ++k) shift_curve(bb, TopoDS::Edge(edges(k)), face, du, dv);
+  }
+}
+
+// How far a loop turns about an axis: a whole turn either way when it goes round it.
+double turns_round(const TopoDS_Wire& wire, const gp_Ax1& axis) {
+  const gp_Ax2 at(axis.Location(), axis.Direction());
+  auto flat = [&](const gp_Pnt& p) {
+    gp_Vec d(at.Location(), p);
+    return gp_Vec2d(d.Dot(gp_Vec(at.XDirection())), d.Dot(gp_Vec(at.YDirection())));
+  };
+  double turn = 0;
+  for (TopoDS_Iterator it(wire); it.More(); it.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(it.Value());
+    double a, b;
+    Handle(Geom_Curve) c = BRep_Tool::Curve(e, a, b);
+    if (c.IsNull()) continue;
+    double part = 0;
+    gp_Vec2d from = flat(c->Value(a));
+    for (int k = 1; k <= 64; ++k) {
+      gp_Vec2d to = flat(c->Value(a + (b - a) * k / 64));
+      if (from.Magnitude() > 1e-9 && to.Magnitude() > 1e-9) part += from.Angle(to);
+      from = to;
+    }
+    turn += e.Orientation() == TopAbs_REVERSED ? -part : part;
+  }
+  return turn;
+}
+
+// The end of a surface at its pole, as a loop of its own: one edge of no length.
+TopoDS_Wire pole_loop(BRep_Builder& bb, const TopoDS_Face& face, const Handle(Geom_SurfaceOfRevolution)& s, bool upper) {
+  double u0, u1, v0, v1;
+  s->Bounds(u0, u1, v0, v1);
+  const double v = upper ? v1 : v0;
+  TopoDS_Vertex at;
+  bb.MakeVertex(at, s->Value(0, v), 1e-7);
+  TopoDS_Edge e;
+  bb.MakeEdge(e);
+  bb.UpdateEdge(e, new Geom2d_Line(gp_Pnt2d(0, v), gp_Dir2d(1, 0)), face, 1e-7);
+  bb.Range(e, u0, u1);
+  bb.Degenerated(e, true);
+  bb.Add(e, at.Oriented(TopAbs_FORWARD));
+  bb.Add(e, at.Oriented(TopAbs_REVERSED));
+  TopoDS_Wire w;
+  bb.MakeWire(w);
+  bb.Add(w, upper ? e.Reversed() : e);
+  w.Closed(true);
+  return w;
+}
+
 // Seams for every band of the shape, recorded in `context`.
 void seam_bands(BRep_Builder& bb, const TopoDS_Shape& shape, const Handle(ShapeBuild_ReShape)& context) {
   std::map<const Standard_Transient*, int> on;
@@ -1380,6 +1589,7 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
     std::vector<double> data;
   };
   std::vector<Handle(Geom_Surface)> surfaces(ns);
+  std::vector<Handle(Geom_SurfaceOfRevolution)> pole_to_pole(ns);
   std::vector<bool> unchecked_offsets(ns, false);
   std::vector<std::pair<size_t, std::vector<double>>> later;  // index, (kind, curve, origin, axis…)
   std::vector<std::pair<size_t, std::pair<size_t, double>>> offsets;
@@ -1429,6 +1639,13 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
           surfaces[i] = new Geom_SurfaceOfRevolution(circle, gp_Ax1(c, a));
         } else {
           surfaces[i] = new Geom_ToroidalSurface(frame(c, a, x), R, rr);
+        }
+        if (std::fabs(R) < rr) {
+          // Its circle crosses the axis. For a face that holds a pole: only the arc on this side, with the same (u, v).
+          gp_Dir y = a.Crossed(x);
+          Handle(Geom_Circle) circle = new Geom_Circle(gp_Ax2(c.Translated(gp_Vec(x) * R), y.Reversed(), x), rr);
+          const double pole = M_PI - std::acos(R / rr);
+          pole_to_pole[i] = new Geom_SurfaceOfRevolution(new Geom_TrimmedCurve(circle, -pole, pole, true, false), gp_Ax1(c, a));
         }
         break;
       }
@@ -1639,7 +1856,8 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
         // other way round between the two vertices, backwards.
         Handle(Geom_BSplineCurve) round = Handle(Geom_BSplineCurve)::DownCast(g);
         if (v0 != v1 && !round.IsNull() && !round->IsPeriodic() && round->IsClosed() && me.IsDone() &&
-            me.Edge().Orientation() == TopAbs_REVERSED) {
+            (me.Edge().Orientation() == TopAbs_REVERSED ||
+             BRep_Tool::Parameter(verts[size_t(v0)], me.Edge()) > BRep_Tool::Parameter(verts[size_t(v1)], me.Edge()))) {
           round = Handle(Geom_BSplineCurve)::DownCast(round->Copy());
           round->SetPeriodic();
           g = round;
@@ -1689,14 +1907,29 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
       // (a C0 knot's line): an exception there falls to the tolerant path below, which starts from the
       // pcurve's own parameters instead.
       BRepBuilderAPI_MakeEdge me;
-      try {
+      // A closed curve round from one vertex: both ends would be looked up at the same place, leaving an edge of no
+      // length. The curve is taken whole.
+      if (v0 >= 0 && v0 == v1) {
+        const double a = g2->FirstParameter(), b = g2->LastParameter();
+        auto on = [&](double t) { return s->Value(g2->Value(t).X(), g2->Value(t).Y()); };
+        TopoDS_Vertex& v = verts[size_t(v0)];
+        const gp_Pnt at = BRep_Tool::Pnt(v);
+        const double gap = std::max(at.Distance(on(a)), at.Distance(on(b)));
+        if (gap < 0.05) {
+          if (gap > BRep_Tool::Tolerance(v)) bb.UpdateVertex(v, gap * 1.01 + 1e-7);
+          me = BRepBuilderAPI_MakeEdge(g2, s, v, v, a, b);
+        }
+      }
+      if (!me.IsDone()) try {
         me = (v0 >= 0 && v1 >= 0) ? BRepBuilderAPI_MakeEdge(g2, s, verts[size_t(v0)], verts[size_t(v1)]) : BRepBuilderAPI_MakeEdge(g2, s);
       } catch (Standard_Failure&) {
         if (!(v0 >= 0 && v1 >= 0)) throw;
       }
       // An edge that runs on across the start of a curve going right round the surface: MakeEdge took the other way
       // between the two vertices, backwards. The curve is carried on for a second turn instead.
-      if (me.IsDone() && v0 >= 0 && v1 >= 0 && v0 != v1 && me.Edge().Orientation() == TopAbs_REVERSED) {
+      if (me.IsDone() && v0 >= 0 && v1 >= 0 && v0 != v1 &&
+          (me.Edge().Orientation() == TopAbs_REVERSED ||
+           BRep_Tool::Parameter(verts[size_t(v0)], me.Edge()) > BRep_Tool::Parameter(verts[size_t(v1)], me.Edge()))) {
         double a, b;
         BRep_Tool::Range(me.Edge(), a, b);
         if (Handle(Geom2d_BSplineCurve) twice = two_turns(g2, s); !twice.IsNull()) {
@@ -1741,8 +1974,9 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
     bool flip = r.b();
     if (unchecked_offsets[si]) throw Bad{"face uses an offset of a C0 surface"};
     size_t nl = r.idx(CAP);
+    const Handle(Geom_SurfaceOfRevolution)& arc = pole_to_pole[si];
     if (nl == 0) {
-      BRepBuilderAPI_MakeFace mf(surfaces[si], 1e-7);
+      BRepBuilderAPI_MakeFace mf(arc.IsNull() ? surfaces[si] : Handle(Geom_Surface)(arc), 1e-7);
       if (!mf.IsDone()) throw Bad{"could not bound a closed face"};
       faces[i] = mf.Face();
     } else {
@@ -1764,6 +1998,24 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
         }
         w.Closed(true);
         bb.Add(faces[i], w);
+        if (nl != 1 || arc.IsNull()) continue;
+        // The face lies to the left of its loop, so the way round tells which pole it holds.
+        const double turn = turns_round(w, arc->Axis());
+        if (std::fabs(turn) < M_PI) continue;
+        bb.UpdateFace(faces[i], arc, TopLoc_Location(), 1e-7);
+        // A cut from the rim to the pole and back, as this kernel writes such a face, is made anew by the repair.
+        TopoDS_Wire rim;
+        bb.MakeWire(rim);
+        for (TopoDS_Iterator it(w); it.More(); it.Next()) {
+          int uses = 0;
+          for (TopoDS_Iterator other(w); other.More(); other.Next()) uses += other.Value().IsSame(it.Value());
+          if (uses == 1) bb.Add(rim, it.Value());
+        }
+        rim.Closed(true);
+        bb.Remove(faces[i], w);
+        bb.Add(faces[i], rim);
+        bb.Add(faces[i], pole_loop(bb, faces[i], arc, turn > 0));
+        given.clear();
       }
       // The file's own curves of the edges in this face's (u, v), so the kernel needn't project the edges (slow on
       // spline surfaces). Not for an edge the face uses twice (a seam needs two).
@@ -1858,6 +2110,8 @@ TopoDS_Shape build(Rd& r, std::vector<TopoDS_Shape>* made = nullptr) {
   fix.Perform();
   result = fix.Shape();
   BRepLib::SameParameter(result, 1e-6);
+  gather_loops(bb, result);
+  bring_home(bb, result);
   if (std::getenv("SK_DEBUG_BUILD")) {
     BRepCheck_Analyzer an(result);
     for (TopAbs_ShapeEnum ty : {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_WIRE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID}) {
@@ -1988,7 +2242,9 @@ bool write_surface(Wr& w, const TopoDS_Face& face) {
   // recognizes a revolved circle geometrically but can choose a different parameter frame.
   Handle(Geom_SurfaceOfRevolution) rev = Handle(Geom_SurfaceOfRevolution)::DownCast(s);
   if (!rev.IsNull()) {
-    Handle(Geom_Circle) circle = Handle(Geom_Circle)::DownCast(rev->BasisCurve());
+    Handle(Geom_Curve) spun = rev->BasisCurve();
+    if (Handle(Geom_TrimmedCurve) part = Handle(Geom_TrimmedCurve)::DownCast(spun); !part.IsNull()) spun = part->BasisCurve();
+    Handle(Geom_Circle) circle = Handle(Geom_Circle)::DownCast(spun);
     if (!circle.IsNull()) {
       gp_Ax1 axis = rev->Axis();
       gp_Dir x = circle->Position().XDirection();
@@ -1996,7 +2252,7 @@ bool write_surface(Wr& w, const TopoDS_Face& face) {
       gp_Pnt center = axis.Location().Translated(gp_Vec(axis.Direction()) * delta.Dot(gp_Vec(axis.Direction())));
       gp_Vec radial(center, circle->Location());
       double major = radial.Dot(gp_Vec(x));
-      if (major < 0 && std::abs(x.Dot(axis.Direction())) < 1e-10 &&
+      if (major < circle->Radius() && std::abs(major) > 1e-7 && std::abs(x.Dot(axis.Direction())) < 1e-10 &&
           circle->Position().YDirection().Dot(axis.Direction()) > 1 - 1e-10 &&
           (radial - gp_Vec(x) * major).Magnitude() < 1e-7) {
         w.n(4);

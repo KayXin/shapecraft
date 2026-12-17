@@ -6,8 +6,16 @@
 use shapecraft_kernel::{Aabb, DVec3};
 
 /// `before` and `after`: (volume, tight bounds). `levels`: each moved face's outward normal and level when it lies
-/// on an analytic plane.
-pub(crate) fn plausible(before: (f64, Aabb), levels: &[Option<(DVec3, f64)>], distance: f64, after: (f64, Aabb)) -> bool {
+/// on an analytic plane. `reach`: how far the body before and the one after really go along a normal, (low, high) each;
+/// only asked where the boxes don't settle it, as with a body that isn't square to the axes (its box grows sideways
+/// and behind when a face moves out).
+pub(crate) fn plausible(
+    before: (f64, Aabb),
+    levels: &[Option<(DVec3, f64)>],
+    distance: f64,
+    after: (f64, Aabb),
+    reach: impl Fn(DVec3) -> Option<[(f64, f64); 2]>,
+) -> bool {
     let ((v0, a), (v1, b)) = (before, after);
     // Out adds material, in takes it away (a NaN volume is neither).
     let right_way = if distance > 0.0 { v1 > v0 } else { v1 < v0 };
@@ -33,13 +41,20 @@ pub(crate) fn plausible(before: (f64, Aabb), levels: &[Option<(DVec3, f64)>], di
     };
     levels.iter().flatten().all(|&(n, h)| {
         // Nothing behind the body, and nothing past the face's new place unless the body already reached further.
-        !(lowest(&b, n) < lowest(&a, n) - tol || -lowest(&b, -n) > (-lowest(&a, -n)).max(h + distance) + tol)
+        let within = |a: (f64, f64), b: (f64, f64)| b.0 >= a.0 - tol && b.1 <= a.1.max(h + distance) + tol;
+        let along = |bb: &Aabb| (lowest(bb, n), -lowest(bb, -n));
+        within(along(&a), along(&b)) || reach(n).is_some_and(|[a, b]| within(a, b))
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the boxes say: for bodies square to the axes.
+    fn plausible(before: (f64, Aabb), levels: &[Option<(DVec3, f64)>], distance: f64, after: (f64, Aabb)) -> bool {
+        super::plausible(before, levels, distance, after, |_| None)
+    }
 
     fn bx(min: [f64; 3], max: [f64; 3]) -> Aabb {
         Aabb { min: DVec3::from_array(min), max: DVec3::from_array(max) }

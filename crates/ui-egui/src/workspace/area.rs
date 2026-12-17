@@ -180,7 +180,7 @@ impl Workspace {
         }
         // Sketch curves count as edges and their regions as faces (the reference reported "4 edges, 2 faces &
         // 1 body" for a box over its sketch).
-        for sk in doc.sketches.iter().filter(|s| s.visible || self.session.active_sketch == Some(s.id)) {
+        for sk in doc.sketches.iter().filter(|s| self.session.active_sketch == Some(s.id) || doc.item_shown(s.id)) {
             if matches!(filter, 0 | 3) {
                 for (i, e) in sk.entities.iter().enumerate() {
                     let pts: Vec<Option<Pos2>> = e.outline().iter().map(|p| screen(sk.plane.to_world(*p))).collect();
@@ -208,7 +208,7 @@ impl Workspace {
             }
         }
         if filter == 0 {
-            for pl in doc.planes.iter().filter(|p| p.visible) {
+            for pl in doc.planes.iter().filter(|p| doc.item_shown(p.id)) {
                 let h = pl.size / 2.0;
                 let corners: Vec<Option<Pos2>> = [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)]
                     .iter()

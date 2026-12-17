@@ -33,6 +33,10 @@
 #include <ShapeAnalysis_Surface.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepTools.hxx>
+#include <BinTools.hxx>
+#include <Standard_Version.hxx>
+#include <cstring>
+#include <memory>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -122,6 +126,7 @@
 #include <TopTools_MapOfShape.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Quaternion.hxx>
 #include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -395,7 +400,7 @@ double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock:
 
 bool stop_now() { return (g_cancellable && g_cancel.load()) || (g_deadline > 0.0 && now_s() > g_deadline); }
 
-void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle);
+TopoDS_Shape meshed_copy(const TopoDS_Shape& shape, double deflection, double angle);
 
 class SkProgress : public Message_ProgressIndicator {
  public:
@@ -560,11 +565,13 @@ int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, doub
         suspect = t == GeomAbs_BSplineCurve || t == GeomAbs_BezierCurve || t == GeomAbs_OtherCurve;
       }
     }
-    *meshed = mode == 1 || dense_bsplines(s->shape);
+    const bool dense = dense_bsplines(s->shape);
+    *meshed = mode == 1 || dense;
     if (*meshed) {
       // Integrating dense free-form surfaces exactly can take OCCT practically forever (#20): such a body's
-      // properties come from its display triangulation (one made here when it has none, at 1% of its size: its
-      // volume agrees with the display mesh's to 0.01%, and it takes seconds where 0.02 mm takes minutes).
+      // properties come from its triangles (its own when it is nothing but triangles, else made here at 0.1% of its
+      // size: volumes come within 0.1% typically, and it takes a second where exact takes minutes).
+      TopoDS_Shape of = s->shape;
       bool has_mesh = true;
       for (TopExp_Explorer fx(s->shape, TopAbs_FACE); fx.More() && has_mesh; fx.Next()) {
         TopLoc_Location loc;
@@ -574,10 +581,11 @@ int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, doub
         Bnd_Box box;
         BRepBndLib::Add(s->shape, box);
         double size = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
-        mesh_watched(s->shape, std::max(0.02, size * 1e-2), 0.5);
+        // Dense surfaces twice as coarse: they can take the mesher past its time otherwise.
+        of = dense ? meshed_copy(s->shape, std::max(0.02, size * 2e-3), 0.35) : meshed_copy(s->shape, size > 0 ? size * 1e-3 : 0.02, 0.2);
       }
-      BRepGProp::VolumeProperties(s->shape, vol, Standard_False, Standard_False, Standard_True);
-      BRepGProp::SurfaceProperties(s->shape, surf, Standard_False, Standard_True);
+      BRepGProp::VolumeProperties(of, vol, Standard_False, Standard_False, Standard_True);
+      BRepGProp::SurfaceProperties(of, surf, Standard_False, Standard_True);
     } else if (suspect) {
       // 1e-4 relative: the wrapped faces converge to the same volume from 1e-3 down; tighter only costs time.
       BRepGProp::VolumeProperties(s->shape, vol, 1e-4);
@@ -632,30 +640,60 @@ int sk_bounds(const SkShape* s, double* min, double* max) {
 }  // extern "C"
 
 namespace {
-// Meshes the shape at `deflection`, each try within kMeshSeconds: a try that runs past it (OCCT's mesher can take
-// minutes on some free-form faces) stops, and the faces left go 4× coarser; faces done keep their mesh. The fourth
-// try, 64× coarser, has no limit.
-constexpr double kMeshSeconds = 10.0;
-
+// Meshes the shape at `deflection`. OCCT's mesher can take minutes on some free-form faces, most of it on going back
+// over the inside of each for triangles that stray, and can't be stopped inside one. So that (`check`) is left for
+// bodies a first mesh without it shows to be light; on heavy ones the triangles are small as they are. A try that
+// runs past its time stops between faces, and the next starts over, coarser and turning further from point to point:
+// the faces it was at have half a mesh, and nothing says which they are. The last try has no limit.
 void mesh_in_time(const TopoDS_Shape& shape, double deflection, double angle) {
-  double d = deflection;
-  for (int attempt = 0; attempt < 4; ++attempt, d *= 4.0) {
+  auto mesh = [&](double coarser, double turn, double seconds, bool check) {
     IMeshTools_Parameters params;
-    params.Deflection = d;
-    params.Angle = angle;
+    params.Deflection = deflection * coarser;
+    params.Angle = std::min(angle * turn, std::max(angle, 0.7));
     params.Relative = Standard_False;
     params.InParallel = Standard_True;
-    if (attempt == 3) {
+    params.ControlSurfaceDeflection = check;
+    if (seconds <= 0.0) {
       BRepMesh_IncrementalMesh(shape, params);
-      return;
+      return true;
     }
     Handle(SkProgress) progress = new SkProgress();
-    const bool stopped = with_deadline(kMeshSeconds, [&] {
+    const bool stopped = with_deadline(seconds, [&] {
       BRepMesh_IncrementalMesh m(shape, params, progress->Start());
       return stop_now();
     });
-    if (!stopped) return;
+    if (stopped) BRepTools::Clean(shape);
+    return !stopped;
+  };
+  constexpr double kSeconds = 10.0, kDenseSeconds = 45.0, kLightSeconds = 1.5;
+  constexpr long kLightTriangles = 25000;  // in one face
+  const double started = now_s();
+  if (dense_bsplines(shape)) {
+    // One dense surface can take all of the tries below, each to its end: straight to what its volume is measured on.
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    const double size = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
+    if (!mesh(std::max(1.0, size * 2e-3 / deflection), 1.75, kDenseSeconds, false)) mesh(64.0, 3.5, 0.0, false);
+    return;
   }
+  if (mesh(1.0, 1.0, kSeconds, false)) {
+    const double took = now_s() - started;
+    long most = 0;
+    bool curved = false;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopoDS_Face& f = TopoDS::Face(ex.Current());
+      TopLoc_Location loc;
+      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(f, loc);
+      if (!tri.IsNull()) most = std::max(most, long(tri->NbTriangles()));
+      // Only these are gone back over.
+      const GeomAbs_SurfaceType kind = BRepAdaptor_Surface(f, Standard_False).GetType();
+      curved = curved || kind >= GeomAbs_BezierSurface;
+    }
+    if (!curved || took > kLightSeconds || most > kLightTriangles) return;
+    BRepTools::Clean(shape);
+    if (mesh(1.0, 1.0, kSeconds, true) || mesh(1.0, 1.0, kSeconds, false)) return;
+  }
+  if (!mesh(4.0, 2.0, kSeconds, false)) mesh(64.0, 3.5, 0.0, false);
 }
 
 // Display meshing may not run on for good: OCCT's mesher can, on a face it can't settle, and nothing stops it inside
@@ -674,8 +712,9 @@ bool meshed_at(const TopoDS_Shape& shape, double deflection) {
   return any;
 }
 
-void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle) {
-  if (meshed_at(shape, deflection)) return;
+// The shape meshed, on a copy that shares its geometry: the triangles are taken from there and go with it. Left on the
+// shape itself they'd stay for as long as the body does, a second and larger copy of every mesh on screen.
+TopoDS_Shape meshed_copy(const TopoDS_Shape& shape, double deflection, double angle) {
   struct Job {
     TopoDS_Shape copy;
     std::mutex m;
@@ -700,14 +739,7 @@ void mesh_watched(const TopoDS_Shape& shape, double deflection, double angle) {
     throw Standard_Failure("meshing this body ran past two minutes");
   }
   if (job->code != 0) throw Standard_Failure("meshing this body failed");
-  // The copy's faces come in the same order as the shape's: their triangles go over.
-  BRep_Builder builder;
-  TopExp_Explorer from(job->copy, TopAbs_FACE), to(shape, TopAbs_FACE);
-  for (; from.More() && to.More(); from.Next(), to.Next()) {
-    TopLoc_Location loc;
-    Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(TopoDS::Face(from.Current()), loc);
-    if (!tri.IsNull()) builder.UpdateFace(TopoDS::Face(to.Current()), tri);
-  }
+  return job->copy;
 }
 
 }  // namespace
@@ -735,6 +767,28 @@ static bool read_step_file(STEPControl_Reader& reader, const char* path) {
 
 extern "C" {
 
+// The surface's normal at each point of the mesh, as BRepLib_ToolTriangulatedShape::ComputeNormals gives it, but
+// keeping the surface's working between points: it starts over for each, a quarter of an import's time on dense
+// free-form surfaces. Points where the surface pinches are left to it.
+static void normals_of(const TopoDS_Face& face, const Handle(Poly_Triangulation)& tri) {
+  if (!tri->HasUVNodes()) return BRepLib_ToolTriangulatedShape::ComputeNormals(face, tri);
+  BRepAdaptor_Surface surface(TopoDS::Face(face.Located(TopLoc_Location())), Standard_False);
+  std::vector<gp_Dir> normals;
+  normals.reserve(size_t(tri->NbNodes()));
+  for (int i = 1; i <= tri->NbNodes(); ++i) {
+    const gp_Pnt2d uv = tri->UVNode(i);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    surface.D1(uv.X(), uv.Y(), p, du, dv);
+    const double lu = du.Magnitude(), lv = dv.Magnitude();
+    const gp_Vec n = du.Crossed(dv);
+    if (!(lu > 1e-7 && lv > 1e-7 && n.Magnitude() > 1e-6 * lu * lv)) return BRepLib_ToolTriangulatedShape::ComputeNormals(face, tri);
+    normals.emplace_back(n);
+  }
+  tri->AddNormals();
+  for (int i = 1; i <= tri->NbNodes(); ++i) tri->SetNormal(i, normals[size_t(i - 1)]);
+}
+
 // How many triangles a mesh of the shape at `deflection` has, made on a copy (the shape keeps its own), and the
 // diagonal of its box: for choosing a display deflection that keeps huge free-form bodies to a sane triangle count.
 int sk_mesh_estimate(const SkShape* s, double deflection, double angle, double* diagonal, long* triangles) {
@@ -744,8 +798,7 @@ int sk_mesh_estimate(const SkShape* s, double deflection, double angle, double* 
     *diagonal = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
     *triangles = 0;
     if (deflection <= 0.0) return 0;
-    TopoDS_Shape copy = BRepBuilderAPI_Copy(s->shape, Standard_False, Standard_False).Shape();
-    mesh_watched(copy, deflection, angle);
+    TopoDS_Shape copy = meshed_copy(s->shape, deflection, angle);
     long n = 0;
     for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next()) {
       TopLoc_Location loc;
@@ -761,9 +814,8 @@ int sk_mesh_estimate(const SkShape* s, double deflection, double angle, double* 
 // coarser mesh never came of it).
 int sk_tessellate(const SkShape* s, double deflection, double angle, int fresh, SkMesh** out) {
   return guard([&] {
-    TopoDS_Shape shape = s->shape;
-    if (fresh) shape = BRepBuilderAPI_Copy(shape, Standard_False, Standard_False).Shape();
-    mesh_watched(shape, deflection, angle);
+    // A body that is nothing but triangles shows those.
+    TopoDS_Shape shape = !fresh && meshed_at(s->shape, deflection) ? s->shape : meshed_copy(s->shape, deflection, angle);
     auto mesh = new SkMesh();
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
@@ -772,7 +824,7 @@ int sk_tessellate(const SkShape* s, double deflection, double angle, int fresh, 
       TopLoc_Location loc;
       Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
       if (tri.IsNull()) continue;
-      if (!tri->HasNormals()) BRepLib_ToolTriangulatedShape::ComputeNormals(face, tri);
+      if (!tri->HasNormals()) normals_of(face, tri);
       const bool reversed = face.Orientation() == TopAbs_REVERSED;
       const gp_Trsf trsf = loc.Transformation();
       const uint32_t base = static_cast<uint32_t>(mesh->positions.size() / 3);
@@ -1377,6 +1429,74 @@ int sk_fillet_edges_var(const SkShape* s, const uint32_t* ids, size_t n, double 
     mk.Build();
     if (!mk.IsDone()) return fail("variable fillet failed (radius too large?)");
     return put_checked(out, mk.Shape(), s->shape, "variable fillet failed (radius too large?)", true);
+  });
+}
+
+// The shapes in OCCT's binary form, after a line saying which OCCT: another one's isn't read.
+static std::string pack_header() { return std::string("OCCT ") + OCC_VERSION_COMPLETE + "\n"; }
+
+int sk_pack(const SkShape* const* shapes, size_t n, void (*sink)(void*, const uint8_t*, size_t), void* to) {
+  return guard([&] {
+    TopoDS_Compound all;
+    BRep_Builder b;
+    b.MakeCompound(all);
+    for (size_t i = 0; i < n; ++i) b.Add(all, shapes[i]->shape);
+    std::ostringstream os(std::ios::binary);
+    os << pack_header();
+    BinTools::Write(all, os, Standard_False, Standard_False, BinTools_FormatVersion_CURRENT);
+    if (!os) return fail("the shapes couldn't be written");
+    const std::string s = os.str();
+    sink(to, reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    return 0;
+  });
+}
+
+int sk_unpack(const uint8_t* data, size_t len, SkShape*** out, size_t* count) {
+  return guard([&] {
+    *out = nullptr;
+    *count = 0;
+    const std::string header = pack_header();
+    if (len < header.size() || std::memcmp(data, header.data(), header.size()) != 0) return fail("written by another version");
+    std::istringstream is(std::string(reinterpret_cast<const char*>(data) + header.size(), len - header.size()), std::ios::binary);
+    TopoDS_Shape all;
+    BinTools::Read(all, is);
+    if (all.IsNull() || all.ShapeType() != TopAbs_COMPOUND) return fail("no shapes in it");
+    std::vector<TopoDS_Shape> found;
+    for (TopoDS_Iterator it(all); it.More(); it.Next()) found.push_back(it.Value());
+    auto arr = std::make_unique<SkShape*[]>(found.size());
+    for (size_t i = 0; i < found.size(); ++i) arr[i] = new SkShape{found[i]};
+    *count = found.size();
+    *out = arr.release();
+    return 0;
+  });
+}
+
+// The shape moved by `m` (a rotation and a shift, row by row), its geometry shared. One motion, not a chain of them.
+int sk_placed(const SkShape* s, const double* m, SkShape** out) {
+  return guard([&] {
+    gp_Trsf t;
+    const gp_Mat r(m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
+    const gp_XYZ by(m[3], m[7], m[11]);
+    if (r.Value(1, 1) == 1.0 && r.Value(2, 2) == 1.0 && r.Value(3, 3) == 1.0) {
+      t.SetTranslation(gp_Vec(by));
+    } else {
+      t.SetRotation(gp_Quaternion(r));
+      t.SetTranslationPart(gp_Vec(by));
+    }
+    gp_Trsf all = t * s->shape.Location().Transformation();
+    return put(out, s->shape.Located(TopLoc_Location(all)));
+  });
+}
+
+// What the shape's geometry is (shared by its `sk_placed` copies) and where this one is.
+int sk_place_of(const SkShape* s, uint64_t* which, double* m) {
+  return guard([&] {
+    if (s->shape.IsNull()) return fail("no shape");
+    *which = uint64_t(reinterpret_cast<uintptr_t>(s->shape.TShape().get())) ^ uint64_t(s->shape.Orientation());
+    const gp_Trsf t = s->shape.Location().Transformation();
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 4; ++c) m[r * 4 + c] = t.Value(r + 1, c + 1);
+    return 0;
   });
 }
 
@@ -3037,12 +3157,20 @@ bool planar_wedge(const TopoDS_Face& f, const gp_Dir& n, double distance,
   const size_t m = walls.size();
   if (m < 3 || corners.size() != m) return false;
   BRepBuilderAPI_MakePolygon low, high;
+  std::vector<gp_Pnt> there;
   for (size_t i = 0; i < m; ++i) {
     // CurrentVertex is where edge i starts: walls i-1 and i meet there.
     gp_Pnt p;
     if (!three_planes(walls[(i + m - 1) % m], walls[i], moved, p)) return false;
     low.Add(corners[i]);
     high.Add(p);
+    there.push_back(p);
+  }
+  // A side that shrank to nothing or came out the other way round: the face is past where its walls meet, and the wedge
+  // would cross over itself.
+  for (size_t i = 0; i < m; ++i) {
+    const size_t j = (i + 1) % m;
+    if (gp_Vec(corners[i], corners[j]).Dot(gp_Vec(there[i], there[j])) <= 1e-12) return false;
   }
   low.Close();
   high.Close();

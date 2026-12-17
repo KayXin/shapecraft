@@ -10,16 +10,18 @@ fn main() {
     let (d, n) = (DVec3::new(num(9), num(10), num(11)), num(12).max(1.0) as usize);
     for b in shapecraft_xt::bodies(&f).expect("bodies").into_iter().take(1) {
         let s = &b.brep.surfaces;
+        let none = shapecraft_xt::blend::Balls::new();
+        let set = shapecraft_xt::blend::Set { list: s, balls: &none };
         println!("s0 {}", format!("{:?}", s[s0]).chars().take(400).collect::<String>());
         for k in 0..n {
             let q = p + d * k as f64;
             let both = shapecraft_xt::blend::on_both(
-                s,
+                set,
                 shapecraft_xt::blend::Support::Surface(s0, o0),
                 shapecraft_xt::blend::Support::Surface(s1, o1),
                 q,
             );
-            let f0 = shapecraft_xt::blend::project(s, s0, q);
+            let f0 = shapecraft_xt::blend::project(set, s0, q);
             println!(
                 "seed {q:.4?} on_both {both:.5?} moved {:?} | foot0 {:.4?} dist {:?}",
                 both.map(|b| b.distance(q)),

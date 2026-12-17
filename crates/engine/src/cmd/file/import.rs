@@ -77,7 +77,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     img.size = img.size * (w / img.size.x);
                 }
                 if let Some(o) = opacity {
-                    img.opacity = o.clamp(0.05, 1.0) as f32;
+                    img.opacity = o.clamp(0.0, 1.0) as f32;
                 }
                 Ok(json!({ "image": id.0 }))
             },
@@ -629,7 +629,7 @@ fn curves_as_sketches(s: &mut Session, name: &str, curves: &[shapecraft_kernel::
             n
         };
         let n = if n.x < -1.0 + 1e-9 { DVec3::X } else { n };
-        let Some(plane) = SketchPlane::on_face(n * o.dot(n), n, false) else { continue };
+        let Some(plane) = SketchPlane::on_face(n * o.dot(n), n, shapecraft_doc::FaceAxes::Views) else { continue };
         let at = |q: DVec3| plane.to_local(q);
         let entities: Vec<SketchEntity> = mine
             .iter()

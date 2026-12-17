@@ -142,6 +142,8 @@ pub struct Writer {
     verified_targets: HashMap<(i64, i64), i64>,
     /// Items of imported bodies that a step moved or rebuilt: what's kept of them is more than their prototype.
     changed_imports: HashSet<i64>,
+    /// What was put in a folder since it was last asked for: (id, type) as folders list it.
+    filed: Vec<(String, i64)>,
 }
 
 /// Verify only transforms with one explicitly selected topology and one modified current partition.
@@ -154,7 +156,7 @@ fn verified_cached_targets(c: &rusqlite::Connection) -> Result<HashMap<(i64, i64
         return Ok(HashMap::new());
     }
     let steps = crate::history_steps(c)?;
-    let items = crate::items(c, &[], &mut Default::default())?;
+    let items = crate::items(c, &steps, &[], &mut Default::default())?;
     let gone = crate::drop_removed(c, &steps, &mut Vec::new())?;
     let mut q = c.prepare("SELECT DISTINCT PartitionID FROM BodyRevisionBlocks WHERE Phase = 2 AND IsDeleted = 0")?;
     let mut bodies: Vec<crate::Body> = q
@@ -171,9 +173,12 @@ fn verified_cached_targets(c: &rusqlite::Connection) -> Result<HashMap<(i64, i64
             color: None,
             hidden: false,
             mesh: None,
+            face_ids: Vec::new(),
+            painted_as: None,
+            filed_as: None,
         })
         .collect();
-    crate::name_bodies(c, &steps, &items, &[], &gone, &mut bodies)?;
+    crate::name_bodies(c, &Default::default(), &steps, (&items, &crate::Listed::default()), &gone, &mut bodies)?;
     let mut names = BTreeMap::new();
     let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames WHERE Type IN (18, 19)")?;
     for (id, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, crate::text(r.get(1)?))))?.flatten().take(1_000_000) {
@@ -333,6 +338,7 @@ impl Writer {
             next_import: 0,
             seq: 0,
             verified_targets: HashMap::new(),
+            filed: Vec::new(),
             changed_imports: HashSet::new(),
         };
         let nonce = w.uuid();
@@ -364,7 +370,7 @@ impl Writer {
         let next_meta = max_id(&db, "Metadata", "MetadataID")? + 1;
         let next_import = (max_id(&db, "HistoryImportedPrototypes", "ImportedPrototypeID")? + 1)
             .max(max_id(&db, "HistoryImportedBodies", "ImportedBodyID")? + 1);
-        Ok(Self { db, next_node, next_name, next_meta, next_import, seq: 0, verified_targets, changed_imports })
+        Ok(Self { db, next_node, next_name, next_meta, next_import, seq: 0, verified_targets, changed_imports, filed: Vec::new() })
     }
 
     fn folder_id(&mut self) -> String {
@@ -440,7 +446,34 @@ impl Writer {
         let parent = self.folder_at(path)?;
         let mut ch = self.children(&parent)?;
         ch.push((child.to_string(), ty));
+        self.filed.push((child.to_string(), ty));
         self.set_children(&parent, &ch)
+    }
+
+    /// The items added since this was last asked, as folders list them.
+    pub fn take_filed(&mut self) -> Vec<(String, i64)> {
+        std::mem::take(&mut self.filed)
+    }
+
+    /// The folder at `path`, as the one above lists it.
+    pub fn folder_child(&self, path: &[String]) -> Result<Option<(String, i64)>> {
+        Ok(self.folder_at_existing(path)?.map(|id| (id, 0)))
+    }
+
+    /// Sorts every folder's children by these keys, the least last (the list shows them from the end); any without a
+    /// key come first.
+    pub fn order_children(&mut self, keys: &HashMap<(String, i64), f64>) -> Result<()> {
+        let folders: Vec<String> = {
+            let mut q = self.db.conn.prepare("SELECT FolderID FROM HistoryFolders")?;
+            q.query_map([], |r| Ok(crate::text(r.get(0)?)))?.flatten().collect()
+        };
+        for folder in folders {
+            let mut ch = self.children(&folder)?;
+            let key = |c: &(String, i64)| keys.get(c).copied().unwrap_or(f64::INFINITY);
+            ch.sort_by(|a, b| key(b).total_cmp(&key(a)));
+            self.set_children(&folder, &ch)?;
+        }
+        Ok(())
     }
 
     fn folder_at(&mut self, path: &[String]) -> Result<String> {
@@ -981,11 +1014,12 @@ impl Writer {
     /// plane origin as a managed point (as Shapr3D makes for every sketch). Curve kinds not learned yet are left
     /// out. Returns the sketch id.
     pub fn add_sketch(&mut self, sk: &Sketch) -> Result<i64> {
-        self.add_sketch_curves(sk).map(|(id, _)| id)
+        self.add_sketch_curves(sk, &[]).map(|(id, _)| id)
     }
 
-    /// [`Writer::add_sketch`], also giving each curve's id (by its index in `sk.curves`; `None` for one not written).
-    pub fn add_sketch_curves(&mut self, sk: &Sketch) -> Result<(i64, Vec<Option<i64>>)> {
+    /// [`Writer::add_sketch`] in a folder, also giving each curve's id (by its index in `sk.curves`; `None` for one
+    /// not written).
+    pub fn add_sketch_curves(&mut self, sk: &Sketch, folder: &[String]) -> Result<(i64, Vec<Option<i64>>)> {
         let id = max_id(&self.db, "SketchControllers", "SketchID")?.max(9) + 1;
         let order: i64 = self.db.conn.query_row("SELECT COALESCE(MAX(OrderInList) + 1, 0) FROM SketchControllers", [], |r| r.get(0))?;
         let m = |v: f64| v / 1000.0;
@@ -1197,7 +1231,7 @@ impl Writer {
             ]),
         )?;
         self.append_step(step)?;
-        self.file_under(&[], &id.to_string(), 2)?;
+        self.file_under(folder, &id.to_string(), 2)?;
         let ids = (0..sk.curves.len()).map(curve_id).collect();
         Ok((id, ids))
     }
@@ -1563,25 +1597,65 @@ impl Writer {
         Ok(())
     }
 
-    /// Hides the Items folder at `path` (and so everything in it); false when there's no such folder.
-    pub fn hide_folder(&mut self, path: &[String]) -> Result<bool> {
+    /// Every Items folder that doesn't show, by path: hidden itself or inside one that is.
+    pub fn hidden_folders(&self) -> Result<std::collections::HashSet<Vec<String>>> {
+        let mut out = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut open = vec![(self.folder_at_existing(&[])?.unwrap_or_default(), Vec::new(), false)];
+        while let Some((id, path, hidden)) = open.pop() {
+            for (child, _) in self.children(&id).unwrap_or_default().into_iter().filter(|(_, t)| *t == 0) {
+                if !seen.insert(child.clone()) {
+                    continue;
+                }
+                let Ok((name, own)) =
+                    self.db.conn.query_row("SELECT FolderName, Hidden FROM HistoryFolders WHERE FolderID = ?1", [&child], |r| {
+                        Ok((crate::text(r.get(0)?), r.get::<_, Option<bool>>(1)?.unwrap_or(false)))
+                    })
+                else {
+                    continue;
+                };
+                let path: Vec<String> = path.iter().cloned().chain([name]).collect();
+                if hidden || own {
+                    out.insert(path.clone());
+                }
+                open.push((child, path, hidden || own));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The id of the folder at `path`, when there is one.
+    fn folder_at_existing(&self, path: &[String]) -> Result<Option<String>> {
         let mut at: String =
             self.db.conn.query_row("SELECT FolderID FROM HistoryFolders WHERE FolderName = 'root' LIMIT 1", [], |r| r.get(0))?;
         for name in path {
             let next = self.children(&at)?.into_iter().filter(|(_, t)| *t == 0).find(|(id, _)| {
                 self.db
                     .conn
-                    .query_row("SELECT FolderName FROM HistoryFolders WHERE FolderID = ?1", [id], |r| r.get::<_, String>(0))
+                    .query_row("SELECT FolderName FROM HistoryFolders WHERE FolderID = ?1", [id], |r| Ok(crate::text(r.get(0)?)))
                     .ok()
                     .as_deref()
                     == Some(name.as_str())
             });
             match next {
                 Some((id, _)) => at = id,
-                None => return Ok(false),
+                None => return Ok(None),
             }
         }
-        Ok(!path.is_empty() && self.db.conn.execute("UPDATE HistoryFolders SET Hidden = 1 WHERE FolderID = ?1", [at])? > 0)
+        Ok(Some(at))
+    }
+
+    /// Hides or shows the Items folder at `path` by its own eye; what's in it keeps its own. False when there's no
+    /// such folder.
+    pub fn set_folder_hidden(&mut self, path: &[String], hidden: bool) -> Result<bool> {
+        let Some(id) = (if path.is_empty() { None } else { self.folder_at_existing(path)? }) else { return Ok(false) };
+        Ok(self.db.conn.execute("UPDATE HistoryFolders SET Hidden = ?1 WHERE FolderID = ?2", (hidden, id))? > 0)
+    }
+
+    /// Hides or shows a sketch by its own eye.
+    pub fn set_sketch_hidden(&mut self, sketch: i64, hidden: bool) -> Result<()> {
+        self.db.conn.execute("UPDATE SketchControllers SET IsHidden = ?1 WHERE SketchID = ?2", (hidden, sketch))?;
+        Ok(())
     }
 
     /// The finished `.shapr` file (a new project identity each time, so Shapr3D opens it as a new project).

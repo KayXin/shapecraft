@@ -19,6 +19,12 @@ struct Globals {
     // A custom environment (the user's panorama): x 1 when selected, y log2 of its width, z its highest mip level.
     // w: how much thicker than usual lines are drawn (dashes grow with them)
     envp: vec4<f32>,
+    // While sketching: the sketch plane's normal, on the viewer's side, and its offset
+    sketch: vec4<f32>,
+    // x: how solid what's in front of the sketch plane is drawn (0: not sketching); yzw: the background (sRGB)
+    sketch_look: vec4<f32>,
+    // x: how long a pixel is where the camera looks, in millimetres
+    measure: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 // The custom environment, prefiltered (envmap.rs): radiance with blurrier mip levels, and diffuse irradiance.
@@ -81,7 +87,7 @@ struct Body {
     // x: whole body selected, y: hovered face + 1 (0 = none), z: number of selected faces, w: body hovered
     flags: vec4<u32>,
     sel: array<vec4<u32>, 4>,
-    // x: how far the colour is washed towards the grey in y (linear), while sketching on a face
+    // z: how much light passes; w: how much it glows
     wash: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> b: Body;
@@ -158,6 +164,51 @@ fn through_glass(color: vec3<f32>, fresnel: vec3<f32>, passes: f32) -> vec4<f32>
     return vec4<f32>(color, max(b.color.a, mirror));
 }
 
+// How bodies are lit while modeling, whatever they're made of: a lamp by the viewer's right shoulder and one straight
+// overhead on the body's colour, then a soft white highlight from each and a little light everywhere, so that dark and
+// strong colours pale where they face a lamp. Fitted on balls of nine colours seen from six sides (within about 1 of
+// 255).
+// `dim` lowers the body's own colour (while sketching), never the highlights. `tone` is 1, or less for a flatter light.
+fn modeling_light(base: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, dim: f32, tone: f32) -> vec3<f32> {
+    let right = g.cam_right.xyz;
+    let up = g.cam_up.xyz;
+    let back = g.cam_back.xyz;
+    let over = vec3<f32>(0.0, 0.0, 1.0);
+    let lamp = normalize(right * 0.4523 + up * 0.0679 + back);
+    let lit = 0.076 + 0.552 * pow(max(dot(n, lamp), 0.0), 1.494) + 0.679 * pow(max(n.z, 0.0), 1.271);
+    let half_lamp = normalize(normalize(right * 0.5548 + up * 0.1403 + back * 0.82) + to_eye);
+    // Looking straight up there's no half way to the light overhead: the tiny part keeps it a number.
+    let half_over = normalize(over + to_eye + back * 1e-4);
+    var gleam = 0.0076 * dim + 0.19 * pow(max(dot(n, half_lamp), 0.0), 23.8);
+    if (n.z > 0.0) {
+        gleam = gleam + 0.114 * pow(max(dot(n, half_over), 0.0), 24.0);
+    }
+    return base * pow(lit, tone) * dim + vec3<f32>(gleam);
+}
+
+// What's picked, a face or a whole body, whatever colour it has: one cyan, its dark sides less dark (measured on nine
+// colours, within about 3 of 255).
+fn picked_light(n: vec3<f32>, to_eye: vec3<f32>, dim: f32) -> vec3<f32> {
+    return modeling_light(b.sel_color.rgb * 1.057, n, to_eye, dim, 0.66);
+}
+
+// How far in front of the sketch plane a point is; 0 on it, whatever rounding its coordinates carry.
+fn before_sketch(world: vec3<f32>) -> f32 {
+    let d = dot(g.sketch.xyz, world) - g.sketch.w;
+    return select(d, 0.0, abs(d) < 0.001 + 0.000002 * length(world));
+}
+
+// What's in front of the sketch plane lets a little of the background through, unless it's seen square on.
+fn sketch_veil(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if (g.sketch_look.x <= 0.0 || g.sketch_look.x >= 1.0 || before_sketch(world) <= 0.0) {
+        return color;
+    }
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let shown = select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+    let mixed = mix(g.sketch_look.yzw, shown, g.sketch_look.x);
+    return select(pow((mixed + 0.055) / 1.055, vec3<f32>(2.4)), mixed / 12.92, mixed <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
     if (cut_away(v.world)) {
@@ -181,7 +232,6 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
     let shade = (0.08 + 0.92 * key) / (0.08 + 0.92 * top);
     let painted = select(pow((v.paint.rgb + 0.055) / 1.055, vec3<f32>(2.4)), v.paint.rgb / 12.92, v.paint.rgb <= vec3<f32>(0.04045));
     var base = select(b.color.rgb, painted, v.paint.a > 0.5);
-    base = mix(base, vec3<f32>(b.wash.y), b.wash.x);
     // Print: layer lines, `analysis.z` mm apart, faded out where they'd be finer than a couple of pixels.
     if (g.analysis.x > 2.5) {
         let k = v.world.z / max(g.analysis.z, 0.01);
@@ -210,24 +260,29 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
         return vec4<f32>(c * min(shade, 1.0), b.color.a);
     }
     if (face_selected(v.face)) {
-        base = b.sel_color.rgb;
-        return vec4<f32>(base * (0.55 + 0.45 * min(shade, 1.0)), max(b.color.a, 0.55));
+        return vec4<f32>(sketch_veil(picked_light(n, to_eye, 1.0), v.world), max(b.color.a, 0.55));
     }
     if (b.flags.x != 0u) {
         // A whole selected body turns the selection cyan (shaded, so its shape still reads), as observed.
         base = b.sel_color.rgb;
     }
-    // Under the pointer (a face, or the whole body from the Items list): ~8% lighter on screen (183 -> 198 on a
-    // light top face, s30-004/005). The colour here is linear, so that takes ~1.2.
-    if (b.flags.y == v.face + 1u || b.flags.w == 1u) {
-        base = base * 1.2;
+    // Under the pointer: a face, or the whole body from the Items list.
+    let hovered = b.flags.y == v.face + 1u || b.flags.w == 1u;
+    if (b.material.w < 0.5) {
+        // While sketching, everything off the sketch's plane shows half its colour.
+        let dim = select(1.0, 0.5, g.sketch_look.x > 0.0 && before_sketch(v.world) != 0.0);
+        var color = mix(modeling_light(base, n, to_eye, dim, 1.0), base * 1.8 * dim, b.wash.w);
+        if (b.flags.x != 0u) {
+            color = picked_light(n, to_eye, dim);
+        }
+        if (hovered) {
+            // A light grey top goes from 162 to 179 on screen, a dark side from 66 to 88.
+            color = color * 1.15 + vec3<f32>(0.035);
+        }
+        return vec4<f32>(sketch_veil(color, v.world), b.color.a);
     }
-    if (b.material.z < 0.5 && b.material.w < 0.5) {
-        // A faint, tight highlight: rounds and cylinders catch a bright streak as in the reference (s30-001), while
-        // flat faces at the usual angles sit far from the half vector and keep their measured colours.
-        let hv = normalize(normalize(g.light.xyz) + to_eye);
-        let gleam = pow(max(dot(n, hv), 0.0), 48.0) * 0.16;
-        return vec4<f32>(base * shade + vec3<f32>(gleam, gleam, gleam), b.color.a);
+    if (hovered) {
+        base = base * 1.2;
     }
     // Materials: diffuse that fades out for metals, a highlight that tightens with gloss, and a soft
     // studio reflection (bright above, dark below) tinted by the color for metals.
@@ -277,9 +332,9 @@ struct LineIn {
     @location(0) a: vec3<f32>,
     @location(1) b: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // x: 0 at a, 1 at b; y: side (-1/1); z: width in pixels; w: 1 if the section plane cuts this line, or dashed, with
-    // p pixels of the curve before a: -(1 + p) for dash and dot, -(1001 + p) for dashes
-    @location(3) params: vec4<f32>,
+    // x: width in pixels; y: 1 if the section plane cuts this line, or dashed, with p pixels of the curve before a:
+    // -(1 + p) for dash and dot, -(1001 + p) for dashes
+    @location(3) style: vec2<f32>,
 };
 
 struct ColorOut {
@@ -288,8 +343,7 @@ struct ColorOut {
     @location(1) local: vec2<f32>,
     // xyz world position, w: 1 if the section plane cuts this line
     @location(2) world: vec4<f32>,
-    // x: pixels along the line from a, times y; y: clip w, so x / y runs evenly on screen in perspective too;
-    // z: LineIn's params.w
+    // x: how far along the line from a, in pixels where the camera looks; y: unused; z: LineIn's style.y
     @location(3) dash: vec3<f32>,
 };
 
@@ -299,14 +353,40 @@ fn nudge(p: vec3<f32>, amount: f32) -> vec3<f32> {
     return p + to_eye * amount;
 }
 
+// How far a line goes towards the eye, as a part of the way: 0.2%, or for a body's edges no farther than `lift` says (in
+// millimetres, a power of two in quarters) while that's still most of a pixel, more than the faces they lie on ever go.
+fn lift_of(p: vec3<f32>, lift: f32) -> f32 {
+    if (lift < 0.5) {
+        return 0.002;
+    }
+    let most = exp2(lift * 0.25 - 16.0) / max(length(g.eye.xyz - p * g.eye.w), 1e-6);
+    return min(0.002, max(most, 0.45 / max(g.viewport.y, 1.0)));
+}
+
+// Whether a body's edge reaching this far (in millimetres) is left out, where w is this: with a millimetre under a point
+// on screen, those under two points are (measured). Dense parts far off keep the colour of their faces that way.
+fn tiny(reach: f32, w: f32) -> bool {
+    let up = vec3<f32>(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y);
+    let points = length(up) * g.viewport.y * 0.5 / (max(w, 1e-6) * max(g.envp.w, 1e-6));
+    return points < 1.0 && reach * points < 2.0;
+}
+
 @vertex
-fn vs_line(v: LineIn) -> ColorOut {
-    var ca = g.view_proj * vec4<f32>(nudge(v.a, 0.002), 1.0);
-    var cb = g.view_proj * vec4<f32>(nudge(v.b, 0.002), 1.0);
+fn vs_line(v: LineIn, @builtin(vertex_index) corner: u32) -> ColorOut {
+    // Two triangles per line: x is 0 at a, 1 at b; y the side (-1/1).
+    let x = select(0.0, 1.0, corner == 1u || corner == 2u || corner == 4u);
+    let y = select(-1.0, 1.0, corner == 2u || corner == 4u || corner == 5u);
+    // Above its 32s the width carries how far a body's edges may go towards the eye (gpu.rs, lines_of).
+    let lift = floor(v.style.x / 32.0);
+    // How far a body's edge reaches comes with its style, above 2 (gpu.rs, lines_of).
+    let reach = max(floor(v.style.y * 0.5), 0.0);
+    let params = vec4<f32>(x, y, v.style.x - lift * 32.0, v.style.y - reach * 2.0);
+    var ca = g.view_proj * vec4<f32>(nudge(v.a, lift_of(v.a, lift)), 1.0);
+    var cb = g.view_proj * vec4<f32>(nudge(v.b, lift_of(v.b, lift)), 1.0);
     // Clip against the near plane (z = 0 in clip space; w there is the near distance) so lines through the
     // camera don't flip. Clipping at a tiny w instead put the cut end ~1e9 px off screen, which some drivers drop:
     // the long origin axes flickered away as the view moved (#104).
-    if (ca.z < 0.0 && cb.z < 0.0) {
+    if ((ca.z < 0.0 && cb.z < 0.0) || (reach > 0.5 && tiny(exp2(reach / 16.0 - 16.0), ca.w))) {
         var o: ColorOut;
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         o.color = vec4<f32>(0.0);
@@ -314,11 +394,17 @@ fn vs_line(v: LineIn) -> ColorOut {
         o.dash = vec3<f32>(0.0);
         return o;
     }
+    // How far from a to b each end is after that.
+    var from_a = 0.0;
+    var to_b = 1.0;
     if (ca.z < 0.0) {
-        ca = mix(ca, cb, (0.0 - ca.z) / (cb.z - ca.z));
+        from_a = (0.0 - ca.z) / (cb.z - ca.z);
+        ca = mix(ca, cb, from_a);
     }
     if (cb.z < 0.0) {
-        cb = mix(cb, ca, (0.0 - cb.z) / (ca.z - cb.z));
+        let cut = (0.0 - cb.z) / (ca.z - cb.z);
+        to_b = mix(1.0, from_a, cut);
+        cb = mix(cb, ca, cut);
     }
     let sa = ca.xy / ca.w * g.viewport.xy * 0.5;
     let sb = cb.xy / cb.w * g.viewport.xy * 0.5;
@@ -328,41 +414,45 @@ fn vs_line(v: LineIn) -> ColorOut {
     }
     dir = normalize(dir);
     let perp = vec2<f32>(-dir.y, dir.x);
-    let t = v.params.x;
-    let half_w = v.params.z * 0.5 + 0.5;
+    let t = params.x;
+    let half_w = params.z * 0.5 + 0.5;
     var c = mix(ca, cb, t);
-    let offset_px = perp * v.params.y * half_w + dir * (t * 2.0 - 1.0) * half_w;
+    let offset_px = perp * params.y * half_w + dir * (t * 2.0 - 1.0) * half_w;
     c = vec4<f32>(c.xy + offset_px * g.viewport.zw * 2.0 * c.w, c.z, c.w);
     var o: ColorOut;
     o.clip = c;
     o.color = v.color;
-    o.local = vec2<f32>(v.params.y * half_w, v.params.z * 0.5);
-    o.world = vec4<f32>(mix(v.a, v.b, t), v.params.w);
-    let along = t * length(sb - sa) + (t * 2.0 - 1.0) * half_w;
-    o.dash = vec3<f32>(along * c.w, c.w, v.params.w);
+    o.local = vec2<f32>(params.y * half_w, params.z * 0.5);
+    o.world = vec4<f32>(mix(v.a, v.b, t), params.w);
+    let long = length(v.b - v.a) / max(g.measure.x, 1e-12);
+    // The cap past each end carries on at the rate the line has there.
+    let on_screen = max(length(sb - sa), 1e-3);
+    let along = mix(from_a, to_b, t) * long + (t * 2.0 - 1.0) * half_w * (to_b - from_a) * long / on_screen;
+    o.dash = vec3<f32>(along, 0.0, params.w);
     return o;
 }
 
-// How much of a pixel `p` pixels into the pattern is covered by the dash that goes `reach` either side of `mid`.
-fn dash_cover(p: f32, mid: f32, reach: f32, period: f32) -> f32 {
+// How much of a pixel `p` pixels into the pattern is covered by the dash that goes `reach` either side of `mid`, a pixel
+// on screen being `wide` of those.
+fn dash_cover(p: f32, mid: f32, reach: f32, period: f32, wide: f32) -> f32 {
     let d = abs(p - mid);
-    return clamp(reach + 0.5 - min(d, period - d), 0.0, 1.0);
+    return clamp((reach - min(d, period - d)) / wide + 0.5, 0.0, 1.0);
 }
 
-// How much of a pixel a dashed line's pattern covers (scene.rs, Dash, has the same periods).
-fn dashes(dash: vec3<f32>) -> f32 {
+// How much of a pixel a dashed line's pattern covers (scene.rs, Dash, has the same periods; gpu.rs, lines_of, the style).
+fn dashes(dash: vec3<f32>, wide: f32) -> f32 {
     let s = g.envp.w;
-    let along = dash.x / dash.y;
-    if (dash.z > -1000.5) {
-        let period = 25.0 * s;
-        let q = along - dash.z - 1.0;
-        let p = q - floor(q / period) * period;
-        return max(dash_cover(p, 7.0 * s, 7.0 * s, period), dash_cover(p, 19.5 * s, s, period));
-    }
-    let period = 14.0 * s;
-    let q = along - dash.z - 1001.0;
+    let dots = dash.z > -1000.5;
+    let code = -dash.z - select(1001.0, 1.0, dots);
+    let stretch = 0.5 + floor(code) / 998.0;
+    let period = select(7.0, 19.1, dots) * s * stretch;
+    let q = dash.x + fract(code) * period;
     let p = q - floor(q / period) * period;
-    return dash_cover(p, 4.0 * s, 4.0 * s, period);
+    let w = max(wide, 1e-6);
+    if (dots) {
+        return max(dash_cover(p, 0.0, 5.9 * s, period, w), dash_cover(p, period * 0.5, 0.7 * s, period, w));
+    }
+    return dash_cover(p, 0.0, 2.0 * s, period, w);
 }
 
 @fragment
@@ -370,11 +460,12 @@ fn fs_line(v: ColorOut) -> @location(0) vec4<f32> {
     if (v.world.w > 0.5 && cut_away(v.world.xyz)) {
         discard;
     }
+    let wide = fwidth(v.dash.x);
     // Antialias the long sides.
     let d = abs(v.local.x);
     var a = clamp(v.local.y + 0.5 - d, 0.0, 1.0);
     if (v.dash.z < -0.5) {
-        a *= dashes(v.dash);
+        a *= dashes(v.dash, wide);
     }
     return vec4<f32>(v.color.rgb, v.color.a * a);
 }
@@ -399,12 +490,29 @@ struct DotOut {
 
 @vertex
 fn vs_dot(v: DotIn) -> DotOut {
-    var c = g.view_proj * vec4<f32>(nudge(v.center, 0.003), 1.0);
-    let r = v.params.z * 0.5;
+    let c = g.view_proj * vec4<f32>(nudge(v.center, 0.003), 1.0);
+    let r = abs(v.params.z) * 0.5;
     let quad = r + 1.0;
-    c = vec4<f32>(c.xy + v.params.xy * quad * g.viewport.zw * 2.0 * c.w, c.z, c.w);
     var o: DotOut;
-    o.clip = c;
+    o.clip = vec4<f32>(c.xy + v.params.xy * quad * g.viewport.zw * 2.0 * c.w, c.z, c.w);
+    let n = g.sketch.xyz;
+    if (v.params.z < 0.0 && dot(n, n) > 0.5 && c.w > 0.0) {
+        // Lying on the sketch's plane, as many pixels across there as it is facing the viewer.
+        let u = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+        let w = cross(n, u);
+        let up = vec3<f32>(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y);
+        let one = 2.0 * g.viewport.w * c.w / max(length(up), 1e-12);
+        let at = nudge(v.center, 0.003) + (u * v.params.x + w * v.params.y) * (r + 2.0) * one;
+        let e = g.view_proj * vec4<f32>(at, 1.0);
+        if (e.w > 0.0) {
+            o.clip = vec4<f32>(e.xy / e.w * c.w, c.z, c.w);
+            o.offset = v.params.xy * (r + 2.0);
+            o.color = v.color;
+            o.radius = r;
+            o.ring = v.params.w;
+            return o;
+        }
+    }
     o.color = v.color;
     o.offset = v.params.xy * quad;
     o.radius = r;
@@ -415,9 +523,10 @@ fn vs_dot(v: DotIn) -> DotOut {
 @fragment
 fn fs_dot(v: DotOut) -> @location(0) vec4<f32> {
     let d = length(v.offset);
-    var a = clamp(v.radius + 0.5 - d, 0.0, 1.0);
+    let wide = max(fwidth(d), 1e-3);
+    var a = clamp((v.radius - d) / wide + 0.5, 0.0, 1.0);
     if (v.ring > 0.0) {
-        a = a * clamp(d - (v.radius - v.ring) + 0.5, 0.0, 1.0);
+        a = a * clamp((d - (v.radius - v.ring)) / wide + 0.5, 0.0, 1.0);
     }
     return vec4<f32>(v.color.rgb, v.color.a * a);
 }

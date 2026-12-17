@@ -11,8 +11,8 @@ use std::path::Path;
 use std::ptr;
 
 use shapecraft_kernel::{
-    Aabb, Axis, BoolOp, DVec3, Distance, EdgeCurve, FacePlane, Kernel, KernelError, MassProps, Mesh, PartInfo, PlanarCurve, PlaneFrame,
-    Result, Shape, ShapeData, SubShape, SweepOptions, ViewFrame, ViewLine,
+    Aabb, Axis, BoolOp, DVec3, Distance, EdgeCurve, FacePlane, Kernel, KernelError, MassProps, Mesh, PartInfo, Place, PlanarCurve,
+    PlaneFrame, Result, Shape, ShapeData, SubShape, SweepOptions, ViewFrame, ViewLine,
 };
 
 struct OcctShape(*mut ffi::SkShape);
@@ -167,9 +167,18 @@ fn exact_within<T: Send + 'static>(
 /// free-form bodies of 0.9 and 4 million triangles at 0.02 mm (80 million in all, most of a 20 GB import).
 const DISPLAY_TRIANGLES: f64 = 300_000.0;
 
-/// The deflection to show the shape with: `deflection`, or coarser for a body that would otherwise go past
-/// [`DISPLAY_TRIANGLES`]. Small bodies (under 2000 deflections across) are taken as they are; for larger ones a mesh
-/// 8× coarser, on a copy, says how many triangles the fine one would have (about inversely with the deflection).
+/// How far a body's display mesh may stray from it, as a part of its diagonal, where that is more than the set
+/// deflection: a third of a pixel with the body filling a 1000-pixel view. A 2 m part at 0.02 mm is all triangles no
+/// one can see, and they are what a large project's memory goes to.
+const DISPLAY_PART: f64 = 3e-4;
+
+/// How far round edges and faces may turn from one point to the next (radians): 32 points round a hole, however small
+/// next to its body.
+const DISPLAY_ANGLE: f64 = 0.2;
+
+/// The deflection to show the shape with: `deflection`, coarser for a large body ([`DISPLAY_PART`]), and coarser still
+/// for one that would go past [`DISPLAY_TRIANGLES`]: a mesh 8× coarser, on a copy, says how many triangles the fine one
+/// would have (about inversely with the deflection).
 fn display_deflection(shape: &Shape, deflection: f64) -> Result<f64> {
     finite("tessellate", &[deflection])?;
     if deflection <= 0.0 {
@@ -178,13 +187,15 @@ fn display_deflection(shape: &Shape, deflection: f64) -> Result<f64> {
     let s = raw(shape)?;
     let (mut diagonal, mut n): (f64, std::ffi::c_long) = (0.0, 0);
     // SAFETY: shape alive; out-pointers valid. A zero deflection only measures the box.
-    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, 0.0, 0.35, &mut diagonal, &mut n) })?;
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, 0.0, DISPLAY_ANGLE, &mut diagonal, &mut n) })?;
     if !(diagonal.is_finite() && diagonal / deflection > 2000.0) {
         return Ok(deflection);
     }
+    // A finer (or coarser) Tessellation Quality moves it along.
+    let deflection = deflection.max(diagonal * DISPLAY_PART * deflection / 0.02);
     let coarse = deflection * 8.0;
     // SAFETY: as above.
-    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, coarse, 0.35, &mut diagonal, &mut n) })?;
+    check("tessellate", unsafe { ffi::sk_mesh_estimate(s, coarse, DISPLAY_ANGLE, &mut diagonal, &mut n) })?;
     let fine = n as f64 * 8.0;
     Ok(if fine > DISPLAY_TRIANGLES { (deflection * fine / DISPLAY_TRIANGLES).min(diagonal * 0.01) } else { deflection })
 }
@@ -258,10 +269,11 @@ fn mesh_of(shape: &Shape, deflection: f64, angle: f64, fresh: bool) -> Result<Me
     };
     Ok(mesh)
 }
-/// The stream the shim builds from, with the seams of coaxial faces lined up.
+/// The stream the shim builds from, with the seams of coaxial faces lined up and no edge over a sphere's pole.
 fn encode_aligned(brep: &shapecraft_kernel::brep::Brep) -> Vec<f64> {
     let mut b = brep.clone();
     b.align_seams();
+    b.clear_poles();
     shapecraft_kernel::brep::flat::encode(&b)
 }
 
@@ -366,7 +378,7 @@ impl Kernel for OcctKernel {
     }
 
     fn tessellate(&self, shape: &Shape, deflection: f64) -> Result<Mesh> {
-        mesh_of(shape, display_deflection(shape, deflection)?, 0.35, false)
+        mesh_of(shape, display_deflection(shape, deflection)?, DISPLAY_ANGLE, false)
     }
 
     fn mesh_within(&self, shape: &Shape, tolerance: f64, angle: f64) -> Result<Mesh> {
@@ -424,6 +436,48 @@ impl Kernel for OcctKernel {
         let s = raw(shape)?;
         // SAFETY: shape alive for the call.
         shape_out("move", |out| unsafe { ffi::sk_translate(s, by.x, by.y, by.z, out) })
+    }
+
+    fn placed(&self, shape: &Shape, at: &Place) -> Result<Option<Shape>> {
+        let m = at.rows();
+        finite("place", &m)?;
+        let s = raw(shape)?;
+        // SAFETY: shape alive for the call; `m` holds the 12 values the shim reads.
+        shape_out("place", |out| unsafe { ffi::sk_placed(s, m.as_ptr(), out) }).map(Some)
+    }
+
+    fn pack(&self, shapes: &[Shape]) -> Result<Option<Vec<u8>>> {
+        extern "C" fn sink(to: *mut std::ffi::c_void, data: *const u8, len: usize) {
+            // SAFETY: `to` is the Vec below, alive for the call; the shim passes `len` readable bytes.
+            unsafe { (*to.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len)) };
+        }
+        let ptrs = shapes.iter().map(raw).collect::<Result<Vec<_>>>()?;
+        let mut out: Vec<u8> = Vec::new();
+        // SAFETY: `ptrs` and `out` outlive the call.
+        check("pack", unsafe { ffi::sk_pack(ptrs.as_ptr(), ptrs.len(), sink, (&raw mut out).cast()) })?;
+        Ok(Some(out))
+    }
+
+    fn unpack(&self, bytes: &[u8]) -> Result<Vec<Shape>> {
+        let (mut arr, mut n) = (ptr::null_mut(), 0usize);
+        // SAFETY: `bytes` outlives the call; out-pointers valid.
+        check("unpack", unsafe { ffi::sk_unpack(bytes.as_ptr(), bytes.len(), &mut arr, &mut n) })?;
+        if arr.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the shim returned `n` owned shapes in `arr`; each is taken once and the array freed.
+        Ok(unsafe {
+            let v = (0..n).map(|i| Shape::new(OcctShape(*arr.add(i)))).collect();
+            ffi::sk_shape_array_free(arr);
+            v
+        })
+    }
+
+    fn place_of(&self, shape: &Shape) -> Option<(u64, Place)> {
+        let (mut which, mut m) = (0, [0.0; 12]);
+        // SAFETY: shape alive; `m` has the 12 slots the shim fills.
+        check("place", unsafe { ffi::sk_place_of(raw(shape).ok()?, &mut which, m.as_mut_ptr()) }).ok()?;
+        Some((which, Place::from_rows(&m)?))
     }
 
     fn planar_regions(&self, frame: PlaneFrame, curves: &[PlanarCurve]) -> Result<Vec<Shape>> {
@@ -687,10 +741,22 @@ impl Kernel for OcctKernel {
         // past where they'd shrink to nothing. The first believable result wins.
         let levels: Vec<Option<(DVec3, f64)>> = faces.iter().map(|f| self.face_level(shape, *f)).collect::<Result<_>>()?;
         let before = (self.volume_of(shape)?, self.bounds(shape)?);
+        let reach = |s: &Shape, n: DVec3| {
+            let turn = Place {
+                rot: shapecraft_kernel::DMat3::from_quat(shapecraft_kernel::DQuat::from_rotation_arc(n, DVec3::Z)),
+                shift: DVec3::ZERO,
+            };
+            let b = self.bounds(&self.placed(s, &turn).ok()??).ok()?;
+            Some((b.min.z, b.max.z))
+        };
+        let believable = |r: &Shape| -> Result<bool> {
+            let after = (self.volume_of(r)?, self.bounds(r)?);
+            Ok(offset_check::plausible(before, &levels, distance, after, |n| Some([reach(shape, n)?, reach(r, n)?])))
+        };
         // Flat faces between walls along their normal: a prism added or taken away, nothing else touched (#141).
         // SAFETY: `faces` outlives the call.
         match shape_out("offset", |out| unsafe { ffi::sk_offset_planar_walls(s, faces.as_ptr(), faces.len(), distance, out) }) {
-            Ok(r) if offset_check::plausible(before, &levels, distance, (self.volume_of(&r)?, self.bounds(&r)?)) => return Ok(r),
+            Ok(r) if believable(&r)? => return Ok(r),
             Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
             _ => {}
         }
@@ -703,7 +769,7 @@ impl Kernel for OcctKernel {
                 Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
                 Err(_) => continue,
             };
-            if offset_check::plausible(before, &levels, distance, (self.volume_of(&r)?, self.bounds(&r)?)) {
+            if believable(&r)? {
                 return Ok(r);
             }
         }

@@ -16,13 +16,6 @@ use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{Handle, Tool};
 
-/// A lit line end: a see-through orange disc, a dark gap and a ring.
-fn paint_line_end(painter: &egui::Painter, at: Pos2, ring: Color32) {
-    painter.circle_filled(at, 10.0, Color32::from_rgba_unmultiplied(0xfa, 0xa8, 0x4b, 84));
-    painter.circle_filled(at, 5.0, theme::c(0x1a1a1a));
-    painter.circle_stroke(at, 2.75, Stroke::new(2.5, ring));
-}
-
 impl Workspace {
     /// Dimension labels, handles and the value box, drawn in screen space over the 3D view.
     pub(super) fn draw_annotations(&self, ui: &Ui) {
@@ -1349,29 +1342,9 @@ impl Workspace {
             let fill = if self.side_drag.is_some() { Tokens::accent() } else { Color32::WHITE };
             double_arrow(&painter, c, ns, 11.0, fill, theme::c(0x1c1c1e));
         }
-        self.paint_origin_and_starts(&painter);
+        self.paint_starts(&painter);
         self.paint_constraint_badges(&painter, self.cursor.filter(|_| !self.over_lock(ui.ctx())));
         self.paint_point_label(&painter);
-        // Picked key points: orange dots with a white ring; a line's end a ring on an orange disc, blue while it's only
-        // under the pointer.
-        if let Some(pl) = self.sketch_plane() {
-            let picked = self.picked_points();
-            if let Some(q) = self.hover.and_then(|h| self.line_end_of(h))
-                && !picked.iter().any(|(p, _)| p.distance(q) < 1e-6)
-                && let Some(sp) = self.to_screen(pl.to_world(q))
-            {
-                paint_line_end(&painter, sp, theme::c(0x2e68ff));
-            }
-            for (q, line_end) in picked {
-                let Some(sp) = self.to_screen(pl.to_world(q)) else { continue };
-                if line_end {
-                    paint_line_end(&painter, sp, theme::c(0xfaa84b));
-                } else {
-                    painter.circle_filled(sp, 5.0, theme::c(0xfaa84b));
-                    painter.circle_stroke(sp, 5.0, Stroke::new(1.5, Color32::WHITE));
-                }
-            }
-        }
         self.paint_dimension_lock(&painter);
     }
 
@@ -1386,15 +1359,11 @@ impl Workspace {
         shapecraft_doc::constraints::point_of(&sk.entities, *start)
     }
 
-    /// In the open sketch: the origin's green dot (bigger under the pointer), the purple X of [`Self::start_mark`],
+    /// In the open sketch: the purple X of [`Self::start_mark`],
     /// and with no tool running an orange ring on the rectangle middle under the pointer (as observed).
-    fn paint_origin_and_starts(&self, painter: &egui::Painter) {
+    fn paint_starts(&self, painter: &egui::Painter) {
         let (Some(pl), Some(sk)) = (self.sketch_plane(), self.session.active_sketch()) else { return };
         let hover = if matches!(self.tool, Tool::Idle) { self.cursor.and_then(|c| self.sketch_point_at(c)) } else { None };
-        if let Some(o) = self.to_screen(pl.to_world(pl.to_local(DVec3::ZERO))) {
-            let r = if matches!(hover, Some(Pick::SketchOrigin { .. })) { 4.5 } else { 3.5 };
-            painter.circle_filled(o, r, theme::c(0x1ac71d));
-        }
         let x = Stroke::new(1.5, theme::c(0x572090));
         if let Some(at) = self.start_mark().and_then(|q| self.to_screen(pl.to_world(q))) {
             painter.line_segment([at + vec2(-10.0, -10.0), at + vec2(10.0, 10.0)], x);

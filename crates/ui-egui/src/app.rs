@@ -77,7 +77,7 @@ static GPU_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 const RESTARTED_ENV: &str = "SHAPECRAFT_GPU_RESTARTED";
 /// Sketch points, corners, centers and spline handles on a touch screen: this much bigger than with a mouse, so a
 /// finger or a pen can see what it's about to grab.
-const TOUCH_DOTS: f32 = 1.8;
+const TOUCH_DOTS: f32 = 1.2;
 
 /// What the tablet's copy of the app asks of the page (see `tablet`), or the Android app of the system's file picker.
 pub enum TabletRequest {
@@ -204,6 +204,9 @@ pub struct ShapeCraftApp {
 
 impl ShapeCraftApp {
     pub fn new(kernel: Arc<dyn Kernel>, opts: Options, ctx: &egui::Context) -> Self {
+        if let Some(d) = dirs::cache_dir() {
+            shapecraft_doc::part_cache::set_dir(d.join("ShapeCraft").join("bodies"));
+        }
         let _ = crate::settings::RUNNING_KERNEL.set(kernel.name());
         let tablet_opts = (opts.native_menu && !opts.hosted).then(|| opts.clone());
         // Android goes through the system's file picker the same way (#7): a pick asked for now, the file later; a
@@ -3084,6 +3087,7 @@ impl eframe::App for ShapeCraftApp {
         // this frame grow out of / shrink into their point.
         crate::motion::set_fancy(self.settings_now().fancy_animations);
         shapecraft_render::set_line_scale(if self.settings_now().thick_lines { 1.7 } else { 1.0 });
+        shapecraft_render::set_pixel_scale(ui.ctx().pixels_per_point());
         shapecraft_render::set_dot_scale(if crate::tablet::touch_ui() { TOUCH_DOTS } else { 1.0 });
         crate::theme::set_small_menu_icons(self.settings_now().menu_icons == "Small");
         crate::theme::set_accent(&self.settings_now().accent);

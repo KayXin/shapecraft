@@ -263,6 +263,11 @@ impl Session {
     /// With `SHAPECRAFT_STRICT_PARAMS=1` (the task benchmark sets it) a parameter the command never reads is an
     /// error rather than quietly ignored, so a missing option can't pass for a working one.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Outcome> {
+        if let Some((sketch, step)) = self.other_sketch(id, params)
+            && let Some(done) = self.execute_in_sketch(sketch, step, id, params)
+        {
+            return done;
+        }
         let spec = cmd::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if !(spec.enabled)(self) {
             return Err(EngineError::NotAvailable(format!("{} isn't available right now", spec.label)));
@@ -351,6 +356,8 @@ impl Session {
                     let todo = std::mem::take(&mut self.followups);
                     if !self.replaying {
                         cmd::file::run_followups(self, todo);
+                        // The steps just made leave their own faces picked: a project opens with nothing picked.
+                        self.selection.clear();
                     }
                 }
                 if let Some(h) = self.adopt.take()

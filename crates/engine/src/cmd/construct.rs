@@ -373,7 +373,7 @@ fn source_plane(s: &Session, v: &Value) -> Result<(SketchPlane, f64)> {
         let face = p.f64("face")? as u32;
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
         let fp = s.kernel.face_plane(&b.shape, face)?.ok_or_else(|| EngineError::NotAvailable("pick a flat face".into()))?;
-        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.legacy_face_axes)
+        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.face_axes)
             .ok_or_else(|| EngineError::BadParams("face has no usable normal".into()))?;
         let bb = crate::cmd::model::body_box(s, b)?;
         Ok((plane, ((bb.max - bb.min).max_element() * 1.3).max(20.0)))

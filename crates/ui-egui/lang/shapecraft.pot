@@ -6524,10 +6524,6 @@ msgstr ""
 msgid "Select bodies to export"
 msgstr ""
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr ""
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr ""
@@ -9317,4 +9313,12 @@ msgstr ""
 
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
 msgstr ""

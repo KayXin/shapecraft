@@ -425,10 +425,7 @@ impl Workspace {
             self.tool = Tool::Idle;
         }
         // A tool waiting for its first pick: Cancel at the bottom (s24 matrix).
-        // (Trim waiting shows none.)
-        if matches!(self.tool, Tool::Await { kind, .. } if kind != crate::workspace::toolbar::ToolKind::Trim)
-            && self.bottom_actions(ui, false).is_some()
-        {
+        if matches!(self.tool, Tool::Await { .. }) && self.bottom_actions(ui, false).is_some() {
             self.tool = Tool::Idle;
         }
         // Done joins once it has changed something (s11-090).

@@ -235,8 +235,10 @@ impl Session {
             let v = |d: glam::DVec3| [d.x, d.y, d.z];
             obj.insert("at".into(), serde_json::json!({"origin": v(sk.plane.origin), "x": v(sk.plane.x), "y": v(sk.plane.y)}));
         }
+        // How see-through a picture is isn't a step; its size is.
+        let only_opacity = id == "image_settings" && params.get("width").is_none();
         let entry = LogEntry { command: id.to_string(), params: logged, selection, active_sketch, refs };
-        let quiet = QUIET.contains(&id);
+        let quiet = QUIET.contains(&id) || only_opacity;
         let feat = feature(id);
         let open = self.active_sketch.or(active_sketch);
         // Move, Rotate, Scale, Mirror and the Patterns on curves inside a sketch are edits of that sketch: no step of
@@ -752,6 +754,101 @@ impl Session {
         Ok(self.doc.history.iter().filter(|h| h.error.is_some()).count())
     }
 
+    /// The sketch (and its step) whose curves a command changes while it isn't the open one: Trim and Extend on another
+    /// sketch's curve, Move, Scale, Mirror and the Patterns on curves picked with the sketch closed.
+    pub(crate) fn other_sketch(&self, id: &str, params: &Value) -> Option<(ItemId, usize)> {
+        if self.replaying {
+            return None;
+        }
+        let sketch = match id {
+            "trim" | "extend" => params.get("sketch").and_then(Value::as_u64).map(ItemId)?,
+            "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular" if params.get("items").is_none() => {
+                let mut of = self.selection.iter().map(|p| match *p {
+                    Pick::SketchEntity { sketch, .. } | Pick::Region { sketch, .. } | Pick::Sketch { sketch } => Some(sketch),
+                    _ => None,
+                });
+                let first = of.next()??;
+                of.all(|s| s == Some(first)).then_some(first)?
+            }
+            _ => return None,
+        };
+        let open = |h: &HistoryStep| h.kind == "sketch" && h.sketch == Some(sketch) && !h.suppressed && h.error.is_none();
+        let step = self.all_steps().iter().position(open)?;
+        (self.active_sketch != Some(sketch)).then_some((sketch, step))
+    }
+
+    /// Runs such a command in that sketch's own step, as if the sketch had been opened for it, and puts back what was
+    /// open: one undo step, and no step of its own in History (#176). `None` when it can't be part of that step (a later
+    /// step made the curve, or the curves leave the sketch's plane): then it runs where History stands.
+    pub(crate) fn execute_in_sketch(&mut self, sketch: ItemId, step: usize, id: &str, params: &Value) -> Option<Result<crate::Outcome>> {
+        let curves = |s: &Self| s.doc.sketch(sketch).map(|k| (k.entities.clone(), k.plane));
+        let (shown, plane) = curves(self)?;
+        let shown_before = self.doc.sketch(sketch).is_some_and(|k| k.visible);
+        let before = crate::Snapshot {
+            doc: Some(self.doc.clone()),
+            replayed: Some(self.replayed.clone()),
+            active_sketch: self.active_sketch,
+            selection: self.selection.clone(),
+            label: crate::cmd::find(id)?.label.into(),
+        };
+        let was_open = self.active_sketch.and_then(|k| self.all_steps().iter().position(|h| h.kind == "sketch" && h.sketch == Some(k)));
+        let (undo, redo) = (std::mem::take(&mut self.undo), std::mem::take(&mut self.redo));
+        let picked = self.selection.clone();
+        let run = || -> Result<Option<crate::Outcome>> {
+            if self.editing_past() {
+                self.resume_history()?;
+            }
+            self.edit_sketch_step(step)?;
+            if curves(self).is_none_or(|(e, _)| e != shown) {
+                return Ok(None);
+            }
+            self.refresh_regions();
+            self.selection = picked;
+            let out = self.execute(id, params)?;
+            if self.active_sketch != Some(sketch) || curves(self).is_none_or(|(_, p)| p != plane) {
+                return Ok(None);
+            }
+            let now = std::mem::take(&mut self.selection);
+            self.active_sketch = None;
+            if self.editing_past() {
+                self.resume_history()?;
+            }
+            if let Some(k) = self.doc.sketch_mut(sketch) {
+                k.visible = shown_before;
+            }
+            if let Some(open) = was_open {
+                self.edit_sketch_step(open)?;
+            }
+            self.selection = now;
+            self.prune_selection();
+            Ok(Some(out))
+        };
+        let done = run();
+        (self.undo, self.redo) = (undo, redo);
+        match done {
+            Ok(Some(out)) => {
+                if out.changed {
+                    self.undo.push(before);
+                    if self.undo.len() > crate::UNDO_LIMIT {
+                        self.undo.remove(0);
+                    }
+                    self.redo.clear();
+                    self.revision += 1;
+                    self.content_revision += 1;
+                }
+                Some(Ok(out))
+            }
+            other => {
+                if let Some(kept) = before.replayed.clone() {
+                    self.replayed = kept;
+                }
+                let selection = before.selection.clone();
+                self.restore(before, selection);
+                other.err().map(Err)
+            }
+        }
+    }
+
     pub(crate) fn resume_history(&mut self) -> Result<()> {
         self.rebuild(self.all_steps(), Strict::No)
     }
@@ -785,7 +882,7 @@ impl Session {
         let mut fresh = Session::new(self.kernel.clone(), &self.doc.name);
         fresh.replaying = true;
         fresh.doc.units = self.doc.units;
-        fresh.doc.legacy_face_axes = self.doc.legacy_face_axes;
+        fresh.doc.face_axes = self.doc.face_axes;
         fresh.doc.variables = self.doc.variables.clone();
         let root = replay_root(&fresh.doc);
         let before = std::sync::Arc::clone(&self.replayed);
@@ -884,7 +981,7 @@ pub(crate) struct Replayed {
 /// What a rebuild starts from, hashed: the settings every step sees.
 fn replay_root(doc: &shapecraft_doc::Document) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&(doc.units, doc.legacy_face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&(doc.units, doc.face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
     h.finish()
 }
 
@@ -945,7 +1042,7 @@ impl Session {
         let mut fresh = Session::new(self.kernel.clone(), &self.doc.name);
         fresh.replaying = true;
         fresh.doc.units = self.doc.units;
-        fresh.doc.legacy_face_axes = self.doc.legacy_face_axes;
+        fresh.doc.face_axes = self.doc.face_axes;
         fresh.doc.variables = self.doc.variables.clone();
         let mut touches = Vec::with_capacity(steps.len());
         let mut high = fresh.doc.next_id();

@@ -172,7 +172,7 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     }
 
     // Construction axes, by screen distance like edges.
-    for ax in ctx.doc.axes.iter().filter(|a| a.visible) {
+    for ax in ctx.doc.axes.iter().filter(|a| ctx.doc.item_shown(a.id)) {
         let (a, b) = ax.ends();
         if let (Some((sa, _)), Some((sb, _))) = (ctx.camera.project(a, ctx.size), ctx.camera.project(b, ctx.size)) {
             let (d, t) = segment_distance(cursor, sa, sb);
@@ -183,7 +183,7 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     }
 
     // Curves of other visible sketches stay pickable (a sweep path, a revolve axis), like edges are.
-    for sketch in ctx.doc.sketches.iter().filter(|s| s.visible && Some(s.id) != ctx.active_sketch) {
+    for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) != ctx.active_sketch && ctx.doc.item_shown(s.id)) {
         if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
             let hit = sketch.plane.intersect_ray(o, d).unwrap_or(o);
             return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit));
@@ -236,7 +236,7 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
 
     // Regions of other visible sketches, if nearer than any face.
     let mut region_hit: Option<(f64, Pick, DVec3)> = None;
-    for sketch in ctx.doc.sketches.iter().filter(|s| s.visible && Some(s.id) != ctx.active_sketch) {
+    for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) != ctx.active_sketch && ctx.doc.item_shown(s.id)) {
         let Some(hit) = sketch.plane.intersect_ray(o, d) else { continue };
         let dist = (hit - o).length();
         let local = sketch.plane.to_local(hit);
@@ -247,7 +247,7 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
         }
     }
     // Construction planes: their square, if nearer than any face or region.
-    for pl in ctx.doc.planes.iter().filter(|p| p.visible) {
+    for pl in ctx.doc.planes.iter().filter(|p| ctx.doc.item_shown(p.id)) {
         let Some(hit) = pl.plane.intersect_ray(o, d) else { continue };
         let local = pl.plane.to_local(hit);
         let dist = (hit - o).length();
@@ -256,7 +256,7 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
         }
     }
     // Reference pictures, like planes: inside their rectangle, if nearer than any face or region.
-    for im in ctx.doc.images.iter().filter(|i| i.visible) {
+    for im in ctx.doc.images.iter().filter(|i| ctx.doc.item_shown(i.id)) {
         let Some(hit) = im.plane.intersect_ray(o, d) else { continue };
         let local = im.plane.to_local(hit);
         let dist = (hit - o).length();
@@ -317,20 +317,20 @@ pub fn pick_through(ctx: &PickContext, cursor: DVec2) -> Vec<(Pick, f64)> {
             }
         }
     }
-    for sketch in ctx.doc.sketches.iter().filter(|s| s.visible || Some(s.id) == ctx.active_sketch) {
+    for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) == ctx.active_sketch || ctx.doc.item_shown(s.id)) {
         let Some(hit) = sketch.plane.intersect_ray(o, d) else { continue };
         let local = sketch.plane.to_local(hit);
         if let Some(r) = sketch.regions().iter().find(|r| r.contains(local)) {
             add(Pick::Region { sketch: sketch.id, region: r.index }, (hit - o).length(), &mut hits);
         }
     }
-    for pl in ctx.doc.planes.iter().filter(|p| p.visible) {
+    for pl in ctx.doc.planes.iter().filter(|p| ctx.doc.item_shown(p.id)) {
         let Some(hit) = pl.plane.intersect_ray(o, d) else { continue };
         if pl.plane.to_local(hit).abs().max_element() <= pl.size / 2.0 {
             add(Pick::Plane { plane: pl.id }, (hit - o).length(), &mut hits);
         }
     }
-    for im in ctx.doc.images.iter().filter(|i| i.visible) {
+    for im in ctx.doc.images.iter().filter(|i| ctx.doc.item_shown(i.id)) {
         let Some(hit) = im.plane.intersect_ray(o, d) else { continue };
         let local = im.plane.to_local(hit);
         if local.x.abs() <= im.size.x / 2.0 && local.y.abs() <= im.size.y / 2.0 {
@@ -449,6 +449,20 @@ mod tests {
             facets: None,
         });
         doc
+    }
+
+    /// What sits in a hidden folder is out of the view, whatever its own eye says.
+    #[test]
+    fn a_hidden_folders_plane_is_not_picked() {
+        let mut doc = Document::default();
+        let plane = shapecraft_doc::SketchPlane::from_normal(DVec3::ZERO, DVec3::Z).unwrap();
+        doc.planes.push(shapecraft_doc::ConstructionPlane { id: ItemId(4), name: "Plane 01".into(), plane, size: 40.0, visible: true });
+        doc.folders.push(shapecraft_doc::Folder { id: ItemId(5), name: "Planes".into(), items: vec![ItemId(4)], visible: true });
+        let camera = crate::Camera::standard(crate::StandardView::Top, DVec3::ZERO, 60.0);
+        let at = |doc: &Document| pick(&PickContext::new(doc, &camera, DVec2::new(800.0, 600.0)), DVec2::new(430.0, 270.0)).map(|(p, _)| p);
+        assert_eq!(at(&doc), Some(Pick::Plane { plane: ItemId(4) }));
+        doc.folders[0].visible = false;
+        assert_eq!(at(&doc), None);
     }
 
     /// The far half of a cylinder's bottom rim is behind its own wall: a click there takes the wall (s36), while the

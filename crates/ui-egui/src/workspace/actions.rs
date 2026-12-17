@@ -305,9 +305,10 @@ impl Workspace {
             }
             UiAction::Isolate => {
                 if self.isolated.take().is_none() {
-                    let ids: Vec<ItemId> = self.session.selection.iter().filter_map(Pick::body).collect();
+                    let ids: std::collections::BTreeSet<ItemId> = self.session.selection.iter().filter_map(Pick::item).collect();
+                    let ids: Vec<ItemId> = ids.into_iter().collect();
                     if ids.is_empty() {
-                        self.toast("Select bodies to isolate");
+                        self.toast("Select items to isolate");
                     } else {
                         self.isolate(ids);
                     }
@@ -896,26 +897,37 @@ mod align_then_slide {
 }
 
 impl Workspace {
-    /// Isolate these bodies: everything else hides until Isolate is turned off (as observed, a short "Isolation Mode
-    /// ON" note says so).
+    /// Isolate these items (a folder stands for what's in it): everything else hides until Isolate is turned off, and
+    /// what's made meanwhile shows too. A short "Isolation Mode ON" note says so.
     pub(crate) fn isolate(&mut self, ids: Vec<ItemId>) {
+        let doc = &self.session.doc;
+        let ids = ids.into_iter().flat_map(|i| if doc.folder(i).is_some() { doc.folder_items_deep(i) } else { vec![i] }).collect();
+        self.isolated_before = doc.next_id();
         self.isolated = Some(ids);
         self.toast("Isolation Mode ON");
     }
 
-    /// Show/Hide on items. While isolating, a body outside the isolation joins it instead, so it shows (as observed,
+    /// Whether isolating leaves the item on screen: always when not isolating; a folder, when anything in it stays.
+    pub(crate) fn isolation_shows(&self, id: ItemId) -> bool {
+        let Some(ids) = &self.isolated else { return true };
+        let stays = |i: &ItemId| i.0 >= self.isolated_before || ids.contains(i);
+        if self.session.doc.folder(id).is_some() { self.session.doc.folder_items_deep(id).iter().any(stays) } else { stays(&id) }
+    }
+
+    /// Show/Hide on items. While isolating, an item outside the isolation joins it instead, so it shows (as observed,
     /// #157: it used to end the isolation); the others show or hide as usual.
     pub(crate) fn show_hide_items(&mut self, items: Vec<ItemId>) {
         let joining: Vec<ItemId> = match &self.isolated {
-            Some(iso) => items.iter().copied().filter(|i| self.session.doc.body(*i).is_some() && !iso.contains(i)).collect(),
+            Some(_) => items.iter().copied().filter(|i| !self.isolation_shows(*i)).collect(),
             None => Vec::new(),
         };
         let rest: Vec<u64> = items.iter().filter(|i| !joining.contains(i)).map(|i| i.0).collect();
         if let Some(iso) = &mut self.isolated {
-            iso.extend(joining.iter().copied());
+            let doc = &self.session.doc;
+            iso.extend(joining.iter().flat_map(|i| if doc.folder(*i).is_some() { doc.folder_items_deep(*i) } else { vec![*i] }));
         }
-        // A joining body that was hidden on its own shows too.
-        let hidden: Vec<u64> = joining.iter().filter(|i| self.session.doc.body(**i).is_some_and(|b| !b.visible)).map(|i| i.0).collect();
+        // A joining item that was hidden on its own shows too.
+        let hidden: Vec<u64> = joining.iter().filter(|i| !self.session.doc.item_shown(**i)).map(|i| i.0).collect();
         if !hidden.is_empty() {
             let _ = self.run("show_hide", serde_json::json!({ "items": hidden }));
         }
@@ -949,5 +961,42 @@ mod isolate_tests {
         assert!(ws.session.doc.bodies.iter().all(|b| b.visible), "nothing was hidden on its own");
         ws.ui_action(UiAction::Isolate);
         assert!(ws.isolated.is_none(), "Isolate again ends it");
+    }
+
+    /// Any item can be isolated, not only a body: a sketch and a folder here. What's made meanwhile shows.
+    #[test]
+    fn sketches_and_folders_isolate_too() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Isolate");
+        let cube = |s: &mut shapecraft_engine::Session, x: i32| {
+            let at = serde_json::json!({"kind": "box", "at": [x, 0, 0], "length": 20, "width": 20, "height": 20});
+            s.execute("primitive", &at).unwrap();
+            s.doc.bodies.last().unwrap().id
+        };
+        let (a, b) = (cube(&mut s, 0), cube(&mut s, 40));
+        s.execute("sketch", &serde_json::json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &serde_json::json!({"center": [0, 60], "radius": 4})).unwrap();
+        s.execute("exit_sketching", &serde_json::json!({})).unwrap();
+        let k = s.doc.sketches[0].id;
+        s.execute("new_folder", &serde_json::json!({"items": [b.0]})).unwrap();
+        let folder = s.doc.folders[0].id;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let shown = |ws: &Workspace| {
+            let d = ws.shown_doc();
+            [d.body(a).unwrap().visible, d.body(b).unwrap().visible, d.sketch(k).unwrap().visible]
+        };
+        ws.isolate(vec![k]);
+        assert_eq!(shown(&ws), [false, false, true]);
+        assert!(!ws.isolation_shows(folder));
+        let c = cube(&mut ws.session, 80);
+        assert!(ws.shown_doc().body(c).unwrap().visible, "made while isolating");
+        ws.isolated = None;
+        ws.isolate(vec![folder]);
+        assert_eq!(shown(&ws), [false, true, false]);
+        assert!(ws.isolation_shows(folder) && !ws.isolation_shows(c));
+        // Zoom to frames any of them.
+        let (lo, hi) = ws.session.doc.item_bounds(folder).unwrap();
+        assert!((hi.x - lo.x - 20.0).abs() < 1e-3 && (lo.x - 30.0).abs() < 1e-3, "{lo} {hi}");
+        let (lo, hi) = ws.session.doc.item_bounds(k).unwrap();
+        assert!((hi.y - lo.y - 8.0).abs() < 0.1, "{lo} {hi}");
     }
 }

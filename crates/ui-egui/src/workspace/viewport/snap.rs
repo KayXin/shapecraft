@@ -117,6 +117,12 @@ impl Workspace {
                 let pts: Vec<DVec3> = line.iter().map(|p| DVec3::new(exact(p[0]), exact(p[1]), exact(p[2]))).collect();
                 let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { continue };
                 if !pts.iter().all(|p| on(*p)) {
+                    // An edge that only touches the plane still has its end there.
+                    for p in [a, b] {
+                        if on(p) {
+                            push(p, "Endpoint", true);
+                        }
+                    }
                     continue;
                 }
                 // A closed edge (a hole's or a disc's rim) is no corner: its center is the point to aim at (#157).

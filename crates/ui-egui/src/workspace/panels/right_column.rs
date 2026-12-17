@@ -550,7 +550,7 @@ impl Workspace {
 
 /// A face's right and up directions seen from outside (names read upright on the sides, X to the right on top).
 fn face_frame(n: DVec3) -> (DVec3, DVec3) {
-    if n.z.abs() > 0.5 { (DVec3::X, DVec3::Y * n.z.signum()) } else { (DVec3::Z.cross(n), DVec3::Z) }
+    if n.z.abs() > 0.5 { (DVec3::X * n.z.signum(), DVec3::Y) } else { (DVec3::Z.cross(n), DVec3::Z) }
 }
 
 /// Paints text lying on a 3D plane through `center` (spanned by `u` right and `v` up), `width` world units wide

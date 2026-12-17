@@ -264,7 +264,7 @@ fn export_sketch(s: &mut Session, p: &Params) -> Result<Value> {
         .opt_id("sketch")
         .or(s.active_sketch)
         .or(picked)
-        .or_else(|| s.doc.sketches.iter().find(|k| k.visible && !k.entities.is_empty()).map(|k| k.id));
+        .or_else(|| s.doc.sketches.iter().find(|k| !k.entities.is_empty() && s.doc.item_shown(k.id)).map(|k| k.id));
     let sk = id.and_then(|i| s.doc.sketch(i)).ok_or_else(|| EngineError::NotAvailable("there's no sketch to export".into()))?;
     let ents: Vec<_> = sk.entities.iter().enumerate().map(|(i, e)| (e.clone(), sk.construction.contains(&(i as u32)))).collect();
     // A .dwg path writes an AutoCAD drawing; anything else the DXF.
@@ -447,7 +447,7 @@ fn svg_drawings(s: &Session, p: &Params) -> Result<Vec<Drawing>> {
     }
     if out.is_empty() {
         let hidden = p.bool_or("hidden", false);
-        out = s.doc.sketches.iter().filter(|k| (k.visible || hidden) && !k.entities.is_empty()).map(of_sketch).collect();
+        out = s.doc.sketches.iter().filter(|k| !k.entities.is_empty() && (hidden || s.doc.item_shown(k.id))).map(of_sketch).collect();
     }
     if out.is_empty() {
         return Err(EngineError::NotAvailable("there's no sketch to export".into()));

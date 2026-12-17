@@ -18,11 +18,12 @@ pub mod text;
 pub use constraints::{Along, Constraint, EdgeShape, Element, LineSpot, OffsetPair, OffsetSpot, PlacedDimension, RoundSpot};
 pub use expr::{VarKind, Variable};
 pub use sketch::{
-    RectFrame, Region, Sketch, SketchEntity, SketchPattern, SketchPlane, arc_points, bspline_points, circle_through, rectangle_centers,
-    rectangle_frame, rectangle_loop, region_nesting, spline_points,
+    FaceAxes, RectFrame, Region, Sketch, SketchEntity, SketchPattern, SketchPlane, arc_points, bspline_points, circle_through,
+    rectangle_centers, rectangle_frame, rectangle_loop, region_nesting, spline_points,
 };
 
 mod facets;
+pub mod part_cache;
 pub mod print;
 pub use print::PrintSettings;
 pub mod project;
@@ -1055,8 +1056,8 @@ pub struct Document {
     pub future: Vec<HistoryStep>,
     /// The Shapr3D project this one came from, so exporting back adds to that project's own history.
     pub shapr: Option<ShaprLink>,
-    /// Sketches on faces use the frame older projects had (see [`SketchPlane::on_face`]).
-    pub legacy_face_axes: bool,
+    /// How its sketches on faces are lined up.
+    pub face_axes: FaceAxes,
     next_id: u64,
     body_counter: u32,
     sketch_counter: u32,
@@ -1200,6 +1201,24 @@ impl Document {
     /// Where an item sorts in the Items list (smaller first): its dragged-to place, else newest first.
     pub fn item_key(&self, id: ItemId) -> f64 {
         self.item_ranks.iter().find(|r| r.0 == id).map_or(-(id.0 as f64), |r| r.1)
+    }
+
+    /// [`Document::item_key`] for a whole list at once.
+    pub fn item_keys(&self) -> impl Fn(ItemId) -> f64 + use<> {
+        let placed: std::collections::HashMap<ItemId, f64> = self.item_ranks.iter().rev().copied().collect();
+        move |id| placed.get(&id).copied().unwrap_or(-(id.0 as f64))
+    }
+
+    /// Lists `items` in this order, in the places they take up together now: what isn't among them, and what comes
+    /// later, stays above or below them as it was.
+    pub fn order_items(&mut self, items: &[ItemId]) {
+        let key = self.item_keys();
+        let mut places: Vec<f64> = items.iter().map(|&i| key(i)).collect();
+        places.sort_by(f64::total_cmp);
+        let moved: std::collections::HashMap<ItemId, f64> =
+            items.iter().copied().zip(places).filter(|&(id, place)| key(id) != place).collect();
+        self.item_ranks.retain(|r| !moved.contains_key(&r.0));
+        self.item_ranks.extend(items.iter().filter_map(|id| moved.get(id).map(|&k| (*id, k))));
     }
 
     pub fn set_item_key(&mut self, id: ItemId, key: f64) {
@@ -1377,7 +1396,7 @@ impl Document {
         let mut min = DVec3::splat(f64::INFINITY);
         let mut max = DVec3::splat(f64::NEG_INFINITY);
         let mut any = false;
-        for b in self.bodies.iter().filter(|b| b.visible) {
+        for b in self.bodies.iter().filter(|b| self.item_shown(b.id)) {
             for p in &b.mesh.positions {
                 let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
                 min = min.min(p);
@@ -1385,7 +1404,7 @@ impl Document {
                 any = true;
             }
         }
-        for s in self.sketches.iter().filter(|s| s.visible) {
+        for s in self.sketches.iter().filter(|s| self.item_shown(s.id)) {
             for p in s.outline_points() {
                 min = min.min(p);
                 max = max.max(p);
@@ -1393,6 +1412,24 @@ impl Document {
             }
         }
         any.then_some((min, max))
+    }
+
+    /// The box round one item, shown or not: a body, sketch, picture or plane, or everything in a folder.
+    pub fn item_bounds(&self, id: ItemId) -> Option<(DVec3, DVec3)> {
+        let points: Vec<DVec3> = if let Some(b) = self.body(id) {
+            b.mesh.positions.iter().map(|p| DVec3::new(p[0].into(), p[1].into(), p[2].into())).collect()
+        } else if let Some(s) = self.sketch(id) {
+            s.outline_points().collect()
+        } else if let Some(i) = self.image(id) {
+            i.corners().to_vec()
+        } else if let Some(p) = self.plane(id) {
+            p.corners().to_vec()
+        } else if self.folder(id).is_some() {
+            self.folder_items_deep(id).into_iter().filter_map(|i| self.item_bounds(i)).flat_map(|(a, b)| [a, b]).collect()
+        } else {
+            Vec::new()
+        };
+        points.into_iter().fold(None, |b, p| Some(b.map_or((p, p), |(min, max): (DVec3, DVec3)| (min.min(p), max.max(p)))))
     }
 }
 

@@ -13,10 +13,10 @@ use crate::{EngineError, Params, Result, Session};
 pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Value> {
     let bad = |e: String| EngineError::BadParams(e);
     s.stage("Reading the project file…", 0);
-    let bytes = read_up_to(path, MAX_SHAPR_BYTES)?;
-    let file = shapecraft_shapr::ShaprFile::parse(&bytes).map_err(|e| bad(e.to_string()))?;
-    s.stage("Reading its bodies, names and history…", 0);
-    let project = shapecraft_shapr::Project::read(&file).map_err(|e| bad(e.to_string()))?;
+    if std::fs::metadata(path).map_err(|e| bad(format!("{}: {e}", path.display())))?.len() > MAX_SHAPR_BYTES {
+        return Err(bad("the file is too large to import".into()));
+    }
+    let project = shapecraft_shapr::Project::open(path).map_err(|e| bad(e.to_string()))?;
     if project.bodies.len() > 10_000 {
         return Err(bad("that project has too many bodies to import".into()));
     }
@@ -133,9 +133,11 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
             }
         }
     }
+    let mut pictures = std::collections::HashMap::new();
     for pic in project.pictures.iter().take(1000) {
         if let Some(id) = import_picture(s, pic) {
             construction_ids.push(id.0);
+            pictures.insert(pic.key.as_str(), id);
         }
     }
     for c in project.construction.iter().take(10_000) {
@@ -180,14 +182,23 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
             },
         }
     }
+    let mut filed = Vec::new();
     for (name_id, id) in links.iter().filter_map(|(id, _, name_id)| name_id.map(|n| (n, *id))) {
         by_name.insert(name_id, id);
+        let body = project.bodies.iter().find(|b| b.item_name_id == Some(name_id));
+        if let Some(filed_as) = body.and_then(|b| b.filed_as) {
+            filed.push((filed_as, id));
+        }
+    }
+    for (name_id, id) in filed {
+        by_name.entry(name_id).or_insert(id);
     }
     // The file's own folder tree, in the order the file lists it — not the paths each body carries, which only know
     // where it sits, and came out in step order. After the deferred bodies, so those that came in as they are find
     // their folders too.
     s.stage("Building the folder tree…", 0);
-    let made_folders = import_named_folders(s, &project, &by_name);
+    let sketches = sketch_links.iter().map(|l| (l.id, l.sketch)).collect();
+    let made_folders = import_named_folders(s, &project, &Listed { by_name, sketches, pictures });
     // A file Shapr3D hasn't opened since we wrote it keeps no solids for its own steps (Shapr3D rebuilds them): its
     // simple extrudes are redone from their profiles instead, or those bodies would be missing.
     if linking && !project.bodies.iter().any(|b| b.partition.is_some()) {
@@ -218,7 +229,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
         let mut refs = Vec::new();
         for (id, step, item_name_id) in links {
             let Some(b) = s.doc.body(id) else { continue };
-            let (color, hidden) = (b.appearance.as_ref().map(|a| a.color), !s.doc.item_shown(b.id));
+            let (color, hidden) = (b.appearance.as_ref().map(|a| a.color), !b.visible);
             let print = match (prints.remove(&id), &b.facets) {
                 (Some(print), _) => print,
                 (None, Some(f)) => (facets_print(f), true),
@@ -237,7 +248,7 @@ pub(super) fn import_shapr(s: &mut Session, path: &std::path::Path) -> Result<Va
             });
         }
         s.doc.shapr = Some(shapecraft_doc::ShaprLink {
-            file: std::sync::Arc::new(bytes),
+            file: std::sync::Arc::new(read_up_to(path, MAX_SHAPR_BYTES)?),
             bodies: refs,
             sketches: sketch_links,
             construction: construction_ids.iter().map(|&i| shapecraft_doc::ItemId(i)).collect(),
@@ -319,29 +330,40 @@ fn add_shapr_body(
     Ok(made)
 }
 
+/// What came in, by what a folder's children call it.
+#[derive(Default)]
+struct Listed<'a> {
+    /// Bodies, planes and axes (and an older project's sketches) by the `HistoryNames` id of their Items-list name.
+    by_name: std::collections::HashMap<i64, shapecraft_doc::ItemId>,
+    /// Sketches by their id in the file.
+    sketches: std::collections::HashMap<i64, shapecraft_doc::ItemId>,
+    /// Pictures by their key.
+    pictures: std::collections::HashMap<&'a str, shapecraft_doc::ItemId>,
+}
+
 /// The file's own folder tree, read straight from the root's `NamedChildren`: a folder's children are its
-/// subfolders and its items, in the order the file lists them, and that order is kept. A child names an item by one
-/// of its metadata rows; the imported body with that name carries on. Bodies no folder child names stay loose at
-/// the top, and a body two folders both list sits in the first that does.
-fn import_named_folders(
-    s: &mut Session,
-    project: &shapecraft_shapr::Project,
-    by_name: &std::collections::HashMap<i64, shapecraft_doc::ItemId>,
-) -> Vec<u64> {
+/// subfolders and its items, in the order the file lists them, and that order is kept. A child names a sketch by its
+/// id, a picture by its key and anything else by one of its metadata rows. Items no folder child names stay loose at
+/// the top, and an item two folders both list sits in the first that does.
+fn import_named_folders(s: &mut Session, project: &shapecraft_shapr::Project, listed: &Listed) -> Vec<u64> {
     let Some(root) = project.folders.iter().find(|f| f.name == "root") else {
         // No tree to read (an older or trimmed file): each body's own folder path, as before.
         let paths = project
             .bodies
             .iter()
             .filter(|b| !b.folder.is_empty())
-            .filter_map(|b| b.item_name_id.and_then(|n| by_name.get(&n)).map(|id| (b.folder.clone(), vec![*id])))
+            .filter_map(|b| b.item_name_id.and_then(|n| listed.by_name.get(&n)).map(|id| (b.folder.clone(), vec![*id])))
             .collect();
         return import_folder_tree(s, paths);
     };
-    let mut walk = TreeWalk { project, by_name, placed: Default::default(), opened: Default::default(), made: Vec::new() };
+    let mut walk =
+        TreeWalk { project, listed, placed: Default::default(), opened: Default::default(), made: Vec::new(), listed_in_order: Vec::new() };
     for (id, ty) in &root.children {
         walk.child(s, id, *ty, None, 0);
     }
+    // The file lists them oldest first, the Items list newest first.
+    walk.listed_in_order.reverse();
+    s.doc.order_items(&walk.listed_in_order);
     walk.made
 }
 
@@ -349,10 +371,12 @@ fn import_named_folders(
 /// lists a folder twice, or inside itself, makes it once), and the folders made, in order.
 struct TreeWalk<'a> {
     project: &'a shapecraft_shapr::Project,
-    by_name: &'a std::collections::HashMap<i64, shapecraft_doc::ItemId>,
+    listed: &'a Listed<'a>,
     placed: std::collections::HashSet<shapecraft_doc::ItemId>,
     opened: std::collections::HashSet<&'a str>,
     made: Vec<u64>,
+    /// Everything found, folders too, as the file lists it.
+    listed_in_order: Vec<shapecraft_doc::ItemId>,
 }
 
 impl<'a> TreeWalk<'a> {
@@ -373,9 +397,10 @@ impl<'a> TreeWalk<'a> {
                     id: fid,
                     name: f.name.chars().take(200).collect(),
                     items: Vec::new(),
-                    visible: true,
+                    visible: !f.hidden,
                 });
                 self.made.push(fid.0);
+                self.listed_in_order.push(fid);
                 if let Some(parent) = parent
                     && let Some(pf) = s.doc.folders.iter_mut().find(|f| f.id == parent)
                 {
@@ -385,18 +410,29 @@ impl<'a> TreeWalk<'a> {
                     self.child(s, child, *child_ty, Some(fid), depth + 1);
                 }
             }
-            // An item: the imported body whose Items-list name the child points at, placed in order.
+            2 => {
+                let sketch = id.parse().ok().and_then(|n: i64| self.listed.sketches.get(&n));
+                self.place(s, sketch.copied(), parent);
+            }
+            5 => self.place(s, self.listed.pictures.get(id).copied(), parent),
+            // Anything else: the imported item whose Items-list name the child points at.
             6 => {
-                let Some(name_id) = project.item_by_meta.get(id) else { return };
-                let Some(item) = self.by_name.get(name_id) else { return };
-                if self.placed.insert(*item)
-                    && let Some(parent) = parent
-                    && let Some(pf) = s.doc.folders.iter_mut().find(|f| f.id == parent)
-                {
-                    pf.items.push(*item);
+                for name in project.item_by_meta.get(id).into_iter().flatten() {
+                    self.place(s, self.listed.by_name.get(name).copied(), parent);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Files an item under a folder, the first time it's listed.
+    fn place(&mut self, s: &mut Session, item: Option<shapecraft_doc::ItemId>, parent: Option<shapecraft_doc::ItemId>) {
+        let Some(item) = item.filter(|&i| self.placed.insert(i)) else { return };
+        self.listed_in_order.push(item);
+        if let Some(parent) = parent
+            && let Some(folder) = s.doc.folders.iter_mut().find(|f| f.id == parent)
+        {
+            folder.items.push(item);
         }
     }
 }
@@ -419,54 +455,102 @@ fn build_shape(
 }
 
 /// Each exact body rebuilt, triangulated and (with `prints`, those a step made) measured, on up to eight cores: one
-/// slot per body, empty for a mesh body.
+/// slot per body, empty for a mesh body. A body that is an earlier one in a different place is that one's shape placed:
+/// large projects are mostly copies (1661 of one's 3017 bodies, with seven tenths of its faces).
 fn prepare(s: &Session, bodies: &[shapecraft_shapr::Body], prints: bool) -> Vec<Option<shapecraft_kernel::Result<Ready>>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use shapecraft_doc::project::in_parallel;
     let kernel: &dyn shapecraft_kernel::Kernel = s.kernel.as_ref();
     let deflection = shapecraft_doc::project::deflection();
     let progress = s.progress.clone();
+    if bodies.len() < 2 || std::thread::available_parallelism().map_or(1, std::num::NonZero::get) < 2 {
+        return bodies.iter().map(|_| None).collect();
+    }
     let build_body = |body: &shapecraft_shapr::Body| -> shapecraft_kernel::Result<Ready> {
         let (shape, faces) = build_shape(kernel, &body.brep)?;
         let mesh = kernel.tessellate(&shape, deflection)?;
         let print = (prints && body.step.is_some()).then(|| print_within(kernel, &shape).ok()).flatten();
         Ok(Ready { shape, mesh, print, faces })
     };
-    let build = |body: &shapecraft_shapr::Body| {
-        let built = build_body(body);
+    let step = || {
         if let Some(p) = &progress {
             p.step();
         }
-        built
     };
     let wanted = |body: &shapecraft_shapr::Body| !(body.mesh.is_some() && body.brep.faces.is_empty());
-    let mut out: Vec<Option<shapecraft_kernel::Result<Ready>>> = bodies.iter().map(|_| None).collect();
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8).min(bodies.len());
-    if workers < 2 {
-        return out;
-    }
-    let next = AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let (tx, next, build) = (tx.clone(), &next, &build);
-            scope.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(body) = bodies.get(i) else { break };
-                    if wanted(body) && tx.send((i, build(body))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-        for (i, built) in rx {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = Some(built);
+    let painted = |body: &shapecraft_shapr::Body| body.brep.faces.iter().any(|f| f.color.is_some());
+    let mut by_plan: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
+    let copy_of: Vec<Option<(usize, shapecraft_kernel::Place)>> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            if !wanted(body) {
+                return None;
             }
-        }
+            let alike = by_plan.entry((body.brep.plan(), painted(body), body.step.is_some())).or_default();
+            let found = alike.iter().find_map(|&of| Some((of, bodies.get(of)?.brep.motion_to(&body.brep)?)));
+            // (Many of one plan that are all different, like a font's letters, would have each compared with every other.)
+            if found.is_none() && alike.len() < 200 {
+                alike.push(i);
+            }
+            found
+        })
+        .collect();
+    let mut out = in_parallel(bodies.len(), |i| {
+        let body = bodies.get(i).filter(|b| wanted(b) && copy_of.get(i).is_some_and(Option::is_none))?;
+        let built = build_body(body);
+        step();
+        Some(built)
     });
+    let place = |of: &Ready, at: &shapecraft_kernel::Place| -> Option<Ready> {
+        let shape = kernel.placed(&of.shape, at).ok()??;
+        let print = match &of.print {
+            Some(print) => Some(moved_print(kernel, &shape, print, at)?),
+            None => None,
+        };
+        Some(Ready { shape, mesh: of.mesh.placed(at), print, faces: of.faces.clone() })
+    };
+    let copies = in_parallel(bodies.len(), |i| {
+        let (of, at) = copy_of.get(i)?.as_ref()?;
+        let built = match out.get(*of) {
+            Some(Some(Ok(of))) => place(of, at).map(Ok),
+            _ => None,
+        };
+        let built = built.or_else(|| bodies.get(i).map(build_body));
+        step();
+        built
+    });
+    for (slot, copy) in out.iter_mut().zip(copies) {
+        if copy.is_some() {
+            *slot = copy;
+        }
+    }
     out
+}
+
+/// The fingerprint ([`print_within`]) of a copy, from the one it's a copy of; only its bounds are measured, when it's
+/// turned.
+fn moved_print(
+    kernel: &dyn shapecraft_kernel::Kernel,
+    shape: &shapecraft_kernel::Shape,
+    (of, rough): &(Vec<f64>, bool),
+    at: &shapecraft_kernel::Place,
+) -> Option<(Vec<f64>, bool)> {
+    let [volume, area, faces, cx, cy, cz, x0, y0, z0, x1, y1, z1] = <[f64; 12]>::try_from(of.as_slice()).ok()?;
+    let v = glam::DVec3::new;
+    let (min, max) = if at.rot == glam::DMat3::IDENTITY {
+        (v(x0, y0, z0) + at.shift, v(x1, y1, z1) + at.shift)
+    } else if *rough {
+        let b = kernel.bounds_mesh(shape).ok()?;
+        (b.min, b.max)
+    } else {
+        match kernel.bounds_within(shape, EXACT_SECONDS).ok()? {
+            (b, false) => (b.min, b.max),
+            (_, true) => return print_within(kernel, shape).ok(),
+        }
+    };
+    let c = at.rot * v(cx, cy, cz) + at.shift;
+    let print = [volume, area, faces].into_iter().chain(c.to_array()).chain(min.to_array()).chain(max.to_array()).collect();
+    Some((print, *rough))
 }
 
 /// Construction partitions share the file's B-rep storage, but are planes/axes in Items, never solid bodies.
@@ -1437,7 +1521,7 @@ fn extrude_fillet(
     // The body right after its extrude.
     let mut fresh = Session::new(s.kernel.clone(), &s.doc.name);
     fresh.doc.units = s.doc.units;
-    fresh.doc.legacy_face_axes = s.doc.legacy_face_axes;
+    fresh.doc.face_axes = s.doc.face_axes;
     fresh.doc.variables = s.doc.variables.clone();
     fresh.replay(s.doc.history[..=extrude_at].to_vec()).ok()?;
     let shape = fresh.doc.body(body)?.shape.clone();
@@ -1651,9 +1735,9 @@ fn import_picture(s: &mut Session, pic: &shapecraft_shapr::Picture) -> Option<sh
     Some(id)
 }
 
-/// A body's colour and visibility as the file keeps them (hidden too when a folder above it is hidden).
-fn look(doc: &shapecraft_doc::Document, b: &shapecraft_doc::Body) -> shapecraft_shapr::Look {
-    shapecraft_shapr::Look { color: b.appearance.as_ref().map(|a| a.color), hidden: !doc.item_shown(b.id) }
+/// A body's colour and its own eye, as the file keeps them (the folders above it keep theirs).
+fn look(b: &shapecraft_doc::Body) -> shapecraft_shapr::Look {
+    shapecraft_shapr::Look { color: b.appearance.as_ref().map(|a| a.color), hidden: !b.visible }
 }
 
 /// A mesh body's fingerprint, laid out as [`fingerprint`]'s: it has no kernel shape to measure, so its triangles are.
@@ -1765,6 +1849,9 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
         Some(l) => shapecraft_shapr::Writer::patch(&shapecraft_shapr::ShaprFile::parse(&l.file).map_err(bad)?).map_err(bad)?,
         None => shapecraft_shapr::Writer::fresh().map_err(bad)?,
     };
+    // A body in a folder the file has hidden has its eye written even if it didn't change: projects brought in by
+    // earlier versions gave each body its folder's eye, and left the folder open.
+    let hidden_there = w.hidden_folders().map_err(bad)?;
     let mut kept = std::collections::HashSet::new();
     let (mut deleted, mut renamed, mut moved, mut restyled) = (0, 0, 0, 0);
     for r in link.iter().flat_map(|l| &l.bodies) {
@@ -1781,7 +1868,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
             };
             if done { Ok(()) } else { Err(EngineError::BadParams("cannot safely identify the body to replace in this project".into())) }
         };
-        match s.doc.body(r.body).map(|b| (b.name.clone(), b.shape.clone(), look(&s.doc, b), b.facets.clone())) {
+        match s.doc.body(r.body).map(|b| (b.name.clone(), b.shape.clone(), look(b), b.facets.clone())) {
             None => {
                 delete(&mut w)?;
                 deleted += 1;
@@ -1827,7 +1914,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                             None if unique => w.set_color(r.step, now_look.color).map_err(bad)?,
                             None => false,
                         };
-                    let shown = now_look.hidden != r.hidden
+                    let shown = (now_look.hidden != r.hidden || hidden_there.contains(&folder_path(s, r.body)))
                         && match r.item_name_id {
                             Some(item) => w.set_hidden_item(r.step, item, now_look.hidden).map_err(bad)?,
                             None if unique => w.set_hidden(r.step, now_look.hidden).map_err(bad)?,
@@ -1839,7 +1926,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                     {
                         return Err(EngineError::BadParams("cannot safely update this body's metadata in the linked project".into()));
                     }
-                    restyled += usize::from(recoloured || shown);
+                    restyled += usize::from(recoloured || (shown && now_look.hidden != r.hidden));
                 } else {
                     delete(&mut w)?;
                     deleted += 1;
@@ -1882,7 +1969,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
         .bodies
         .iter()
         .filter(|b| !kept.contains(&b.id))
-        .map(|b| Ok((b.id, b.name.clone(), crate::cmd::model::working_shape(s, b.id, false)?, look(&s.doc, b))))
+        .map(|b| Ok((b.id, b.name.clone(), crate::cmd::model::working_shape(s, b.id, false)?, look(b))))
         .collect::<Result<Vec<_>>>()?;
     // New steps go in the order the items were made here (ids grow as items are made), so History reads the same
     // way on both sides: sketches, planes, axes and bodies interleaved.
@@ -1904,12 +1991,15 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
         std::collections::HashMap::new();
     // Which steps make or change which bodies (None when the history can't be replayed: every body goes as it is).
     let touches = if bodies.is_empty() { None } else { s.step_touches() };
-    for (_, item) in order {
+    let key = s.doc.item_keys();
+    let mut listed = std::collections::HashMap::new();
+    for (id, item) in order {
         match item {
             Out::Sketch(i) => {
                 let sk = &sketches[i];
                 match link.iter().flat_map(|l| &l.sketches).find(|l| l.sketch == sk.id) {
                     Some(l) => {
+                        w.set_sketch_hidden(l.id, !sk.visible).map_err(bad)?;
                         let now = circles_of(sk);
                         if now != l.circles && now.len() == l.circles.len() && w.update_circles(l.id, &now).map_err(bad)? {
                             sketches_updated += 1;
@@ -1919,7 +2009,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                         let out = shapr_sketch(sk);
                         // Nothing written when every curve is of a kind not learned yet (an empty sketch still is).
                         if !out.curves.is_empty() || sk.entities.is_empty() {
-                            let (_, ids) = w.add_sketch_curves(&out).map_err(bad)?;
+                            let (_, ids) = w.add_sketch_curves(&out, &folder_path(s, sk.id)).map_err(bad)?;
                             written_sketches.insert(sk.id, (out, ids));
                             sketches_added += 1;
                         }
@@ -1934,7 +2024,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                     continue;
                 }
                 let folder = folder_path(s, p.id);
-                let hidden = !s.doc.item_shown(p.id);
+                let hidden = !p.visible;
                 w.add_plane(&p.name, p.plane.origin.to_array(), n.to_array(), p.plane.x.to_array(), p.size, hidden, &folder)
                     .map_err(bad)?;
                 construction += 1;
@@ -1946,7 +2036,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                     continue;
                 }
                 let folder = folder_path(s, a.id);
-                let hidden = !s.doc.item_shown(a.id);
+                let hidden = !a.visible;
                 w.add_axis(&a.name, (a.origin - half).to_array(), (a.origin + half).to_array(), hidden, &folder).map_err(bad)?;
                 construction += 1;
             }
@@ -1966,6 +2056,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                         w.stash_body(names.step, xt).map_err(bad)?;
                     }
                     extrudes += 1;
+                    listed.extend(w.take_filed().into_iter().map(|c| (c, key(*id))));
                     continue;
                 }
                 let parts = parasolid_parts(s, shape)?;
@@ -1977,6 +2068,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
                 }
             }
         }
+        listed.extend(w.take_filed().into_iter().map(|c| (c, key(shapecraft_doc::ItemId(id)))));
     }
     // Pictures, as PNG (.shapr files keep them so; they make no step).
     let mut pictures = 0;
@@ -1991,18 +2083,20 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
             width: img.size.x,
             height: img.size.y,
         };
-        if w.add_picture(&img.name, &png, frame, f64::from(img.opacity), !s.doc.item_shown(img.id), &folder).map_err(bad)? {
+        if w.add_picture(&img.name, &png, frame, f64::from(img.opacity), !img.visible, &folder).map_err(bad)? {
             pictures += 1;
+            listed.extend(w.take_filed().into_iter().map(|c| (c, key(img.id))));
         }
     }
-    // A folder of ours whose bodies are all hidden goes hidden too, as it shows here.
     for f in &s.doc.folders {
-        let bodies: Vec<_> = f.items.iter().filter_map(|&i| s.doc.body(i)).collect();
-        if !bodies.is_empty() && bodies.iter().all(|b| !b.visible) {
-            let mut path = folder_path(s, f.id);
-            path.extend(f.name.split(" / ").map(str::to_string));
-            w.hide_folder(&path).map_err(bad)?;
-        }
+        let mut path = folder_path(s, f.id);
+        path.extend(f.name.split(" / ").map(str::to_string));
+        w.set_folder_hidden(&path, !f.visible).map_err(bad)?;
+        listed.extend(w.folder_child(&path).map_err(bad)?.map(|c| (c, key(f.id))));
+    }
+    // A new project lists its items in our order; one that came from a file keeps that file's.
+    if link.is_none() {
+        w.order_children(&listed).map_err(bad)?;
     }
     // Our steps go along when they rebuild the model alone (a Shapr3D project brought in here has an Import step
     // first, so its file keeps only Shapr3D's history).
@@ -2026,7 +2120,7 @@ pub(super) fn export_shapr(s: &mut Session, p: &Params) -> Result<Value> {
 pub(crate) struct OwnHistory {
     units: shapecraft_doc::Units,
     #[serde(default)]
-    legacy_face_axes: bool,
+    face_axes: shapecraft_doc::FaceAxes,
     #[serde(default)]
     variables: Vec<shapecraft_doc::Variable>,
     steps: Vec<shapecraft_doc::HistoryStep>,
@@ -2047,7 +2141,7 @@ fn own_history(s: &Session) -> Result<Option<OwnHistory>> {
     // Only steps that make this very model again (a script may have changed it behind the history's back).
     let mut fresh = Session::new(s.kernel.clone(), &s.doc.name);
     fresh.doc.units = s.doc.units;
-    fresh.doc.legacy_face_axes = s.doc.legacy_face_axes;
+    fresh.doc.face_axes = s.doc.face_axes;
     fresh.doc.variables = s.doc.variables.clone();
     let curves = |d: &shapecraft_doc::Document| d.sketches.iter().map(|k| k.entities.clone()).collect::<Vec<_>>();
     if fresh.replay(h.clone()).is_err()
@@ -2059,7 +2153,7 @@ fn own_history(s: &Session) -> Result<Option<OwnHistory>> {
     }
     Ok(Some(OwnHistory {
         units: s.doc.units,
-        legacy_face_axes: s.doc.legacy_face_axes,
+        face_axes: s.doc.face_axes,
         variables: s.doc.variables.clone(),
         steps: h.clone(),
         volumes: volumes(s)?,
@@ -2082,7 +2176,7 @@ impl Session {
             Err(_) => return,
         };
         self.doc.units = h.units;
-        self.doc.legacy_face_axes = h.legacy_face_axes;
+        self.doc.face_axes = h.face_axes;
         self.doc.variables = h.variables;
         let same = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6 * x.abs().max(1.0));
         let ok = self.replay(h.steps).is_ok()
@@ -2181,9 +2275,9 @@ mod tree_tests {
             folder("b", "B", &[("a", 0), ("b", 0), ("m1", 6)]),
         ];
         let body = s.doc.alloc_id();
-        project.item_by_meta.insert("m1".into(), 77);
-        let by_name = std::collections::HashMap::from([(77, body)]);
-        let made = import_named_folders(&mut s, &project, &by_name);
+        project.item_by_meta.insert("m1".into(), vec![77]);
+        let listed = Listed { by_name: [(77, body)].into(), ..Default::default() };
+        let made = import_named_folders(&mut s, &project, &listed);
         assert_eq!(made.len(), 2, "A and B, once each");
         let names: Vec<&str> = s.doc.folders.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["A", "B"]);
@@ -2209,9 +2303,11 @@ mod tree_tests {
             color: None,
             hidden: false,
             mesh: None,
+            face_ids: Vec::new(),
+            painted_as: None,
+            filed_as: None,
         });
-        let by_name = std::collections::HashMap::from([(5, body)]);
-        import_named_folders(&mut s, &project, &by_name);
+        import_named_folders(&mut s, &project, &Listed { by_name: [(5, body)].into(), ..Default::default() });
         let names: Vec<&str> = s.doc.folders.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Case", "Lid"]);
         assert_eq!(s.doc.folders[1].items, vec![body]);

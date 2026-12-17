@@ -6525,10 +6525,6 @@ msgstr "選取要剪下的實體"
 msgid "Select bodies to export"
 msgstr "選擇要匯出的實體"
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr "選擇要隔離的實體"
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr "選擇要被切的實體，再選要減去的實體"
@@ -9319,3 +9315,11 @@ msgstr "隔離模式已開啟"
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
 msgstr "如果是 Windows 安全性封鎖的，請在「勒索軟體防護 ▸ 受控資料夾存取」中允許 ShapeCraft，或在「偏好設定 ▸ 檔案與同步」中選擇其他工作資料夾。"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr "刪除資料夾及其內容"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
+msgstr "選取要隔離的項目"

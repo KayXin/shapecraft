@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use glam::{DMat3, DVec2, DVec3};
+pub use glam::{DMat3, DQuat, DVec2, DVec3};
 
 pub mod brep;
 pub mod helix;
@@ -86,6 +86,55 @@ impl Shape {
 
     pub fn ptr_eq(&self, other: &Shape) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Tells whether a shape is still the same one without keeping it.
+#[derive(Clone)]
+pub struct ShapeMark(std::sync::Weak<dyn ShapeData>);
+
+impl Shape {
+    pub fn mark(&self) -> ShapeMark {
+        ShapeMark(Arc::downgrade(&self.0))
+    }
+}
+
+impl ShapeMark {
+    /// Whether it is this very shape (one that went is none: its place in memory isn't given out again while marked).
+    pub fn is(&self, shape: &Shape) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Arc::as_ptr(&shape.0))
+    }
+}
+
+/// Where a copy is: turned by `rot` (a rotation), then shifted (millimeters).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub rot: DMat3,
+    pub shift: DVec3,
+}
+
+impl Place {
+    /// The motion from this place to `to`.
+    pub fn to(&self, to: &Place) -> Place {
+        let rot = to.rot * self.rot.transpose();
+        Place { rot, shift: to.shift - rot * self.shift }
+    }
+
+    /// Row by row, the shift last in each.
+    pub fn rows(&self) -> [f64; 12] {
+        let (r, s) = (self.rot.transpose().to_cols_array(), self.shift);
+        [r[0], r[1], r[2], s.x, r[3], r[4], r[5], s.y, r[6], r[7], r[8], s.z]
+    }
+
+    /// From [`Place::rows`]; `None` when they aren't a rotation and a shift.
+    pub fn from_rows(m: &[f64; 12]) -> Option<Place> {
+        let rot = DMat3::from_cols_array(&[m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]).transpose();
+        let shift = DVec3::new(m[3], m[7], m[11]);
+        let turn = m.iter().all(|v| v.is_finite())
+            && (rot * rot.transpose()).abs_diff_eq(DMat3::IDENTITY, 1e-6)
+            && rot.determinant() > 0.0
+            && shift.abs().max_element() < 1e9;
+        turn.then_some(Place { rot, shift })
     }
 }
 
@@ -512,6 +561,18 @@ pub trait Kernel: Send + Sync {
 
     fn translate(&self, shape: &Shape, by: DVec3) -> Result<Shape>;
 
+    /// The shape turned and then shifted, sharing its geometry: however many copies there are, it's in memory once.
+    /// `None` from a kernel that can't.
+    fn placed(&self, _shape: &Shape, _at: &Place) -> Result<Option<Shape>> {
+        Ok(None)
+    }
+
+    /// Which geometry the shape is and where: shapes with the same number are the same one in different places
+    /// ([`Kernel::placed`]). Good while the shape is around. `None` from a kernel without such shapes.
+    fn place_of(&self, _shape: &Shape) -> Option<(u64, Place)> {
+        None
+    }
+
     /// The closed cells a set of curves in one plane encloses, as faces (holes included).
     fn planar_regions(&self, frame: PlaneFrame, curves: &[PlanarCurve]) -> Result<Vec<Shape>>;
 
@@ -907,6 +968,17 @@ pub trait Kernel: Send + Sync {
     /// Reads [`Kernel::shape_to_text`]'s text back (hostile input: errors, never panics).
     fn shape_from_text(&self, _text: &str) -> Result<Shape> {
         Err(KernelError::Operation { op: "shape_from_text", message: "not supported by this kernel".into() })
+    }
+
+    /// Shapes in the kernel's own binary form, for keeping on this computer: exact, and quick to read back on any thread
+    /// ([`Kernel::unpack`]). `None` from a kernel without one.
+    fn pack(&self, _shapes: &[Shape]) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Reads [`Kernel::pack`]'s bytes back; an error for another kernel's or version's.
+    fn unpack(&self, _bytes: &[u8]) -> Result<Vec<Shape>> {
+        Err(KernelError::Operation { op: "unpack", message: "not supported by this kernel".into() })
     }
 
     /// Describes a shape's solids (or shells) as exact boundary representations (Parasolid XT export).

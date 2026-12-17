@@ -588,6 +588,12 @@ pub fn pull_down(
     // An empty label is a divider between groups (a thin rule).
     const RULE: f32 = 9.0;
     let checks = rows.iter().any(|r| r.2);
+    // Room for the longest label, in whatever language.
+    let longest = rows.iter().map(|(label, icon, _)| {
+        let text = ui.painter().layout_no_wrap(crate::i18n::tr_s(*label), theme::body(12.5), Tokens::text()).size().x;
+        text + if icon.is_some() { 20.0 } else { 0.0 }
+    });
+    let width = longest.fold(width, |w, l| w.max(l + 26.0 + if checks { 16.0 } else { 0.0 }));
     let mut clicked = None;
     let height: f32 = rows.iter().map(|r| if r.0.is_empty() { RULE } else { ROW }).sum();
     let shown = egui::Area::new(ui.scope_id().with(id)).fixed_pos(top_left).order(egui::Order::Foreground).show(ui.ctx(), |ui| {

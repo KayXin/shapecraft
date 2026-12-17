@@ -143,9 +143,9 @@ impl Workspace {
             || self.print.drag.is_some()
             || self.curve_drag.is_some()
             || self.label_drag.is_some()
-            // Trim in a sketch: a drag trims (continuous trimming), it doesn't orbit or box.
+            // Trim: a drag trims (continuous trimming), it doesn't orbit or box.
             || self.trim_drag.is_some()
-            || matches!(self.tool, Tool::Trim { .. }) && self.session.active_sketch.is_some() && !self.touch_drag
+            || matches!(self.tool, Tool::Trim { .. }) && !self.touch_drag
             || self.text_drag.is_some()
             || self.fillet_drag
             || matches!(&self.tool, Tool::Text { at: Some(_), .. })
@@ -244,18 +244,18 @@ impl Workspace {
             }
             Tool::Trim { .. } | Tool::Extend { .. } => {
                 let found = match self.pick_at(c) {
-                    Some((Pick::SketchEntity { sketch, entity }, hit)) if Some(sketch) == self.session.active_sketch => {
-                        self.sketch_plane().map(|pl| (entity, pl.to_local(hit)))
+                    Some((Pick::SketchEntity { sketch, entity }, hit)) => {
+                        self.session.doc.sketch(sketch).map(|sk| (sketch, entity, sk.plane.to_local(hit)))
                     }
                     _ => None,
                 };
-                let extends = |e: u32| {
-                    self.session
-                        .active_sketch()
-                        .and_then(|sk| sk.entities.get(e as usize))
-                        .is_some_and(|e| matches!(e, shapecraft_doc::SketchEntity::Line { .. } | shapecraft_doc::SketchEntity::Arc { .. }))
-                };
-                let grows = found.filter(|(e, _)| extends(*e));
+                let extends =
+                    |sketch: shapecraft_doc::ItemId, e: u32| {
+                        self.session.doc.sketch(sketch).and_then(|sk| sk.entities.get(e as usize)).is_some_and(|e| {
+                            matches!(e, shapecraft_doc::SketchEntity::Line { .. } | shapecraft_doc::SketchEntity::Arc { .. })
+                        })
+                    };
+                let grows = found.filter(|(s, e, _)| extends(*s, *e));
                 match &mut self.tool {
                     Tool::Trim { target } => *target = found,
                     Tool::Extend { target, .. } => *target = grows,

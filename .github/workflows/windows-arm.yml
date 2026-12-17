@@ -1,0 +1,35 @@
+# Builds the kernel and the command line on a Windows on Arm runner whenever the code that needs OpenCASCADE's headers
+# changes, so a release never finds out first. Running on main also keeps OCCT's build in a cache every tag can read:
+# a cache saved from a tag is only that tag's.
+name: windows-arm
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/kernel-occt/**', 'xtask/src/windows.rs', '.github/actions/windows-arm-occt/**', '.github/workflows/windows-arm.yml']
+  schedule:
+    # Caches go after a week without use.
+    - cron: '41 5 * * 1,4'
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/windows-arm-occt
+      - name: Build
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p shapecraft-cli
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - name: Smoke test (the kernel on Arm)
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\smoke"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          (Get-Content packaging\android\smoke.jsonl) -replace 'OUT', ($d -replace '\\', '/') | Set-Content "$d\smoke.jsonl"
+          target\release\shapecraft-cli.exe run "$d\smoke.jsonl"
+          if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }

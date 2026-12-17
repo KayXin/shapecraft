@@ -21,6 +21,18 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// The same mesh somewhere else.
+    pub fn placed(&self, at: &crate::Place) -> Mesh {
+        let to = |p: &[f32; 3], shift: glam::DVec3| (at.rot * glam::DVec3::from_array(p.map(f64::from)) + shift).as_vec3().to_array();
+        Mesh {
+            positions: self.positions.iter().map(|p| to(p, at.shift)).collect(),
+            normals: self.normals.iter().map(|n| to(n, glam::DVec3::ZERO)).collect(),
+            edges: self.edges.iter().map(|line| line.iter().map(|p| to(p, at.shift)).collect()).collect(),
+            bounds_cache: Default::default(),
+            ..self.clone()
+        }
+    }
+
     /// The smallest box around the triangles and edges (corners low, high); `None` when there's nothing or it isn't finite.
     pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         *self.bounds_cache.get_or_init(|| {

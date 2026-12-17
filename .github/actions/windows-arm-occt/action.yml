@@ -1,0 +1,48 @@
+# OpenCASCADE built from source for Windows on Arm (conda-forge has none for it), cached, with the build pointed at it.
+# Used by windows-arm.yml, which keeps the cache on main where every tag can read it, and by release.yml.
+name: OCCT for Windows on Arm
+description: OCCT 7.9.3 as Arm64 DLLs (cached), and the environment to build with it
+runs:
+  using: composite
+  steps:
+    - uses: ilammy/msvc-dev-cmd@v1
+      with: { arch: arm64 }
+    - uses: actions/cache/restore@v4
+      id: occt-cache
+      with:
+        path: target/windows-occt-arm64
+        key: occt-windows-arm64-V7_9_3-${{ hashFiles('crates/kernel-occt/build.rs', 'xtask/src/windows.rs') }}
+    - name: OCCT (pinned source, checksum checked)
+      shell: pwsh
+      env:
+        OCCT_TAG: V7_9_3
+        OCCT_SHA256: 5ecf094ec6b12d5413dfb851d8c3590c354058aee556e32e408bdfbf8c357d57
+      run: |
+        if (-not (Test-Path target\windows-occt-arm64\bin\TKernel.dll)) {
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\occt" | Out-Null
+          $tgz = "$env:RUNNER_TEMP\occt\occt.tar.gz"
+          Invoke-WebRequest -Uri "https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/$env:OCCT_TAG.tar.gz" -OutFile $tgz
+          if ((Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower() -ne $env:OCCT_SHA256) { throw "OCCT source checksum mismatch" }
+          tar -xzf $tgz -C "$env:RUNNER_TEMP\occt"
+          $env:OCCT_SRC = "$env:RUNNER_TEMP\occt\OCCT-$($env:OCCT_TAG.Substring(1))"
+          cargo xtask windows-occt
+          if ($LASTEXITCODE -ne 0) { throw "windows-occt failed" }
+        }
+    # Saved as soon as it's built (OCCT takes ~40 min here), even if a later step fails.
+    - uses: actions/cache/save@v4
+      if: steps.occt-cache.outputs.cache-hit != 'true'
+      with:
+        path: target/windows-occt-arm64
+        key: occt-windows-arm64-V7_9_3-${{ hashFiles('crates/kernel-occt/build.rs', 'xtask/src/windows.rs') }}
+    - name: Point the build at OCCT
+      shell: pwsh
+      run: |
+        $root = "$env:GITHUB_WORKSPACE\target\windows-occt-arm64"
+        "$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        "OCCT_BIN=$root\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "OCCT_INCLUDE_DIR=$root\include\opencascade" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "OCCT_LIB_DIR=$root\lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        # The linker for Arm, by its full path (Git's own link.exe comes first on PATH).
+        $link = Join-Path $env:VCToolsInstallDir 'bin\Hostarm64\arm64\link.exe'
+        if (-not (Test-Path $link)) { throw "MSVC link.exe not found" }
+        "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$link" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

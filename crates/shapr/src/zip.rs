@@ -1,6 +1,8 @@
 //! Just enough ZIP for `.shapr`: stored and deflated entries, read through the central directory. Big projects
 //! (a workspace over 4 GiB) use the ZIP64 extension: sizes and offsets that don't fit 32 bits live in an extra field.
 
+use std::io::{Read, Seek, SeekFrom, Write};
+
 use crate::{Error, Result};
 
 fn u16le(b: &[u8], at: usize) -> Result<u16> {
@@ -40,51 +42,138 @@ fn zip64_fields(extra: &[u8], marked: [bool; 3]) -> Result<[Option<u64>; 3]> {
     Ok([None; 3])
 }
 
-/// Entries as (name, contents).
-pub fn read(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+/// One file in the archive: where its data is.
+struct Entry {
+    name: String,
+    method: u16,
+    start: u64,
+    packed: u64,
+    size: u64,
+}
+
+/// A stretch of the file.
+fn bytes_at(f: &mut (impl Read + Seek), at: u64, len: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    f.seek(SeekFrom::Start(at))?;
+    f.by_ref().take(len as u64).read_to_end(&mut out)?;
+    if out.len() == len { Ok(out) } else { Err(Error::Zip("truncated")) }
+}
+
+fn entries(f: &mut (impl Read + Seek)) -> Result<Vec<Entry>> {
+    let len = f.seek(SeekFrom::End(0))?;
     // End of central directory: the last "PK\5\6" within the final 64 KiB + 22 bytes.
-    let from = b.len().saturating_sub(65_557);
-    let eocd =
-        (from..b.len().saturating_sub(21)).rev().find(|&i| b.get(i..i + 4) == Some(b"PK\x05\x06")).ok_or(Error::Zip("not a zip file"))?;
-    let mut count = u16le(b, eocd + 10)? as u64;
-    let mut cd = u32le(b, eocd + 16)? as u64;
+    let from = len.saturating_sub(65_557);
+    let tail = bytes_at(f, from, index(len - from)?)?;
+    let eocd = (0..tail.len().saturating_sub(21))
+        .rev()
+        .find(|&i| tail.get(i..i + 4) == Some(b"PK\x05\x06"))
+        .ok_or(Error::Zip("not a zip file"))?;
+    let mut count = u64::from(u16le(&tail, eocd + 10)?);
+    let mut at = u64::from(u32le(&tail, eocd + 16)?);
     // A ZIP64 end record, found through the locator just before the classic one, holds the real count and offset.
-    if eocd >= 20 && b.get(eocd - 20..eocd - 16) == Some(b"PK\x06\x07") {
-        let rec = index(u64le(b, eocd - 12)?)?;
-        if b.get(rec..rec + 4) == Some(b"PK\x06\x06") {
-            count = u64le(b, rec + 32)?;
-            cd = u64le(b, rec + 48)?;
-        }
+    let locator = from + eocd as u64;
+    if locator >= 20
+        && let Ok(l) = bytes_at(f, locator - 20, 20)
+        && l.starts_with(b"PK\x06\x07")
+        && let Ok(rec) = bytes_at(f, u64le(&l, 8)?, 56)
+        && rec.starts_with(b"PK\x06\x06")
+    {
+        count = u64le(&rec, 32)?;
+        at = u64le(&rec, 48)?;
     }
-    let mut at = index(cd)?;
     let mut out = Vec::new();
     for _ in 0..count {
-        if b.get(at..at + 4) != Some(b"PK\x01\x02") {
+        let h = bytes_at(f, at, 46)?;
+        if !h.starts_with(b"PK\x01\x02") {
             return Err(Error::Zip("bad central directory"));
         }
-        let method = u16le(b, at + 10)?;
-        let (csize32, usize32, local32) = (u32le(b, at + 20)?, u32le(b, at + 24)?, u32le(b, at + 42)?);
-        let (nlen, xlen, clen) = (u16le(b, at + 28)? as usize, u16le(b, at + 30)? as usize, u16le(b, at + 32)? as usize);
-        let name = String::from_utf8_lossy(b.get(at + 46..at + 46 + nlen).ok_or(Error::Zip("truncated"))?).into_owned();
-        let extra = b.get(at + 46 + nlen..at + 46 + nlen + xlen).ok_or(Error::Zip("truncated"))?;
-        let [u64_, c64, l64] = zip64_fields(extra, [usize32 == FULL, csize32 == FULL, local32 == FULL])?;
-        let usize_ = index(u64_.unwrap_or(usize32 as u64))?;
-        let csize = index(c64.unwrap_or(csize32 as u64))?;
-        let local = index(l64.unwrap_or(local32 as u64))?;
-        at += 46 + nlen + xlen + clen;
-        if b.get(local..local + 4) != Some(b"PK\x03\x04") {
+        let method = u16le(&h, 10)?;
+        let (csize32, usize32, local32) = (u32le(&h, 20)?, u32le(&h, 24)?, u32le(&h, 42)?);
+        let (nlen, xlen, clen) = (u16le(&h, 28)? as usize, u16le(&h, 30)? as usize, u64::from(u16le(&h, 32)?));
+        let more = bytes_at(f, at + 46, nlen + xlen)?;
+        let (name, extra) = more.split_at(nlen);
+        let [size, packed, local] = zip64_fields(extra, [usize32 == FULL, csize32 == FULL, local32 == FULL])?;
+        let local = local.unwrap_or(u64::from(local32));
+        at += 46 + more.len() as u64 + clen;
+        let lh = bytes_at(f, local, 30)?;
+        if !lh.starts_with(b"PK\x03\x04") {
             return Err(Error::Zip("bad local header"));
         }
-        let start = local + 30 + u16le(b, local + 26)? as usize + u16le(b, local + 28)? as usize;
-        let data = b.get(start..start.checked_add(csize).ok_or(Error::Zip("size"))?).ok_or(Error::Zip("truncated entry"))?;
-        let data = match method {
-            0 => data.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, usize_.max(1)).map_err(|_| Error::Zip("bad deflate data"))?,
-            _ => return Err(Error::Zip("unsupported compression")),
-        };
-        out.push((name, data));
+        let start = local + 30 + u64::from(u16le(&lh, 26)?) + u64::from(u16le(&lh, 28)?);
+        let packed = packed.unwrap_or(u64::from(csize32));
+        if start.checked_add(packed).is_none_or(|end| end > len) {
+            return Err(Error::Zip("truncated entry"));
+        }
+        out.push(Entry {
+            name: String::from_utf8_lossy(name).into_owned(),
+            method,
+            start,
+            packed,
+            size: size.unwrap_or(u64::from(usize32)),
+        });
     }
     Ok(out)
+}
+
+/// Unpacks one entry into `to`, a piece at a time.
+fn unpack(f: &mut (impl Read + Seek), e: &Entry, to: &mut impl Write) -> Result<()> {
+    f.seek(SeekFrom::Start(e.start))?;
+    let mut left = f.by_ref().take(e.packed);
+    match e.method {
+        0 => {
+            std::io::copy(&mut left, to)?;
+            Ok(())
+        }
+        8 => {
+            use miniz_oxide::inflate::stream::{InflateState, inflate};
+            use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+            let bad = Error::Zip("bad deflate data");
+            let mut state = InflateState::new_boxed(DataFormat::Raw);
+            let (mut packed, mut plain) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+            let (mut have, mut used, mut made) = (0, 0, 0u64);
+            loop {
+                if used == have {
+                    (have, used) = (left.read(&mut packed)?, 0);
+                }
+                let r = inflate(&mut state, packed.get(used..have).unwrap_or_default(), &mut plain, MZFlush::None);
+                used += r.bytes_consumed;
+                made += r.bytes_written as u64;
+                if made > e.size.max(1) {
+                    return Err(bad);
+                }
+                to.write_all(plain.get(..r.bytes_written).unwrap_or_default())?;
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => return Ok(()),
+                    // Out of input, or of room for output: round again, unless neither moved.
+                    Ok(_) | Err(MZError::Buf) if r.bytes_consumed + r.bytes_written > 0 || used == have && left.limit() > 0 => {}
+                    _ => return Err(bad),
+                }
+            }
+        }
+        _ => Err(Error::Zip("unsupported compression")),
+    }
+}
+
+/// Unpacks the entry with this name into `to`; false when there is none.
+pub fn extract(f: &mut (impl Read + Seek), name: &str, to: &mut impl Write) -> Result<bool> {
+    let all = entries(f)?;
+    match all.iter().rfind(|e| e.name == name) {
+        Some(e) => unpack(f, e, to).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Entries as (name, contents).
+pub fn read(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut f = std::io::Cursor::new(b);
+    entries(&mut f)?
+        .into_iter()
+        .map(|e| {
+            let mut data = Vec::new();
+            unpack(&mut f, &e, &mut data)?;
+            Ok((e.name, data))
+        })
+        .collect()
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -196,6 +285,22 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[0], ("workspace".to_string(), a));
         assert_eq!(super::crc32(b"123456789"), 0xCBF4_3926);
+
+        // Unpacked in pieces, from anything that can be read: several pieces long, and one that packs to next to nothing.
+        let noise: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let z = super::write(&[("workspace", &noise), ("flat", &vec![7; 5_000_000])]);
+        let mut f = std::io::Cursor::new(&z);
+        for (name, want) in [("workspace", &noise), ("flat", &vec![7; 5_000_000])] {
+            let mut out = Vec::new();
+            assert!(super::extract(&mut f, name, &mut out).is_ok_and(|found| found));
+            assert!(out == *want, "{name}");
+        }
+        assert!(super::extract(&mut f, "other", &mut Vec::new()).is_ok_and(|found| !found));
+        // Cut short, or damaged inside: an error, not half a project.
+        assert!(super::extract(&mut std::io::Cursor::new(&z[..z.len() / 2]), "workspace", &mut Vec::new()).is_err());
+        let mut hurt = z.clone();
+        hurt[1000..1400].fill(0xFF);
+        assert!(super::read(&hurt).is_err());
     }
 
     /// A ZIP64 entry (sizes and offset in the extra field, a ZIP64 end record) reads back.

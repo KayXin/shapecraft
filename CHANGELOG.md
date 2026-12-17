@@ -2,6 +2,82 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.15-alpha
+**Trim works on any sketch you can see, and parts in projects from earlier versions come in where they belong, with their
+names, folders and colours.**
+### Changed
+- **Trim and Extend reach the lines of any visible sketch,** not only the one that is open (thanks @micide0606, #176).
+- **Sketch on a plane that already has a visible sketch carries on with that sketch** instead of starting an empty one
+  on top of it.
+- **Changes to a finished sketch stay in its own step in History,** rather than adding a step at the end.
+- **History stays readable while you sketch.** Its steps dim only while a tool such as Trim is running.
+### Fixed
+- **Copied, moved, mirrored and split parts from older projects are where they belong,** under the right names, in the
+  right folders and in the right colours, single faces included. Some were missing, doubled or out of place.
+- **Rounded parts that were left out come in.** Fillets that run along other fillets, or only part of the way round a
+  ring, could not be read.
+- **Imported shapes are truer:** small caps and dimples no longer blow up into egg shapes, coiled pipes are smooth all
+  the way along, holes in rounded faces stay holes, and rims cut in two go the right way round.
+- **Temporary files a crashed session left behind are cleared** the next time a project is opened. For large projects
+  they were gigabytes.
+- **The pen and finger guide shown at first start on tablets** no longer runs off the side of its card.
+
+## 0.14.14-alpha
+**Imported projects look the way they were made: pictures on parts, true colours, hidden folders that stay hidden.**
+### New
+- **Pictures placed on a part's face come in,** with their size, place and opacity. They are listed in their folders
+  with a small preview of the picture, next to their opacity; click that for a slider.
+- **Isolate works on anything in Items:** folders, sketches, planes, axes and pictures too. Everything left out goes dim
+  in the list, what you add while isolating shows, and the Isolate button turns white with a ✕ to leave.
+- **Zoom to, in the menu of every row in Items,** folders included.
+### Changed
+- **Colours are true on Macs and iPhones with wide-colour screens.** They looked more vivid than in exports and on
+  other screens.
+- **Shaded parts catch the light a little,** and picked and hovered parts keep their shading instead of going flat.
+- **Lines, points and dashes are sharper on high-resolution screens,** and as wide there as on any other.
+- **While you sketch, the parts around the sketch step back,** and the grid and axes show over them.
+- **Tiny edges of far-off parts are left out,** so a large model seen whole no longer turns black with lines.
+- **The Bottom view has Y up.**
+### Fixed
+- **Hiding a folder hides everything in it.** Sketches, planes, axes and pictures in a hidden folder were still drawn
+  and could still be picked.
+- **Colours come in from projects made in earlier versions,** and mirrored, copied and recoloured bodies have the colour
+  they were last given.
+- **Copied and split parts keep their names and folders** when a project comes in.
+- **Clicks in Items do what you'd expect.** A plain click picks just that row, ⌘ (Ctrl) adds or takes one away, ⇧ picks
+  the rows between, and a click on the name of a picked row renames it.
+- **Outlines behind thin plates no longer show through** from far off.
+- **Picked rows are readable when hidden,** and so are the folder arrows and the filter bar in the Light theme.
+- **Opening a project leaves nothing picked.**
+- **Dense free-form bodies draw sooner.**
+
+## 0.14.13-alpha
+**Very large projects use a fraction of the memory and reopen in about half a minute (thanks jgjd691995 on Discord for
+the test projects).**
+### New
+- **Folders show when something inside them is hidden.** A half-open eye stays on the folder's row in Items, so
+  hidden parts are easy to find. Clicking it still hides or shows the folder itself.
+### Changed
+- **Large projects need far less memory.** The biggest test project (3,017 bodies) settled at 28 GB or more and now
+  settles under 5 GB. Repeated parts share one shape, the import reads its file from disk piece by piece, and curved
+  parts send less to the graphics card. Every project gains from this, small ones too.
+- **Importing them is quicker.** That project is on screen in about a minute and a half and finished in under three,
+  down from eight and a half.
+- **They reopen quickly.** Bodies and their display are kept in a local cache (3 GB at most, cleared oldest first),
+  so the same project opens in about 30 seconds instead of minutes.
+- **Saving only writes what changed.** Projects with a great many faces keep their bodies in several smaller files,
+  and take up about a quarter of the space. Versions before this one can't open a project saved that way; smaller
+  projects save as they always did.
+### Fixed
+- **Imported bodies stay in their folder.** Some renamed or copied bodies landed loose at the bottom of Items.
+- **Imported materials keep their own colour,** built-in ones and those you made yourself. Wood, fabric and the like
+  came in pale green when the project didn't set a colour for them.
+- **Colours painted on single faces land on the right part** in imported projects.
+- **Outlines no longer show through thin walls** when a large model is seen from far off.
+- **Offset Face works on turned parts.** Pulling a face outward failed on many bodies that don't stand upright.
+- **Duplicating a project keeps its mesh bodies.**
+- **Very detailed bodies no longer draw with holes** when their display takes too long to work out.
+
 ## 0.14.12-alpha
 **Large imported projects come in much truer: rolled edges, thin shells, rings and stitched parts (thanks jgjd691995 on
 Discord for the test projects).**

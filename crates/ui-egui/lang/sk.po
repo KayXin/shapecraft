@@ -6525,10 +6525,6 @@ msgstr "Vyberte telesá na vystrihnutie"
 msgid "Select bodies to export"
 msgstr "Vyberte telesá na export"
 
-#: crates/ui-egui/src/workspace/actions.rs
-msgid "Select bodies to isolate"
-msgstr "Vyberte telesá na izoláciu"
-
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Select bodies to remove from, then select bodies to subtract"
 msgstr "Vyberte telesá, od ktorých sa odčíta, a potom telesá na odčítanie"
@@ -9319,3 +9315,11 @@ msgstr "Režim izolácie ZAPNUTÝ"
 #: crates/ui-egui/src/folder_access.rs
 msgid "If Windows Security blocked it, allow ShapeCraft in Ransomware protection ▸ Controlled folder access, or choose another Work Folder in Preferences ▸ Files & Sync."
 msgstr "Ak to zablokovalo Zabezpečenie Windows, povoľte ShapeCraft v časti Ochrana pred ransomvérom ▸ Riadený prístup k priečinkom, alebo v Nastavenia ▸ Súbory a synchronizácia vyberte iný pracovný priečinok."
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Delete Folder & Content"
+msgstr "Odstrániť priečinok aj obsah"
+
+#: crates/ui-egui/src/workspace/actions.rs
+msgid "Select items to isolate"
+msgstr "Vyberte položky na izolovanie"

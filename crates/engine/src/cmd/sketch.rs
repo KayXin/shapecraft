@@ -12,6 +12,11 @@ fn in_sketch(s: &Session) -> bool {
     s.active_sketch.is_some()
 }
 
+/// Trim and Extend reach the curves of every shown sketch, open or not.
+fn has_sketch(s: &Session) -> bool {
+    !s.doc.sketches.is_empty()
+}
+
 pub(super) fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -166,7 +171,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             help: "Click a line or an arc near an end: it grows to the next curve in its way",
             params: r#"{"entity": n, "at": [u,v], "sketch": id?}  (the end nearer to the point; the other one when nothing lies beyond it)"#,
             modifies: true,
-            enabled: in_sketch,
+            enabled: has_sketch,
             run: extend,
         },
         CommandSpec {
@@ -281,7 +286,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             help: "Click a piece of a sketch curve to cut it back to the nearest crossings",
             params: r#"{"entity": n, "at": [u,v], "sketch": id?}  (removes the piece of curve n around the point)"#,
             modifies: true,
-            enabled: in_sketch,
+            enabled: has_sketch,
             run: trim,
         },
         CommandSpec {
@@ -616,7 +621,7 @@ pub(super) fn plane_from(s: &Session, p: &Params) -> Result<Option<(SketchPlane,
             .kernel
             .face_plane(&body.shape, face)?
             .ok_or_else(|| EngineError::NotAvailable("sketching on curved faces isn't supported yet".into()))?;
-        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.legacy_face_axes)
+        let plane = SketchPlane::on_face(fp.origin, fp.normal, s.doc.face_axes)
             .ok_or_else(|| EngineError::BadParams("face has no usable normal".into()))?;
         (plane, Some(body_id))
     } else if p.has("construction") {

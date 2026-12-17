@@ -7,15 +7,36 @@
 use shapecraft_kernel::brep::{NurbsSurface, Surface};
 use shapecraft_kernel::{DVec3, nurbs};
 
+/// The surfaces of a body so far, and which of them stand for the pipe a ball sweeps.
+#[derive(Clone, Copy)]
+pub struct Set<'a> {
+    pub list: &'a [Surface],
+    pub balls: &'a Balls,
+}
+
+/// Rolling-ball blends by the index of the spline surface made for them: what the ball rolls on, and which way that
+/// spline's normal points (1 out of the ball, -1 into it). The spline is only close; a blend rolled on this one, or a
+/// curve on it, needs the pipe itself.
+pub type Balls = std::collections::BTreeMap<usize, ([Support; 2], f64)>;
+
+/// Which way the normal of the spline made for a blend points: 1 out of the ball, -1 into it.
+pub fn ball_side(surfaces: Set<'_>, s: [Support; 2], made: &NurbsSurface) -> Option<f64> {
+    let p = *made.poles.get(made.nu / 2 * made.nv + made.nv / 2)?;
+    let (_, n) = project_nurbs(made, p)?;
+    let (_, out) = on_ball(surfaces, s, p)?;
+    let along = n.dot(out);
+    (along.abs() > 0.5).then(|| along.signum())
+}
+
 /// Closest point on a surface and the unit natural normal there; None for surfaces without a closed form.
-pub fn project(surfaces: &[Surface], s: usize, p: DVec3) -> Option<(DVec3, DVec3)> {
+pub fn project(surfaces: Set<'_>, s: usize, p: DVec3) -> Option<(DVec3, DVec3)> {
     let unit = |v: DVec3| (v.length() > 1e-12).then(|| v / v.length());
     let radial = |o: DVec3, a: DVec3| {
         let d = p - o;
         let h = d.dot(a);
         (h, unit(d - h * a))
     };
-    match surfaces.get(s)? {
+    match surfaces.list.get(s)? {
         Surface::Plane { origin, normal, .. } => {
             let n = unit(*normal)?;
             Some((p - (p - *origin).dot(n) * n, n))
@@ -51,7 +72,10 @@ pub fn project(surfaces: &[Surface], s: usize, p: DVec3) -> Option<(DVec3, DVec3
             let (f, n) = project(surfaces, *basis, p)?;
             Some((f + *distance * n, n))
         }
-        Surface::BSpline(s) => project_nurbs(s, p),
+        Surface::BSpline(spline) => match surfaces.balls.get(&s) {
+            Some((on, side)) => on_ball(surfaces, *on, p).map(|(q, out)| (q, *side * out)),
+            None => project_nurbs(spline, p),
+        },
         _ => None,
     }
 }
@@ -261,7 +285,7 @@ fn project_nurbs(s: &NurbsSurface, p: DVec3) -> Option<(DVec3, DVec3)> {
 }
 
 /// The point nearest `p` on the curve where two supports, each moved out by its offset, meet.
-pub fn on_both(surfaces: &[Surface], a: Support, b: Support, p: DVec3) -> Option<DVec3> {
+pub fn on_both(surfaces: Set<'_>, a: Support, b: Support, p: DVec3) -> Option<DVec3> {
     let out = |s: Support| move |p: DVec3| s.touch(surfaces, p).map(|(f, n)| (f + s.offset() * n, n));
     meet(out(a), out(b), p)
 }
@@ -290,7 +314,7 @@ pub fn meet(a: impl Fn(DVec3) -> Option<(DVec3, DVec3)>, b: impl Fn(DVec3) -> Op
 
 /// Closest point on the pipe a rolling ball sweeps, and the unit direction out of the ball there: the ball's center
 /// is the point of the spine (where the two offset supports meet) `p` lies straight across from.
-pub fn on_ball(surfaces: &[Surface], s: [Support; 2], p: DVec3) -> Option<(DVec3, DVec3)> {
+pub fn on_ball(surfaces: Set<'_>, s: [Support; 2], p: DVec3) -> Option<(DVec3, DVec3)> {
     let mut c = on_both(surfaces, s[0], s[1], p)?;
     for _ in 0..30 {
         let (_, na) = s[0].touch(surfaces, c)?;
@@ -305,6 +329,57 @@ pub fn on_ball(surfaces: &[Surface], s: [Support; 2], p: DVec3) -> Option<(DVec3
         c = on_both(surfaces, s[0], s[1], c + slip * along)?;
     }
     None
+}
+
+/// The path of a rolling ball's center by the file's own parameter: chart points, the parameter of the first one, and
+/// how fast the parameter runs along the first chord. At every chart point the curve goes on at the speed it came with,
+/// and between two of them the parameter counts planes square to the chord.
+pub struct Path<'a> {
+    surfaces: Set<'a>,
+    on: [Support; 2],
+    chart: &'a [DVec3],
+    at: Vec<f64>,
+}
+
+impl<'a> Path<'a> {
+    pub fn new(surfaces: Set<'a>, on: [Support; 2], chart: &'a [DVec3], base: f64, scale: f64) -> Option<Self> {
+        let chords: Vec<DVec3> = chart.windows(2).map(|w| w[1] - w[0]).collect();
+        let mut at = vec![base];
+        let mut speed = scale;
+        for (i, chord) in chords.iter().enumerate() {
+            if let Some(before) = i.checked_sub(1).and_then(|k| chords.get(k)) {
+                let c = *chart.get(i)?;
+                let along = on[0].touch(surfaces, c)?.1.cross(on[1].touch(surfaces, c)?.1);
+                let (came, goes) = (along.dot(before.normalize_or_zero()).abs(), along.dot(chord.normalize_or_zero()).abs());
+                if goes < 1e-9 {
+                    return None;
+                }
+                speed *= came / goes;
+            }
+            at.push(at.last()? + chord.length() * speed);
+        }
+        (at.len() >= 2 && at.windows(2).all(|w| w[1] > w[0])).then_some(Self { surfaces, on, chart, at })
+    }
+
+    /// The point of the blend at the file's (u, v): `v` goes round the ball from the first support (0) to the second (1).
+    pub fn point(&self, u: f64, v: f64) -> Option<DVec3> {
+        let i = self.at.partition_point(|t| *t <= u).clamp(1, self.at.len() - 1) - 1;
+        let (a, b) = (*self.chart.get(i)?, *self.chart.get(i + 1)?);
+        let seed = a.lerp(b, (u - self.at[i]) / (self.at[i + 1] - self.at[i]));
+        let dir = (b - a).normalize_or_zero();
+        let mut c = on_both(self.surfaces, self.on[0], self.on[1], seed)?;
+        for _ in 0..30 {
+            let slip = (seed - c).dot(dir);
+            if slip.abs() < 1e-7 {
+                break;
+            }
+            c = on_both(self.surfaces, self.on[0], self.on[1], c + slip * dir)?;
+        }
+        let (d0, d1) = (self.on[0].touch(self.surfaces, c)?.0 - c, self.on[1].touch(self.surfaces, c)?.0 - c);
+        let square = (d1 - d1.project_onto(d0)).normalize_or_zero();
+        let (sin, cos) = (d0.angle_between(d1) * v).sin_cos();
+        Some(c + cos * d0 + sin * d0.length() * square)
+    }
 }
 
 /// Chart points made dense (at least `min` pieces overall) and moved onto the exact curve by `exact`.
@@ -341,7 +416,9 @@ pub fn densify(chart: &[DVec3], min: usize, exact: impl Fn(DVec3) -> Option<DVec
 /// the curve where the two offset supports meet. A spine can run on past where a support ends (the file keeps the
 /// whole intersection, the blend face uses a part of it): a point that has to move far from the chart to reach both
 /// supports isn't on the blend, and the longest stretch of points that stay by the chart is what the blend follows.
-fn spine_on_supports(surfaces: &[Surface], s: [Support; 2], chart: &[DVec3]) -> Option<Vec<DVec3>> {
+/// Where several are about as long (a ball that rolls round a kinked pipe has no room at the two ends of the kink), it's
+/// the one the faces' points in `near` lie a radius from.
+fn spine_on_supports(surfaces: Set<'_>, s: [Support; 2], chart: &[DVec3], near: &[DVec3]) -> Option<Vec<DVec3>> {
     let pieces = chart.len().checked_sub(1).filter(|&n| n > 0)?;
     let m = 32usize.div_ceil(pieces).clamp(1, 16);
     let mut placed: Vec<Option<DVec3>> = Vec::with_capacity(pieces * m + 1);
@@ -358,27 +435,48 @@ fn spine_on_supports(surfaces: &[Surface], s: [Support; 2], chart: &[DVec3]) -> 
             placed.push(on_both(surfaces, s[0], s[1], seed).filter(|q| q.distance(seed) <= reach && (*q - seed).dot(dir).abs() <= slide));
         }
     }
-    // The longest run of placed points that keep moving on.
-    let (mut best, mut run): (Vec<DVec3>, Vec<DVec3>) = (Vec::new(), Vec::new());
+    // The runs of placed points that keep moving on.
+    let (mut runs, mut run): (Vec<Vec<DVec3>>, Vec<DVec3>) = (Vec::new(), Vec::new());
     for p in placed.into_iter().chain(std::iter::once(None)) {
         match p {
             Some(p) if run.last().is_none_or(|q: &DVec3| q.distance(p) > 1e-9) => run.push(p),
             Some(_) => {}
-            None => {
-                if run.len() > best.len() {
-                    best = std::mem::take(&mut run);
-                }
-                run.clear();
-            }
+            None => runs.push(std::mem::take(&mut run)),
         }
     }
-    (best.len() >= 4).then_some(best)
+    // Round a ring, the run the path ends in carries on in the one it starts with.
+    if runs.len() > 1
+        && let (Some(&a), Some(&b)) = (runs.first().and_then(|r| r.first()), runs.last().and_then(|r| r.last()))
+        && a.distance(b) < 1e-6
+        && let Some(mut whole) = runs.pop()
+    {
+        whole.pop();
+        whole.append(&mut runs[0]);
+        runs[0] = whole;
+    }
+    let longest = runs.iter().map(Vec::len).max().filter(|&n| n >= 4)?;
+    let radius = s[0].radius().max(s[1].radius());
+    let strays = |run: &[DVec3]| {
+        let off = |p: &DVec3| run.iter().map(|q| q.distance(*p)).fold(f64::MAX, f64::min) - radius;
+        near.iter().map(|p| off(p).max(0.0)).sum::<f64>()
+    };
+    let mut best: Option<(f64, Vec<DVec3>)> = None;
+    for run in runs.into_iter().filter(|r| r.len() >= 4 && r.len() * 4 >= longest * 3) {
+        let stray = strays(&run);
+        if best
+            .as_ref()
+            .is_none_or(|(least, has)| stray < least - 0.01 * radius || (stray <= least + 0.01 * radius && run.len() > has.len()))
+        {
+            best = Some((stray, run));
+        }
+    }
+    best.map(|(_, run)| run)
 }
 
 /// The part of a blend's spine its faces need: from three stations before the first one any face corner lies at to
 /// three after the last, with stations added in its long stretches so the surface follows the ball closely.
 /// A closed spine, or corners spread over most of it, keeps everything.
-fn stretch_for(surfaces: &[Surface], s: [Support; 2], spine: Vec<DVec3>, near: &[DVec3]) -> Vec<DVec3> {
+fn stretch_for(surfaces: Set<'_>, s: [Support; 2], spine: Vec<DVec3>, near: &[DVec3]) -> Vec<DVec3> {
     let n = spine.len();
     let closed = spine[0].distance(spine[n - 1]) < 1e-6;
     // A corner lies on the ball's section at its station: across the spine from the center there. Among the stations
@@ -450,11 +548,22 @@ impl Support {
 
     /// The point of the support nearest `p` and the unit direction the support's offset is taken along there (a
     /// surface's natural normal; from an edge, straight out towards `p`).
-    pub fn touch(self, surfaces: &[Surface], p: DVec3) -> Option<(DVec3, DVec3)> {
+    pub fn touch(self, surfaces: Set<'_>, p: DVec3) -> Option<(DVec3, DVec3)> {
         match self {
             Support::Surface(s, _) => project(surfaces, s, p),
             Support::Edge(a, b, _) => {
-                let q = on_both(surfaces, Support::Surface(a, 0.0), Support::Surface(b, 0.0), p)?;
+                let on_edge = |p: DVec3| on_both(surfaces, Support::Surface(a, 0.0), Support::Surface(b, 0.0), p);
+                let mut q = on_edge(p)?;
+                // That is on the edge, but on a curved one a little beside the nearest point: on along it until `p` lies
+                // straight across.
+                for _ in 0..30 {
+                    let along = project(surfaces, a, q)?.1.cross(project(surfaces, b, q)?.1).normalize_or_zero();
+                    let slip = (p - q).dot(along);
+                    if slip.abs() < 1e-9 {
+                        break;
+                    }
+                    q = on_edge(q + slip * along)?;
+                }
                 let out = p - q;
                 (out.length() > 1e-9).then(|| (q, out / out.length()))
             }
@@ -468,8 +577,8 @@ impl Support {
 /// `near` are the corners of the faces that lie on the blend. The file keeps the whole curve the ball's center could
 /// run along, often far past the faces (straight on, beyond the supports' edges); with corners given, the surface is
 /// made for the stretch they need and a little more, where its stations are close enough to follow it well.
-pub fn rolling_ball(surfaces: &[Surface], s: [Support; 2], spine: &[DVec3], near: &[DVec3]) -> Result<NurbsSurface, &'static str> {
-    let spine = spine_on_supports(surfaces, s, spine).ok_or("ball centers do not meet the offset supports")?;
+pub fn rolling_ball(surfaces: Set<'_>, s: [Support; 2], spine: &[DVec3], near: &[DVec3]) -> Result<NurbsSurface, &'static str> {
+    let spine = spine_on_supports(surfaces, s, spine, near).ok_or("ball centers do not meet the offset supports")?;
     let spine = stretch_for(surfaces, s, spine, near);
     let n = spine.len();
     // A spine that comes back to its start makes a ring: the last station is the first one again.
@@ -651,6 +760,11 @@ fn interpolate(params: &[f64], full: &[f64], p: usize, pts: &[[f64; 4]]) -> Opti
 mod tests {
     use super::*;
 
+    fn set(list: &[Surface]) -> Set<'_> {
+        static NONE: Balls = Balls::new();
+        Set { list, balls: &NONE }
+    }
+
     fn eval(s: &NurbsSurface, u: f64, v: f64) -> DVec3 {
         let nu = nurbs::basis_all(&nurbs::expand(&s.u_knots, &s.u_mults), s.u_degree as usize, u);
         let nv = nurbs::basis_all(&nurbs::expand(&s.v_knots, &s.v_mults), s.v_degree as usize, v);
@@ -674,7 +788,7 @@ mod tests {
             Surface::Plane { origin: DVec3::ZERO, normal: DVec3::Y, x: DVec3::X },
         ];
         let spine: Vec<DVec3> = (0..6).map(|i| DVec3::new(i as f64, 2.0, 2.0)).collect();
-        let s = rolling_ball(&surfaces, [Support::Surface(0, 2.0), Support::Surface(1, 2.0)], &spine, &[]).expect("blend");
+        let s = rolling_ball(set(&surfaces), [Support::Surface(0, 2.0), Support::Surface(1, 2.0)], &spine, &[]).expect("blend");
         for u in [0.0, 0.3, 0.5, 0.9, 1.0] {
             for v in [0.0, 0.25, 0.5, 1.0] {
                 let p = eval(&s, u, v);
@@ -684,6 +798,44 @@ mod tests {
         }
         assert!((eval(&s, 0.5, 0.0).z).abs() < 1e-9, "v = 0 touches the first support");
         assert!((eval(&s, 0.5, 1.0).y).abs() < 1e-9, "v = 1 touches the second support");
+    }
+
+    #[test]
+    fn a_ring_the_ball_cannot_get_all_the_way_round_gives_the_half_the_face_is_on() {
+        // Two pipes of radius 3 that meet at a slight kink: outside, a ball of radius 2 has no room where they cross.
+        let k = 0.08f64;
+        let surfaces = vec![
+            Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::new(k.sin(), k.cos(), 0.0), x: DVec3::Z, radius: 3.0 },
+            Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::new(-k.sin(), k.cos(), 0.0), x: DVec3::Z, radius: 3.0 },
+        ];
+        let supports = [Support::Surface(0, 2.0), Support::Surface(1, 2.0)];
+        // The path starts in the middle of one of the halves.
+        let ring: Vec<DVec3> = (0..=64)
+            .map(|i| {
+                let (s, c) = (std::f64::consts::TAU * f64::from(i % 64) / 64.0).sin_cos();
+                DVec3::new(5.0 / k.cos() * c, 0.0, 5.0 * s)
+            })
+            .collect();
+        for side in [1.0, -1.0] {
+            let near = [DVec3::new(0.0, 0.0, 3.0), DVec3::new(0.0, 0.0, -3.0), DVec3::new(3.0 * side, 0.0, 0.0)];
+            let half = spine_on_supports(set(&surfaces), supports, &ring, &near).expect("a half");
+            assert!(half.len() > 20 && half.iter().all(|c| c.x * side > 0.0), "{side}: {half:?}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_point_of_a_curved_edge_is_straight_across() {
+        // The rim of a cylinder of radius 10 in the plane z = 0, from points off to the side.
+        let surfaces = vec![
+            Surface::Plane { origin: DVec3::ZERO, normal: DVec3::new(0.1, 0.2, 1.0).normalize(), x: DVec3::X },
+            Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: 10.0 },
+        ];
+        let rim = |a: f64| DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), -(a.cos() + 2.0 * a.sin()));
+        for p in [DVec3::new(3.0, 5.0, 4.0), DVec3::new(-12.0, 4.0, 3.0), DVec3::new(9.0, -1.0, -6.0)] {
+            let (q, _) = Support::Edge(0, 1, 6.0).touch(set(&surfaces), p).expect("a foot");
+            let nearest = (0..200_000).map(|k| rim(f64::from(k) * std::f64::consts::TAU / 200_000.0).distance(p)).fold(f64::MAX, f64::min);
+            assert!((q.distance(p) - nearest).abs() < 1e-6, "{p}: {} for {nearest}", q.distance(p));
+        }
     }
 
     #[test]
@@ -700,7 +852,7 @@ mod tests {
                 DVec3::new(12.0 * c, 12.0 * s, 2.0)
             })
             .collect();
-        let s = rolling_ball(&surfaces, supports, &spine, &[]).expect("blend");
+        let s = rolling_ball(set(&surfaces), supports, &spine, &[]).expect("blend");
         let (lo, hi) = (s.u_knots[3], s.u_knots[s.u_knots.len() - 4]);
         assert!((hi - lo - 1.0).abs() < 1e-12 && s.nu + 4 == s.u_knots.len(), "once round");
         for k in 0..40 {
@@ -716,7 +868,7 @@ mod tests {
         let (da, db) = ((eval(&s, lo + h, 0.3) - a) / h, (b - eval(&s, hi - h, 0.3)) / h);
         assert!(da.distance(db) < 1e-3 * da.length(), "{da} {db}");
         // Closest point on the same pipe, from a point off to one side of it.
-        let (q, n) = on_ball(&surfaces, supports, DVec3::new(0.0, 15.0, 2.0)).expect("on the pipe");
+        let (q, n) = on_ball(set(&surfaces), supports, DVec3::new(0.0, 15.0, 2.0)).expect("on the pipe");
         assert!(q.distance(DVec3::new(0.0, 14.0, 2.0)) < 1e-9 && n.distance(DVec3::Y) < 1e-9, "{q} {n}");
     }
 
@@ -731,7 +883,7 @@ mod tests {
         ];
         let x = 3f64.sqrt();
         let spine: Vec<DVec3> = (0..6).map(|i| DVec3::new(x + 0.05, i as f64, 2.0)).collect();
-        let s = rolling_ball(&surfaces, [Support::Surface(0, 2.0), Support::Edge(1, 2, 2.0)], &spine, &[]).expect("blend");
+        let s = rolling_ball(set(&surfaces), [Support::Surface(0, 2.0), Support::Edge(1, 2, 2.0)], &spine, &[]).expect("blend");
         for u in [0.0, 0.3, 0.5, 0.9, 1.0] {
             for v in [0.0, 0.25, 0.5, 1.0] {
                 let p = eval(&s, u, v);
@@ -777,7 +929,7 @@ mod tests {
             Surface::Cone { origin: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: 5.0, half_angle: 0.1 },
             Surface::Plane { origin: DVec3::new(0.0, 0.0, 1.0), normal: DVec3::Z, x: DVec3::X },
         ];
-        let p = on_both(&surfaces, Support::Surface(0, 0.0), Support::Surface(1, 0.0), DVec3::new(3.0, 3.0, 0.7)).expect("on both");
+        let p = on_both(set(&surfaces), Support::Surface(0, 0.0), Support::Surface(1, 0.0), DVec3::new(3.0, 3.0, 0.7)).expect("on both");
         assert!((p.z - 1.0).abs() < 1e-9);
         assert!((p.truncate().length() - (5.0 + 0.1f64.tan())).abs() < 1e-9);
     }
@@ -862,11 +1014,11 @@ mod tests {
     fn closest_point_on_a_spline_surface_and_a_little_past_its_edge() {
         let surfaces = vec![Surface::BSpline(parabola_sheet())];
         // Just above the vertex (closer than its radius of curvature, 1/2): the foot is the vertex, normal vertical.
-        let (f, n) = project(&surfaces, 0, DVec3::new(0.0, 1.0, 0.3)).expect("project");
+        let (f, n) = project(set(&surfaces), 0, DVec3::new(0.0, 1.0, 0.3)).expect("project");
         assert!(f.distance(DVec3::new(0.0, 1.0, 0.0)) < 1e-9, "{f}");
         assert!(n.cross(DVec3::Z).length() < 1e-9);
         // Off the side: the straight direction carries on, so the foot is past y = 3, still on z = x².
-        let (f, _) = project(&surfaces, 0, DVec3::new(1.0, 4.0, 1.0)).expect("project");
+        let (f, _) = project(set(&surfaces), 0, DVec3::new(1.0, 4.0, 1.0)).expect("project");
         assert!((f.y - 4.0).abs() < 1e-9 && (f.z - f.x * f.x).abs() < 1e-9, "{f}");
     }
 }

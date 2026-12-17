@@ -19,8 +19,8 @@ pub(crate) const SAMPLES: u32 = 4;
 const MAX_SELECTED_FACES: usize = 16;
 
 const MESH_ATTRS: [wgpu::VertexAttribute; 5] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32, 3 => Float32, 4 => Unorm8x4];
-const LINE_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4];
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Uint32, 3 => Float32, 4 => Unorm8x4];
+const LINE_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm16x4, 3 => Float32x2];
 const DOT_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4];
 const FILL_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
 const IMAGE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
@@ -72,9 +72,15 @@ struct Globals {
     cam_right: [f32; 4],
     cam_up: [f32; 4],
     cam_back: [f32; 4],
-    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level. w: how much
-    /// thicker than usual lines are drawn (dashes grow with them).
+    /// A custom environment: x 1 when one is selected, y log2 of its map's width, z its highest mip level. w: how many
+    /// pixels a point of a dashed line's pattern is.
     envp: [f32; 4],
+    /// While sketching: the sketch plane's normal, on the viewer's side, and its offset.
+    sketch: [f32; 4],
+    /// x: how solid what's in front of the sketch plane is drawn (0: not sketching); yzw: the background (sRGB).
+    sketch_look: [f32; 4],
+    /// x: how long a pixel is where the camera looks, in millimetres.
+    measure: [f32; 4],
 }
 
 #[repr(C)]
@@ -87,7 +93,7 @@ struct BodyUniform {
     material: [f32; 4],
     flags: [u32; 4],
     sel: [u32; MAX_SELECTED_FACES],
-    /// x: how far the colour is washed towards the grey in y (linear). z: how much light passes; w: how much it glows.
+    /// z: how much light passes; w: how much it glows.
     wash: [f32; 4],
 }
 
@@ -95,22 +101,24 @@ struct BodyUniform {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MeshVertex {
     pos: [f32; 3],
-    normal: [f32; 3],
+    normal: [i16; 4],
     face: u32,
-    /// The triangle's Gaussian curvature (for the Curvature Map).
+    /// The triangle's Gaussian curvature (while the Curvature Map shows, else 0: it keeps triangles from sharing corners).
     curv: f32,
     /// The face's own colour (sRGB bytes, a = 255) when it is painted, else zero: any number of faces, unlike a
     /// uniform, at four bytes a vertex.
     paint: [u8; 4],
 }
 
+/// One line segment; the shader makes its two triangles.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct LineVertex {
+struct Line {
     a: [f32; 3],
     b: [f32; 3],
-    color: [f32; 4],
-    params: [f32; 4],
+    color: [u16; 4],
+    /// Width in pixels, style.
+    params: [f32; 2],
 }
 
 #[repr(C)]
@@ -130,10 +138,11 @@ struct FillVertex {
 
 struct BodyGpu {
     mesh: Arc<Mesh>,
-    /// The painted faces the vertices were made with.
+    /// The painted faces (and whether the curvature) the vertices were made with.
     paint_key: u64,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    format: wgpu::IndexFormat,
     count: u32,
     uniform: wgpu::Buffer,
     /// What `uniform` holds, so an unchanged body writes nothing.
@@ -201,34 +210,69 @@ fn pixel_at(camera: &Camera, (lo, hi): ([f32; 3], [f32; 3]), height: f64) -> f64
     2.0 * depth.max(0.0) * (camera.fov_y / 2.0).tan() / height.max(1.0)
 }
 
-/// Two triangles per segment, as (the depth-tested ones, the ones on top).
-fn line_vertices(segments: &[Segment]) -> (Vec<LineVertex>, Vec<LineVertex>) {
-    let mut lines = Vec::new();
-    let mut overlays = Vec::new();
-    let scale = crate::scene::line_scale();
+/// How far lines of a body are drawn towards the eye at most: this part of its diagonal. Seen from far off, the 0.2% of
+/// the way that lines go otherwise is more than a wall is thick, and the edges behind it came through.
+const LIFT: f64 = 0.0015;
+/// And this much (millimetres) on small parts, so the lines clear the triangles that stand for their round faces: a few
+/// times what those stray from them.
+const LIFT_LEAST: f64 = 0.1;
+
+/// The segments as (the depth-tested ones, the ones on top). `lift` is how far they may be drawn towards the eye, in
+/// millimetres, when that's limited.
+fn lines_of(segments: &[Segment], lift: Option<f64>) -> (Vec<Line>, Vec<Line>) {
+    // Carried in the width, above its 32s, as a power of two in quarters (shader.wgsl, vs_line): body edges are millions,
+    // and stay as small as they are.
+    let lift = lift.filter(|l| *l > 0.0).map_or(0.0, |l| (4.0 * (l.log2() + 16.0)).round().clamp(1.0, 250.0) as f32 * 32.0);
+    let on_top = segments.iter().filter(|s| s.overlay).count();
+    let mut lines = Vec::with_capacity(segments.len() - on_top);
+    let mut overlays = Vec::with_capacity(on_top);
     for s in segments {
-        let color = s.color.linear();
-        let (a, b) = (s.a.as_vec3().to_array(), s.b.as_vec3().to_array());
-        let quad = [(0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, -1.0), (1.0, 1.0), (0.0, 1.0)];
-        let dst = if s.overlay { &mut overlays } else { &mut lines };
+        let color = s.color.linear().map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16);
         // Dashed lines are never cut by the section plane, so one number says both and body edges stay as small as they
-        // are: 1 for cut, from -1 down for dash and dot, from -1001 down for dashes (`from` stays under 100).
+        // are: 1 for cut, and above it in twos how far a body's edge reaches, a power of two in sixteenths; from -1 down for dash and dot, from -1001 down for dashes; the thousandths of the stretch from 0.5
+        // up to 1.5 count on from there, and how far into the pattern the line starts is the fraction.
+        let stretched = |stretch: f32| ((stretch - 0.5) * 998.0).round().clamp(0.0, 998.0);
         let style = match s.dash {
-            Some((Dash::DashDot, from)) => -(1.0 + from),
-            Some((Dash::Dashes, from)) => -(1001.0 + from),
-            None if s.clip => 1.0,
-            None => 0.0,
+            Some((Dash::DashDot, from, stretch)) => -(1.0 + stretched(stretch) + from.clamp(0.0, 0.999)),
+            Some((Dash::Dashes, from, stretch)) => -(1001.0 + stretched(stretch) + from.clamp(0.0, 0.999)),
+            None => {
+                let reach = if s.extent > 0.0 { (16.0 * (s.extent.log2() + 16.0)).round().clamp(1.0, 1000.0) } else { 0.0 };
+                reach * 2.0 + if s.clip { 1.0 } else { 0.0 }
+            }
         };
-        for (t, side) in quad {
-            dst.push(LineVertex { a, b, color, params: [t, side, s.width * scale, style] });
-        }
+        let line = Line {
+            a: s.a.as_vec3().to_array(),
+            b: s.b.as_vec3().to_array(),
+            color,
+            params: [crate::scene::line_px(s.width).min(31.9) + lift, style],
+        };
+        if s.overlay { &mut overlays } else { &mut lines }.push(line);
     }
     (lines, overlays)
 }
 
-/// One body's edges as vertices (those drawn, and those on top), with the key they were made for.
-type BodyLines = (u64, Vec<LineVertex>, Vec<LineVertex>);
-/// A body and how many vertices its edges have in the two edge streams.
+/// One body's edges (those drawn, and those on top), with the key they were made for.
+struct BodyLines {
+    key: u64,
+    drawn: Vec<Line>,
+    on_top: Vec<Line>,
+}
+
+impl BodyLines {
+    fn of(key: u64, scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &Mesh, chosen: &Chosen, segments: &mut Vec<Segment>) -> Self {
+        segments.clear();
+        edges_of(scene, body, mesh, chosen, segments);
+        let lift = mesh.bounds().map(|b| (diagonal(b) * LIFT).max(LIFT_LEAST));
+        let (drawn, on_top) = lines_of(segments, lift);
+        Self { key, drawn, on_top }
+    }
+}
+
+fn diagonal((lo, hi): ([f32; 3], [f32; 3])) -> f64 {
+    (0..3).map(|k| f64::from(hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// A body and how many lines its edges have in the two edge streams.
 type BodySpan = (shapecraft_doc::ItemId, usize, usize);
 
 /// A vertex buffer that grows as needed.
@@ -252,7 +296,8 @@ impl Stream {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let need = bytes.len() as u64;
         if self.buf.is_none() || need > self.cap {
-            let cap = need.next_power_of_two().max(4096);
+            // Room to grow: double for small ones, a quarter for a big model's.
+            let cap = if need < 1 << 24 { need.next_power_of_two().max(4096) } else { (need + need / 4).next_multiple_of(4096) };
             self.buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(self.label),
                 size: cap,
@@ -277,6 +322,15 @@ impl Stream {
 
     fn slice(&self) -> Option<wgpu::BufferSlice<'_>> {
         if self.len == 0 { None } else { self.buf.as_ref().map(|b| b.slice(..)) }
+    }
+
+    /// Draws these of its lines (the buffer bound from the first one on: not every driver can start at a later instance).
+    fn draw_lines(&self, pass: &mut wgpu::RenderPass<'_>, part: std::ops::Range<u32>) {
+        let at = |i: u32| u64::from(i) * std::mem::size_of::<Line>() as u64;
+        if let Some(buf) = self.buf.as_ref().filter(|_| part.start < part.end && part.end <= self.len) {
+            pass.set_vertex_buffer(0, buf.slice(at(part.start)..at(part.end)));
+            pass.draw(0..6, 0..part.end - part.start);
+        }
     }
 }
 
@@ -552,7 +606,8 @@ impl Renderer {
             attributes: attrs,
         };
         let mesh_buf = [layout_of(std::mem::size_of::<MeshVertex>(), &MESH_ATTRS)];
-        let line_buf = [layout_of(std::mem::size_of::<LineVertex>(), &LINE_ATTRS)];
+        let line_buf =
+            [wgpu::VertexBufferLayout { step_mode: wgpu::VertexStepMode::Instance, ..layout_of(std::mem::size_of::<Line>(), &LINE_ATTRS) }];
         let dot_buf = [layout_of(std::mem::size_of::<DotVertex>(), &DOT_ATTRS)];
         let fill_buf = [layout_of(std::mem::size_of::<FillVertex>(), &FILL_ATTRS)];
         let make = |layout: &wgpu::PipelineLayout, spec: PipelineSpec| make_culled(layout, spec, None);
@@ -806,8 +861,8 @@ impl Renderer {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(LessEqual),
                 stencil: Default::default(),
-                // Pushed back a little, so a face lying on the picture (a part modeled on its blueprint) wins.
-                bias: wgpu::DepthBiasState { constant: 4, slope_scale: 2.0, clamp: 0.0 },
+                // Pulled forward a little: a picture lying on a face shows, from whichever side it's seen.
+                bias: wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 },
             }),
             multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
@@ -966,9 +1021,10 @@ impl Renderer {
         self.generation += 1;
     }
 
-    fn body_gpu(&mut self, id: usize, mesh: &Arc<Mesh>, face_colors: &[(u32, [f32; 3])]) -> Option<&mut BodyGpu> {
+    fn body_gpu(&mut self, id: usize, mesh: &Arc<Mesh>, face_colors: &[(u32, [f32; 3])], curved: bool) -> Option<&mut BodyGpu> {
         let paint_key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
+            curved.hash(&mut h);
             for (face, c) in face_colors {
                 (face, c.map(f32::to_bits)).hash(&mut h);
             }
@@ -976,7 +1032,7 @@ impl Renderer {
         };
         let stale = self.bodies.get(&id).is_none_or(|b| !Arc::ptr_eq(&b.mesh, mesh) || b.paint_key != paint_key);
         if stale {
-            let gpu = self.upload_body(mesh, face_colors, paint_key);
+            let gpu = self.upload_body(mesh, face_colors, paint_key, curved);
             self.bodies.insert(id, gpu);
         }
         let b = self.bodies.get_mut(&id)?;
@@ -984,24 +1040,17 @@ impl Renderer {
         Some(b)
     }
 
-    fn upload_body(&self, mesh: &Arc<Mesh>, face_colors: &[(u32, [f32; 3])], paint_key: u64) -> BodyGpu {
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let painted: HashMap<u32, [u8; 4]> = face_colors.iter().map(|(f, c)| (*f, [byte(c[0]), byte(c[1]), byte(c[2]), 255])).collect();
-        // Faces are per triangle in the mesh but flat per vertex in the shader, so every triangle gets its
-        // own three vertices.
-        let mut verts = Vec::with_capacity(mesh.indices.len());
-        for (t, tri) in mesh.indices.chunks(3).enumerate() {
-            let face = mesh.triangle_faces.get(t).copied().unwrap_or(0);
-            let curv = gaussian_curvature(mesh, tri);
-            let paint = painted.get(&face).copied().unwrap_or([0; 4]);
-            for &i in tri {
-                if let Some(p) = mesh.positions.get(i as usize) {
-                    let normal = mesh.normals.get(i as usize).copied().unwrap_or([0.0, 0.0, 1.0]);
-                    verts.push(MeshVertex { pos: *p, normal, face, curv, paint });
-                }
-            }
-        }
-        let indices: Vec<u32> = (0..verts.len() as u32).collect();
+    fn upload_body(&self, mesh: &Arc<Mesh>, face_colors: &[(u32, [f32; 3])], paint_key: u64, curved: bool) -> BodyGpu {
+        let (verts, indices) = mesh_vertices(mesh, face_colors, curved);
+        let count = indices.len() as u32;
+        // Two bytes a corner where they are enough (a whole number of four bytes, as buffers want).
+        let (format, indices) = if verts.len() <= 0xffff {
+            let mut short: Vec<u16> = indices.iter().map(|i| *i as u16).collect();
+            short.resize(short.len().next_multiple_of(2), 0);
+            (wgpu::IndexFormat::Uint16, bytemuck::cast_slice(&short).to_vec())
+        } else {
+            (wgpu::IndexFormat::Uint32, bytemuck::cast_slice::<u32, u8>(&indices).to_vec())
+        };
         let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("body vertices"),
             contents: bytemuck::cast_slice(&verts),
@@ -1009,7 +1058,7 @@ impl Renderer {
         });
         let index_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("body indices"),
-            contents: bytemuck::cast_slice(&indices),
+            contents: &indices,
             usage: wgpu::BufferUsages::INDEX,
         });
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1028,7 +1077,8 @@ impl Renderer {
             paint_key,
             vertices,
             indices: index_buf,
-            count: indices.len() as u32,
+            format,
+            count,
             uniform,
             written: Vec::new(),
             bind,
@@ -1079,6 +1129,7 @@ impl Renderer {
         let texel = std::f32::consts::TAU / self.env.log2_width.exp2().max(1.0);
         let pixel = 2.0 * tan_y / px.y.max(1.0) as f32;
         let backdrop_lod = (pixel / texel).log2().clamp(0.0, self.env.max_lod);
+        let (sketch, sketch_look) = crate::scene::sketch_look(scene, camera);
         let globals = Globals {
             view_proj: camera.view_proj(px).to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, eye_w],
@@ -1095,7 +1146,10 @@ impl Renderer {
             cam_right: [cam_r.x as f32, cam_r.y as f32, cam_r.z as f32, tan_y * aspect],
             cam_up: [cam_u.x as f32, cam_u.y as f32, cam_u.z as f32, tan_y],
             cam_back: [back.x, back.y, back.z, backdrop_lod],
-            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::line_scale()],
+            envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::dash_scale()],
+            sketch,
+            sketch_look,
+            measure: [camera.world_per_pixel(f64::from(size.1)) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1119,7 +1173,6 @@ impl Renderer {
         let mut copies: Vec<(&shapecraft_doc::Body, Arc<[crate::lod::Level]>)> = Vec::new();
         self.drawn = Drawn::default();
         let sketching = scene.active_sketch.is_some() && !scene.presentation && scene.display.solid();
-        let on_face = scene.active_sketch.and_then(|id| scene.doc.sketch(id)).is_some_and(|s| s.on_body.is_some());
         let view_proj = camera.view_proj(px);
         let mut draws = Vec::new();
         let mut ghost_draws = Vec::new();
@@ -1128,6 +1181,7 @@ impl Renderer {
         let mut layer_draws: Vec<(f64, usize)> = Vec::new();
         let eye = camera.eye();
         let chosen = crate::scene::Chosen::of(scene.selection);
+        let curved = matches!(scene.display, crate::scene::DisplayMode::Curvature { .. }) && !scene.presentation;
         for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
             let mut key = body.id.0 as usize * KEYS;
             // A body with no triangles (an import can arrive with one) has nothing to draw, and slicing its empty
@@ -1155,25 +1209,21 @@ impl Renderer {
             if let Some((_, t)) = scene.tints.iter().find(|(id, _)| *id == body.id) {
                 color = t.linear();
             }
-            // A selected body is drawn a little see-through cyan (only its nearest surface).
-            // A tint with alpha (a face growing out under Extrude) is see-through the same way, at its own alpha.
+            // A selected body is solid cyan. A tint with alpha (a face growing out under Extrude) is see-through, only
+            // its nearest surface, at its own alpha.
             let tinted_through = color[3] < 0.999;
             // The Visualize look keeps a picked body in its own look (outlined instead, see scene::edges_of).
             let tinted_pick = chosen.whole(body) && !scene.presentation;
-            let see_through = ghost.is_none() && !sketching && scene.display.solid() && (tinted_through || tinted_pick);
+            let see_through = ghost.is_none() && !sketching && scene.display.solid() && tinted_through;
             if let Some(g) = ghost {
                 color = [g[0], g[1], g[2], 0.3];
             } else if see_through {
                 color[3] = color[3].min(0.85);
             } else if scene.display == DisplayMode::XRay {
                 color[3] = c.xray.clamp(0.02, 0.95);
-            } else if sketching && on_face {
-                // As observed sketching on a board's face: bodies stay solid and every colour, a face's own too,
-                // washes about half way to a light grey (black comes out ~122, a gold pad 190/156/124).
-                wash = [0.48, 0.41, 0.0, wash[3]];
             } else if sketching {
-                // As observed, bodies fade while sketching so the sketch plane's grid shows through them.
-                color[3] = 0.4;
+                // Solid; the shader dims what's off the sketch plane.
+                color[3] = 1.0;
             }
             let mut uni = BodyUniform {
                 color,
@@ -1205,7 +1255,7 @@ impl Renderer {
             if scene.hover == Some(Pick::Body { body: body.id }) {
                 uni.flags[3] = 1;
             }
-            if self.body_gpu(key, &body.mesh, &body.face_colors).is_none() {
+            if self.body_gpu(key, &body.mesh, &body.face_colors, curved).is_none() {
                 continue;
             }
             let copies_of = if self.detail.prepare { Some(self.lods.of(&body.mesh)) } else { None };
@@ -1237,7 +1287,7 @@ impl Renderer {
             }
             self.drawn.triangles += mesh.indices.len() / 3;
             self.drawn.coarse += usize::from(level > 0);
-            let Some(gpu) = self.body_gpu(key, &mesh, &body.face_colors) else { continue };
+            let Some(gpu) = self.body_gpu(key, &mesh, &body.face_colors, curved) else { continue };
             let bytes = bytemuck::bytes_of(&uni);
             if gpu.written != bytes {
                 gpu.written = bytes.to_vec();
@@ -1293,16 +1343,13 @@ impl Renderer {
             for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
                 let key = edges_of_key(scene, body, &body.mesh, &chosen);
                 let made = match kept.remove(&body.id) {
-                    Some(made) if made.0 == key => made,
+                    Some(made) if made.key == key => made,
                     _ => {
-                        segments.clear();
-                        edges_of(scene, body, &body.mesh, &chosen, &mut segments);
-                        let (drawn, on_top) = line_vertices(&segments);
                         remade.push(spans.len());
-                        (key, drawn, on_top)
+                        BodyLines::of(key, scene, body, &body.mesh, &chosen, &mut segments)
                     }
                 };
-                spans.push((body.id, made.1.len(), made.2.len()));
+                spans.push((body.id, made.drawn.len(), made.on_top.len()));
                 self.body_lines.insert(body.id, made);
             }
             // With every body where it was and as long as it was, only the remade ones go to the graphics card: the
@@ -1319,16 +1366,16 @@ impl Renderer {
                         if next.peek() == Some(&i) {
                             next.next();
                             if let Some(made) = self.body_lines.get(&span.0) {
-                                stream.patch(&self.queue, at, if on_top { &made.2 } else { &made.1 });
+                                stream.patch(&self.queue, at, if on_top { &made.on_top } else { &made.drawn });
                             }
                         }
                         at += len(span);
                     }
                 } else {
-                    let mut all: Vec<LineVertex> = Vec::new();
+                    let mut all: Vec<Line> = Vec::new();
                     for span in &spans {
                         if let Some(made) = self.body_lines.get(&span.0) {
-                            all.extend_from_slice(if on_top { &made.2 } else { &made.1 });
+                            all.extend_from_slice(if on_top { &made.on_top } else { &made.drawn });
                         }
                     }
                     stream.upload(&self.device, &self.queue, &all);
@@ -1343,8 +1390,8 @@ impl Renderer {
         let coarse = self.drawn.coarse > 0;
         let edge_parts = coarse.then(|| self.edge_parts(&level_of));
         self.drawn.segments = match &edge_parts {
-            Some(p) => p.iter().flatten().flatten().map(|r| r.len() / 6).sum(),
-            None => (self.edges.len + self.edge_overlays.len) as usize / 6,
+            Some(p) => p.iter().flatten().flatten().map(std::iter::ExactSizeIterator::len).sum(),
+            None => (self.edges.len + self.edge_overlays.len) as usize,
         };
         let built = build(scene, camera, px);
         self.upload(&built);
@@ -1395,7 +1442,6 @@ impl Renderer {
                 DisplayMode::Wireframe => None,
             };
             let mesh_passes: Vec<&wgpu::RenderPipeline> = match mesh_pipeline {
-                Some(_) if sketching => vec![&self.depth_only_pipeline, &self.fade_pipeline],
                 Some(mp) => vec![mp],
                 None => Vec::new(),
             };
@@ -1414,7 +1460,7 @@ impl Renderer {
                         {
                             pass.set_bind_group(1, &b.bind, &[]);
                             pass.set_vertex_buffer(0, b.vertices.slice(..));
-                            pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(b.indices.slice(..), b.format);
                             pass.draw_indexed(0..b.count, 0, 0..1);
                         }
                     }
@@ -1428,7 +1474,7 @@ impl Renderer {
                     if let Some(b) = self.bodies.get(key) {
                         pass.set_bind_group(1, &b.bind, &[]);
                         pass.set_vertex_buffer(0, b.vertices.slice(..));
-                        pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(b.indices.slice(..), b.format);
                         pass.draw_indexed(0..b.count, 0, 0..1);
                     }
                 }
@@ -1440,7 +1486,7 @@ impl Renderer {
                     if let Some(b) = self.bodies.get(key) {
                         pass.set_bind_group(1, &b.bind, &[]);
                         pass.set_vertex_buffer(0, b.vertices.slice(..));
-                        pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(b.indices.slice(..), b.format);
                         pass.draw_indexed(0..b.count, 0, 0..1);
                     }
                 }
@@ -1451,7 +1497,7 @@ impl Renderer {
                     if let (Some(b), Some(bind)) = (self.bodies.get(key), self.decals.bind(*decal)) {
                         pass.set_bind_group(1, bind, &[]);
                         pass.set_vertex_buffer(0, b.vertices.slice(..));
-                        pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(b.indices.slice(..), b.format);
                         pass.draw_indexed(0..b.count, 0, 0..1);
                     }
                 }
@@ -1463,7 +1509,7 @@ impl Renderer {
                     if let Some(b) = self.bodies.get(key) {
                         pass.set_bind_group(1, &b.bind, &[]);
                         pass.set_vertex_buffer(0, b.vertices.slice(..));
-                        pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(b.indices.slice(..), b.format);
                         pass.draw_indexed(0..b.count, 0, 0..1);
                     }
                 }
@@ -1495,7 +1541,7 @@ impl Renderer {
                             pass.set_pipeline(pl);
                             pass.set_bind_group(1, &b.bind, &[]);
                             pass.set_vertex_buffer(0, b.vertices.slice(..));
-                            pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(b.indices.slice(..), b.format);
                             pass.draw_indexed(0..b.count, 0, 0..1);
                         }
                     }
@@ -1507,12 +1553,13 @@ impl Renderer {
             let streams: [(&wgpu::RenderPipeline, &Stream); 10] = [
                 (&self.cap_pipeline, &self.caps),
                 (&self.line_pipeline, &self.under),
+                // What shows of edges through the faces in front lies under the edges that are in view.
+                (&self.line_overlay_pipeline, &self.edge_overlays),
                 (&self.line_pipeline, &self.edges),
                 (&self.line_pipeline, &self.lines),
                 (&self.fill_pipeline, &self.fills),
                 (&self.fill_overlay_pipeline, &self.fill_overlays),
                 (&self.line_overlay_pipeline, &self.under_overlays),
-                (&self.line_overlay_pipeline, &self.edge_overlays),
                 (&self.line_overlay_pipeline, &self.line_overlays),
                 (&self.dot_pipeline, &self.dots),
             ];
@@ -1527,20 +1574,23 @@ impl Renderer {
                     }
                 {
                     for (stream, parts) in [(stream, &full[which]), (coarse, &copied[which])] {
-                        if let Some(slice) = stream.slice().filter(|_| !parts.is_empty()) {
+                        if !parts.is_empty() {
                             pass.set_pipeline(pipeline);
-                            pass.set_vertex_buffer(0, slice);
-                            for part in parts {
-                                pass.draw(part.clone(), 0..1);
-                            }
+                        }
+                        for part in parts {
+                            stream.draw_lines(&mut pass, part.clone());
                         }
                     }
                     continue;
                 }
                 if let Some(slice) = stream.slice() {
                     pass.set_pipeline(pipeline);
-                    pass.set_vertex_buffer(0, slice);
-                    pass.draw(0..stream.len, 0..1);
+                    if std::ptr::eq(pipeline, &self.line_pipeline) || std::ptr::eq(pipeline, &self.line_overlay_pipeline) {
+                        stream.draw_lines(&mut pass, 0..stream.len);
+                    } else {
+                        pass.set_vertex_buffer(0, slice);
+                        pass.draw(0..stream.len, 0..1);
+                    }
                 }
                 if scene.presentation && std::ptr::eq(stream, &self.fills) {
                     layers!();
@@ -1574,7 +1624,7 @@ impl Renderer {
                 if let Some(b) = self.bodies.get(key) {
                     pass.set_bind_group(1, &b.bind, &[]);
                     pass.set_vertex_buffer(0, b.vertices.slice(..));
-                    pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_index_buffer(b.indices.slice(..), b.format);
                     pass.draw_indexed(0..b.count, 0, 0..1);
                 }
             }
@@ -1648,19 +1698,17 @@ impl Renderer {
         for (body, levels) in copies {
             for (i, l) in levels.iter().enumerate().take(KEYS - 1) {
                 let key = edges_of_key(scene, body, &l.mesh, &chosen);
-                if self.coarse_lines.get(&(body.id, i + 1)).is_none_or(|made| made.0 != key) {
-                    segments.clear();
-                    edges_of(scene, body, &l.mesh, &chosen, &mut segments);
-                    let (drawn, on_top) = line_vertices(&segments);
-                    self.coarse_lines.insert((body.id, i + 1), (key, drawn, on_top));
+                if self.coarse_lines.get(&(body.id, i + 1)).is_none_or(|made| made.key != key) {
+                    let made = BodyLines::of(key, scene, body, &l.mesh, &chosen, &mut segments);
+                    self.coarse_lines.insert((body.id, i + 1), made);
                 }
             }
         }
-        let mut all: [Vec<LineVertex>; 2] = Default::default();
+        let mut all: [Vec<Line>; 2] = Default::default();
         self.coarse_spans.clear();
         for (id, made) in &self.coarse_lines {
             let mut spans = [0..0, 0..0];
-            for ((all, lines), span) in all.iter_mut().zip([&made.1, &made.2]).zip(&mut spans) {
+            for ((all, lines), span) in all.iter_mut().zip([&made.drawn, &made.on_top]).zip(&mut spans) {
                 let from = all.len() as u32;
                 all.extend_from_slice(lines);
                 *span = from..all.len() as u32;
@@ -1761,7 +1809,16 @@ impl Renderer {
                 [(c[0], [0.0, 1.0]), (c[1], [1.0, 1.0]), (c[2], [1.0, 0.0]), (c[0], [0.0, 1.0]), (c[2], [1.0, 0.0]), (c[3], [0.0, 0.0])];
             let verts: Vec<ImageVertex> = quad.iter().map(|(p, uv)| ImageVertex { pos: *p, uv: *uv }).collect();
             self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&verts));
-            self.queue.write_buffer(&gpu.params, 0, bytemuck::cast_slice(&[im.opacity, 0.0, 0.0, 0.0]));
+            self.queue.write_buffer(
+                &gpu.params,
+                0,
+                bytemuck::cast_slice(&[
+                    im.opacity,
+                    if scene.selection.contains(&Pick::Image { image: im.id }) { 1.0 } else { 0.0 },
+                    if scene.hover == Some(Pick::Image { image: im.id }) { 1.0 } else { 0.0 },
+                    0.0,
+                ]),
+            );
             draws.push(im.id.0);
         }
         self.images.retain(|_, g| g.used);
@@ -1770,17 +1827,19 @@ impl Renderer {
 
     fn upload(&mut self, built: &Built) {
         let (under, rest) = built.segments.split_at(built.under_edges.min(built.segments.len()));
-        let (under, under_overlays) = line_vertices(under);
-        let (lines, line_overlays) = line_vertices(rest);
+        let (under, under_overlays) = lines_of(under, None);
+        let (lines, line_overlays) = lines_of(rest, None);
         self.under.upload(&self.device, &self.queue, &under);
         self.under_overlays.upload(&self.device, &self.queue, &under_overlays);
         let mut dots = Vec::new();
-        let scale = crate::scene::line_scale() * crate::scene::dot_scale();
-        for (p, col, size) in &built.dots {
-            let center = p.as_vec3().to_array();
-            let color = col.linear();
+        let scale = crate::scene::line_scale() * crate::scene::dot_scale() * crate::scene::pixel_scale();
+        for d in &built.dots {
+            let center = d.p.as_vec3().to_array();
+            let color = d.color.linear();
+            // A dot that lies on the sketch's plane has a negative size.
+            let (size, ring) = (if d.flat { -d.size } else { d.size } * scale, d.ring * scale);
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                dots.push(DotVertex { center, color, params: [x, y, size.abs() * scale, if *size < 0.0 { 1.6 } else { 0.0 }] });
+                dots.push(DotVertex { center, color, params: [x, y, size, ring] });
             }
         }
         let mut fills = Vec::new();
@@ -1859,6 +1918,40 @@ impl Renderer {
     }
 }
 
+/// The mesh for the graphics card: corners shared by a face's triangles once (faces keep their own, for their number and
+/// colour). With `curved` each triangle's corners carry its curvature, so hardly any are shared.
+fn mesh_vertices(mesh: &Mesh, face_colors: &[(u32, [f32; 3])], curved: bool) -> (Vec<MeshVertex>, Vec<u32>) {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let painted: HashMap<u32, [u8; 4]> = face_colors.iter().map(|(f, c)| (*f, [byte(c[0]), byte(c[1]), byte(c[2]), 255])).collect();
+    // Each mesh vertex's latest corner: the face and curvature it was made for, and where it is.
+    let mut latest = vec![(0u32, 0u32, u32::MAX); mesh.positions.len()];
+    let mut verts = Vec::with_capacity(if curved { mesh.indices.len() } else { mesh.positions.len() });
+    let mut indices = Vec::with_capacity(mesh.indices.len());
+    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        if tri.iter().any(|&i| i as usize >= mesh.positions.len()) {
+            continue;
+        }
+        let face = mesh.triangle_faces.get(t).copied().unwrap_or(0);
+        let curv = if curved { gaussian_curvature(mesh, tri) } else { 0.0 };
+        for &i in tri {
+            let (Some(p), Some(seen)) = (mesh.positions.get(i as usize), latest.get_mut(i as usize)) else { continue };
+            if seen.2 == u32::MAX || (seen.0, seen.1) != (face, curv.to_bits()) {
+                let n = glam::Vec3::from(mesh.normals.get(i as usize).copied().unwrap_or([0.0, 0.0, 1.0])).normalize_or_zero();
+                let normal = [n.x, n.y, n.z, 0.0].map(|v| (v * 32767.0).round() as i16);
+                *seen = (face, curv.to_bits(), verts.len() as u32);
+                verts.push(MeshVertex { pos: *p, normal, face, curv, paint: painted.get(&face).copied().unwrap_or([0; 4]) });
+            }
+            indices.push(seen.2);
+        }
+    }
+    if verts.is_empty() {
+        // Nothing usable: one empty triangle, as an empty buffer can't be bound.
+        verts.push(MeshVertex { pos: [0.0; 3], normal: [0; 4], face: 0, curv: 0.0, paint: [0; 4] });
+        indices.extend([0; 3]);
+    }
+    (verts, indices)
+}
+
 /// A triangle's Gaussian curvature from its vertex normals: the area the normals sweep on the unit sphere over the
 /// triangle's own area (signed, so saddles come out negative, flat faces and cylinders zero).
 fn gaussian_curvature(mesh: &Mesh, tri: &[u32]) -> f32 {
@@ -1879,6 +1972,27 @@ fn gaussian_curvature(mesh: &Mesh, tri: &[u32]) -> f32 {
 #[cfg(test)]
 mod cull_tests {
     use super::*;
+
+    /// Corners are shared within a face and never across two (each face has its own number and colour), and the
+    /// triangles stay the ones they were.
+    #[test]
+    fn corners_are_shared_within_a_face_only() {
+        let mesh = cube();
+        let (verts, indices) = mesh_vertices(&mesh, &[(1, [1.0, 0.0, 0.0])], false);
+        assert_eq!(indices.len(), mesh.indices.len());
+        for (t, (tri, was)) in indices.chunks(3).zip(mesh.indices.chunks(3)).enumerate() {
+            let face = mesh.triangle_faces.get(t).copied().unwrap_or(0);
+            for (i, w) in tri.iter().zip(was) {
+                let v = verts[*i as usize];
+                assert_eq!((v.pos, v.face), (mesh.positions[*w as usize], face));
+                assert_eq!(v.paint, if face == 1 { [255, 0, 0, 255] } else { [0; 4] });
+            }
+        }
+        // Two triangles a side: four corners each, not six.
+        assert!(verts.len() < indices.len(), "{} corners for {}", verts.len(), indices.len());
+        assert_eq!(std::mem::size_of::<MeshVertex>(), 32);
+        assert_eq!(std::mem::size_of::<Line>(), 40);
+    }
 
     /// A unit cube, its triangles wound outwards (counter-clockwise seen from outside).
     fn cube() -> Mesh {

@@ -2455,3 +2455,51 @@ fn named_dimension_deletion_refuses_closed_sketches_and_invalid_selectors() {
         assert_eq!(s.doc.history, history);
     }
 }
+
+/// #176: curves of a sketch that isn't open are trimmed, mirrored and moved as part of that sketch: no step of their own,
+/// what was open stays open, one undo takes it back, and the steps after the sketch follow.
+#[test]
+fn a_closed_sketchs_curves_change_in_its_own_step() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap();
+    s.execute("line", &json!({"a": [-20, 0], "b": [20, 0]})).unwrap();
+    let first = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("extrude", &json!({"sketch": first.0, "region": 0, "distance": 5})).unwrap();
+    // An empty sketch open on the same plane, as in the report.
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let second = s.active_sketch.unwrap();
+    let labels = |s: &crate::Session| s.all_steps().iter().map(|h| h.label.clone()).collect::<Vec<_>>();
+    let (steps, depth) = (labels(&s), s.undo_depth());
+    s.execute("trim", &json!({"sketch": first.0, "entity": 1, "at": [15, 0]})).unwrap();
+    assert!(
+        matches!(s.doc.sketch(first).unwrap().entities[1], SketchEntity::Line { b, .. } if (b.x - 10.0).abs() < 1e-9),
+        "{:?}",
+        s.doc.sketch(first).unwrap().entities
+    );
+    assert_eq!(s.active_sketch, Some(second), "the open sketch stays open");
+    assert_eq!(labels(&s), steps);
+    assert_eq!(s.undo_depth(), depth + 1);
+    assert_eq!(s.doc.bodies.len(), 1);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(matches!(s.doc.sketch(first).unwrap().entities[1], SketchEntity::Line { b, .. } if (b.x - 20.0).abs() < 1e-9));
+    assert_eq!(s.active_sketch, Some(second));
+    // With no sketch open: mirrored, then moved.
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let steps = labels(&s);
+    let pick = json!({"picks": [{"kind": "sketch_entity", "sketch": first.0, "entity": 0}]});
+    s.execute("select", &pick).unwrap();
+    s.execute("mirror", &json!({"origin": [30, 0, 0], "normal": [1, 0, 0]})).unwrap();
+    assert_eq!(s.doc.sketch(first).unwrap().entities.len(), 3);
+    assert_eq!((labels(&s), s.active_sketch), (steps.clone(), None));
+    s.execute("select", &json!({"picks": [{"kind": "sketch_entity", "sketch": first.0, "entity": 2}]})).unwrap();
+    s.execute("translate", &json!({"by": [0, 7, 0]})).unwrap();
+    assert!(matches!(s.doc.sketch(first).unwrap().entities[2], SketchEntity::Circle { center, .. } if (center.y - 7.0).abs() < 1e-6));
+    assert_eq!(labels(&s), steps);
+    // A curve lifted off the plane can't stay in the sketch: that's a step.
+    s.execute("translate", &json!({"by": [0, 0, 7]})).unwrap();
+    assert_eq!(labels(&s).len(), steps.len() + 1);
+    assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+}

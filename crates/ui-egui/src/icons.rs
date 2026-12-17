@@ -25,6 +25,7 @@ pub enum Icon {
     SectionView,
     Measure,
     Isolate,
+    ExitIsolation,
     Construction,
     Close,
     /// Done (a tool's confirm button).
@@ -125,6 +126,7 @@ pub enum Icon {
     NewBody,
     SketchItem,
     Eye,
+    EyeHalf,
     EyeOff,
     Home,
     Help,
@@ -596,12 +598,17 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_filled(pen.at(8.5, 11.5), 2.0 * pen.s, light);
         }
         // A block ringed in white, a small grey one set aside (as observed).
-        Isolate => {
+        Isolate | ExitIsolation => {
             let (light, grey) = two_tone(color);
             pen.fill(&hexagon(6.0, 6.5, 3.6), grey);
             let big = hexagon(14.0, 13.5, 8.0);
             pen.fill(&big, grey);
             Pen { p: painter, o, s: pen.s, stroke: Stroke::new(2.2 * pen.s, light) }.closed(&big);
+            if icon == ExitIsolation {
+                let cross = Pen { p: painter, o, s: pen.s, stroke: Stroke::new(1.5 * pen.s, Color32::WHITE) };
+                cross.line(&[(11.2, 10.7), (16.8, 16.3)]);
+                cross.line(&[(16.8, 10.7), (11.2, 16.3)]);
+            }
         }
         Construction => {
             let dash = |a: (f32, f32), b: (f32, f32)| pen.line(&[a, b]);
@@ -1530,6 +1537,28 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.add(Shape::convex_polygon(almond, color, Stroke::NONE));
             painter.circle_filled(pen.at(12.0, 12.0), 3.4 * pen.s, gap());
             painter.circle_filled(pen.at(12.0, 12.0), 1.4 * pen.s, color);
+        }
+        // Some of a folder's items hidden: the eye's outline with the lid halfway down over the iris.
+        EyeHalf => {
+            let arc = |cy: f32, a0: f32, a1: f32| -> Vec<(f32, f32)> {
+                (0..=24)
+                    .map(|i| {
+                        let a = (a0 + (a1 - a0) * i as f32 / 24.0).to_radians();
+                        (12.0 + 11.8 * a.cos(), cy + 11.8 * a.sin())
+                    })
+                    .collect()
+            };
+            pen.line(&arc(19.0, 216.4, 323.6));
+            pen.line(&arc(5.0, 36.4, 143.6));
+            pen.line(&[(3.6, 11.4), (20.4, 11.4)]);
+            let iris: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = (180.0 * i as f32 / 16.0).to_radians();
+                    pen.at(12.0 + 3.6 * a.cos(), 11.4 + 3.6 * a.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(iris, color, Stroke::NONE));
+            painter.circle_filled(pen.at(12.0, 12.4), 1.0 * pen.s, gap());
         }
         EyeOff => {
             let lid: Vec<(f32, f32)> = (0..=16)

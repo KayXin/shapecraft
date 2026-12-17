@@ -99,7 +99,7 @@ pub(crate) fn read(c: &rusqlite::Connection, p: &mut Project) -> Result<()> {
     let mut next_name = 0_i64;
     let mut name_of = |key: String, p: &mut Project| -> i64 {
         next_name += 1;
-        p.item_by_meta.insert(key, next_name);
+        p.item_by_meta.insert(key, vec![next_name]);
         next_name
     };
     let palette = palette(c)?;
@@ -138,6 +138,9 @@ pub(crate) fn read(c: &rusqlite::Connection, p: &mut Project) -> Result<()> {
                     color,
                     hidden: hidden.unwrap_or(false) || folder_hidden,
                     mesh: solid.mesh,
+                    face_ids: Vec::new(),
+                    painted_as: None,
+                    filed_as: None,
                 });
             }
         }
@@ -228,27 +231,21 @@ fn column(c: &rusqlite::Connection, table: &str, name: &str, fallback: &str) -> 
     if crate::has_column(c, table, name) { name.to_string() } else { fallback.to_string() }
 }
 
-/// The default grey, which is no colour of its own.
-const DEFAULT_GREY: u32 = 0xA0_A0A4;
-
 /// Material instance → its base colour (0–1), `None` for the default grey.
 fn palette(c: &rusqlite::Connection) -> Result<BTreeMap<i64, Option<[f32; 3]>>> {
     let mut out = BTreeMap::new();
     if !has_table(c, "MaterialInstances") {
         return Ok(out);
     }
-    let mut q = c.prepare("SELECT InstanceID, Properties FROM MaterialInstances")?;
-    for (id, props) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?))))?.flatten().take(100_000) {
-        let json: serde_json::Value = serde_json::from_str(&props).unwrap_or_default();
-        // RGBA in one number.
-        let Some(rgba) = json["baseColor"].as_u64() else { continue };
-        out.insert(id, rgb((rgba >> 8) as u32 & 0xFF_FFFF));
+    let number = column(c, "MaterialInstances", "DefinitionID", "0");
+    let materials = crate::materials::Materials::read(c);
+    let mut q = c.prepare(&format!("SELECT InstanceID, {number}, Properties FROM MaterialInstances"))?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, blob(r.get(2)?))))?;
+    for (id, number, props) in rows.flatten().take(100_000) {
+        let Some(rgba) = crate::materials::base_colour(&props) else { continue };
+        out.insert(id, materials.colour(number, rgba));
     }
     Ok(out)
-}
-
-fn rgb(v: u32) -> Option<[f32; 3]> {
-    (v != DEFAULT_GREY).then(|| [(v >> 16) as f32 / 255.0, ((v >> 8) & 0xFF) as f32 / 255.0, (v & 0xFF) as f32 / 255.0])
 }
 
 /// A solid's colours from the materials set on its faces: the commonest is the body's, and faces of another colour

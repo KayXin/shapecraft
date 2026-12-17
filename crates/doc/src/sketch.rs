@@ -14,6 +14,20 @@ pub struct SketchPlane {
     pub y: DVec3,
 }
 
+/// How sketches on flat faces are lined up (see [`SketchPlane::on_face`]). A project keeps the way it was made with, so
+/// its History replays the curves where they were drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceAxes {
+    /// Before file version 2: x along −Y on a top face.
+    First,
+    /// Up to 0.14.13: x along +X on faces facing down too.
+    Right,
+    /// Like the standard view that looks at the face.
+    #[default]
+    Views,
+}
+
 impl SketchPlane {
     pub const XY: SketchPlane = SketchPlane { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
     pub const XZ: SketchPlane = SketchPlane { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
@@ -29,15 +43,14 @@ impl SketchPlane {
     }
 
     /// The plane of a sketch on a flat face, lined up with the standard view that looks at it: a face facing up or
-    /// down reads like the Top (or Bottom) view, x along +X; any other face stands upright, y as near +Z as it gets.
-    /// `legacy` keeps the frame projects saved before file version 2 used (x = −Y on a top face), so their History
-    /// replays the curves where they were drawn.
-    pub fn on_face(origin: DVec3, normal: DVec3, legacy: bool) -> Option<Self> {
+    /// down reads like the Top or Bottom view, y along +Y; any other face stands upright, y as near +Z as it gets.
+    pub fn on_face(origin: DVec3, normal: DVec3, axes: FaceAxes) -> Option<Self> {
         let n = normal.try_normalize()?;
-        if legacy || n.z.abs() < 0.9 {
+        if axes == FaceAxes::First || n.z.abs() < 0.9 {
             return Self::from_normal(origin, n);
         }
-        let x = (DVec3::X - n * n.x).try_normalize()?;
+        let right = if n.z < 0.0 && axes == FaceAxes::Views { -DVec3::X } else { DVec3::X };
+        let x = (right - n * n.dot(right)).try_normalize()?;
         Some(Self { origin, x, y: n.cross(x) })
     }
 
@@ -304,6 +317,17 @@ pub fn rectangle_frame(entities: &[SketchEntity], lines: [u32; 4]) -> Option<Rec
 }
 
 impl SketchEntity {
+    /// Where it ends (none for closed ones).
+    pub fn ends(&self) -> Vec<DVec2> {
+        use SketchEntity::*;
+        match self {
+            Line { a, b } | Arc { a, b, .. } => vec![*a, *b],
+            Spline { points } => points.first().into_iter().chain(points.last()).copied().collect(),
+            ControlSpline { poles } => poles.first().into_iter().chain(poles.last()).copied().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The four lines of a rectangle, in order around it, from any two opposite corners (as the reference draws it).
     pub fn rectangle_lines(a: DVec2, b: DVec2) -> [SketchEntity; 4] {
         let (lo, hi) = (a.min(b), a.max(b));
