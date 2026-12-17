@@ -2067,7 +2067,10 @@ mod moved_tests {
     #[test]
     fn a_polygon_takes_its_inner_radius() {
         use crate::workspace::badges::Badge;
-        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 4, "angle": 0}])]);
+        // Left of the middle: with History open its radius's "Type" would lie under the constraint column's labels.
+        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [-15, 0], "radius": 10, "sides": 4, "angle": 0}])]);
+        // The columns slide in unless the system's Reduce Motion is on: let them settle, as they would before a click.
+        super::super::in_app::pass(&ctx, &mut ws, 2.0);
         let sketch = ws.session.active_sketch.unwrap();
         let badge = Badge::RadiusType { sketch, entity: 0 };
         let radius = |ws: &Workspace| ws.shown_entity_dims().into_iter().chain(ws.driving_dims().0).find(|d| d.kind == DimKind::Radius);
@@ -2075,28 +2078,8 @@ mod moved_tests {
         ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 2 }];
         let DimLine::Span(span) = radius(&ws).unwrap().line else { panic!() };
         let at = PlaneProjection::new(&ws, span.plane, DVec2::ZERO).unwrap().project(span.badge.unwrap().anchor).unwrap();
-        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), ws.view_rect);
-        let before = ws.polygon_type_at(&painter, at);
-        let layer = ctx.layer_id_at(at);
-        let near: Vec<String> = super::super::in_app::painted(&ctx, &mut ws)
-            .into_iter()
-            .filter(|(_, m, _)| m.distance(at) < 200.0)
-            .map(|(t, m, _)| format!("{t}@{:.0},{:.0}", m.x, m.y))
-            .collect();
         tap(&ctx, &mut ws, at);
-        assert_eq!(
-            ws.badge_menu.map(|m| m.0),
-            Some(badge),
-            "Type at {at:?} in {:?}, hit before the tap: {before:?}, layer {layer:?}, texts near {near:?}; then picked {:?}, \
-             constraint {:?}, editing {}, context menu {}, working {}, time {}",
-            ws.view_rect,
-            ws.session.selection,
-            ws.selected_constraint,
-            ws.dim_edit.is_some(),
-            ws.context_menu.is_some(),
-            ws.working.is_some(),
-            ws.now
-        );
+        assert_eq!(ws.badge_menu.map(|m| m.0), Some(badge), "Type at {at:?}");
         assert_eq!(ws.badge_current(badge), Some(0));
         ws.badge_menu = None;
         ws.badge_pick(badge, 1);
