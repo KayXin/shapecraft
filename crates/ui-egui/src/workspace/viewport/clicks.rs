@@ -2323,7 +2323,8 @@ mod offset_edge_tests {
         ]);
         ws.camera = shapecraft_render::Camera { distance: 140.0, ..Default::default() };
         ws.session.doc.sketches[0].plane =
-            shapecraft_doc::SketchPlane::on_face(DVec3::new(5.0, -3.0, 10.0), DVec3::new(0.25, -0.1, 1.0), false).unwrap();
+            shapecraft_doc::SketchPlane::on_face(DVec3::new(5.0, -3.0, 10.0), DVec3::new(0.25, -0.1, 1.0), shapecraft_doc::FaceAxes::Views)
+                .unwrap();
         frame(&egui::Context::default(), &mut ws, Vec::new());
         ws
     }

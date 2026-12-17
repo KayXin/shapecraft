@@ -1414,7 +1414,8 @@ mod tests {
         fn a_thin_rectangles_typed_size_stays_on_its_side_in_a_tilted_plane() {
             let (mut ws, _ctx) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [100, 4]}])]);
             let normal = glam::DVec3::new(1.0, -2.0, 3.0);
-            let plane = shapecraft_doc::SketchPlane::on_face(glam::DVec3::new(3.0, 2.0, 11.0), normal, false).unwrap();
+            let plane =
+                shapecraft_doc::SketchPlane::on_face(glam::DVec3::new(3.0, 2.0, 11.0), normal, shapecraft_doc::FaceAxes::Views).unwrap();
             ws.session.doc.sketches[0].plane = plane;
             (ws.camera.target, ws.camera.distance, ws.camera.ortho) = (plane.to_world(DVec2::new(50.0, 2.0)), 200.0, 0.0);
             for (pitch, turn) in [0.3, 0.52].into_iter().flat_map(|pitch| (0..36).map(move |k| (pitch, k * 10))) {

@@ -1446,7 +1446,7 @@ mod dimension_plane_tests {
             SketchPlane::XZ,
             SketchPlane::YZ,
             SketchPlane::from_normal(DVec3::ZERO, DVec3::new(1.0, -2.0, 3.0)).unwrap(),
-            SketchPlane::on_face(DVec3::new(3.0, 9.0, 17.0), DVec3::new(1.0, -2.0, 3.0), false).unwrap(),
+            SketchPlane::on_face(DVec3::new(3.0, 9.0, 17.0), DVec3::new(1.0, -2.0, 3.0), shapecraft_doc::FaceAxes::Views).unwrap(),
         ];
         for ortho in [1.0, 0.0] {
             ws.camera = shapecraft_render::Camera { ortho, ..Default::default() };
@@ -1495,7 +1495,7 @@ mod dimension_plane_tests {
     }
 
     fn tilted() -> SketchPlane {
-        SketchPlane::on_face(DVec3::new(3.0, 2.0, 11.0), DVec3::new(1.0, -2.0, 3.0), false).unwrap()
+        SketchPlane::on_face(DVec3::new(3.0, 2.0, 11.0), DVec3::new(1.0, -2.0, 3.0), shapecraft_doc::FaceAxes::Views).unwrap()
     }
 
     /// A workspace with these lines in its sketch on [`tilted`], the sketch closed.
@@ -1766,7 +1766,7 @@ mod dimension_plane_tests {
         let mut ws = oblique_workspace(&[]);
         let sk = &mut ws.session.doc.sketches[0];
         let sketch = sk.id;
-        let plane = SketchPlane::on_face(DVec3::new(3.0, 2.0, 11.0), DVec3::new(1.0, -2.0, 3.0), false).unwrap();
+        let plane = SketchPlane::on_face(DVec3::new(3.0, 2.0, 11.0), DVec3::new(1.0, -2.0, 3.0), shapecraft_doc::FaceAxes::Views).unwrap();
         sk.plane = plane;
         let c = DVec2::new(4.0, 3.0);
         sk.entities = vec![
