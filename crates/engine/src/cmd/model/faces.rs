@@ -6,6 +6,7 @@ use shapecraft_doc::{ItemId, Pick};
 use shapecraft_kernel::{BoolOp, Shape};
 
 use super::sweep::{Profile, profile_face};
+use super::unround::unround;
 use super::{face_frame, set_body_shape};
 use crate::{EngineError, Params, Result, Session};
 
@@ -31,6 +32,11 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         (body.ok_or_else(|| EngineError::NotAvailable("select edges to fillet".into()))?, edges)
     };
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
+    let (start, edges) = match unround(s, &b.shape, &edges, "fillet")? {
+        Some(x) => x,
+        None => (b.shape.clone(), edges),
+    };
     // Variable radius: `radius` at each edge's start, `radius2` at its end.
     let radius2 = if p.has("radius2") { Some(p.f64("radius2")?) } else { None }.filter(|r2| (r2 - radius).abs() > 1e-12);
     // Size Type (Radius or Chord Width) and Corner (Rolling Ball or Setback), from the manual's Fillet card.
@@ -68,25 +74,26 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         list.sort_unstable();
         list.dedup();
         // Shapr3D's setback distance isn't on its card; twice the radius reads like its pictures.
-        let shape = s.kernel.fillet_edges_ex(&b.shape, &list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
-        let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius)? };
+        let shape = s.kernel.fillet_edges_ex(&start, &list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
+        let shape = if tangent { shape } else { picked_only(s, &start, &edges, shape, radius)? };
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
     }
     let shape = match (p.opt_str("continuity").unwrap_or("g1"), radius2) {
         (_, Some(_)) if shaped => return Err(EngineError::NotAvailable("a variable fillet keeps the curvature at 0".into())),
+        // ponytail: shaped and G2 rounds read the body from the document, so a round under the picked edges stays;
+        // pass `start` into fillet_profile if they need it.
         (c @ ("g1" | "g2"), None) if shaped => fillet_profile(s, body, &edges, radius, c == "g2", curvature)?,
         ("g1", Some(_)) if edges.is_empty() => return Err(EngineError::NotAvailable("pick the edges for a variable fillet".into())),
-        ("g1", Some(r2)) => s.kernel.fillet_edges_variable(&b.shape, &edges, radius, r2)?,
+        ("g1", Some(r2)) => s.kernel.fillet_edges_variable(&start, &edges, radius, r2)?,
         ("g1", None) if edges.is_empty() => s.kernel.fillet_all_edges(&b.shape, radius)?,
-        ("g1", None) => s.kernel.fillet_edges(&b.shape, &edges, radius)?,
+        ("g1", None) => s.kernel.fillet_edges(&start, &edges, radius)?,
         ("g2", None) => fillet_profile(s, body, &edges, radius, true, 0.0)?,
         ("g2", Some(_)) => return Err(EngineError::NotAvailable("G2 fillets have one radius".into())),
         (other, _) => return Err(EngineError::BadParams(format!("continuity is g1 or g2, not {other:?}"))),
     };
-    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
+    let shape = if tangent { shape } else { picked_only(s, &start, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))

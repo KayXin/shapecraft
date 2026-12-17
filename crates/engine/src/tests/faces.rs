@@ -816,3 +816,78 @@ fn include_tangent_edges_off_rounds_only_the_picked_edge() {
     s.execute("chamfer", &json!({"body": body, "edges": [edge], "distance": 1, "tangent_edges": false})).unwrap();
     assert!((v0 - volume(&mut s) - 0.5 * 20.0).abs() < 0.01, "{}", v0 - volume(&mut s));
 }
+
+/// What one vertical corner of the 20 mm box loses to a round of `r`.
+fn cut(r: f64) -> f64 {
+    (1.0 - std::f64::consts::PI / 4.0) * r * r * 20.0
+}
+
+/// A 20 mm box with the vertical edge at each `(x, y)` corner rounded at 0.9 mm.
+fn rounded_box(s: &mut Session, corners: &[(f32, f32)]) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 20})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    for &(x, y) in corners {
+        let edge = vertical_at(s, x, y);
+        s.execute("fillet", &json!({"body": body, "edges": [edge], "radius": 0.9})).unwrap();
+    }
+    body
+}
+
+/// The one vertical edge at `(x, y)` on the first body.
+fn vertical_at(s: &Session, x: f32, y: f32) -> u32 {
+    let e = edges_where(s, 0, |p| (p[0] - x).abs() < 1e-3 && (p[1] - y).abs() < 1e-3);
+    assert_eq!(e.len(), 1, "one vertical edge at ({x}, {y})");
+    e[0]
+}
+
+#[test]
+fn a_rounded_corner_takes_a_bigger_fillet() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn rounded_and_sharp_edges_fillet_together() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0), (20.0, 0.0)]);
+    let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 20.0, 0.9), vertical_at(&s, 20.0, 20.0)];
+    s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - 3.0 * cut(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn both_side_edges_of_one_round_refillet_once() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 0.0, 0.9)];
+    s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn a_rounded_corner_refillets_with_tangent_edges_off() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 3, "tangent_edges": false})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn a_rounded_corner_takes_a_variable_fillet() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 2, "radius2": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!(v < 8000.0 - cut(0.9) - 1.0, "{v}");
+}
