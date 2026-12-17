@@ -2077,15 +2077,25 @@ mod moved_tests {
         let at = PlaneProjection::new(&ws, span.plane, DVec2::ZERO).unwrap().project(span.badge.unwrap().anchor).unwrap();
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), ws.view_rect);
         let before = ws.polygon_type_at(&painter, at);
+        let layer = ctx.layer_id_at(at);
+        let near: Vec<String> = super::super::in_app::painted(&ctx, &mut ws)
+            .into_iter()
+            .filter(|(_, m, _)| m.distance(at) < 200.0)
+            .map(|(t, m, _)| format!("{t}@{:.0},{:.0}", m.x, m.y))
+            .collect();
         tap(&ctx, &mut ws, at);
         assert_eq!(
             ws.badge_menu.map(|m| m.0),
             Some(badge),
-            "Type at {at:?} in {:?}, hit before the tap: {before:?}; then picked {:?}, editing {}, context menu {}",
+            "Type at {at:?} in {:?}, hit before the tap: {before:?}, layer {layer:?}, texts near {near:?}; then picked {:?}, \
+             constraint {:?}, editing {}, context menu {}, working {}, time {}",
             ws.view_rect,
             ws.session.selection,
+            ws.selected_constraint,
             ws.dim_edit.is_some(),
-            ws.context_menu.is_some()
+            ws.context_menu.is_some(),
+            ws.working.is_some(),
+            ws.now
         );
         assert_eq!(ws.badge_current(badge), Some(0));
         ws.badge_menu = None;
