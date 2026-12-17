@@ -558,7 +558,7 @@ impl Workspace {
                     Some((ends, dim, label)) => PointDim { ends, dim, label, ..auto },
                     None => auto,
                 };
-                if let (Element::Segment { .. }, Element::Segment { .. }) = (a, b) {
+                if let (Element::Segment { .. }, Element::Segment { .. } | Element::BodyEdge { .. }) = (a, b) {
                     out.extend(self.gap_dim(sk, a, b, is_live).map(put));
                     continue;
                 }
@@ -639,10 +639,7 @@ impl Workspace {
     fn gap_dim(&self, sk: &Sketch, a: Element, b: Element, live: bool) -> Option<PointDim> {
         // How far the lines are from a distance of 0: what the solver measures.
         let value = residuals(&sk.entities, &Constraint::PointDistance { a, b, value: 0.0, spot: None })?.first().copied()?;
-        let line = |el: Element| match sk.entities.get(el.entity() as usize) {
-            Some(SketchEntity::Line { a, b }) => Some([*a, *b]),
-            _ => None,
-        };
+        let line = |el| shapecraft_doc::constraints::segment_of(&sk.entities, el).map(|(start, end)| [start, end]);
         let (la, lb) = (line(a)?, line(b)?);
         let screen = |v: DVec2| self.to_screen(sk.plane.to_world(v));
         let o = la[0];

@@ -320,7 +320,7 @@ pub struct Workspace {
     pub(crate) selection_box: std::cell::Cell<camera::KeptBox>,
     /// The key points of what lies on a sketch plane, with what they were found for ([`Workspace::body_points_on`]).
     pub(crate) plane_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
-    plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_doc::SketchEntity>>)>>,
+    plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
     pub(crate) anim: Option<Anim>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.

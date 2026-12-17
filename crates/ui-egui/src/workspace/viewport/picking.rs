@@ -39,18 +39,29 @@ impl Workspace {
         (c.distance(other) < 1e-6 * size).then_some((sk.id, e1, e2))
     }
 
-    /// Two picked parallel lines of the open sketch with a gap between them, in the order picked.
+    /// The picked parallel lines with a gap between them. A body edge is the fixed side of the gap.
     pub(in crate::workspace) fn picked_gap(&self) -> Option<(ItemId, Element, Element)> {
         let sk = self.session.active_sketch()?;
-        let [Pick::SketchEntity { sketch: s1, entity: e1 }, Pick::SketchEntity { sketch: s2, entity: e2 }] = self.session.selection[..]
-        else {
-            return None;
+        let [first, second] = self.session.selection[..] else { return None };
+        let line = |pick| match pick {
+            Pick::SketchEntity { sketch, entity }
+                if sketch == sk.id && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })) =>
+            {
+                Some(Element::Segment { entity, index: 0 })
+            }
+            Pick::Edge { body, edge } => {
+                let edges = self.body_edges_on(&sk.plane);
+                let picked = edges.iter().find(|e| e.body == body && e.edge == edge)?;
+                let shape = shapecraft_doc::EdgeShape::of(&picked.curve)?;
+                Some(Element::BodyEdge { body, edge, shape })
+            }
+            _ => None,
         };
-        let line = |entity: u32| {
-            matches!(sk.entities.get(entity as usize), Some(SketchEntity::Line { .. })).then_some(Element::Segment { entity, index: 0 })
-        };
-        let (a, b) = (line(e1)?, line(e2)?);
-        (s1 == sk.id && s2 == sk.id && constraints::line_gap(&sk.entities, a, b)? > 1e-6).then_some((sk.id, a, b))
+        let (mut a, mut b) = (line(first)?, line(second)?);
+        if a.on_body() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        (matches!(a, Element::Segment { .. }) && constraints::line_gap(&sk.entities, a, b)? > 1e-6).then_some((sk.id, a, b))
     }
 
     /// The angle between the two picked lines (degrees), for the pill's chip.
@@ -372,7 +383,12 @@ impl Workspace {
             slop: self.pick_slop as f64,
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
         };
-        let hit = pick(&ctx, self.local(cursor))?;
+        let local = self.local(cursor);
+        let hit = if matches!(self.tool, Tool::Idle) && matches!(self.pick_filter, "all" | "edges") {
+            shapecraft_render::pick_with_sketch_edges(&ctx, local)
+        } else {
+            pick(&ctx, local)
+        }?;
         // Selection filter: a body for anything on it, or the nearest face or edge under the point.
         let wanted = |p: &Pick| match self.pick_filter {
             "faces" => matches!(p, Pick::Face { .. }),

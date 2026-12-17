@@ -18,7 +18,7 @@ mod scene;
 pub use camera::{Camera, StandardView};
 pub use colors::{Rgba, SceneColors};
 pub use gpu::{Detail, Drawn, Frame, RenderError, Renderer, closed_outward};
-pub use pick::{PickContext, pick, pick_through};
+pub use pick::{PickContext, pick, pick_through, pick_with_sketch_edges};
 pub use scene::{
     Dash, DisplayMode, Overlay, PlaneTile, SceneInput, Segment, grid_step, grid_step_in, line_scale, set_dot_scale, set_line_scale,
     set_pixel_scale,

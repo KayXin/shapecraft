@@ -689,6 +689,77 @@ mod tests {
             });
         }
 
+        #[test]
+        fn a_rectangle_side_can_be_dimensioned_from_a_body_edge() {
+            for body_first in [false, true] {
+                let (mut ws, ctx) = on_board();
+                let a = uv(&ws, -100.0, -100.0);
+                let b = uv(&ws, -40.0, -20.0);
+                ws.session.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+                let sketch_side = screen(&ws, uv(&ws, -100.0, -63.0));
+                let body_edge = screen(&ws, uv(&ws, -200.0, 17.0));
+                let side = ws.pick_at(sketch_side).unwrap().0;
+                let edge = ws.pick_at(body_edge).unwrap().0;
+                assert!(matches!(side, shapecraft_doc::Pick::SketchEntity { .. }));
+                assert!(matches!(edge, shapecraft_doc::Pick::Edge { .. }));
+                ws.session.selection = if body_first { vec![edge, side] } else { vec![side, edge] };
+                frame(&ctx, &mut ws, Vec::new());
+                let dims = ws.point_dims();
+                let [dim] = dims.as_slice() else { panic!("expected one edge-to-edge dimension, got {}", dims.len()) };
+                assert!(dim.live && (dim.value - 100.0).abs() < 1e-6);
+                assert!(ws.entity_dims().is_empty());
+                use crate::workspace::viewport::dimensions::{DimEdit, DimKind};
+                ws.apply_dim(
+                    DimEdit { sketch: dim.sketch, entity: u32::MAX, kind: DimKind::PointDistance, other: None, pair: Some((dim.a, dim.b)) },
+                    85.0,
+                );
+                let dims = ws.point_dims();
+                let [dim] = dims.as_slice() else { panic!("expected one kept dimension, got {}", dims.len()) };
+                assert!(!dim.live && (dim.value - 85.0).abs() < 1e-5, "{}", dim.value);
+                assert!(ws.session.selection.is_empty());
+            }
+        }
+
+        #[test]
+        fn visible_body_edges_win_over_other_sketches_at_every_zoom() {
+            use glam::DVec3;
+            use shapecraft_doc::Pick;
+            use shapecraft_render::{Camera, StandardView};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 200}), 1400.0);
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, 100, 100], "normal": [0, 1, 0]})).unwrap();
+            ws.session.execute("rectangle", &json!({"corner": [-200, -100], "opposite": [200, 100]})).unwrap();
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, -100, 100], "normal": [0, -1, 0]})).unwrap();
+            ws.session.execute("rectangle", &json!({"corner": [-60, -40], "opposite": [60, 40]})).unwrap();
+            ws.session.selection.clear();
+
+            for distance in [1180.0, 1500.0, 2200.0] {
+                ws.camera = Camera::standard(StandardView::Front, DVec3::new(0.0, -100.0, 100.0), distance);
+                ws.camera.yaw = 0.052;
+                frame(&ctx, &mut ws, Vec::new());
+                for at in [
+                    DVec3::new(-200.0, -100.0, 60.0),
+                    DVec3::new(200.0, -100.0, 80.0),
+                    DVec3::new(90.0, -100.0, 200.0),
+                    DVec3::new(-80.0, -100.0, 0.0),
+                ] {
+                    let cursor = ws.to_screen(at).unwrap();
+                    let picked = ws.pick_at(cursor);
+                    assert!(
+                        matches!(picked, Some((Pick::Edge { .. }, hit)) if hit.distance(at) < 1e-3),
+                        "{distance}: {at:?} picked {picked:?}"
+                    );
+                }
+            }
+
+            let sk = ws.session.active_sketch.unwrap();
+            ws.session.execute("line", &json!({"a": [-140, -100], "b": [-30, -100], "hold": false})).unwrap();
+            let cursor = ws.to_screen(DVec3::new(-80.0, -100.0, 0.0)).unwrap();
+            assert!(matches!(ws.pick_at(cursor), Some((Pick::SketchEntity { sketch, entity: 4 }, _)) if sketch == sk));
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;
