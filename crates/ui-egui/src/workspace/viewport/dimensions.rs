@@ -470,7 +470,11 @@ impl Workspace {
                 .constraints
                 .iter()
                 .filter_map(|c| {
-                    if let shapecraft_doc::Constraint::Angle { a, b, value } = c { Some((a.entity(), b.entity(), Some(*value))) } else { None }
+                    if let shapecraft_doc::Constraint::Angle { a, b, value } = c {
+                        Some((a.entity(), b.entity(), Some(*value)))
+                    } else {
+                        None
+                    }
                 })
                 .collect();
             if let Some((s, a, b)) = picked
@@ -1944,6 +1948,24 @@ mod moved_tests {
         let dims = ws.point_dims();
         let [d] = &dims[..] else { panic!("{} dimensions", dims.len()) };
         (d.linear.dim, d.linear.label)
+    }
+
+    /// Two picked lines that don't touch show their angle where they'd meet, with a thin line from each to there; parallel
+    /// ones show none (#171).
+    #[test]
+    fn picked_lines_apart_show_their_angle() {
+        let (mut ws, _) = sketch(&[line([10.0, 0.0], [30.0, 0.0]), line([8.0, 8.0], [20.0, 20.0]), line([0.0, -5.0], [9.0, -5.0])]);
+        let sketch = ws.session.active_sketch.unwrap();
+        let mut angles = |picked: [u32; 2]| {
+            ws.session.selection = picked.map(|entity| Pick::SketchEntity { sketch, entity }).to_vec();
+            (ws.angle_dims(), screen(&ws, DVec2::ZERO), screen(&ws, DVec2::new(10.0, 0.0)))
+        };
+        let (dims, corner, end) = angles([0, 1]);
+        let [d] = &dims[..] else { panic!("{} angles", dims.len()) };
+        assert!((d.degrees - 45.0).abs() < 1e-9 && d.arc.center.length() < 1e-9, "{} at {}", d.degrees, d.arc.center);
+        near_both(d.leads[0].unwrap(), [end, corner]);
+        assert!(d.leads[1].is_some());
+        assert!(angles([0, 2]).0.is_empty());
     }
 
     #[test]

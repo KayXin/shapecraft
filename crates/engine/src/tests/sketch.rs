@@ -533,6 +533,29 @@ fn regions_split_by_a_line_extrude_as_one_solid() {
     assert_eq!(s.kernel.face_count(&b.shape).unwrap(), 3);
 }
 
+/// Two lines that don't touch: the angle is the one where they would meet, and the second line turns about its own
+/// middle, its length kept (#171).
+#[test]
+#[allow(clippy::panic)]
+fn an_angle_between_lines_apart_turns_the_second_about_its_middle() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [10, 0], "b": [40, 0]})).unwrap();
+    s.execute("line", &json!({"a": [30, 5], "b": [60, 10]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 50, "entities": [0, 1]})).unwrap();
+    let sk = s.doc.sketch(id).unwrap().clone();
+    assert_eq!(sk.entities[0], SketchEntity::Line { a: glam::DVec2::new(10.0, 0.0), b: glam::DVec2::new(40.0, 0.0) });
+    let SketchEntity::Line { a, b } = sk.entities[1] else { panic!("still a line") };
+    assert!(a.midpoint(b).distance(glam::DVec2::new(45.0, 7.5)) < 1e-6, "about its middle: {a} {b}");
+    assert!((a.distance(b) - 925f64.sqrt()).abs() < 1e-6, "its length kept: {a} {b}");
+    assert!(((b - a).to_angle().to_degrees() - 50.0).abs() < 1e-6, "{a} {b}");
+    assert!(shapecraft_doc::constraints::error(&sk.entities, &sk.constraints) < 1e-6);
+    s.execute("constrain", &json!({"kind": "angle", "value": 70, "entities": [0, 1]})).unwrap();
+    assert_eq!(s.doc.sketch(id).unwrap().constraints.len(), 1, "typed again, it's the same dimension");
+}
+
 #[test]
 #[allow(clippy::panic)]
 fn an_angle_dimension_turns_the_second_line_about_the_corner() {

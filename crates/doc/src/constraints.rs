@@ -2587,3 +2587,43 @@ mod placing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod angle_tests {
+    use super::*;
+
+    fn seg(a: (f64, f64), b: (f64, f64)) -> (DVec2, DVec2) {
+        (DVec2::new(a.0, a.1), DVec2::new(b.0, b.1))
+    }
+
+    #[test]
+    fn lines_apart_are_measured_where_they_would_meet() {
+        // Along x, and up at 45 degrees from the origin: they'd meet there, whichever way each was drawn.
+        let s = seg((5.0, 0.0), (20.0, 0.0));
+        for t in [seg((8.0, 8.0), (12.0, 12.0)), seg((12.0, 12.0), (8.0, 8.0))] {
+            let (at, d1, d2) = angle_rays(s, t, None);
+            assert!(at.length() < 1e-9, "{at}");
+            assert!((ray_angle(d1, d2).to_degrees() - 45.0).abs() < 1e-9);
+        }
+        // Parallel ones never meet: read from their ends.
+        let t = seg((5.0, 3.0), (20.0, 3.0));
+        assert_eq!(angle_rays(s, t, None), corner_rays(s, t));
+    }
+
+    #[test]
+    fn a_shared_corner_stays_the_corner() {
+        let (s, t) = (seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 5.0)));
+        assert_eq!(angle_rays(s, t, Some(90.0)), corner_rays(s, t));
+    }
+
+    /// An angle kept from the ends nearest each other, as earlier versions read it, still holds.
+    #[test]
+    fn a_kept_angle_keeps_its_reading() {
+        let (s, t) = (seg((0.0, 0.0), (10.0, 0.0)), seg((9.0, 1.0), (30.0, 3.0)));
+        let before = ray_angle(corner_rays(s, t).1, corner_rays(s, t).2).to_degrees();
+        let (_, d1, d2) = angle_rays(s, t, Some(before));
+        assert!(before > 170.0 && (ray_angle(d1, d2).to_degrees() - before).abs() < 1e-9, "{before}");
+        let (_, d1, d2) = angle_rays(s, t, None);
+        assert!(ray_angle(d1, d2).to_degrees() < 10.0);
+    }
+}

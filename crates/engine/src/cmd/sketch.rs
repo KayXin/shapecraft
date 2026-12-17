@@ -900,8 +900,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             let side = if d1.perp_dot(d2) < 0.0 { -1.0 } else { 1.0 };
             let dir = DVec2::from_angle(d1.to_angle() + side * value.to_radians()) * d2.length();
             let near = if q0.distance(corner) <= q1.distance(corner) { q0 } else { q1 };
-            let start =
-                if shapecraft_doc::constraints::share_corner((p0, p1), (q0, q1)) { near } else { q0.midpoint(q1) - dir / 2.0 };
+            let start = if shapecraft_doc::constraints::share_corner((p0, p1), (q0, q1)) { near } else { q0.midpoint(q1) - dir / 2.0 };
             let (a, b) = if near == q0 { (start, start + dir) } else { (start + dir, start) };
             let turned = SketchEntity::Line { a, b };
             if let Some(slot) = sketch.entities.get_mut(eb as usize) {
