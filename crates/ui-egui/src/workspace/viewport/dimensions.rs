@@ -2029,7 +2029,7 @@ mod moved_tests {
     #[test]
     fn a_polygons_sides_are_typed() {
         let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 5, "angle": 0}])]);
-        ws.session.doc.units = shapecraft_doc::Units::Inches;
+        ws.session.doc.units = shapecraft_doc::Units::Inch;
         let sketch = ws.session.active_sketch.unwrap();
         let pick = vec![Pick::SketchEntity { sketch, entity: 0 }];
         let label = |ws: &Workspace| ws.entity_dims().into_iter().find(|d| d.kind == DimKind::Sides).map(|d| (d.value, d.label));
