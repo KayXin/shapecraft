@@ -97,6 +97,8 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_Conic.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <TColStd_Array1OfInteger.hxx>
 #include <algorithm>
@@ -895,11 +897,14 @@ TopoDS_Shape meshed_copy(const TopoDS_Shape& shape, double deflection, double an
 // From brep.cpp.
 bool sk_has_step_offsets(const Handle(StepData_StepModel)& model);
 void sk_fit_step_offsets(const Handle(StepData_StepModel)& model, double mm_per_unit, double radians_per_unit);
+bool sk_has_step_crossed_turns(const Handle(StepData_StepModel)& model);
+void sk_cut_step_crossed_turns(const Handle(StepData_StepModel)& model, double mm_per_unit, double radians_per_unit);
 
 // Reads the file and makes its surfaces ones OCCT can translate.
 static bool read_step_file(STEPControl_Reader& reader, const char* path) {
   if (reader.ReadFile(path) != IFSelect_RetDone) return false;
-  if (!sk_has_step_offsets(reader.StepModel())) return true;
+  const bool offsets = sk_has_step_offsets(reader.StepModel()), turns = sk_has_step_crossed_turns(reader.StepModel());
+  if (!offsets && !turns) return true;
   TColStd_SequenceOfAsciiString lengths, angles, solid;
   reader.FileUnits(lengths, angles, solid);
   auto is = [](const TColStd_SequenceOfAsciiString& names, const char* name) {
@@ -909,7 +914,9 @@ static bool read_step_file(STEPControl_Reader& reader, const char* path) {
     return n.IsEqual(name);
   };
   const double mm = is(lengths, "metre") ? 1000.0 : is(lengths, "centimetre") ? 10.0 : is(lengths, "inch") ? 25.4 : is(lengths, "foot") ? 304.8 : 1.0;
-  sk_fit_step_offsets(reader.StepModel(), mm, is(angles, "degree") ? std::acos(-1.0) / 180.0 : 1.0);
+  const double radians = is(angles, "degree") ? std::acos(-1.0) / 180.0 : 1.0;
+  if (turns) sk_cut_step_crossed_turns(reader.StepModel(), mm, radians);
+  if (offsets) sk_fit_step_offsets(reader.StepModel(), mm, radians);
   return true;
 }
 
@@ -1048,6 +1055,39 @@ uint32_t sk_mesh_edge_face(const SkMesh* m, size_t i, size_t side) {
   return k < m->edge_faces.size() ? m->edge_faces[k] : UINT32_MAX;
 }
 
+// The shape as the STEP writer gets it right. An arc turned round an axis it ends on (the end of a lens, a dimple) would
+// be written as its whole circle, which crosses the axis twice, and readers take the wrong side of it. As a spline, which
+// is exact, the arc keeps its ends. Other shapes are returned as they are.
+static TopoDS_Shape step_ready(const TopoDS_Shape& shape) {
+  struct Turned { Handle(Geom_SurfaceOfRevolution) surface; Handle(Geom_Curve) arc; };
+  auto turned = [](const TopoDS_Shape& f) -> Turned {
+    TopLoc_Location loc;
+    Handle(Geom_Surface) s = BRep_Tool::Surface(TopoDS::Face(f), loc);
+    auto cut = Handle(Geom_RectangularTrimmedSurface)::DownCast(s);
+    auto rev = Handle(Geom_SurfaceOfRevolution)::DownCast(cut.IsNull() ? s : cut->BasisSurface());
+    if (rev.IsNull()) return {};
+    auto arc = Handle(Geom_TrimmedCurve)::DownCast(rev->BasisCurve());
+    Handle(Geom_Curve) whole = arc.IsNull() ? rev->BasisCurve() : arc->BasisCurve();
+    if (!whole->IsKind(STANDARD_TYPE(Geom_Conic))) return {};
+    if (!cut.IsNull()) {
+      double u0, u1, v0, v1;
+      cut->Bounds(u0, u1, v0, v1);
+      if (Precision::IsInfinite(v0) || Precision::IsInfinite(v1) || (whole->IsPeriodic() && v1 - v0 > whole->Period() - 1e-9)) return {};
+      return {rev, new Geom_TrimmedCurve(whole, v0, v1, Standard_True, Standard_False)};
+    }
+    if (arc.IsNull()) return {};
+    return {rev, arc};
+  };
+  bool any = false;
+  for (TopExp_Explorer x(shape, TopAbs_FACE); x.More() && !any; x.Next()) any = !turned(x.Current()).arc.IsNull();
+  if (!any) return shape;
+  TopoDS_Shape own = BRepBuilderAPI_Copy(shape, Standard_True, Standard_False).Shape();
+  for (TopExp_Explorer x(own, TopAbs_FACE); x.More(); x.Next())
+    if (Turned t = turned(x.Current()); !t.arc.IsNull())
+      t.surface->SetBasisCurve(GeomConvert::CurveToBSplineCurve(t.arc, Convert_QuasiAngular));
+  return own;
+}
+
 // schema: 0 = OCCT's default (AP214), 1 = AP203, 2 = AP214, 3 = AP242.
 int sk_write_step_schema(const SkShape* const* shapes, size_t n, const char* path, int schema) {
   return guard([&] {
@@ -1059,7 +1099,7 @@ int sk_write_step_schema(const SkShape* const* shapes, size_t n, const char* pat
     STEPControl_Writer writer;
     writer.Model(true)->InternalParameters = params;
     for (size_t i = 0; i < n; ++i) {
-      if (writer.Transfer(shapes[i]->shape, STEPControl_AsIs, params, Standard_False) != IFSelect_RetDone) return fail("STEP transfer failed");
+      if (writer.Transfer(step_ready(shapes[i]->shape), STEPControl_AsIs, params, Standard_False) != IFSelect_RetDone) return fail("STEP transfer failed");
     }
     writer.WS()->ComputeGraph(Standard_True);
     if (writer.Write(path) != IFSelect_RetDone) return fail("could not write STEP file");
@@ -1073,7 +1113,7 @@ int sk_write_step(const SkShape* const* shapes, size_t n, const char* path) {
     // The graph of the whole model is worked out once, after the last shape: doing it after each (the default)
     // goes over everything written so far every time, minutes for a project of a couple of thousand bodies.
     for (size_t i = 0; i < n; ++i) {
-      if (writer.Transfer(shapes[i]->shape, STEPControl_AsIs, Standard_False) != IFSelect_RetDone) return fail("STEP transfer failed");
+      if (writer.Transfer(step_ready(shapes[i]->shape), STEPControl_AsIs, Standard_False) != IFSelect_RetDone) return fail("STEP transfer failed");
     }
     writer.WS()->ComputeGraph(Standard_True);
     if (writer.Write(path) != IFSelect_RetDone) return fail("could not write STEP file");
@@ -1339,7 +1379,7 @@ int sk_write_step_doc(const SkShape* const* shapes, const char* const* names, co
         if (!known) {
           // Another colour of a shape that is in the file already: its own definition.
           TopoDS_Shape own = made.empty() ? shape : BRepBuilderAPI_Copy(shape, Standard_True, Standard_False).Shape();
-          l = st->AddShape(own, false);
+          l = st->AddShape(step_ready(own), false);
           const double none = std::numeric_limits<double>::quiet_NaN();
           made.push_back({shape, {colored ? rgb[3 * i] : none, colored ? rgb[3 * i + 1] : none, colored ? rgb[3 * i + 2] : none}, l});
         }
@@ -1350,6 +1390,7 @@ int sk_write_step_doc(const SkShape* const* shapes, const char* const* names, co
         } else {
           shape = BRepBuilderAPI_Copy(shape, Standard_True, Standard_False).Shape();
         }
+        shape = step_ready(shape);
         l = st->AddShape(shape, false);
       }
       if (!known && names && names[i]) TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], Standard_True));

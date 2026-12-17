@@ -570,6 +570,46 @@ fn a_cap_at_the_pole_of_a_self_crossing_ring_stays_small() {
         }
         let found = kernel.mass_props(&shape).unwrap().volume;
         assert!((found - volume).abs() < 1e-5, "{major}: {found} for {volume}");
+        // Out to a STEP file and back, the surface written as its arc; then as the whole circle (older files) and as a
+        // plain ring (other programs), where only the corners of the face tell which side of the axis is meant.
+        let path = std::env::temp_dir().join(format!("sc-step-cap-{}-{major}.step", std::process::id()));
+        kernel.write_step(std::slice::from_ref(&shape), &path).unwrap();
+        let ours = std::fs::read_to_string(&path).unwrap();
+        let at = ours.find("SURFACE_OF_REVOLUTION('',#").unwrap();
+        let (head, rest) = ours.split_at(at);
+        let rest = &rest[rest.find(';').unwrap()..];
+        let axes = |x: f64, n: &str| {
+            format!(
+                "#90002 = AXIS2_PLACEMENT_3D('',#90003,#90004,#90005);\n#90003 = CARTESIAN_POINT('',({x:?},0.,0.));\n\
+                 #90004 = DIRECTION('',({n}));\n#90005 = DIRECTION('',(1.,0.,0.));\n"
+            )
+        };
+        let more = |text: String, extra: String| {
+            let end = text.rfind("ENDSEC;").unwrap();
+            format!("{}{extra}{}", &text[..end], &text[end..])
+        };
+        let circle = more(
+            format!("{head}SURFACE_OF_REVOLUTION('',#90001,#90006){rest}"),
+            format!(
+                "#90001 = CIRCLE('',#90002,5.);\n{}#90006 = AXIS1_PLACEMENT('',#90007,#90008);\n\
+                 #90007 = CARTESIAN_POINT('',(0.,0.,0.));\n#90008 = DIRECTION('',(0.,0.,1.));\n",
+                axes(major, "0.,-1.,0.")
+            ),
+        );
+        let mut files = vec![ours.clone(), circle];
+        if major > 0.0 {
+            files.push(more(format!("{head}TOROIDAL_SURFACE('',#90002,2.,5.){rest}"), axes(0.0, "0.,0.,1.")));
+        }
+        for (i, text) in files.iter().enumerate() {
+            std::fs::write(&path, text).unwrap();
+            let back = kernel.read_step(&path).unwrap();
+            assert_eq!(back.len(), 1);
+            let found = kernel.mass_props(&back[0]).unwrap().volume;
+            assert!((found - volume).abs() < 1e-5, "{major}, file {i}: {found} for {volume}");
+            let (lo, hi) = kernel.tessellate(&back[0], 0.02).unwrap().bounds().unwrap();
+            assert!(lo[2] > -1e-4 && f64::from(hi[2]) < top(r).max(top(0.0)) + 1e-4, "{major}, file {i}: {lo:?} {hi:?}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 
