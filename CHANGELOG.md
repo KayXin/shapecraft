@@ -37,6 +37,7 @@ Face that works on imported panels.** Most of this version comes from @jmtscaff:
 - **Parts that don't touch can always be joined.** Union refused some of them.
 - **STEP export writes every repeated part.** In projects with repeated parts, the first of each kind could be missing
   from the file.
+- **Some rounded ends came back from STEP files wrapped twice,** which threw off the part's volume and area.
 - **Angles between lines that don't touch** are drawn where the lines would cross and keep their value (thanks @Rafita3D,
   #171). Angles like that now also come in with projects and go out with them.
 - **A Union no longer leaves a loose line in a face** (thanks @jmtscaff, #167).
