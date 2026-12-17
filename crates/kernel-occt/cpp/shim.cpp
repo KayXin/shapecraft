@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -1312,13 +1313,50 @@ int sk_write_step_doc(const SkShape* const* shapes, const char* const* names, co
       assemblies.push_back({key, l});
       return l;
     };
+    // Parts in assemblies that are placements of one shape share its definition in the file, each with its own place.
+    // At the top a part can't have a place without an assembly around it, so there it gets a shape of its own; so does
+    // a part with painted faces (the paint is its alone).
+    struct Definition { TopoDS_Shape shape; double rgb[3]; TDF_Label label; };
+    std::map<const void*, std::vector<Definition>> definitions;
     for (size_t i = 0; i < n; ++i) {
-      TDF_Label l = st->AddShape(shapes[i]->shape, false);
-      if (names && names[i]) TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], Standard_True));
-      if (rgb && rgb[3 * i] == rgb[3 * i]) ct->SetColor(l, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], Quantity_TOC_sRGB), XCAFDoc_ColorGen);
-      if (face_counts && faces && face_counts[i] > 0) {
+      TopoDS_Shape shape = shapes[i]->shape;
+      const TopLoc_Location place = shape.Location();
+      const bool painted = face_counts && faces && face_counts[i] > 0;
+      const bool nested = paths && paths[i] && paths[i][0];
+      const bool colored = rgb && rgb[3 * i] == rgb[3 * i];
+      TopLoc_Location at;
+      TDF_Label l;
+      bool known = false;
+      if (nested && !painted) {
+        at = place;
+        shape.Location(TopLoc_Location());
+        auto& made = definitions[shape.TShape().get()];
+        for (auto& d : made) {
+          bool same = d.shape.IsEqual(shape) && (d.rgb[0] == d.rgb[0]) == colored;
+          for (int k = 0; same && colored && k < 3; ++k) same = d.rgb[k] == rgb[3 * i + k];
+          if (same) { l = d.label; known = true; break; }
+        }
+        if (!known) {
+          // Another colour of a shape that is in the file already: its own definition.
+          TopoDS_Shape own = made.empty() ? shape : BRepBuilderAPI_Copy(shape, Standard_True, Standard_False).Shape();
+          l = st->AddShape(own, false);
+          const double none = std::numeric_limits<double>::quiet_NaN();
+          made.push_back({shape, {colored ? rgb[3 * i] : none, colored ? rgb[3 * i + 1] : none, colored ? rgb[3 * i + 2] : none}, l});
+        }
+      } else {
+        if (!place.IsIdentity()) {
+          shape.Location(TopLoc_Location());
+          shape = BRepBuilderAPI_Transform(shape, place.Transformation(), Standard_True).Shape();
+        } else {
+          shape = BRepBuilderAPI_Copy(shape, Standard_True, Standard_False).Shape();
+        }
+        l = st->AddShape(shape, false);
+      }
+      if (!known && names && names[i]) TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], Standard_True));
+      if (!known && colored) ct->SetColor(l, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], Quantity_TOC_sRGB), XCAFDoc_ColorGen);
+      if (painted) {
         TopTools_IndexedMapOfShape map;
-        TopExp::MapShapes(shapes[i]->shape, TopAbs_FACE, map);
+        TopExp::MapShapes(shape, TopAbs_FACE, map);
         for (size_t k = 0; k < face_counts[i]; ++k, faces += 4) {
           int at = int(faces[0]) + 1;
           if (!(faces[0] >= 0) || at > map.Extent()) continue;
@@ -1339,7 +1377,7 @@ int sk_write_step_doc(const SkShape* const* shapes, const char* const* names, co
         parent = assembly(key, name, parent);
         start = end + 1;
       }
-      TDF_Label comp = st->AddComponent(parent, l, TopLoc_Location());
+      TDF_Label comp = st->AddComponent(parent, l, at);
       if (names && names[i]) TDataStd_Name::Set(comp, TCollection_ExtendedString(names[i], Standard_True));
     }
     st->UpdateAssemblies();

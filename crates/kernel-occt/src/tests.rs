@@ -945,6 +945,41 @@ fn step_keeps_colours_set_on_single_faces() {
     }
 }
 
+/// Parts that are placements of one shape all go out in a STEP file: the one it was made from, one in the same place as
+/// another and one with a painted face too, inside assemblies or not.
+#[test]
+fn step_writes_every_placement_of_a_shared_shape() {
+    let k = k();
+    let block = k.extrude_polygon(&rect(20.0, 10.0), DVec3::new(0.0, 0.0, 8.0)).unwrap();
+    let at =
+        |x: f64| k.placed(&block, &Place { rot: shapecraft_kernel::DMat3::IDENTITY, shift: DVec3::new(x, 0.0, 0.0) }).unwrap().unwrap();
+    for folder in [vec![], vec!["Frame".to_string()]] {
+        let part = |shape: Shape, name: &str, face_colors| {
+            (shape, PartInfo { name: Some(name.into()), color: None, path: folder.clone(), face_colors })
+        };
+        let parts = [
+            part(block.clone(), "First", vec![]),
+            part(at(50.0), "Moved", vec![]),
+            part(at(50.0), "Same place", vec![]),
+            part(at(100.0), "Painted", vec![(0, [1.0, 0.0, 0.0])]),
+            (at(150.0), PartInfo { name: Some("Blue".into()), color: Some([0.0, 0.0, 1.0]), path: folder.clone(), face_colors: vec![] }),
+        ];
+        let path = std::env::temp_dir().join(format!("sc-step-placements-{}-{}.step", std::process::id(), folder.len()));
+        k.write_step_parts(&parts, &path, 214).unwrap();
+        let back = k.read_step_parts(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(back.len(), 5, "{folder:?}");
+        for (shape, want) in &parts {
+            let (got, info) = back.iter().find(|(_, i)| i.name == want.name).unwrap();
+            let (a, b) = (k.bounds(shape).unwrap(), k.bounds(got).unwrap());
+            assert!((a.min - b.min).length() < 1e-6 && (a.max - b.max).length() < 1e-6, "{:?}: {b:?}", want.name);
+            assert_eq!(info.face_colors.len(), want.face_colors.len(), "{:?}", want.name);
+            assert_eq!(info.path, folder);
+            assert_eq!(info.color.is_some(), want.color.is_some(), "{:?}", want.name);
+        }
+    }
+}
+
 /// A repaired shape's faces are traced back to the faces they came from, even when every face was made anew.
 #[test]
 fn match_faces_traces_rebuilt_faces_back() {
