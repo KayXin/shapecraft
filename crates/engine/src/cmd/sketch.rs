@@ -531,7 +531,7 @@ pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntit
                 if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
                     (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
                 {
-                    let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+                    let (_, d1, d2) = shapecraft_doc::constraints::angle_rays((*p, *q), (*r, *t), Some(*value));
                     *value = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
                 }
             }
@@ -887,15 +887,23 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             else {
                 return Err(EngineError::NotAvailable("pick two straight lines".into()));
             };
-            let (corner, d1, d2) = shapecraft_doc::constraints::corner_rays((p0, p1), (q0, q1));
+            // (Typed again, it's the angle that shows that changes.)
+            let kept = sketch.constraints.iter().find_map(|c| match c {
+                Constraint::Angle { a, b, value } if [(ea, eb), (eb, ea)].contains(&(a.entity(), b.entity())) => Some(*value),
+                _ => None,
+            });
+            let (corner, d1, d2) = shapecraft_doc::constraints::angle_rays((p0, p1), (q0, q1), kept);
             if d1.length() < 1e-9 || d2.length() < 1e-9 {
                 return Err(EngineError::NotAvailable("pick two straight lines".into()));
             }
-            // Keep the side the second line is on; turn it about the end nearest the corner.
+            // Keep the side the second line is on. It turns about the corner, or its own middle when the two don't touch.
             let side = if d1.perp_dot(d2) < 0.0 { -1.0 } else { 1.0 };
             let dir = DVec2::from_angle(d1.to_angle() + side * value.to_radians()) * d2.length();
             let near = if q0.distance(corner) <= q1.distance(corner) { q0 } else { q1 };
-            let turned = if near == q0 { SketchEntity::Line { a: q0, b: q0 + dir } } else { SketchEntity::Line { a: q1 + dir, b: q1 } };
+            let start =
+                if shapecraft_doc::constraints::share_corner((p0, p1), (q0, q1)) { near } else { q0.midpoint(q1) - dir / 2.0 };
+            let (a, b) = if near == q0 { (start, start + dir) } else { (start + dir, start) };
+            let turned = SketchEntity::Line { a, b };
             if let Some(slot) = sketch.entities.get_mut(eb as usize) {
                 *slot = turned;
             }

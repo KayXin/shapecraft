@@ -863,6 +863,9 @@ pub(super) fn paint_plane_arc(painter: &egui::Painter, projection: &PlaneProject
 
 pub(super) fn angle_dim(ws: &Workspace, painter: &egui::Painter, angle: AngleDim, typed: Option<&str>) {
     let Some(projection) = PlaneProjection::new(ws, angle.plane, angle.arc.center) else { return };
+    for lead in angle.leads.into_iter().flatten() {
+        painter.line_segment(lead, Stroke::new(1.0, Color32::WHITE));
+    }
     paint_plane_arc(painter, &projection, angle.arc, angle.path);
     if let Some(t) = typed {
         value_field(painter, angle.label, t);

@@ -1090,7 +1090,7 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
         }
         Constraint::Angle { a, b, value } => {
             let (s, t) = (segment_of(es, a)?, segment_of(es, b)?);
-            let (_, d1, d2) = corner_rays(s, t);
+            let (_, d1, d2) = angle_rays(s, t, Some(value));
             let scale = (s.0.distance(s.1) + t.0.distance(t.1)) / 2.0;
             vec![(ray_angle(d1, d2) - value.to_radians()) * scale]
         }
@@ -1103,6 +1103,36 @@ pub fn corner_rays(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> (DVec2, DVec2, DVec2
     let pairs = [(s.0, s.1, t.0, t.1), (s.0, s.1, t.1, t.0), (s.1, s.0, t.0, t.1), (s.1, s.0, t.1, t.0)];
     let (c, sf, tc, tf) = pairs.into_iter().min_by(|p, q| p.0.distance(p.2).total_cmp(&q.0.distance(q.2))).unwrap_or(pairs[0]);
     (c, sf - c, tf - tc)
+}
+
+/// Whether two straight sides touch at an end.
+pub fn share_corner(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> bool {
+    let size = 1.0 + [s.0, s.1, t.0, t.1].into_iter().map(DVec2::length).fold(0.0, f64::max);
+    [s.0, s.1].into_iter().any(|p| [t.0, t.1].into_iter().any(|q| p.distance(q) < 1e-6 * size))
+}
+
+/// Where the lines two straight sides lie on cross; `None` when they are parallel.
+fn crossing(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> Option<DVec2> {
+    let (u, v) = ((s.1 - s.0).try_normalize()?, (t.1 - t.0).try_normalize()?);
+    let sin = cross(u, v);
+    (sin.abs() > 1e-9).then(|| s.0 + u * (cross(t.0 - s.0, v) / sin)).filter(|p| p.is_finite())
+}
+
+/// The corner an angle between two straight sides is measured at, and the rays along them. Sides that touch meet at
+/// their shared end ([`corner_rays`]); the others where they would if they ran on, each ray towards its side's far
+/// end. A kept angle (`value`, in degrees) is read whichever of the two ways is nearer to it, so a side that comes
+/// loose keeps its angle.
+pub fn angle_rays(s: (DVec2, DVec2), t: (DVec2, DVec2), value: Option<f64>) -> (DVec2, DVec2, DVec2) {
+    let ends = corner_rays(s, t);
+    if share_corner(s, t) {
+        return ends;
+    }
+    let Some(at) = crossing(s, t) else { return ends };
+    let ray = |(a, b): (DVec2, DVec2)| if a.distance(at) <= b.distance(at) { b - a } else { a - b };
+    let apart = (at, ray(s), ray(t));
+    let Some(value) = value.map(f64::to_radians) else { return apart };
+    let off = |(_, d1, d2): &(DVec2, DVec2, DVec2)| (ray_angle(*d1, *d2) - value).abs();
+    if off(&ends) < off(&apart) - 1e-9 { (at, ends.1, ends.2) } else { apart }
 }
 
 /// The unsigned angle between two rays, 0..π.

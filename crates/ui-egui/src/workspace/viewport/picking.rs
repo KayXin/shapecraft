@@ -18,7 +18,8 @@ const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
 const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
 
 impl Workspace {
-    /// Two picked lines of the open sketch that meet at a corner, in the order picked (s15-006).
+    /// Two picked lines of the open sketch that aren't parallel, in the order picked: their angle shows, at their
+    /// corner or where they would meet (s15-006, #171).
     pub(in crate::workspace) fn picked_corner(&self) -> Option<(ItemId, u32, u32)> {
         let sk = self.session.active_sketch()?;
         let [Pick::SketchEntity { sketch: s1, entity: e1 }, Pick::SketchEntity { sketch: s2, entity: e2 }] = self.session.selection[..]
@@ -33,10 +34,9 @@ impl Workspace {
         else {
             return None;
         };
-        let (c, _, _) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
-        let other = if r.distance(c) <= t.distance(c) { *r } else { *t };
-        let size = 1.0 + p.length().max(q.length()).max(r.length()).max(t.length());
-        (c.distance(other) < 1e-6 * size).then_some((sk.id, e1, e2))
+        let (u, v) = ((*q - *p).try_normalize()?, (*t - *r).try_normalize()?);
+        let parallel = u.perp_dot(v).abs() < 1e-6 && !shapecraft_doc::constraints::share_corner((*p, *q), (*r, *t));
+        (!parallel).then_some((sk.id, e1, e2))
     }
 
     /// Edge `edge` of `body` as an element of the open sketch, when it lies on the sketch's plane.
@@ -99,7 +99,7 @@ impl Workspace {
         else {
             return None;
         };
-        let (_, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+        let (_, d1, d2) = shapecraft_doc::constraints::angle_rays((*p, *q), (*r, *t), None);
         Some(shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees())
     }
 

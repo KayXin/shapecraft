@@ -94,6 +94,8 @@ pub(in crate::workspace) struct AngleDim {
     pub(super) path: Vec<Pos2>,
     pub(super) text: PlaneLabel,
     pub label: Pos2,
+    /// From the end of each side that stops short of the corner, to the corner.
+    pub(super) leads: [Option<[Pos2; 2]>; 2],
 }
 
 fn model_arc(a: DVec2, mid: DVec2, b: DVec2) -> Option<PlaneArc> {
@@ -464,24 +466,26 @@ impl Workspace {
                 && self.session.doc.item_shown(s.id)
                 && (self.session.active_sketch.is_none() || self.session.active_sketch == Some(s.id))
         }) {
-            let mut pairs: Vec<(u32, u32)> = sk
+            let mut pairs: Vec<(u32, u32, Option<f64>)> = sk
                 .constraints
                 .iter()
-                .filter_map(|c| if let shapecraft_doc::Constraint::Angle { a, b, .. } = c { Some((a.entity(), b.entity())) } else { None })
+                .filter_map(|c| {
+                    if let shapecraft_doc::Constraint::Angle { a, b, value } = c { Some((a.entity(), b.entity(), Some(*value))) } else { None }
+                })
                 .collect();
             if let Some((s, a, b)) = picked
                 && s == sk.id
-                && !pairs.iter().any(|&(x, y)| (x, y) == (a, b) || (x, y) == (b, a))
+                && !pairs.iter().any(|&(x, y, _)| (x, y) == (a, b) || (x, y) == (b, a))
             {
-                pairs.push((a, b));
+                pairs.push((a, b, None));
             }
-            for (a, b) in pairs {
+            for (a, b, kept) in pairs {
                 let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
                     (sk.entities.get(a as usize), sk.entities.get(b as usize))
                 else {
                     continue;
                 };
-                let (c, d1, d2) = shapecraft_doc::constraints::corner_rays((*p, *q), (*r, *t));
+                let (c, d1, d2) = shapecraft_doc::constraints::angle_rays((*p, *q), (*r, *t), kept);
                 let Some(projection) = PlaneProjection::new(self, sk.plane, c) else { continue };
                 let (Some(u1), Some(u2)) = (d1.try_normalize(), d2.try_normalize()) else { continue };
                 let sweep = u1.perp_dot(u2).atan2(u1.dot(u2));
@@ -492,7 +496,14 @@ impl Workspace {
                 let arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
                 let text = arc.label(14.0 * projection.mm_per_point);
                 if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
-                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label });
+                    // Thin lines from sides that stop short of the corner to it.
+                    let lead = |p: DVec2, q: DVec2, d: DVec2| {
+                        let near = if (q - p).dot(d) >= 0.0 { p } else { q };
+                        let short = (near - c).dot(d) > 1e-6 * (1.0 + d.length_squared());
+                        short.then(|| Some([projection.project(near)?, projection.project(c)?])).flatten()
+                    };
+                    let leads = [lead(*p, *q, d1), lead(*r, *t, d2)];
+                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label, leads });
                 }
             }
         }
