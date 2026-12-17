@@ -134,7 +134,10 @@
 #include <gp_Ax1.hxx>
 #include <gp_Quaternion.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
 #include <BRepGProp_Face.hxx>
+#include <BRepGProp_MeshProps.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomAbs_SurfaceType.hxx>
@@ -694,6 +697,64 @@ bool dense_bsplines(const TopoDS_Shape& shape) {
   return false;
 }
 
+// Volume and surface properties from the geometry itself, each face with the method it needs. The fixed Gauss rule is
+// exact on faces bounded by lines and conics, but off, by percents on round ones, on any other bounded by free-form
+// curves (a wrapped profile's hole): those are integrated adaptively. Not the others: the adaptive
+// one takes ten times as long on a big body and is unstable on free-form surfaces such as a G2 round.
+void exact_props(const TopoDS_Shape& shape, GProp_GProps& vol, GProp_GProps& surf) {
+  // 1e-4 relative: the wrapped faces converge to the same volume from 1e-3 down; tighter only costs time.
+  constexpr double kRelative = 1e-4;
+  // Volumes are measured from the middle of the corners: far from the origin, small errors would weigh more.
+  gp_XYZ middle(0, 0, 0);
+  int corners = 0;
+  for (TopExp_Explorer vx(shape, TopAbs_VERTEX); vx.More(); vx.Next(), ++corners) middle += BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).XYZ();
+  const gp_Pnt at(corners > 0 ? middle / corners : middle);
+  for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
+    const TopoDS_Face& f = TopoDS::Face(fx.Current());
+    const bool bounds_solid = f.Orientation() == TopAbs_FORWARD || f.Orientation() == TopAbs_REVERSED;
+    GProp_GProps skin;
+    TopLoc_Location loc;
+    if (BRep_Tool::Surface(f, loc).IsNull()) {
+      // Nothing but triangles.
+      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(f, loc);
+      if (tri.IsNull() || tri->NbTriangles() == 0) continue;
+      BRepGProp::SurfaceProperties(f, skin);
+      surf.Add(skin);
+      if (!bounds_solid) continue;
+      BRepGProp_MeshProps part(BRepGProp_MeshProps::Vinert);
+      part.SetLocation(at);
+      part.Perform(tri, loc, f.Orientation());
+      vol.Add(part);
+      continue;
+    }
+    const GeomAbs_SurfaceType st = BRepAdaptor_Surface(f, Standard_False).GetType();
+    bool suspect = false;
+    if (st != GeomAbs_BSplineSurface && st != GeomAbs_BezierSurface && st != GeomAbs_OffsetSurface && st != GeomAbs_OtherSurface) {
+      for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && !suspect; ex.Next()) {
+        const GeomAbs_CurveType c = BRepAdaptor_Curve(TopoDS::Edge(ex.Current())).GetType();
+        suspect = c == GeomAbs_BSplineCurve || c == GeomAbs_BezierCurve || c == GeomAbs_OtherCurve;
+      }
+    }
+    if (suspect) BRepGProp::SurfaceProperties(f, skin, kRelative);
+    else BRepGProp::SurfaceProperties(f, skin);
+    surf.Add(skin);
+    if (!bounds_solid) continue;
+    BRepGProp_Face face;
+    face.Load(f);
+    BRepGProp_Vinert part;
+    part.SetLocation(at);
+    if (f.NbChildren() == 0) {
+      if (suspect) part.Perform(face, kRelative);
+      else part.Perform(face);
+    } else {
+      BRepGProp_Domain domain(f);
+      if (suspect) part.Perform(face, domain, kRelative);
+      else part.Perform(face, domain);
+    }
+    vol.Add(part);
+  }
+}
+
 }  // namespace
 
 // `mode` 0: exact, or from the triangles for very dense free-form bodies; 1: always from the triangles. `meshed` says
@@ -701,20 +762,6 @@ bool dense_bsplines(const TopoDS_Shape& shape) {
 int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, double* centroid, int* meshed) {
   return guard([&] {
     GProp_GProps vol, surf;
-    // The fixed Gauss rule is exact on faces bounded by lines and conics, but percents off on a round analytic face
-    // (cylinder, cone, sphere, torus) bounded by free-form curves (a wrapped profile's hole). A body with such a face
-    // is integrated adaptively; everything else keeps the fast rule (the adaptive one is slow on big imports, and
-    // unstable on free-form surfaces such as a G2 round).
-    bool suspect = false;
-    for (TopExp_Explorer fx(s->shape, TopAbs_FACE); fx.More() && !suspect; fx.Next()) {
-      const TopoDS_Face& f = TopoDS::Face(fx.Current());
-      GeomAbs_SurfaceType st = BRepAdaptor_Surface(f, Standard_False).GetType();
-      if (st != GeomAbs_Cylinder && st != GeomAbs_Cone && st != GeomAbs_Sphere && st != GeomAbs_Torus) continue;
-      for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && !suspect; ex.Next()) {
-        GeomAbs_CurveType t = BRepAdaptor_Curve(TopoDS::Edge(ex.Current())).GetType();
-        suspect = t == GeomAbs_BSplineCurve || t == GeomAbs_BezierCurve || t == GeomAbs_OtherCurve;
-      }
-    }
     const bool dense = dense_bsplines(s->shape);
     *meshed = mode == 1 || dense;
     if (*meshed) {
@@ -736,13 +783,8 @@ int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, doub
       }
       BRepGProp::VolumeProperties(of, vol, Standard_False, Standard_False, Standard_True);
       BRepGProp::SurfaceProperties(of, surf, Standard_False, Standard_True);
-    } else if (suspect) {
-      // 1e-4 relative: the wrapped faces converge to the same volume from 1e-3 down; tighter only costs time.
-      BRepGProp::VolumeProperties(s->shape, vol, 1e-4);
-      BRepGProp::SurfaceProperties(s->shape, surf, 1e-4);
     } else {
-      BRepGProp::VolumeProperties(s->shape, vol);
-      BRepGProp::SurfaceProperties(s->shape, surf);
+      exact_props(s->shape, vol, surf);
     }
     *volume = vol.Mass();
     *area = surf.Mass();

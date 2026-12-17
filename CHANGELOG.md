@@ -33,6 +33,8 @@ Face that works on imported panels.** Most of this version comes from @jmtscaff:
   "The face can't move that far", and some longer walls kept a seam line (thanks @jgjd691995, #162).
 - **Rounded tips and dimples keep their shape** in saved projects and STEP files. Parts with a lens-like end or the dimple
   of a drill could come back swollen or cut short; projects saved with such parts open right again.
+- **Volumes and areas of large parts are exact** instead of an estimate marked with ≈, and come up about twice as fast.
+- **Parts that don't touch can always be joined.** Union refused some of them.
 - **STEP export writes every repeated part.** In projects with repeated parts, the first of each kind could be missing
   from the file.
 - **Angles between lines that don't touch** are drawn where the lines would cross and keep their value (thanks @Rafita3D,
