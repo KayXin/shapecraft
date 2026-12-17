@@ -39,6 +39,28 @@ impl Workspace {
         (c.distance(other) < 1e-6 * size).then_some((sk.id, e1, e2))
     }
 
+    /// Edge `edge` of `body` as an element of the open sketch, when it lies on the sketch's plane.
+    fn body_edge_on_sketch(&self, body: ItemId, edge: u32) -> Option<Element> {
+        let sk = self.session.active_sketch()?;
+        let edges = self.body_edges_on(&sk.plane);
+        let picked = edges.iter().find(|e| e.body == body && e.edge == edge)?;
+        let shape = shapecraft_doc::EdgeShape::of(&picked.curve)?;
+        Some(Element::BodyEdge { body, edge, shape })
+    }
+
+    /// The one picked body edge, when it lies on the open sketch's plane.
+    pub(in crate::workspace) fn picked_body_edge(&self) -> Option<Element> {
+        let mut edges = self.session.selection.iter().filter_map(|p| match *p {
+            Pick::Edge { body, edge } => Some((body, edge)),
+            _ => None,
+        });
+        let (body, edge) = edges.next()?;
+        if edges.next().is_some() {
+            return None;
+        }
+        self.body_edge_on_sketch(body, edge)
+    }
+
     /// The picked parallel lines with a gap between them. A body edge is the fixed side of the gap.
     pub(in crate::workspace) fn picked_gap(&self) -> Option<(ItemId, Element, Element)> {
         let sk = self.session.active_sketch()?;
@@ -49,12 +71,7 @@ impl Workspace {
             {
                 Some(Element::Segment { entity, index: 0 })
             }
-            Pick::Edge { body, edge } => {
-                let edges = self.body_edges_on(&sk.plane);
-                let picked = edges.iter().find(|e| e.body == body && e.edge == edge)?;
-                let shape = shapecraft_doc::EdgeShape::of(&picked.curve)?;
-                Some(Element::BodyEdge { body, edge, shape })
-            }
+            Pick::Edge { body, edge } => self.body_edge_on_sketch(body, edge),
             _ => None,
         };
         let (mut a, mut b) = (line(first)?, line(second)?);

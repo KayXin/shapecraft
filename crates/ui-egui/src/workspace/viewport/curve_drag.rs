@@ -760,6 +760,90 @@ mod tests {
             assert!(matches!(ws.pick_at(cursor), Some((Pick::SketchEntity { sketch, entity: 4 }, _)) if sketch == sk));
         }
 
+        #[test]
+        fn concentric_lights_up_for_a_picked_hole_rim_at_every_zoom() {
+            use glam::DVec3;
+            use shapecraft_doc::{Pick, SketchPlane};
+            use shapecraft_render::{Camera, StandardView};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session
+                .execute("primitive", &json!({"kind": "cylinder", "at": [50, 0, -5], "diameter": 10, "height": 40, "result": "subtract"}))
+                .unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+            ws.session.execute("circle", &json!({"center": [-100, 0], "radius": 20})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap();
+            for distance in [300.0, 1400.0, 2200.0] {
+                ws.camera = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 20.0), distance);
+                frame(&ctx, &mut ws, Vec::new());
+                let rim = ws.to_screen(DVec3::new(55.0, 0.0, 20.0)).unwrap();
+                let Some((Pick::Edge { body, edge }, _)) = ws.pick_at(rim) else { panic!("{distance}: no edge at the rim") };
+                ws.session.selection = vec![Pick::Edge { body, edge }, Pick::SketchEntity { sketch, entity: 0 }];
+                assert!(ws.constraint_applies("concentric"), "{distance}");
+                assert!(ws.constraint_applies("equal") && ws.constraint_applies("tangent"), "{distance}");
+                assert!(!ws.constraint_applies("parallel") && !ws.constraint_applies("symmetry"), "{distance}");
+            }
+            // An edge off the plane (the board's bottom rim) counts for nothing.
+            let body = ws.session.doc.bodies[0].id;
+            let floor = SketchPlane { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+            let bottom = shapecraft_engine::links::body_edges_on(&ws.session, &ws.session.doc.bodies, &floor)[0].edge;
+            ws.session.selection = vec![Pick::Edge { body, edge: bottom }, Pick::SketchEntity { sketch, entity: 0 }];
+            assert!(!ws.constraint_applies("concentric"));
+        }
+
+        #[test]
+        fn the_concentric_chip_centers_a_circle_on_a_picked_hole_rim() {
+            use glam::DVec3;
+            use shapecraft_doc::{Constraint, Pick, SketchEntity};
+            use shapecraft_render::{Camera, StandardView};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            ws.session
+                .execute("primitive", &json!({"kind": "cylinder", "at": [50, 0, -5], "diameter": 10, "height": 40, "result": "subtract"}))
+                .unwrap();
+            ws.session.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+            ws.session.execute("circle", &json!({"center": [-100, 0], "radius": 20})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.camera = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 20.0), 1400.0);
+            frame(&ctx, &mut ws, Vec::new());
+            let rim = ws.to_screen(DVec3::new(55.0, 0.0, 20.0)).unwrap();
+            let Some((Pick::Edge { body, edge }, _)) = ws.pick_at(rim) else { panic!("no edge at the rim") };
+            ws.session.selection = vec![Pick::Edge { body, edge }, Pick::SketchEntity { sketch, entity: 0 }];
+            ws.apply_constraint("concentric");
+            let sk = ws.session.active_sketch().unwrap();
+            assert!(sk.constraints.iter().any(|c| matches!(c, Constraint::Concentric { .. })), "{:?}", sk.constraints);
+            assert!(matches!(sk.entities[0], SketchEntity::Circle { center, .. } if center.distance(glam::DVec2::new(50.0, 0.0)) < 1e-5));
+        }
+
+        #[test]
+        fn a_body_edge_on_the_sketch_plane_shows_blue_under_the_pointer_and_orange_when_picked() {
+            use glam::DVec3;
+            use shapecraft_doc::Pick;
+            use shapecraft_render::{Overlay, Rgba, SceneColors};
+
+            let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            frame(&ctx, &mut ws, Vec::new());
+            let side = ws.to_screen(DVec3::new(200.0, 0.0, 20.0)).unwrap();
+            let Some((edge @ Pick::Edge { .. }, _)) = ws.pick_at(side) else { panic!("no edge") };
+            let lines = |ws: &Workspace, color: Rgba| {
+                ws.overlays()
+                    .iter()
+                    .filter(|o| matches!(o, Overlay::Line { color: c, width, .. } if *c == color && (*width - 2.5).abs() < 1e-6))
+                    .count()
+            };
+            let (blue, orange) = (Rgba::hex(0x2e68ff), SceneColors::default().sketch_selected);
+            assert_eq!(lines(&ws, blue), 0);
+            ws.hover = Some(edge);
+            assert!(lines(&ws, blue) > 0);
+            ws.session.selection = vec![edge];
+            assert!(lines(&ws, orange) > 0);
+            assert_eq!(lines(&ws, blue), 0, "picked, it shows orange only");
+            ws.session.execute("exit_sketching", &json!({})).unwrap();
+            assert_eq!(lines(&ws, orange), 0, "outside a sketch, body edges keep their own look");
+        }
+
         /// The rectangle line 0 belongs to: its width, height and middle.
         fn rect_of(ws: &Workspace) -> (f64, f64, DVec2) {
             let es = &ws.session.active_sketch().unwrap().entities;

@@ -116,10 +116,12 @@ pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2) -> Opt
 
 /// The straight edge a new dimension can use at this sketch's step.
 pub(crate) fn dimension_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
+    picked_edge(s, sketch, body, edge).filter(|e| matches!(e, Element::BodyEdge { shape: EdgeShape::Line(_), .. }))
+}
+
+/// The edge a new constraint can use at this sketch's step: one lying on its plane, straight or round.
+pub(crate) fn picked_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
     let shape = EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)?;
-    if !matches!(shape, EdgeShape::Line(_)) {
-        return None;
-    }
     let bodies = s.bodies_at_sketch()?;
     let b = bodies.iter().find(|b| b.id == body)?;
     let (edge, shape) = if s.editing_past() {
@@ -804,6 +806,16 @@ fn alike(a: &Constraint, b: &Constraint) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b) && a.elements().iter().zip(&b.elements()).all(same)
 }
 
+/// The same constraint as `was` on the same body edges, whatever shape they have now.
+fn same_link(c: &Constraint, was: &Constraint) -> bool {
+    let same = |(x, y): (&Element, &Element)| match (x, y) {
+        (Element::BodyEdge { body, edge, .. }, Element::BodyEdge { body: b, edge: e, .. }) => (body, edge) == (b, e),
+        _ => x == y,
+    };
+    let (ours, theirs) = (c.elements(), was.elements());
+    std::mem::discriminant(c) == std::mem::discriminant(was) && ours.len() == theirs.len() && ours.iter().zip(&theirs).all(same)
+}
+
 /// Which of the sketch's constraints to delete: the one at `index`, and in a replay the one that was there when the links
 /// before it may have let go meanwhile (`None` when it's gone itself).
 pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64) -> Result<Option<usize>> {
@@ -818,6 +830,12 @@ pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64)
         }
         if let Some(end) = parsed::<[u32; 2]>(link) {
             return Ok(constraints.iter().position(|c| body_link(c).is_some_and(|(a, _)| a == end)));
+        }
+        // A constraint to a body edge made with the chips: the same kind, between the same elements, wherever the edge is now.
+        if plain.is_none()
+            && let Some(was) = parsed::<Constraint>(was)
+        {
+            return Ok(constraints.iter().position(|c| same_link(c, &was)));
         }
         if let Some(place) = parsed::<usize>(plain) {
             let there = plain_ones.clone().nth(place);
@@ -843,6 +861,8 @@ pub(crate) fn to_delete(s: &mut Session, p: &Params, sketch: ItemId, index: f64)
                 new.insert("link".into(), json!(end));
             } else if let Constraint::PointDistance { a, b: b @ Element::BodyEdge { .. }, .. } = *deleted {
                 new.insert("holds".into(), json!([a, b]));
+            } else if deleted.on_body() {
+                new.insert("was".into(), json!(deleted));
             } else {
                 new.insert("plain".into(), json!(plain_ones.filter(|(i, _)| *i < at).count()));
                 new.insert("was".into(), json!(deleted));
