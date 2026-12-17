@@ -2396,6 +2396,36 @@ int sk_planar_regions(const double* plane, const int* kinds, const double* data,
   });
 }
 
+// Flat faces with their straight runs joined into one edge each, and faces on one plane that share an edge merged:
+// what extrudes with one side face per run and no wall between touching regions. The faces as given when the merge
+// isn't valid.
+int sk_unify_faces(const SkShape* const* faces, size_t n, SkShape*** out, size_t* count) {
+  return guard([&] {
+    *out = nullptr;
+    *count = 0;
+    if (n == 0) return 0;
+    TopoDS_Compound all;
+    BRep_Builder builder;
+    builder.MakeCompound(all);
+    for (size_t i = 0; i < n; ++i) builder.Add(all, faces[i]->shape);
+    std::vector<TopoDS_Shape> result;
+    ShapeUpgrade_UnifySameDomain unify(all, Standard_True, Standard_True, Standard_False);
+    unify.Build();
+    const TopoDS_Shape merged = unify.Shape();
+    if (!merged.IsNull() && BRepCheck_Analyzer(merged).IsValid()) {
+      for (TopExp_Explorer ex(merged, TopAbs_FACE); ex.More(); ex.Next()) result.push_back(ex.Current());
+    }
+    if (result.empty()) {
+      for (size_t i = 0; i < n; ++i) result.push_back(faces[i]->shape);
+    }
+    auto arr = new SkShape*[result.size()];
+    for (size_t i = 0; i < result.size(); ++i) arr[i] = new SkShape{result[i]};
+    *out = arr;
+    *count = result.size();
+    return 0;
+  });
+}
+
 // Extrudes any planar face along a vector.
 int sk_prism(const SkShape* face, double dx, double dy, double dz, SkShape** out) {
   return guard([&] {
