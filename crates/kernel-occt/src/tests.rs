@@ -2204,3 +2204,20 @@ fn a_line_in_two_pieces_off_line_by_solver_noise_extrudes_to_one_side_face() {
     let block = k().prism(&faces[0], DVec3::new(0.0, 0.0, 5.0)).unwrap();
     assert_eq!(k().face_count(&block).unwrap(), 6);
 }
+
+#[test]
+fn a_line_from_the_outside_to_a_hole_leaves_no_wall_in_the_extrude() {
+    let p = |x, y| DVec3::new(x, y, 0.0);
+    let mut curves = rect_lines(-10.0, -10.0, 10.0, 10.0);
+    curves.extend(rect_lines(-3.0, -3.0, 3.0, 3.0));
+    curves.push(PlanarCurve::Line { a: p(0.0, -10.0), b: p(0.0, -3.0) });
+    let regions = k().planar_regions(frame(), &curves).unwrap();
+    let mut counts: Vec<u32> = regions
+        .iter()
+        .map(|r| {
+            k().face_count(&k().prism(&k().merge_faces(std::slice::from_ref(r)).unwrap()[0], DVec3::new(0.0, 0.0, 5.0)).unwrap()).unwrap()
+        })
+        .collect();
+    counts.sort();
+    assert_eq!(counts, [6, 10], "the hole's block, and the ring with four walls in and four out");
+}

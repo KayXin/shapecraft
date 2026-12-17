@@ -2327,6 +2327,34 @@ extern "C" {
 
 // The closed areas a set of planar curves encloses, as faces (one per cell, holes included), the way a
 // sketch splits into regions. plane: origin, x axis, y axis (9 doubles). Curves are encoded as in curve_edge.
+// A region without the curves that lie inside it (a line from its outline to a hole, or one that ends inside it): the
+// splitter keeps them as internal edges, which would extrude to a wall of no thickness inside the solid.
+static TopoDS_Face drop_inner_edges(const TopoDS_Face& f) {
+  auto inner = [](const TopoDS_Shape& e) {
+    return e.Orientation() == TopAbs_INTERNAL || e.Orientation() == TopAbs_EXTERNAL;
+  };
+  bool any = false;
+  for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && !any; ex.Next()) any = inner(ex.Current());
+  if (!any) return f;
+  BRep_Builder b;
+  TopoDS_Face r = TopoDS::Face(f.EmptyCopied());
+  for (TopoDS_Iterator w(f, Standard_False); w.More(); w.Next()) {
+    TopoDS_Wire nw;
+    b.MakeWire(nw);
+    bool kept = false;
+    for (TopoDS_Iterator e(w.Value(), Standard_False); e.More(); e.Next()) {
+      if (inner(e.Value())) continue;
+      b.Add(nw, e.Value());
+      kept = true;
+    }
+    if (!kept) continue;
+    nw.Closed(w.Value().Closed());
+    nw.Orientation(w.Value().Orientation());
+    b.Add(r, nw);
+  }
+  return BRepCheck_Analyzer(r).IsValid() ? r : f;
+}
+
 int sk_planar_regions(const double* plane, const int* kinds, const double* data, size_t n, SkShape*** out, size_t* count) {
   return guard([&] {
     *out = nullptr;
@@ -2385,7 +2413,7 @@ int sk_planar_regions(const double* plane, const int* kinds, const double* data,
       double u0, u1, v0, v1;
       BRepTools::UVBounds(f, u0, u1, v0, v1);
       bool outer = u0 <= umin + eps || u1 >= umax - eps || v0 <= vmin + eps || v1 >= vmax - eps;
-      if (!outer) cells.push_back(f);
+      if (!outer) cells.push_back(drop_inner_edges(f));
     }
     if (cells.empty()) return 0;
     auto arr = new SkShape*[cells.size()];
