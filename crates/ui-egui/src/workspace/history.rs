@@ -158,6 +158,16 @@ impl Workspace {
         (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)
     }
 
+    /// The shown step and the look the view draws for it: from the rebuild of its pull while one is shown, else as
+    /// worked out for the model as it is.
+    pub(in crate::workspace) fn shown_look(&self) -> Option<(usize, &StepLook)> {
+        let step = self.shown_step()?;
+        if let Some((s, l)) = self.preview.as_ref().and_then(|p| p.look.as_ref()).filter(|(s, _)| *s == step) {
+            return Some((*s, l));
+        }
+        self.history.removed.as_ref().filter(|(s, r, _)| *s == step && *r == self.session.content_revision).map(|(s, _, l)| (*s, l))
+    }
+
     /// Works out the shown step's look once per step and model (a selection doesn't change it), before the view
     /// draws it.
     pub(in crate::workspace) fn refresh_step_look(&mut self, ctx: &egui::Context) {
@@ -217,7 +227,7 @@ impl Workspace {
 /// Whether `at` lies on what step `step` shows green: the faces it made, else its whole result. A step that shows
 /// nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
 pub(crate) fn on_step(ws: &mut Workspace, step: usize, at: glam::DVec3) -> bool {
-    let rev = ws.session.revision;
+    let rev = ws.session.content_revision;
     if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
         ws.history.removed = Some((step, rev, step_look(&ws.session, step).unwrap_or_default()));
     }

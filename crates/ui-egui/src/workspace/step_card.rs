@@ -2765,6 +2765,50 @@ mod cut_tests {
         assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4);
     }
 
+    /// The highest point of the green the view would draw.
+    fn green_top(ws: &Workspace) -> Option<f64> {
+        ws.shown_look().map(|(_, l)| l.made.iter().flatten().fold(f64::MIN, |h, p| h.max(p.z)))
+    }
+
+    /// The opened Extrude in History, its look worked out, held at 15.
+    fn held_at_15() -> (Workspace, usize) {
+        let (mut ws, extrude) = extrude_opened();
+        ws.show_history = true;
+        ws.refresh_step_look(&egui::Context::default());
+        assert!((green_top(&ws).unwrap() - 10.0).abs() < 1e-3, "green before the pull: {:?}", green_top(&ws));
+        ws.tool = hold(extrude_tool(&ws), 15.0);
+        settle(&mut ws);
+        (ws, extrude)
+    }
+
+    /// Pulling an Extrude opened from History: its green follows the pull before release.
+    #[test]
+    fn a_held_history_extrude_tints_the_pull_green() {
+        let (ws, extrude) = held_at_15();
+        assert_eq!(ws.shown_look().map(|(s, _)| s), Some(extrude));
+        assert!((green_top(&ws).unwrap() - 15.0).abs() < 1e-3, "the green follows the pull: {:?}", green_top(&ws));
+        assert!((top(&ws.session.doc) - 10.0).abs() < 1e-4, "nothing committed while held");
+    }
+
+    /// A pull whose rebuild fails keeps the green from before it.
+    #[test]
+    fn a_failed_pull_keeps_the_green_from_before() {
+        let (mut ws, _) = held_at_15();
+        let p = ws.preview.take().unwrap();
+        ws.preview =
+            Some(crate::workspace::Preview::new(p.key, p.computed_at, Err(shapecraft_engine::EngineError::BadParams("no".into()))));
+        assert!((green_top(&ws).unwrap() - 10.0).abs() < 1e-3, "the green from before: {:?}", green_top(&ws));
+    }
+
+    /// Another History row hovered mid-pull shows that row, not the pulled step.
+    #[test]
+    fn hovering_another_step_mid_pull_shows_that_step() {
+        let (mut ws, extrude) = held_at_15();
+        ws.history.hovered = Some((extrude + 1, ws.now));
+        ws.refresh_step_look(&egui::Context::default());
+        assert_ne!(ws.shown_look().map(|(s, _)| s), Some(extrude));
+    }
+
     /// A new step preview waits 80 ms after the last one landed.
     #[test]
     fn step_previews_wait_80_ms() {
