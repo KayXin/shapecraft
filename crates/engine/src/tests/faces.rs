@@ -1016,3 +1016,49 @@ fn chamfering_the_end_of_a_round_keeps_the_round() {
     s.execute("chamfer", &json!({"body": body, "edges": [arc], "distance": 1})).unwrap();
     assert!(has_round(&s, 2.0), "the corner's 2 mm round is still there");
 }
+
+#[test]
+fn a_two_distance_chamfer_on_a_rounded_corner_keeps_its_first_distance_on_the_picked_face() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    // The box's front, flat, facing -y.
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let front =
+        v["bodies"][0]["faces"].as_array().unwrap().iter().find(|f| f["normal"][1].as_f64().is_some_and(|y| y < -0.999)).unwrap()["face"]
+            .as_u64()
+            .unwrap();
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 1, "distance2": 3, "face": front})).unwrap();
+    // The first distance runs along the front: the bevel meets it 1 mm from the corner.
+    assert_eq!(edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[0] - 1.0).abs() < 1e-3).len(), 1, "a bevel edge on the front at x = 1");
+}
+
+#[test]
+fn a_two_distance_chamfer_measured_from_the_round_runs_along_the_face_beside_it() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let shape = s.doc.bodies[0].shape.clone();
+    let round = (0..s.kernel.face_count(&shape).unwrap()).find(|f| s.kernel.blend_of(&shape, *f).unwrap().is_some()).unwrap();
+    let side = vertical_at(&s, 0.9, 0.0);
+    for (d1, d2, x) in [(1.0, 3.0, 1.0), (3.0, 1.0, 3.0)] {
+        let mut s = session();
+        rounded_box(&mut s, &[(0.0, 0.0)]);
+        s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": d1, "distance2": d2, "face": round})).unwrap();
+        // The picked edge lies on the front: the first distance runs along it.
+        assert_eq!(edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[0] - x).abs() < 1e-3).len(), 1, "a bevel edge on the front at x = {x}");
+    }
+}
+
+#[test]
+fn a_g2_fillet_with_a_rounded_edge_picked_leaves_the_body_as_it_was() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let v0 = volume(&mut s);
+    let top_back = edges_where(&s, 0, |p| (p[1] - 20.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3);
+    let edges = [vertical_at(&s, 0.9, 0.0), top_back[0]];
+    // A shaped round runs on straight edges between flat faces only, and on the body as it stands.
+    let _ = s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 1, "continuity": "g2"}));
+    let _ = s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 1, "curvature": -0.5}));
+    assert!(has_round(&s, 0.9), "the corner's round is still there");
+    assert!(volume(&mut s) <= v0 + 1e-6);
+}

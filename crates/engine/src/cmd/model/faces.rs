@@ -32,11 +32,6 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         (body.ok_or_else(|| EngineError::NotAvailable("select edges to fillet".into()))?, edges)
     };
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
-    let (start, edges) = match unround(s, &b.shape, &edges, "fillet")? {
-        Some(x) => x,
-        None => (b.shape.clone(), edges),
-    };
     // Variable radius: `radius` at each edge's start, `radius2` at its end.
     let radius2 = if p.has("radius2") { Some(p.f64("radius2")?) } else { None }.filter(|r2| (r2 - radius).abs() > 1e-12);
     // Size Type (Radius or Chord Width) and Corner (Rolling Ball or Setback), from the manual's Fillet card.
@@ -58,6 +53,12 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         return Err(EngineError::BadParams("curvature runs from -1 (flat) to 1 (sharp)".into()));
     }
     let shaped = curvature.abs() > 1e-9;
+    // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
+    // ponytail: shaped and G2 rounds build on the body in the document, so they keep its rounds and edges; pass `start`
+    // into fillet_profile if they need it.
+    let profile = shaped || p.opt_str("continuity") == Some("g2");
+    let unrounded = if profile { None } else { unround(s, b, &edges, "fillet")? };
+    let (start, edges) = unrounded.unwrap_or_else(|| (b.shape.clone(), edges));
     // Include Tangent Edges (on by default): off rounds the picked edges only.
     let tangent = p.bool_or("tangent_edges", true);
     if chordal || setback {
@@ -82,8 +83,6 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let shape = match (p.opt_str("continuity").unwrap_or("g1"), radius2) {
         (_, Some(_)) if shaped => return Err(EngineError::NotAvailable("a variable fillet keeps the curvature at 0".into())),
-        // ponytail: shaped and G2 rounds read the body from the document, so a round under the picked edges stays;
-        // pass `start` into fillet_profile if they need it.
         (c @ ("g1" | "g2"), None) if shaped => fillet_profile(s, body, &edges, radius, c == "g2", curvature)?,
         ("g1", Some(_)) if edges.is_empty() => return Err(EngineError::NotAvailable("pick the edges for a variable fillet".into())),
         ("g1", Some(r2)) => s.kernel.fillet_edges_variable(&start, &edges, radius, r2)?,
@@ -235,7 +234,7 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     let (body, edges) = edge_target(s, p)?;
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
     // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
-    let (start, mut edges) = match unround(s, &b.shape, &edges, "chamfer")? {
+    let (start, mut edges) = match unround(s, b, &edges, "chamfer")? {
         Some(x) => x,
         None => (b.shape.clone(), edges),
     };
