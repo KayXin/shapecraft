@@ -613,6 +613,8 @@ pub struct Workspace {
     pub keys_blocked: bool,
     /// A popup that takes the keyboard was open when this frame began (its closing key isn't ours too).
     popup_had_keys: bool,
+    /// A text field had the keyboard when this frame began: its Return (or Escape) isn't ours too, even once it lets go.
+    field_had_keys: bool,
     pub(crate) now: f64,
     /// What the running tool would produce, shown in place while you drag or type (live geometry).
     pub(crate) preview: Option<Preview>,
@@ -768,6 +770,19 @@ impl Workspace {
         self.preview = None;
         self.predicted = false;
         self.tool = tools::Tool::Idle;
+    }
+
+    /// A History step's card open: keeps its edits (a valid typed value too) and closes the card, as Done does.
+    pub(crate) fn accept_open_step(&mut self) {
+        if self.tool.opened_step().is_some() {
+            if self.numeric.is_some() && self.typed_ok() {
+                self.commit_tool();
+            }
+            self.finish_live();
+        } else {
+            self.history.open = None;
+            self.history.editing = None;
+        }
     }
 
     /// Done on a live result: the tool ends and, outside sketches, nothing stays picked (Offset Face, Fillet, Move on
@@ -1101,6 +1116,7 @@ impl Workspace {
             clip_out: None,
             keys_blocked: false,
             popup_had_keys: false,
+            field_had_keys: false,
             now: 0.0,
             preview: None,
         }
@@ -1283,6 +1299,7 @@ impl Workspace {
     pub(crate) fn open_history_step(&mut self, step: usize) {
         self.show_history = true;
         self.history.open = Some(step);
+        self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
     }
 
@@ -1344,6 +1361,7 @@ impl Workspace {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         self.popup_had_keys = self.popup_takes_keys();
+        self.field_had_keys = ui.ctx().text_edit_focused();
         self.poll_import(ui.ctx());
         self.poll_working(ui.ctx());
         if self.preview_pending() {

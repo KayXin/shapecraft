@@ -41,7 +41,7 @@ impl Workspace {
         }
         // (A popup open when the frame began had this frame's keys, even if one of them just closed it: the Escape
         // that closes Search doesn't also leave the sketch.)
-        if self.popup_had_keys || self.popup_takes_keys() || ui.ctx().egui_wants_keyboard_input() {
+        if self.popup_had_keys || self.field_had_keys || self.popup_takes_keys() || ui.ctx().egui_wants_keyboard_input() {
             if let Some(t) = self.clip_out.take() {
                 ui.ctx().copy_text(t);
             }
@@ -290,6 +290,8 @@ impl Workspace {
             Key::Enter if self.dim_edit.is_some() => self.commit_dim_edit(),
             Key::Enter if typing && self.section_typing() => self.commit_section_value(),
             Key::Escape => self.escape(),
+            // A History step's card open and nothing typed: Return keeps its edits and closes it.
+            Key::Enter if !typing && self.open_step_alone() => self.accept_open_step(),
             // Return with nothing to finish opens Search Commands at the pointer (26.202, s36).
             Key::Enter if !typing && !self.is_live() && self.nothing_to_finish() => {
                 let at = self.cursor.filter(|c| self.viewport_rect.contains(*c)).unwrap_or(self.viewport_rect.center());
@@ -581,6 +583,22 @@ impl Workspace {
         self.tool.opened_step().is_some_and(|(i, _)| self.history.open == Some(i))
     }
 
+    /// A History step's card is on screen with nothing else under way (no sketch, none of the card's picking): Return
+    /// or a click off the step ends it. With History hidden, in Visualize or on a drawing the card isn't shown.
+    pub(in crate::workspace) fn open_step_alone(&self) -> bool {
+        self.history.open.is_some()
+            && self.show_history
+            && self.settings.card_on_history_edit
+            && !self.visualizing
+            && self.drawings.is_none()
+            && self.session.active_sketch.is_none()
+            && self.edge_edit.is_none()
+            && self.pick_edit.is_none()
+            && self.profile_edit.is_none()
+            && self.cut_edit.is_none()
+            && (matches!(self.tool, Tool::Idle) || self.step_tool_open())
+    }
+
     /// Puts down the open step's tool, taking back what it changed, before the step itself is suppressed or deleted.
     fn close_step_tool(&mut self) {
         if self.step_tool_open() {
@@ -679,6 +697,25 @@ mod tests {
         assert!(ws.session.all_steps()[step].suppressed);
         assert_eq!(ws.history.open, None);
         assert_eq!(ws.session.doc.bodies.len(), 1, "the body stays");
+    }
+
+    /// A step that opens only as its card: Return closes the card rather than opening Search Commands.
+    #[test]
+    fn return_closes_a_card_only_step_without_opening_search() {
+        let mut ws = workspace();
+        ws.session.execute("sketch", &serde_json::json!({"plane": "xy"})).unwrap();
+        ws.session.execute("rectangle", &serde_json::json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+        let sk = ws.session.active_sketch.unwrap().0;
+        ws.session.execute("extrude", &serde_json::json!({"sketch": sk, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let body = ws.session.doc.bodies[0].id.0;
+        ws.session.execute("fillet", &serde_json::json!({"body": body, "edges": [0], "radius": 2})).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.history.open, None);
+        assert!(ws.search.is_none());
+        assert!(!ws.session.all_steps()[step].suppressed);
     }
 
     #[test]

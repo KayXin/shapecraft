@@ -16,6 +16,8 @@ use crate::theme::{self, Tokens, radius};
 #[derive(Default)]
 pub struct HistoryUi {
     pub open: Option<usize>,
+    /// The step whose card opened and the undo depth then: Escape takes it back to that.
+    pub open_depth: Option<(usize, usize)>,
     /// The step whose ⋯ menu is open, and where.
     pub menu: Option<(usize, egui::Pos2)>,
     pub editing: Option<(usize, &'static str, String, bool)>,
@@ -210,6 +212,23 @@ impl Workspace {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.history.rebuilding = None,
         }
     }
+}
+
+/// Whether `at` lies on what step `step` shows green: the faces it made, else its whole result. A step that shows
+/// nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
+pub(crate) fn on_step(ws: &mut Workspace, step: usize, at: glam::DVec3) -> bool {
+    let rev = ws.session.revision;
+    if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
+        ws.history.removed = Some((step, rev, step_look(&ws.session, step).unwrap_or_default()));
+    }
+    let made = ws.history.removed.as_ref().map(|(.., l)| l.made.clone()).filter(|m| !m.is_empty());
+    let tris: Vec<[glam::DVec3; 3]> = made.unwrap_or_else(|| {
+        ws.session.step_result(step).unwrap_or_default().iter().flat_map(|m| triangles(m).map(|(_, t)| t).collect::<Vec<_>>()).collect()
+    });
+    let (lo, hi) =
+        tris.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+    let tol = (hi - lo).length() * 1e-3 + 1e-5;
+    tris.iter().any(|t| to_triangle(at, t) < tol)
 }
 
 impl HistoryUi {
@@ -1040,6 +1059,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                 edit_sketch = Some(i);
             } else {
                 ws.history.open = if open { None } else { Some(i) };
+                ws.history.open_depth = Some((i, ws.session.undo_depth()));
                 ws.history.editing = None;
             }
         }

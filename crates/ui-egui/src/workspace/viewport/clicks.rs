@@ -653,6 +653,16 @@ impl Workspace {
             }
             return;
         }
+        // A History step's card open: a click on the step itself leaves it be; anywhere else keeps its edits and
+        // closes the card, then picks as usual.
+        if self.open_step_alone()
+            && let Some(step) = self.history.open
+        {
+            if self.pick_at(c).is_some_and(|(_, at)| crate::workspace::history::on_step(self, step, at)) {
+                return;
+            }
+            self.accept_open_step();
+        }
         // A Fillet or Chamfer still being pulled: ⇧ on another edge of its body adds it to this step, and on
         // one of its edges takes it out (#116); a pen on a touch screen does so with a plain tap (no ⇧ there). The
         // edge is found on the model before the step.
@@ -2636,5 +2646,137 @@ mod arc_typing {
         let Some(&SketchEntity::Arc { a, mid, b }) = sk.entities.last() else { panic!("{:?}", sk.entities) };
         let (center, r) = shapecraft_doc::circle_through(a, mid, b).unwrap();
         assert!((r - 10.0 * std::f64::consts::SQRT_2).abs() < 1e-3, "a quarter circle over a 20 chord: r {r}, center {center}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod open_step_click_tests {
+    use std::sync::Arc;
+
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use super::super::in_app::frame;
+    use crate::workspace::Workspace;
+    use crate::workspace::tools::{ExtrudeTool, Tool};
+
+    /// Box A (0..20 square, 10 high) and box B (40..60 square, 10 high), each its own body; A's Extrude step opened.
+    fn opened() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Open step clicks");
+        for corner in [[0, 0], [40, 40]] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": corner, "opposite": [corner[0] + 20, corner[1] + 20]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+        }
+        s.selection.clear();
+        let step = s.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    fn click(ws: &mut Workspace, p: DVec3) {
+        ws.click_at(ws.to_screen(p).unwrap(), false);
+    }
+
+    fn distance(ws: &Workspace, step: usize) -> f64 {
+        ws.session.all_steps()[step].entries[0].params["distance"].as_f64().unwrap()
+    }
+
+    #[test]
+    fn a_click_on_empty_space_closes_an_unchanged_step() {
+        let (mut ws, step) = opened();
+        click(&mut ws, DVec3::new(-30.0, -30.0, 0.0));
+        assert!(ws.history.open.is_none() && matches!(ws.tool, Tool::Idle));
+        assert_eq!(distance(&ws, step), 10.0);
+        assert!(ws.session.selection.is_empty());
+    }
+
+    #[test]
+    fn a_click_on_another_body_keeps_the_pull_closes_the_card_and_picks_it() {
+        let (mut ws, step) = opened();
+        let Tool::Extrude(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        let t = ExtrudeTool { distance: 15.0, draft_active: false, ..t.clone() };
+        assert!(ws.apply_extrude(&t));
+        click(&mut ws, DVec3::new(50.0, 50.0, 10.0));
+        assert!(ws.history.open.is_none());
+        assert_eq!(distance(&ws, step), 15.0);
+        let b = ws.session.doc.bodies[1].id;
+        assert!(matches!(ws.session.selection.as_slice(), [Pick::Face { body, .. }] if *body == b), "{:?}", ws.session.selection);
+    }
+
+    /// A 40 × 20 × 20 block with a 20 × 10 hole cut through it; the cut's step opened.
+    fn cut_opened() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Open cut clicks");
+        for (corner, opposite, result) in [([0, 0], [40, 20], "new"), ([10, 5], [30, 15], "subtract")] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": corner, "opposite": opposite})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20, "result": result})).unwrap();
+            s.active_sketch = None;
+        }
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    #[test]
+    fn a_click_on_the_wall_a_cut_made_keeps_the_card() {
+        let (mut ws, step) = cut_opened();
+        click(&mut ws, DVec3::new(20.0, 15.0, 18.0));
+        assert_eq!(ws.history.open, Some(step));
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+
+    #[test]
+    fn a_click_on_the_face_a_cut_went_through_closes_the_card() {
+        let (mut ws, _) = cut_opened();
+        click(&mut ws, DVec3::new(35.0, 10.0, 20.0));
+        assert!(ws.history.open.is_none());
+    }
+
+    #[test]
+    fn with_history_hidden_a_click_picks_as_usual() {
+        let (mut ws, _) = opened();
+        ws.show_history = false;
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        assert!(!ws.session.selection.is_empty(), "no card on screen: the click picks");
+    }
+
+    #[test]
+    fn in_visualize_a_click_picks_as_usual() {
+        let (mut ws, _) = opened();
+        ws.visualizing = true;
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        assert!(!ws.session.selection.is_empty(), "no card on screen: the click picks");
+    }
+
+    /// What the step made is worked out once per step and model (History's own cache), not on every click.
+    #[test]
+    fn the_steps_look_is_worked_out_once_for_its_clicks() {
+        let (mut ws, step) = opened();
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        let rev = ws.session.revision;
+        assert!(ws.history.removed.as_ref().is_some_and(|(s, r, _)| *s == step && *r == rev));
+    }
+
+    #[test]
+    fn a_click_on_the_steps_own_body_keeps_the_card() {
+        let (mut ws, step) = opened();
+        click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
+        assert_eq!(ws.history.open, Some(step));
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
     }
 }
