@@ -9308,6 +9308,14 @@ msgstr "✓ Nom"
 msgid "Default ({})"
 msgstr "Par défaut ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "Copie ACTIVÉE"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "Copie DÉSACTIVÉE"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "Mode isolement ACTIVÉ"

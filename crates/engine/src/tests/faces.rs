@@ -1,6 +1,7 @@
 //! Edge and face features: fillet, chamfer, shell, offset and replace face, and project as edge.
 
 use serde_json::json;
+use shapecraft_doc::Pick;
 
 use super::{edges_where, holed_block, session, top_face, volume};
 use crate::Session;
@@ -443,8 +444,13 @@ fn a_chordal_fillet_keeps_its_chord_where_the_angle_changes() {
 
 /// A 20 mm block with a blind round pocket (r 4, 10 deep) from the top, centred.
 fn pocketed_block(s: &mut Session) -> shapecraft_doc::ItemId {
+    pocketed(s, 20.0)
+}
+
+/// The same block `long` mm long, the pocket in the middle of its top.
+fn pocketed(s: &mut Session, long: f64) -> shapecraft_doc::ItemId {
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
-    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [long, 20]})).unwrap();
     s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 20})).unwrap();
     let body = s.doc.bodies[0].id;
     let top = top_face(s);
@@ -493,6 +499,58 @@ fn moving_faces_raises_a_pocket_floor_and_slides_a_whole_pocket() {
     assert!(c1.x < c0.x - 0.01, "the pocket went +x, so the material's centre went -x");
     assert!(s.execute("move_faces", &json!({"body": body.0, "faces": [99], "by": [1, 0, 0]})).is_err());
     assert!(s.execute("move_faces", &json!({"body": body.0, "faces": [0], "by": [f64::NAN, 0, 0]})).is_err());
+}
+
+/// Copied faces stay where they are and a second set is made in the same body: a pocket's wall and floor make a
+/// second pocket, a through hole's wall alone a second hole, slid or turned (#161).
+#[test]
+fn copied_faces_make_a_second_hole() {
+    let mut s = session();
+    let body = pocketed(&mut s, 40.0);
+    let pocket = std::f64::consts::PI * 16.0 * 10.0;
+    let hole: Vec<u64> = faces_of(&mut s)
+        .into_iter()
+        .filter(|f| f.1.is_none() || f.1.is_some_and(|z| (z - 10.0).abs() < 1e-3) && f.2 > 0.999)
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(hole.len(), 2, "pocket wall + floor");
+    let wall = faces_of(&mut s).into_iter().find(|f| f.1.is_none()).unwrap().0;
+    let (before, faces) = (volume(&mut s), faces_of(&mut s).len());
+    // A pocket's wall without its floor can't be copied: an error, and the body stays as it was.
+    let e = s.execute("move_faces", &json!({"body": body.0, "faces": [wall], "by": [9, 0, 0], "copy": true}));
+    assert!(e.is_err() && (volume(&mut s) - before).abs() < 1e-6, "{e:?}");
+    s.execute("move_faces", &json!({"body": body.0, "faces": hole, "by": [12, 0, 0], "copy": true})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert_eq!(faces_of(&mut s).len(), faces + 2, "a wall and a floor more");
+    assert!((volume(&mut s) - (before - pocket)).abs() < 1.0, "a second pocket is cut: {}", volume(&mut s));
+    assert_eq!(s.selection.len(), 2, "the copy is what stays picked");
+}
+
+#[test]
+fn a_through_holes_wall_is_copied_and_turned() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [-20, -20], "opposite": [20, 20]})).unwrap();
+    s.execute("circle", &json!({"center": [12, 0], "radius": 3})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    let plate = s.doc.sketch(sk).unwrap().regions().iter().find(|r| r.area > 100.0).map(|r| r.index).unwrap();
+    s.execute("extrude", &json!({"sketch": sk.0, "region": plate, "distance": 5})).unwrap();
+    let body = s.doc.bodies[0].id;
+    let hole = std::f64::consts::PI * 9.0 * 5.0;
+    let one = volume(&mut s);
+    assert!((one - (8000.0 - hole)).abs() < 1.0, "{one}");
+    let wall = faces_of(&mut s).into_iter().find(|f| f.1.is_none()).unwrap().0;
+    s.execute("move_faces", &json!({"body": body.0, "faces": [wall], "by": [-8, 0, 0], "copy": true})).unwrap();
+    assert!((volume(&mut s) - (one - hole)).abs() < 1.0, "a second hole 8 mm along: {}", volume(&mut s));
+    let picked: Vec<u64> =
+        s.selection.iter().filter_map(|p| if let Pick::Face { face, .. } = p { Some(*face as u64) } else { None }).collect();
+    assert_eq!(picked.len(), 1);
+    // The copy, picked now, is copied on a quarter turn about the plate's middle.
+    let turn = json!({"body": body.0, "faces": picked, "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 180, "copy": true});
+    s.execute("move_faces", &turn).unwrap();
+    let left = volume(&mut s);
+    assert!(left < one - hole - 1.0 && left > one - 2.0 * hole - 1.0, "a third hole: {left}");
+    assert_eq!(s.doc.bodies.len(), 1);
 }
 
 #[test]

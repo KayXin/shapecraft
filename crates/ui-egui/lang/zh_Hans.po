@@ -9308,6 +9308,14 @@ msgstr "✓ 名称"
 msgid "Default ({})"
 msgstr "默认 ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "复制已开启"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "复制已关闭"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "隔离模式已开启"

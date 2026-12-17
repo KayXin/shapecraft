@@ -9308,6 +9308,14 @@ msgstr "✓ 이름"
 msgid "Default ({})"
 msgstr "기본값 ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "복사 켜짐"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "복사 꺼짐"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "분리 모드 켜짐"

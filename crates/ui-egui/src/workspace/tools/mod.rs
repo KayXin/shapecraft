@@ -1612,7 +1612,7 @@ impl RotateAxisTool {
             let (o, d) = self.axis?;
             return Some((
                 "move_faces",
-                json!({ "body": body.0, "faces": faces, "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle }),
+                json!({ "body": body.0, "faces": faces, "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy }),
             ));
         }
         if self.items.is_empty() {

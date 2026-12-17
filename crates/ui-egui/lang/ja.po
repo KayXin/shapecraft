@@ -9308,6 +9308,14 @@ msgstr "✓ 名前"
 msgid "Default ({})"
 msgstr "デフォルト ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "コピー オン"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "コピー オフ"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "分離表示モード オン"

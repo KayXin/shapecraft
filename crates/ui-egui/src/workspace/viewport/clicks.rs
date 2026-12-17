@@ -239,6 +239,7 @@ impl Workspace {
         // The Link badge (Copy lit): unlinked copies keep their own geometry in the History.
         if let Tool::Move(t) = &self.tool
             && t.copy
+            && t.faces.is_none()
             && let Some(lr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("move-link-pill")))
             && lr.expand(2.0).contains(c)
         {
@@ -252,7 +253,7 @@ impl Workspace {
         }
         // The Move gizmo's Copy pill.
         if let Tool::Move(t) = &self.tool
-            && !t.items.is_empty()
+            && t.copies()
             && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("move-copy-pill")))
             && pr.expand(3.0).contains(c)
         {
@@ -277,6 +278,7 @@ impl Workspace {
         if let Tool::RotateAxis(t) = &self.tool
             && t.axis.is_some()
             && t.copy
+            && t.faces.is_none()
             && let Some(lr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("rotaxis-link-pill")))
             && lr.expand(2.0).contains(c)
         {
@@ -295,6 +297,8 @@ impl Workspace {
         {
             if let Tool::RotateAxis(t) = &mut self.tool {
                 t.copy = !t.copy;
+                let on = t.copy;
+                self.copy_note(on);
             }
             if self.is_live() {
                 self.commit_tool();
@@ -307,6 +311,8 @@ impl Workspace {
         {
             if let Tool::Scale(t) = &mut self.tool {
                 t.copy = !t.copy;
+                let on = t.copy;
+                self.copy_note(on);
             }
             if self.is_live() {
                 self.commit_tool();

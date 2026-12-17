@@ -9308,6 +9308,14 @@ msgstr "✓ Názov"
 msgid "Default ({})"
 msgstr "Predvolené ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "Kopírovanie ZAPNUTÉ"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "Kopírovanie VYPNUTÉ"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "Režim izolácie ZAPNUTÝ"

@@ -9308,6 +9308,14 @@ msgstr "✓ Имя"
 msgid "Default ({})"
 msgstr "По умолчанию ({})"
 
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy ON"
+msgstr "Копирование ВКЛ"
+
+#: crates/ui-egui/src/workspace/viewport/gizmo.rs
+msgid "Copy OFF"
+msgstr "Копирование ВЫКЛ"
+
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Isolation Mode ON"
 msgstr "Режим изоляции ВКЛ"

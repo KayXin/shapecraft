@@ -181,6 +181,7 @@ impl Workspace {
         let copies: Vec<_> = self.session.selection.iter().filter_map(Pick::body).collect();
         if let Tool::Move(t) = &mut self.tool
             && t.copy
+            && t.faces.is_none()
             && !copies.is_empty()
         {
             t.items = copies;
@@ -206,7 +207,14 @@ impl Workspace {
         }
         if let Tool::Move(t) = &mut self.tool {
             t.copy = !t.copy;
+            let on = t.copy;
+            self.copy_note(on);
         }
+    }
+
+    /// The short note a tool's Copy pill leaves when it's pressed.
+    pub(super) fn copy_note(&mut self, on: bool) {
+        self.toast(if on { "Copy ON" } else { "Copy OFF" });
     }
 
     /// A plain click on a running tool's handle (a gizmo arrow, plane tab or rotation handle, or a tool's single
@@ -657,6 +665,44 @@ mod copy_tests {
         assert!(matches!(&ws.tool, Tool::Move(t) if t.copy), "Copy on again");
         pull(&mut ws);
         assert_eq!(min_xs(&ws), [0.0, 40.0, 60.0], "a new copy from the moved copy");
+    }
+    /// A hole's wall with Copy on makes a second hole in the same body; the copy stays picked, so the next pull
+    /// makes a third from it (#161).
+    #[test]
+    fn copy_makes_another_hole_from_its_wall() {
+        let s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Holes");
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.session.execute("rectangle", &json!({"corner": [0, 0], "opposite": [60, 20]})).unwrap();
+        ws.session.execute("circle", &json!({"center": [10, 10], "radius": 3})).unwrap();
+        let sk = ws.session.active_sketch.unwrap();
+        let plate = ws.session.doc.sketch(sk).unwrap().regions().iter().max_by(|a, b| a.area.total_cmp(&b.area)).unwrap().index;
+        ws.session.execute("extrude", &json!({"sketch": sk.0, "region": plate, "distance": 5})).unwrap();
+        ws.session.active_sketch = None;
+        let body = ws.session.doc.bodies[0].id;
+        let volume = |ws: &Workspace| ws.session.kernel.mass_props(&ws.session.doc.bodies[0].shape).unwrap().volume;
+        let shape = ws.session.doc.bodies[0].shape.clone();
+        let wall = (0..ws.session.kernel.face_count(&shape).unwrap())
+            .find(|f| ws.session.kernel.face_plane(&shape, *f).unwrap().is_none())
+            .unwrap();
+        ws.session.selection = vec![Pick::Face { body, face: wall }];
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Move);
+        assert!(matches!(&ws.tool, Tool::Move(t) if t.copies()), "faces offer Copy");
+        ws.press_move_copy();
+        assert!(ws.toasts.iter().any(|t| t.text == "Copy ON"));
+        let hole = std::f64::consts::PI * 9.0 * 5.0;
+        let one = volume(&ws);
+        for n in 1..=2 {
+            let along = ws.drawn_move_frame().unwrap().axes.iter().position(|a| a.x.abs() > 0.9).unwrap();
+            let Tool::Move(t) = &mut ws.tool else { panic!() };
+            let sign = t.frame.axes[along].x.signum();
+            (t.handle, t.value) = (Handle::Arrow(along), 12.0 * sign);
+            ws.commit_tool();
+            assert!((volume(&ws) - (one - hole * n as f64)).abs() < 1.0, "{n}: {} of {one}", volume(&ws));
+            // Another handle taken: this step is done.
+            ws.take_move_handle(Handle::Ring(0));
+        }
+        assert_eq!(ws.session.doc.bodies.len(), 1);
     }
     /// The gizmo turns with the items, as observed: its axes go round by the live angle and stay turned once
     /// another handle is taken.

@@ -349,6 +349,8 @@ impl Workspace {
                 && let Tool::Move(t) = &mut self.tool
             {
                 t.copy = !t.copy;
+                let on = t.copy;
+                self.copy_note(on);
             }
         }
         self.sketch_fillet_handle(ui);

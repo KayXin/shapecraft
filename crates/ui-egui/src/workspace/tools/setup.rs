@@ -718,6 +718,9 @@ impl MoveTool {
         if let Some((body, faces)) = &self.faces {
             v["body"] = json!(body.0);
             v["faces"] = json!(faces);
+            if self.copy {
+                v["copy"] = json!(true);
+            }
             return ("move_faces", v);
         }
         with_items(&mut v, &self.items);
@@ -728,6 +731,11 @@ impl MoveTool {
             }
         }
         (if matches!(self.handle, Handle::Ring(_)) { "rotate" } else { "translate" }, v)
+    }
+
+    /// Whether the gizmo offers Copy: bodies, and faces (copied into the same body).
+    pub fn copies(&self) -> bool {
+        !self.items.is_empty() || self.faces.is_some()
     }
 
     /// Where the gizmo sits: it moves with the items while the step is live (`pivot` is where it started).

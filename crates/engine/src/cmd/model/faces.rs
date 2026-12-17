@@ -785,7 +785,8 @@ pub(super) fn move_edge(s: &mut Session, p: &Params) -> Result<Value> {
 
 /// Moves or turns some of a body's faces, the way Move/Rotate does with faces picked: the rest of the body
 /// follows. Flat faces slid along their own normal are offset; anything else is cut out of the body as a feature
-/// (the body with those faces removed, against the body as it is) and put back moved.
+/// (the body with those faces removed, against the body as it is) and put back moved. With `copy` the faces stay
+/// where they are and a second set goes to the new place in the same body (a hole's wall makes a second hole, #161).
 pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
     let (body, faces) = face_target(s, p, "select the faces to move")?;
     if faces.is_empty() {
@@ -826,10 +827,12 @@ pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
             None => (p + by, n),
         })
         .collect();
+    let copy = p.bool_or("copy", false);
     // Flat faces on one plane turned about an axis lying in that plane (a face about one of its own edges): the
     // faces tilt onto the turned plane, neighbours following.
     if let Some((axis, angle)) = turn
         && by.length() < 1e-12
+        && !copy
     {
         let mut plane = None;
         let mut coplanar = true;
@@ -854,7 +857,7 @@ pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     // Flat faces sharing one normal, slid along it: an offset keeps every neighbour attached.
-    if turn.is_none() {
+    if turn.is_none() && !copy {
         let mut normal = None;
         let mut flat = true;
         for &f in &faces {
@@ -872,6 +875,7 @@ pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
     }
     // Slid any other way: the faces go along and the faces around them tilt or bend to meet them, as observed.
     if turn.is_none()
+        && !copy
         && let Ok(moved) = s.kernel.reshape_faces(&shape, &faces, by)
     {
         return moved_faces(s, body, &marks, moved);
@@ -886,18 +890,23 @@ pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
         }
         Ok(out)
     };
-    let without = s
-        .kernel
-        .remove_faces(&shape, &faces)
-        .map_err(|_| EngineError::NotAvailable("these faces can't be moved on their own; pick the whole feature".into()))?;
+    let refused = || {
+        let why = if copy {
+            "these faces can't be copied on their own; pick the whole feature"
+        } else {
+            "these faces can't be moved on their own; pick the whole feature"
+        };
+        EngineError::NotAvailable(why.into())
+    };
+    let without = s.kernel.remove_faces(&shape, &faces).map_err(|_| refused())?;
     let volume = |s: &Session, sh: &Shape| s.kernel.mass_props(sh).map(|m| m.volume).unwrap_or(0.0);
     let tiny = 1e-9 * volume(s, &shape).abs().max(1.0);
     let cut = s.kernel.boolean(BoolOp::Subtract, &without, &shape).ok().filter(|c| volume(s, c) > tiny);
     let added = s.kernel.boolean(BoolOp::Subtract, &shape, &without).ok().filter(|a| volume(s, a) > tiny);
     if cut.is_none() && added.is_none() {
-        return Err(EngineError::NotAvailable("these faces can't be moved on their own; pick the whole feature".into()));
+        return Err(refused());
     }
-    let mut out = without;
+    let mut out = if copy { shape } else { without };
     if let Some(c) = &cut {
         out = s.kernel.boolean(BoolOp::Subtract, &out, &place(s, c)?)?;
     }
