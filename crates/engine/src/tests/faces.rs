@@ -891,3 +891,48 @@ fn a_rounded_corner_takes_a_variable_fillet() {
     let v = volume(&mut s);
     assert!(v < 8000.0 - cut(0.9) - 1.0, "{v}");
 }
+
+/// What one vertical corner of the 20 mm box loses to a chamfer of `d`.
+fn chop(d: f64) -> f64 {
+    0.5 * d * d * 20.0
+}
+
+#[test]
+fn a_rounded_corner_takes_a_chamfer() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - chop(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn rounded_and_sharp_edges_chamfer_together() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0), (20.0, 0.0)]);
+    let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 20.0, 0.9), vertical_at(&s, 20.0, 20.0)];
+    s.execute("chamfer", &json!({"body": body, "edges": edges, "distance": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - 3.0 * chop(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn both_side_edges_of_one_round_chamfer_once() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 0.0, 0.9)];
+    s.execute("chamfer", &json!({"body": body, "edges": edges, "distance": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - chop(3.0))).abs() < 1e-3, "{v}");
+}
+
+#[test]
+fn a_rounded_corner_takes_a_two_distance_chamfer() {
+    let mut s = session();
+    let body = rounded_box(&mut s, &[(0.0, 0.0)]);
+    let side = vertical_at(&s, 0.9, 0.0);
+    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 2, "distance2": 3})).unwrap();
+    let v = volume(&mut s);
+    assert!((v - (8000.0 - 0.5 * 2.0 * 3.0 * 20.0)).abs() < 1e-3, "{v}");
+}

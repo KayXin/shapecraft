@@ -232,8 +232,13 @@ pub(super) fn edge_target(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>)>
 
 pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     let distance = p.f64("distance")?;
-    let (body, mut edges) = edge_target(s, p)?;
+    let (body, edges) = edge_target(s, p)?;
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
+    let (start, mut edges) = match unround(s, &b.shape, &edges, "chamfer")? {
+        Some(x) => x,
+        None => (b.shape.clone(), edges),
+    };
     if edges.is_empty() {
         edges = b.mesh.edge_ids.clone();
     }
@@ -244,16 +249,16 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         }
         // `face`: the face the first distance runs along (Two-Distance's first handle).
         let face = if p.has("face") { Some(p.parse::<u32>("face")?) } else { None };
-        s.kernel.chamfer_edges_two(&b.shape, &edges, distance, d2, face)?
+        s.kernel.chamfer_edges_two(&start, &edges, distance, d2, face)?
     } else {
-        s.kernel.chamfer_edges(&b.shape, &edges, distance)?
+        s.kernel.chamfer_edges(&start, &edges, distance)?
     };
     // Include Tangent Edges (on by default): off bevels the picked edges only.
     let shape = if p.bool_or("tangent_edges", true) {
         shape
     } else {
         let size = if p.has("distance2") { distance.max(p.f64("distance2")?) } else { distance };
-        picked_only(s, &b.shape, &edges, shape, size)?
+        picked_only(s, &start, &edges, shape, size)?
     };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
