@@ -9335,3 +9335,15 @@ msgstr "Maße oder eine Sperre halten es an Ort und Stelle. Ändere oder lösche
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "{#} Seiten"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Radiustyp"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Außenradius"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Innenradius"

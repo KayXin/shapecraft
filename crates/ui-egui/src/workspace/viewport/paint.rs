@@ -69,10 +69,20 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
                 paint_plane_arrow(painter, &proj, q, p - q);
             }
         }
-        SpanStyle::DashedRadius => {
-            dashed(a, b);
-        }
         SpanStyle::Bare => {}
+        SpanStyle::Polygon => {
+            let circle = PlaneArc { center: p, start: 0.0, sweep: std::f64::consts::TAU, radius: p.distance(q) };
+            if let Some(points) = circle.project(&proj, 96) {
+                painter.add(egui::Shape::line(points, Stroke::new(0.75, Color32::WHITE)));
+            }
+            if let Some(tail) = proj.project(span.tail) {
+                painter.line_segment([b, tail], stroke);
+                paint_plane_arrow(painter, &proj, q, q - p);
+            }
+            if let Some(badge) = span.badge {
+                plane_label(painter, &proj, badge, plain_dimension_galley(painter, &super::dimension_plane::type_text()), false, false);
+            }
+        }
         SpanStyle::Leader | SpanStyle::ArcLeader => {
             if let Some(tail) = proj.project(span.tail) {
                 painter.line_segment([b, tail], stroke);
@@ -186,7 +196,7 @@ pub(super) fn plain_dimension_galley(painter: &egui::Painter, text: &str) -> std
 }
 
 fn span_min_length(style: SpanStyle) -> f32 {
-    if matches!(style, SpanStyle::Diameter | SpanStyle::DashedRadius) { 4.0 } else { 2.0 }
+    if matches!(style, SpanStyle::Diameter | SpanStyle::Polygon) { 4.0 } else { 2.0 }
 }
 
 fn span_shows_label(span: PlaneSpan) -> bool {
@@ -238,6 +248,14 @@ pub(super) fn hit_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpan,
     let Some(label) = span.plain_label(&projection, live) else { return false };
     let galley = span_galley(painter, span.style, text);
     label_geometry(&projection, label, &galley, live, false).is_some_and(|(label, size)| projection.label_hit(label, size, cursor, 4.0))
+}
+
+/// Whether the pointer is on a polygon's "Type".
+pub(super) fn hit_type(ws: &Workspace, painter: &egui::Painter, span: PlaneSpan, cursor: Pos2) -> bool {
+    let Some(badge) = span.badge.filter(|_| span_shows_label(span)) else { return false };
+    let Some(projection) = PlaneProjection::new(ws, span.plane, badge.anchor) else { return false };
+    let galley = plain_dimension_galley(painter, &super::dimension_plane::type_text());
+    label_geometry(&projection, badge, &galley, false, false).is_some_and(|(label, size)| projection.label_hit(label, size, cursor, 3.0))
 }
 
 pub(super) fn hit_angle(ws: &Workspace, painter: &egui::Painter, angle: &AngleDim, cursor: Pos2) -> bool {

@@ -9335,3 +9335,15 @@ msgstr "As cotas ou uma trava o mantêm no lugar. Altere ou exclua uma cota para
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "{#} lados"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Tipo de raio"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Raio externo"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Raio interno"

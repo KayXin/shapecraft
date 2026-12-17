@@ -1103,7 +1103,7 @@ fn shapr_sketch(sk: &Sketch) -> shapecraft_shapr::Sketch {
                 SketchEntity::Rectangle { min, max } => {
                     sides(&[*min, glam::DVec2::new(max.x, min.y), *max, glam::DVec2::new(min.x, max.y)]);
                 }
-                SketchEntity::Polygon { center, radius, sides: n, angle } => {
+                SketchEntity::Polygon { center, radius, sides: n, angle, .. } => {
                     let n = (*n).clamp(3, 1000);
                     let corners: Vec<glam::DVec2> = (0..n)
                         .map(|k| *center + glam::DVec2::from_angle(angle + std::f64::consts::TAU * k as f64 / n as f64) * *radius)

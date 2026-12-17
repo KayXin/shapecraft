@@ -2621,7 +2621,7 @@ fn polygons_take_any_number_of_sides() {
         let Some(SketchEntity::Polygon { center, radius, angle, .. }) = s.doc.sketch(id).unwrap().entities.first().cloned() else {
             return false;
         };
-        let value = SketchEntity::Polygon { center, radius, sides, angle };
+        let value = SketchEntity::Polygon { center, radius, sides, angle, inner: false };
         s.execute("set_entity", &json!({"sketch": id.0, "entity": 0, "value": value})).is_ok()
     };
     assert!(sides(&mut s, 12));

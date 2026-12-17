@@ -87,9 +87,12 @@ impl CurveDrag {
                 }
                 vec![json!([self.entity, SketchEntity::Circle { center: *center, radius }])]
             }
-            (Grab::Scale, SketchEntity::Polygon { center, radius, sides, angle }) => {
+            (Grab::Scale, SketchEntity::Polygon { center, radius, sides, angle, inner }) => {
                 let Some(s) = self.scale(*center, at) else { return Vec::new() };
-                vec![json!([self.entity, SketchEntity::Polygon { center: *center, radius: radius * s, sides: *sides, angle: *angle }])]
+                vec![json!([
+                    self.entity,
+                    SketchEntity::Polygon { center: *center, radius: radius * s, sides: *sides, angle: *angle, inner: *inner }
+                ])]
             }
             (Grab::Scale, SketchEntity::Ellipse { center, rx, ry, angle }) => {
                 let Some(s) = self.scale(*center, at) else { return Vec::new() };
@@ -570,7 +573,7 @@ mod tests {
     fn a_rim_sets_the_radius_and_a_polygon_scales() {
         let base = vec![
             SketchEntity::Circle { center: DVec2::new(1.0, 1.0), radius: 3.0 },
-            SketchEntity::Polygon { center: DVec2::ZERO, radius: 5.0, sides: 5, angle: 0.0 },
+            SketchEntity::Polygon { center: DVec2::ZERO, radius: 5.0, sides: 5, angle: 0.0, inner: false },
         ];
         let d = CurveDrag {
             sketch: ItemId(1),

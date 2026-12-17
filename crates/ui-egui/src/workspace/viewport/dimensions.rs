@@ -9,8 +9,8 @@ use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, S
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
 use super::paint::{
-    angle_dim, clear_of_rim, hit_linear, hit_span, paint_plane_arc, paint_plane_arrow, paint_span, plain_dimension_galley, plane_label,
-    sized_dimension_galley, sketch_dimension, value_field,
+    angle_dim, clear_of_rim, hit_linear, hit_span, hit_type, paint_plane_arc, paint_plane_arrow, paint_span, plain_dimension_galley,
+    plane_label, sized_dimension_galley, sketch_dimension, value_field,
 };
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
@@ -199,6 +199,40 @@ impl Workspace {
         Some(Dim { sketch: sketch.id, entity, kind, value, label: span.label, line: DimLine::Span(span), prefix, dimension })
     }
 
+    /// A polygon's radius, pointing in from outside at its first corner, or (its Radius Type "inner") at the middle of the
+    /// side after it, with its "Type" between the arrow and the value (#169).
+    fn polygon_dim(&self, sketch: &Sketch, entity: u32, kept: Option<&Constraint>) -> Option<Dim> {
+        let SketchEntity::Polygon { center, radius, sides, angle, inner } = sketch.entities.get(entity as usize)? else { return None };
+        let value = radius * SketchEntity::polygon_measure(*sides, *inner);
+        let turn = if *inner { std::f64::consts::PI / f64::from((*sides).max(3)) } else { 0.0 };
+        let prefix = if *inner { "r " } else { "R " };
+        let chars = format!("{prefix}{}", format_length(value, self.session.doc.units)).chars().count();
+        let ends = [*center, *center + DVec2::from_angle(*angle + turn) * value];
+        let span = PlaneSpan::new(self, sketch.plane, ends, SpanStyle::Polygon, chars)?;
+        Some(Dim {
+            sketch: sketch.id,
+            entity,
+            kind: DimKind::Radius,
+            value,
+            label: span.label,
+            line: DimLine::Span(span),
+            prefix,
+            dimension: kept.cloned(),
+        })
+    }
+
+    /// The polygon whose "Type" is under the pointer.
+    pub(super) fn polygon_type_at(&self, painter: &egui::Painter, cursor: Pos2) -> Option<(ItemId, u32)> {
+        if self.dimensions_chaining() {
+            return None;
+        }
+        let shown = self.driving_dims().0.into_iter().chain(self.shown_entity_dims());
+        shown.into_iter().find_map(|d| match d.line {
+            DimLine::Span(span) if hit_type(self, painter, span, cursor) => Some((d.sketch, d.entity)),
+            _ => None,
+        })
+    }
+
     /// Where `dimension` is drawn if its value was moved: by the drag under way, kept with it, or only while it shows.
     pub(super) fn moved(&self, sk: &Sketch, dimension: &Constraint) -> Option<PlacedDimension> {
         if let Some(drag) = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.dimension.same_dimension(dimension))
@@ -382,6 +416,7 @@ impl Workspace {
                                     }
                                 }
                             }
+                            Some(SketchEntity::Polygon { .. }) => dims.extend(self.polygon_dim(sk, entity, Some(c))),
                             _ => {}
                         }
                     }
@@ -683,7 +718,7 @@ impl Workspace {
             return Vec::new();
         }
         let kept = self.driving_dims().1;
-        self.entity_dims().into_iter().filter(|d| !kept.contains(&(d.sketch, d.entity))).collect()
+        self.entity_dims().into_iter().filter(|d| d.kind == DimKind::Sides || !kept.contains(&(d.sketch, d.entity))).collect()
     }
 
     /// The dimension labels of the selected sketch elements, with where they sit on screen.
@@ -705,6 +740,12 @@ impl Workspace {
             let corner = self.line_end_of(*pick).filter(|_| picks.len() == 1);
             let (sketch, entity) = match *pick {
                 Pick::SketchEntity { sketch, entity } => (sketch, entity),
+                // A polygon's corner picked alone shows its radius (as observed).
+                Pick::SketchPoint { sketch, entity, index: 1.. }
+                    if picks.len() == 1 && matches!(sk.entities.get(entity as usize), Some(SketchEntity::Polygon { .. })) =>
+                {
+                    (sketch, entity)
+                }
                 Pick::SketchPoint { sketch, entity, .. } if corner.is_some() => (sketch, entity),
                 _ => continue,
             };
@@ -789,28 +830,18 @@ impl Workspace {
                 }
                 Some(SketchEntity::Line { a, b }) => line_dim(DimKind::Length, a.distance(*b), [*a, *b], 45.0, None),
                 Some(SketchEntity::Circle { center, radius }) => out.extend(self.circle_dim(sk, entity, *center, *radius)),
-                Some(SketchEntity::Polygon { center, radius, sides, angle }) => {
-                    let model = [*center, *center + DVec2::from_angle(*angle) * *radius];
-                    if let Some(span) = PlaneSpan::new(self, sk.plane, model, SpanStyle::DashedRadius, 0) {
-                        out.push(Dim {
-                            sketch,
-                            entity,
-                            kind: DimKind::Radius,
-                            value: *radius,
-                            label: span.label,
-                            line: DimLine::Span(span),
-                            prefix: "R ",
-                            dimension: None,
-                        });
-                    }
-                    // How many sides it has, beside the side across from the corner its radius runs to (#169).
+                Some(SketchEntity::Polygon { center, radius, sides, angle, .. }) => {
+                    out.extend(self.polygon_dim(sk, entity, None));
+                    // How many sides it has, beside the side across from the corner its radius runs to: only just after it's
+                    // drawn, as observed (#169).
                     let at =
                         |k: u32| *center + DVec2::from_angle(*angle + std::f64::consts::TAU * f64::from(k) / f64::from(*sides)) * *radius;
                     let side = [at(sides / 2), at(sides / 2 + 1)];
                     let middle = side[0].midpoint(side[1]);
-                    if let Some(away) = (middle - *center).try_normalize()
+                    if self.session.selection.is_empty()
+                        && let Some(away) = (middle - *center).try_normalize()
                         && let Some(projection) = PlaneProjection::new(self, sk.plane, middle)
-                        && let off = away * 42.0 * projection.mm_per_point
+                        && let off = away * 29.0 * projection.mm_per_point
                         && let Some(span) = PlaneSpan::new(self, sk.plane, side.map(|p| p + off), SpanStyle::Bare, 0)
                     {
                         out.push(Dim {
@@ -913,8 +944,10 @@ impl Workspace {
         let edits: Vec<serde_json::Value> = group
             .into_iter()
             .filter_map(|k| match sk.entities.get(k as usize)? {
-                SketchEntity::Polygon { center, radius, angle, .. } => {
-                    Some(json!([k, SketchEntity::Polygon { center: *center, radius: *radius, sides, angle: *angle }]))
+                SketchEntity::Polygon { center, radius, sides: was, angle, inner } => {
+                    // The radius it's measured by stays.
+                    let radius = radius * SketchEntity::polygon_measure(*was, *inner) / SketchEntity::polygon_measure(sides, *inner);
+                    Some(json!([k, SketchEntity::Polygon { center: *center, radius, sides, angle: *angle, inner: *inner }]))
                 }
                 _ => None,
             })
@@ -975,7 +1008,12 @@ impl Workspace {
         {
             edit.kind = if (b - a).normalize_or_zero().dot(f.u).abs() > 0.5 { DimKind::Width } else { DimKind::Height };
         }
-        let v = value.abs();
+        // A polygon's inner radius sets the one to its corners, which is what it keeps.
+        let v = value.abs()
+            / match &e {
+                SketchEntity::Polygon { sides, inner, .. } => SketchEntity::polygon_measure(*sides, *inner),
+                _ => 1.0,
+            };
         // A sketch fillet rounds the same corner with the new radius, and so do the fillets made with it: the sides
         // stay on their lines (#125, as observed).
         if matches!(e, SketchEntity::Arc { .. })
@@ -1090,8 +1128,8 @@ impl Workspace {
             (SketchEntity::Line { a, b }, DimKind::Length) => SketchEntity::Line { a, b: a + (b - a).normalize_or(DVec2::X) * v },
             (SketchEntity::Circle { center, .. }, DimKind::Radius) => SketchEntity::Circle { center, radius: v },
             (SketchEntity::Circle { center, .. }, DimKind::Diameter) => SketchEntity::Circle { center, radius: v / 2.0 },
-            (SketchEntity::Polygon { center, sides, angle, .. }, DimKind::Radius) => {
-                SketchEntity::Polygon { center, radius: v, sides, angle }
+            (SketchEntity::Polygon { center, sides, angle, inner, .. }, DimKind::Radius) => {
+                SketchEntity::Polygon { center, radius: v, sides, angle, inner }
             }
             (SketchEntity::Ellipse { center, ry, angle, .. }, DimKind::EllipseX) => SketchEntity::Ellipse { center, rx: v, ry, angle },
             (SketchEntity::Ellipse { center, rx, angle, .. }, DimKind::EllipseY) => SketchEntity::Ellipse { center, rx, ry: v, angle },
@@ -1099,11 +1137,11 @@ impl Workspace {
         };
         let value = serde_json::to_value(&new).unwrap_or_default();
         let set = json!({ "sketch": edit.sketch.0, "entity": edit.entity, "value": value });
-        let SketchEntity::Circle { radius, .. } = new else {
+        let (SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. }) = new else {
             let _ = self.run("set_entity", set);
             return;
         };
-        // A circle keeps its typed size as a dimension, in one step with the resize (kept already: the resize updates it).
+        // A circle or polygon keeps its typed size as a dimension, in one step with the resize (kept already: the resize updates it).
         let kept = self.session.doc.sketch(edit.sketch).is_some_and(|sk| {
             sk.constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::Radius { a, .. } if a.entity() == edit.entity))
         });
@@ -1783,7 +1821,7 @@ mod dimension_plane_tests {
         let sketch = sk.id;
         sk.entities.extend([
             SketchEntity::Circle { center: DVec2::ZERO, radius: tiny },
-            SketchEntity::Polygon { center: DVec2::ZERO, radius: tiny, sides: 6, angle: 0.0 },
+            SketchEntity::Polygon { center: DVec2::ZERO, radius: tiny, sides: 6, angle: 0.0, inner: false },
             SketchEntity::Ellipse { center: DVec2::ZERO, rx: tiny, ry: tiny / 2.0, angle: 0.0 },
             SketchEntity::Arc { a: DVec2::new(tiny, 0.0), mid: DVec2::new(0.0, tiny), b: DVec2::new(-tiny, 0.0) },
         ]);
@@ -1924,7 +1962,7 @@ mod dimension_plane_tests {
         let c = DVec2::new(4.0, 3.0);
         sk.entities = vec![
             SketchEntity::Ellipse { center: c, rx: 25.4, ry: 6.35, angle: std::f64::consts::FRAC_PI_2 },
-            SketchEntity::Polygon { center: c, radius: 12.7, sides: 5, angle: 0.0 },
+            SketchEntity::Polygon { center: c, radius: 12.7, sides: 5, angle: 0.0, inner: false },
             SketchEntity::Arc { a: c + DVec2::X * 12.7, mid: c + DVec2::Y * 12.7, b: c - DVec2::X * 12.7 },
         ];
         for (entity, fields) in [
@@ -1935,8 +1973,7 @@ mod dimension_plane_tests {
             ws.session.selection = vec![Pick::SketchEntity { sketch, entity }];
             for units in [shapecraft_doc::Units::Millimeter, shapecraft_doc::Units::Inch] {
                 ws.session.doc.units = units;
-                let mut dims = ws.entity_dims();
-                dims.retain(|d| d.kind != DimKind::Sides);
+                let dims = ws.entity_dims();
                 assert_eq!(dims.len(), fields.len());
                 for (kind, value, rim) in &fields {
                     let d = dims.iter().find(|d| d.kind == *kind).unwrap();
@@ -2025,16 +2062,52 @@ mod moved_tests {
 
     /// Two picked lines that don't touch show their angle where they'd meet, with a thin line from each to there; parallel
     /// ones show none (#171).
-    /// A picked polygon shows how many sides it has; a click on that opens it to type another number, in inches too
-    /// (#169).
+    /// "Type" beside a polygon's radius opens its Radius Type; the inner radius is shown, typed and kept, also when the
+    /// number of sides changes (#169).
+    #[test]
+    fn a_polygon_takes_its_inner_radius() {
+        use crate::workspace::badges::Badge;
+        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 4, "angle": 0}])]);
+        let sketch = ws.session.active_sketch.unwrap();
+        let badge = Badge::RadiusType { sketch, entity: 0 };
+        let radius = |ws: &Workspace| ws.shown_entity_dims().into_iter().chain(ws.driving_dims().0).find(|d| d.kind == DimKind::Radius);
+        // A corner picked alone shows the radius.
+        ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 2 }];
+        let DimLine::Span(span) = radius(&ws).unwrap().line else { panic!() };
+        let at = PlaneProjection::new(&ws, span.plane, DVec2::ZERO).unwrap().project(span.badge.unwrap().anchor).unwrap();
+        tap(&ctx, &mut ws, at);
+        assert_eq!(ws.badge_menu.map(|m| m.0), Some(badge));
+        assert_eq!(ws.badge_current(badge), Some(0));
+        ws.badge_menu = None;
+        ws.badge_pick(badge, 1);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        let d = radius(&ws).unwrap();
+        assert!((d.value - 10.0 / 2f64.sqrt()).abs() < 1e-9 && d.prefix == "r ", "{}", d.value);
+        ws.apply_dim(DimEdit { sketch, entity: 0, kind: DimKind::Radius, other: None, pair: None }, 5.0);
+        ws.session.selection.clear();
+        for sides in [4, 8] {
+            ws.apply_dim(DimEdit { sketch, entity: 0, kind: DimKind::Sides, other: None, pair: None }, f64::from(sides));
+            let d = radius(&ws).unwrap();
+            assert!((d.value - 5.0).abs() < 1e-9 && d.dimension.is_some(), "{sides}: {}", d.value);
+        }
+        ws.badge_pick(badge, 0);
+        let outer = 5.0 / (std::f64::consts::PI / 8.0).cos();
+        assert!((radius(&ws).unwrap().value - outer).abs() < 1e-9);
+    }
+
+    /// A polygon just drawn shows how many sides it has; a click on that opens it to type another number, in inches too.
+    /// Picked later it shows only its radius (#169).
     #[test]
     fn a_polygons_sides_are_typed() {
         let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 5, "angle": 0}])]);
         ws.session.doc.units = shapecraft_doc::Units::Inch;
         let sketch = ws.session.active_sketch.unwrap();
         let pick = vec![Pick::SketchEntity { sketch, entity: 0 }];
-        let label = |ws: &Workspace| ws.entity_dims().into_iter().find(|d| d.kind == DimKind::Sides).map(|d| (d.value, d.label));
+        let label = |ws: &Workspace| ws.shown_entity_dims().into_iter().find(|d| d.kind == DimKind::Sides).map(|d| (d.value, d.label));
         ws.session.selection = pick.clone();
+        assert_eq!(label(&ws), None);
+        ws.session.selection.clear();
+        ws.just_drawn = pick;
         let (value, at) = label(&ws).unwrap();
         assert_eq!(value, 5.0);
         assert!(at.x < screen(&ws, DVec2::new(-9.0, 0.0)).x, "across from its first corner: {at:?}");
@@ -2043,7 +2116,7 @@ mod moved_tests {
         ws.numeric = Some("12".into());
         ws.commit_dim_edit();
         let polygon = |ws: &Workspace| ws.session.doc.sketch(sketch).unwrap().entities[0].clone();
-        let want = |sides| SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides, angle: 0.0 };
+        let want = |sides| SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides, angle: 0.0, inner: false };
         assert_eq!(polygon(&ws), want(12));
         for (typed, sides) in [(2.0, 3), (7.4, 7), (1e9, SketchEntity::MAX_SIDES)] {
             ws.apply_dim(DimEdit { sketch, entity: 0, kind: DimKind::Sides, other: None, pair: None }, typed);

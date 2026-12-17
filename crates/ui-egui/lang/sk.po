@@ -9335,3 +9335,15 @@ msgstr "Na mieste ho držia kóty alebo zámok. Ak chcete zmeniť veľkosť, zme
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "Strany: {#}"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Typ polomeru"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Vonkajší polomer"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Vnútorný polomer"

@@ -35,12 +35,23 @@ impl LinearDim {
 pub(super) enum SpanStyle {
     Diameter,
     Radius,
-    DashedRadius,
     Leader,
     ArcLeader,
     Offset,
     /// Its value alone, in the middle.
     Bare,
+    /// A polygon's radius: an arrow in from outside with "Type" and the value along it, and the circle it measures.
+    Polygon,
+}
+
+/// What a polygon's radius shows before its value.
+pub(super) fn type_text() -> String {
+    format!("{} ⌄", crate::i18n::tr("Type"))
+}
+
+/// How wide [`type_text`] is drawn, in points.
+fn type_width() -> f32 {
+    type_text().chars().map(|c| if c >= '\u{1100}' && c != '⌄' { 12.0 } else { 7.2 }).sum::<f32>() + 8.0
 }
 
 /// A straight measurement with its model and projected endpoints and its value position.
@@ -53,6 +64,8 @@ pub(super) struct PlaneSpan {
     pub(super) label: Pos2,
     pub(super) style: SpanStyle,
     pub(super) tail: DVec2,
+    /// Where a polygon's "Type" sits.
+    pub(super) badge: Option<PlaneLabel>,
     /// Points kept clear beyond a diameter's value, for its lock.
     pub(super) room: f32,
 }
@@ -64,7 +77,17 @@ impl PlaneSpan {
         let mid = a.midpoint(b);
         let proj = PlaneProjection::new(ws, plane, mid)?;
         let step = proj.mm_per_point;
-        let tail = b + along * step * if style == SpanStyle::ArcLeader { 72.0 } else { 48.0 };
+        let value = chars as f64 * 7.2 + 10.0;
+        let lead = 72.0 + f64::from(type_width()) + 3.0;
+        let tail = b + along
+            * step
+            * match style {
+                SpanStyle::ArcLeader => 72.0,
+                SpanStyle::Polygon => lead + value,
+                _ => 48.0,
+            };
+        let beside = |points: f64| proj.lifted_label(PlaneLabel { anchor: b + along * step * points, along }, 12.0);
+        let badge = if style == SpanStyle::Polygon { Some(beside(72.0 + f64::from(type_width()) / 2.0)?) } else { None };
         let (anchor, along) = match style {
             SpanStyle::Diameter => (a.lerp(b, 0.775), along),
             SpanStyle::Leader | SpanStyle::ArcLeader => (tail + along * (chars as f64 * 3.6 + 5.0) * step, along),
@@ -72,18 +95,26 @@ impl PlaneSpan {
                 let text = proj.lifted_label(PlaneLabel { anchor: mid, along }, 9.0)?;
                 (text.anchor, along)
             }
-            SpanStyle::Radius | SpanStyle::DashedRadius | SpanStyle::Bare => (mid, along),
+            SpanStyle::Polygon => (beside(lead + value / 2.0)?.anchor, along),
+            SpanStyle::Bare => (proj.lifted_label(PlaneLabel { anchor: mid, along }, 15.0)?.anchor, along),
+            SpanStyle::Radius => (mid, along),
         };
         let text = PlaneLabel { anchor, along };
-        Some(Self { plane, model, ends: [proj.project(a)?, proj.project(b)?], text, label: proj.project(anchor)?, style, tail, room: 0.0 })
+        Some(Self {
+            plane,
+            model,
+            ends: [proj.project(a)?, proj.project(b)?],
+            text,
+            label: proj.project(anchor)?,
+            style,
+            tail,
+            badge,
+            room: 0.0,
+        })
     }
 
     pub(super) fn plain_label(&self, projection: &PlaneProjection<'_>, live: bool) -> Option<PlaneLabel> {
-        if !live && matches!(self.style, SpanStyle::Radius | SpanStyle::DashedRadius) {
-            projection.lifted_label(self.text, 9.0)
-        } else {
-            Some(self.text)
-        }
+        if !live && self.style == SpanStyle::Radius { projection.lifted_label(self.text, 9.0) } else { Some(self.text) }
     }
 }
 

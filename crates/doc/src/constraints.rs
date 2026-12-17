@@ -762,7 +762,9 @@ pub fn with_params(e: &SketchEntity, v: &[f64]) -> SketchEntity {
         SketchEntity::Line { .. } => SketchEntity::Line { a: p(0), b: p(2) },
         SketchEntity::Rectangle { .. } => SketchEntity::Rectangle { min: p(0), max: p(2) },
         SketchEntity::Circle { .. } => SketchEntity::Circle { center: p(0), radius: s(2) },
-        SketchEntity::Polygon { sides, .. } => SketchEntity::Polygon { center: p(0), radius: s(2), sides: *sides, angle: s(3) },
+        SketchEntity::Polygon { sides, inner, .. } => {
+            SketchEntity::Polygon { center: p(0), radius: s(2), sides: *sides, angle: s(3), inner: *inner }
+        }
         SketchEntity::Arc { .. } => SketchEntity::Arc { a: p(0), mid: p(2), b: p(4) },
         SketchEntity::Ellipse { .. } => SketchEntity::Ellipse { center: p(0), rx: s(2), ry: s(3), angle: s(4) },
         SketchEntity::Spline { points } => SketchEntity::Spline { points: (0..points.len()).map(|i| p(i * 2)).collect() },
@@ -785,7 +787,7 @@ pub fn points(e: &SketchEntity) -> Vec<DVec2> {
         SketchEntity::Line { a, b } => vec![*a, *b],
         SketchEntity::Rectangle { min, max } => vec![*min, DVec2::new(max.x, min.y), *max, DVec2::new(min.x, max.y), (*min + *max) / 2.0],
         SketchEntity::Circle { center, .. } | SketchEntity::Ellipse { center, .. } => vec![*center],
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => {
             std::iter::once(*center).chain((0..*sides).map(|i| polygon_corner(*center, *radius, *sides, *angle, i))).collect()
         }
         SketchEntity::Arc { a, mid, b } => {
@@ -816,17 +818,17 @@ pub fn with_point(e: &SketchEntity, index: usize, to: DVec2) -> Option<SketchEnt
         }
         SketchEntity::Circle { center, radius } => SketchEntity::Circle { center: *center + by, radius: *radius },
         SketchEntity::Ellipse { center, rx, ry, angle } => SketchEntity::Ellipse { center: *center + by, rx: *rx, ry: *ry, angle: *angle },
-        SketchEntity::Polygon { center, radius, sides, angle } if index == 0 => {
-            SketchEntity::Polygon { center: *center + by, radius: *radius, sides: *sides, angle: *angle }
+        SketchEntity::Polygon { center, radius, sides, angle, inner } if index == 0 => {
+            SketchEntity::Polygon { center: *center + by, radius: *radius, sides: *sides, angle: *angle, inner: *inner }
         }
-        SketchEntity::Polygon { center, sides, .. } => {
+        SketchEntity::Polygon { center, sides, inner, .. } => {
             let d = to - *center;
             let radius = d.length();
             if radius < 1e-9 {
                 return None;
             }
             let angle = d.y.atan2(d.x) - std::f64::consts::TAU * (index - 1) as f64 / (*sides).max(3) as f64;
-            SketchEntity::Polygon { center: *center, radius, sides: *sides, angle }
+            SketchEntity::Polygon { center: *center, radius, sides: *sides, angle, inner: *inner }
         }
         SketchEntity::Arc { a, mid, b } => match index {
             0 => SketchEntity::Arc { a: to, mid: *mid, b: *b },
@@ -857,7 +859,7 @@ pub fn segments(e: &SketchEntity) -> Vec<(DVec2, DVec2)> {
             let c = points(e);
             (0..4).map(|i| (c[i], c[(i + 1) % 4])).collect()
         }
-        SketchEntity::Polygon { center, radius, sides, angle } => (0..*sides)
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => (0..*sides)
             .map(|i| (polygon_corner(*center, *radius, *sides, *angle, i), polygon_corner(*center, *radius, *sides, *angle, i + 1)))
             .collect(),
         _ => Vec::new(),
@@ -1972,7 +1974,7 @@ mod tests {
             with_point(&rect, 4, DVec2::new(3.0, 1.0)),
             Some(SketchEntity::Rectangle { min: DVec2::new(1.0, 0.0), max: DVec2::new(5.0, 2.0) })
         );
-        let poly = SketchEntity::Polygon { center: DVec2::ZERO, radius: 1.0, sides: 4, angle: 0.0 };
+        let poly = SketchEntity::Polygon { center: DVec2::ZERO, radius: 1.0, sides: 4, angle: 0.0, inner: false };
         let Some(SketchEntity::Polygon { radius, angle, .. }) = with_point(&poly, 1, DVec2::new(0.0, 2.0)) else { panic!() };
         assert!((radius - 2.0).abs() < 1e-12 && (angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(with_point(&line, 7, DVec2::ZERO), None);
@@ -2219,7 +2221,7 @@ pub(crate) mod offset_tests {
     #[test]
     fn an_offset_holds_at_its_distance() {
         let arc = |r: f64| SketchEntity::Arc { a: DVec2::new(r, 0.0), mid: DVec2::from_angle(0.7) * r, b: DVec2::new(0.0, r) };
-        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::new(3.0, 1.0), radius, sides: 6, angle: 0.2 };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::new(3.0, 1.0), radius, sides: 6, angle: 0.2, inner: false };
         let arcs = vec![arc(10.0), arc(8.0)];
         let hexagons = vec![hexagon(10.0), hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos())];
         let cases = [
@@ -2239,7 +2241,7 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn a_polygons_side_pairs_with_a_line() {
-        let hexagon = SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides: 6, angle: 0.0 };
+        let hexagon = SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides: 6, angle: 0.0, inner: false };
         let (a, b) = segments(&hexagon)[2];
         let n = (b - a).normalize().perp() * -2.0;
         let es = vec![hexagon, SketchEntity::Line { a: b + n, b: a + n }];
@@ -2265,7 +2267,7 @@ pub(crate) mod offset_tests {
 
     #[test]
     fn a_polygon_without_sides_has_no_offset_ends() {
-        let polygon = |radius: f64, sides| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides, angle: 0.0 };
+        let polygon = |radius: f64, sides| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides, angle: 0.0, inner: false };
         let pair = OffsetPair { source: Element::Curve { entity: 0 }, copy: Element::Curve { entity: 1 }, side: 1 };
         let c = Constraint::Offset { pairs: vec![pair], value: 2.0, at: OffsetSpot::default() };
         assert_eq!(offset_ends(&[polygon(10.0, 0), polygon(12.0, 6)], &c), None);
@@ -2359,7 +2361,7 @@ pub(crate) mod offset_tests {
     fn a_spot_on_an_arc_or_a_polygon_comes_back() {
         let arc = SketchEntity::Arc { a: DVec2::new(10.0, 0.0), mid: DVec2::from_angle(-0.7) * 10.0, b: DVec2::new(0.0, -10.0) };
         let out = SketchEntity::Arc { a: DVec2::new(12.0, 0.0), mid: DVec2::from_angle(-0.7) * 12.0, b: DVec2::new(0.0, -12.0) };
-        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides: 6, angle: 0.0 };
+        let hexagon = |radius: f64| SketchEntity::Polygon { center: DVec2::ZERO, radius, sides: 6, angle: 0.0, inner: false };
         let grown = hexagon(10.0 + 2.0 / (std::f64::consts::PI / 6.0).cos());
         let corners = segments(&hexagon(10.0))[4];
         for (es, p) in [(vec![arc, out], DVec2::from_angle(-0.3) * 10.0), (vec![hexagon(10.0), grown], corners.0.lerp(corners.1, 0.3))] {

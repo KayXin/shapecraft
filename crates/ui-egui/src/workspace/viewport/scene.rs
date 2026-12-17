@@ -425,7 +425,13 @@ impl Workspace {
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some((c, _))) => {
                 let r = ctr.distance(c);
                 if r > 0.0 {
-                    let e = SketchEntity::Polygon { center: *ctr, radius: r, sides: self.polygon_sides(), angle: (c - *ctr).to_angle() };
+                    let e = SketchEntity::Polygon {
+                        center: *ctr,
+                        radius: r,
+                        sides: self.polygon_sides(),
+                        angle: (c - *ctr).to_angle(),
+                        inner: false,
+                    };
                     for w in e.outline().windows(2) {
                         out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color: preview, width: 1.5 });
                     }

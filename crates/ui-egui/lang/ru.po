@@ -9335,3 +9335,15 @@ msgstr "Размеры или фиксация удерживают его на 
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "Сторон: {#}"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "Тип радиуса"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - Внешний радиус"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - Внутренний радиус"

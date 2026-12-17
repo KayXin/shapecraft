@@ -33,7 +33,7 @@ pub fn write_dxf(entities: &[(SketchEntity, bool)]) -> String {
             SketchEntity::Circle { center, radius } => {
                 let _ = write!(out, "0\nCIRCLE\n8\n0\n10\n{}\n20\n{}\n30\n0\n40\n{}\n", center.x, center.y, radius);
             }
-            SketchEntity::Polygon { center, radius, sides, angle } => {
+            SketchEntity::Polygon { center, radius, sides, angle, .. } => {
                 let n = (*sides).clamp(3, 1000);
                 let pts: Vec<DVec2> = (0..n)
                     .map(|k| *center + DVec2::from_angle(angle + std::f64::consts::TAU * f64::from(k) / f64::from(n)) * *radius)
@@ -89,7 +89,7 @@ pub fn write_dwg(entities: &[(SketchEntity, bool)]) -> std::result::Result<Vec<u
             SketchEntity::Line { a, b } => dwg::Shape::Line { a: p3(*a), b: p3(*b) },
             SketchEntity::Rectangle { min, max } => poly(&[*min, DVec2::new(max.x, min.y), *max, DVec2::new(min.x, max.y)], true),
             SketchEntity::Circle { center, radius } => dwg::Shape::Circle { center: p3(*center), radius: *radius },
-            SketchEntity::Polygon { center, radius, sides, angle } => {
+            SketchEntity::Polygon { center, radius, sides, angle, .. } => {
                 let n = (*sides).clamp(3, 1000);
                 let pts: Vec<DVec2> = (0..n)
                     .map(|k| *center + DVec2::from_angle(angle + std::f64::consts::TAU * f64::from(k) / f64::from(n)) * *radius)
@@ -207,7 +207,7 @@ fn flatten(e: &SketchEntity, step: f64) -> Vec<Flat> {
         SketchEntity::Rectangle { min, max } => {
             vec![Flat { pts: vec![*min, DVec2::new(max.x, min.y), *max, DVec2::new(min.x, max.y)], closed: true }]
         }
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => {
             let n = (*sides).clamp(3, 1000);
             let pts = (0..n).map(|k| *center + DVec2::from_angle(angle + std::f64::consts::TAU * f64::from(k) / f64::from(n)) * *radius);
             vec![Flat { pts: pts.collect(), closed: true }]

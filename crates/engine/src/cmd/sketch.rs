@@ -152,7 +152,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     )));
                 }
                 let angle = p.f64_or("angle", 90.0)?.to_radians();
-                add_entity(s, p, SketchEntity::Polygon { center, radius, sides: sides as u32, angle })
+                add_entity(s, p, SketchEntity::Polygon { center, radius, sides: sides as u32, angle, inner: false })
             },
         },
         CommandSpec {
@@ -542,7 +542,7 @@ pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntit
                 }
             }
             Constraint::Radius { a, value, .. } if edited(a.entity()) => match entities.get(a.entity() as usize) {
-                Some(SketchEntity::Circle { radius, .. }) => *value = *radius,
+                Some(SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. }) => *value = *radius,
                 Some(SketchEntity::Arc { a: p, mid, b: q }) => {
                     if let Some((_, r)) = shapecraft_doc::circle_through(*p, *mid, *q) {
                         *value = r;

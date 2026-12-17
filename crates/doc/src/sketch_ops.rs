@@ -729,10 +729,10 @@ pub fn offset(e: &SketchEntity, d: f64) -> Option<SketchEntity> {
             let r = radius + d;
             (r > EPS).then_some(SketchEntity::Circle { center, radius: r })?
         }
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, inner } => {
             // Sides move by d, so corners move by d / cos(half the corner angle at the center).
             let r = radius + d / (PI / sides.clamp(3, SketchEntity::MAX_SIDES) as f64).cos();
-            (r > EPS).then_some(SketchEntity::Polygon { center, radius: r, sides, angle })?
+            (r > EPS).then_some(SketchEntity::Polygon { center, radius: r, sides, angle, inner })?
         }
         SketchEntity::Arc { a, mid, b } => {
             let (c, r) = circle_through(a, mid, b)?;
@@ -810,8 +810,8 @@ pub fn transform(e: &SketchEntity, m: DAffine2) -> Vec<SketchEntity> {
         SketchEntity::Arc { a, mid, b } => vec![SketchEntity::Arc { a: p(a), mid: p(mid), b: p(b) }],
         SketchEntity::Spline { ref points } => vec![SketchEntity::Spline { points: points.iter().map(|q| p(*q)).collect() }],
         SketchEntity::ControlSpline { ref poles } => vec![SketchEntity::ControlSpline { poles: poles.iter().map(|q| p(*q)).collect() }],
-        SketchEntity::Polygon { center, radius, sides, angle } => {
-            vec![SketchEntity::Polygon { center: p(center), radius: radius * k, sides, angle: angle_of(angle) }]
+        SketchEntity::Polygon { center, radius, sides, angle, inner } => {
+            vec![SketchEntity::Polygon { center: p(center), radius: radius * k, sides, angle: angle_of(angle), inner }]
         }
         SketchEntity::Ellipse { center, rx, ry, angle } => {
             vec![SketchEntity::Ellipse { center: p(center), rx: rx * k, ry: ry * k, angle: angle_of(angle) }]
@@ -1035,7 +1035,7 @@ mod tests {
         // Mirror in the y axis: a polygon's first corner flips with it.
         let flip = DAffine2::from_scale(v(-1.0, 1.0));
         let SketchEntity::Polygon { center, angle, .. } =
-            transform(&SketchEntity::Polygon { center: v(3.0, 0.0), radius: 1.0, sides: 5, angle: 0.2 }, flip)[0]
+            transform(&SketchEntity::Polygon { center: v(3.0, 0.0), radius: 1.0, sides: 5, angle: 0.2, inner: false }, flip)[0]
         else {
             panic!()
         };
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(r, SketchEntity::Rectangle { min: v(1.0, 1.0), max: v(3.0, 3.0) });
         assert!(offset(&SketchEntity::Circle { center: v(0.0, 0.0), radius: 1.0 }, -2.0).is_none());
         let SketchEntity::Polygon { radius, .. } =
-            offset(&SketchEntity::Polygon { center: v(0.0, 0.0), radius: 2.0, sides: 4, angle: 0.0 }, 1.0).unwrap()
+            offset(&SketchEntity::Polygon { center: v(0.0, 0.0), radius: 2.0, sides: 4, angle: 0.0, inner: false }, 1.0).unwrap()
         else {
             panic!()
         };

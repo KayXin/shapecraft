@@ -331,6 +331,13 @@ impl Workspace {
         self.selected_constraint = None;
         // A value typed into a dimension and not yet applied: a click anywhere else applies it first (#88).
         self.commit_dim_edit();
+        // A polygon's "Type" beside its radius opens the Radius Type menu.
+        let painter = egui::Painter::new(ui.ctx().clone(), egui::LayerId::background(), self.view_rect);
+        if let Some((sketch, entity)) = self.polygon_type_at(&painter, c) {
+            self.badge_menu = Some((crate::workspace::badges::Badge::RadiusType { sketch, entity }, c + egui::vec2(14.0, 0.0)));
+            self.popup_opened_at = self.now;
+            return;
+        }
         // A dimension's value: type a new one. On a touch screen the numpad opens beside it, as a tool's value pill
         // does (#84).
         if let Some(edit) = self.kept_value_at(ui.ctx(), c).or_else(|| self.value_at(ui.ctx(), c)) {
@@ -379,8 +386,10 @@ impl Workspace {
         if self.picked_corner().is_some() {
             return None;
         }
-        let d =
-            self.entity_dims().into_iter().find(|d| !driven.contains(&(d.sketch, d.entity)) && self.hit_entity_dim(&painter, d, cursor))?;
+        let d = self
+            .entity_dims()
+            .into_iter()
+            .find(|d| (d.kind == DimKind::Sides || !driven.contains(&(d.sketch, d.entity))) && self.hit_entity_dim(&painter, d, cursor))?;
         Some(DimEdit { sketch: d.sketch, entity: d.entity, kind: d.kind, other: None, pair: None })
     }
 

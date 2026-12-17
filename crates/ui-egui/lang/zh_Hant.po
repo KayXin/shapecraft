@@ -9335,3 +9335,15 @@ msgstr "它被尺寸或鎖定固定在原位。要調整大小，請變更或刪
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "{#} 條邊"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "半徑類型"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - 外半徑"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - 內半徑"

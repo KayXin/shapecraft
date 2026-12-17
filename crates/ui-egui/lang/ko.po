@@ -9335,3 +9335,15 @@ msgstr "치수나 잠금이 제자리에 고정하고 있습니다. 크기를 �
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr "변 {#}개"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr "반지름 유형"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr "R - 바깥 반지름"
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr "r - 안쪽 반지름"

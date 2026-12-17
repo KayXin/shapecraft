@@ -493,6 +493,7 @@ impl Workspace {
                 if let Some(r) = typed {
                     let angle = self.sketch_cursor().map(|p| (p - c).to_angle()).unwrap_or(std::f64::consts::FRAC_PI_2);
                     self.add_polygon(c, r, angle);
+                    self.drive("radius", r.abs(), |_| 0.0);
                 }
             }
             // Applied live already: Return is Done (Replace Face, Project as Edge, Split Body).

@@ -574,7 +574,7 @@ fn key_points(e: &SketchEntity) -> Vec<DVec2> {
             ]
         }
         SketchEntity::Circle { center, .. } => vec![center],
-        SketchEntity::Polygon { center, radius, sides, angle } => {
+        SketchEntity::Polygon { center, radius, sides, angle, .. } => {
             let mut v = SketchEntity::polygon_points(center, radius, sides, angle);
             v.push(center);
             v

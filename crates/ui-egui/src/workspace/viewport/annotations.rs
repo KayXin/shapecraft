@@ -108,7 +108,7 @@ impl Workspace {
             }
             (Tool::Polygon { center: Some(ctr) }, Some(pl), Some(c)) => {
                 let text = format!("R {}", format_length(ctr.distance(c), units));
-                measure(pl, [*ctr, c], SpanStyle::Leader, text, typed, true);
+                measure(pl, [*ctr, c], SpanStyle::Polygon, text, typed, true);
             }
             (Tool::Circle { center: Some(ctr) }, Some(pl), Some(c)) => {
                 let text = format!("R {}", format_length(ctr.distance(c), units));

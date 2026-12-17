@@ -9334,3 +9334,15 @@ msgstr ""
 #: crates/ui-egui/src/workspace/viewport/dimensions.rs
 msgid "{#} sides"
 msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "Radius Type"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "R - Outer Radius"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/badges.rs
+msgid "r - Inner Radius"
+msgstr ""

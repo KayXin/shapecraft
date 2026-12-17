@@ -103,12 +103,15 @@ pub enum SketchEntity {
         center: DVec2,
         radius: f64,
     },
-    /// A regular polygon: `sides` corners on a circle, the first at `angle` (radians).
+    /// A regular polygon: `sides` corners on a circle of `radius`, the first at `angle` (radians). `inner`: it's measured
+    /// to the middles of its sides ([`SketchEntity::polygon_measure`]), as the person chose.
     Polygon {
         center: DVec2,
         radius: f64,
         sides: u32,
         angle: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inner: bool,
     },
     /// A circular arc from `a` through `mid` to `b`.
     Arc {
@@ -344,10 +347,16 @@ impl SketchEntity {
         [0, 1, 2, 3].map(|i| SketchEntity::Line { a: c[i], b: c[(i + 1) % 4] })
     }
 
-    /// Corners of a regular polygon, in order.
+    /// A polygon's radius to its corners times this is the one its dimension shows: that radius, or the one to the middles
+    /// of its sides.
+    pub fn polygon_measure(sides: u32, inner: bool) -> f64 {
+        if inner { (std::f64::consts::PI / f64::from(sides.max(3))).cos() } else { 1.0 }
+    }
+
     /// The most sides a polygon takes.
     pub const MAX_SIDES: u32 = 5000;
 
+    /// Corners of a regular polygon, in order.
     pub fn polygon_points(center: DVec2, radius: f64, sides: u32, angle: f64) -> Vec<DVec2> {
         let n = sides.clamp(3, Self::MAX_SIDES);
         (0..n)
@@ -394,7 +403,7 @@ impl SketchEntity {
             SketchEntity::Rectangle { min, max } => {
                 vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y), min]
             }
-            SketchEntity::Polygon { center, radius, sides, angle } => {
+            SketchEntity::Polygon { center, radius, sides, angle, .. } => {
                 let mut p = Self::polygon_points(center, radius, sides, angle);
                 if let Some(first) = p.first().copied() {
                     p.push(first);
