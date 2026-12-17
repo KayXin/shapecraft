@@ -1083,7 +1083,27 @@ impl Workspace {
             _ => return,
         };
         let value = serde_json::to_value(&new).unwrap_or_default();
-        let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entity": edit.entity, "value": value }));
+        let set = json!({ "sketch": edit.sketch.0, "entity": edit.entity, "value": value });
+        let SketchEntity::Circle { radius, .. } = new else {
+            let _ = self.run("set_entity", set);
+            return;
+        };
+        // A circle keeps its typed size as a dimension, in one step with the resize (kept already: the resize updates it).
+        let kept = self.session.doc.sketch(edit.sketch).is_some_and(|sk| {
+            sk.constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::Radius { a, .. } if a.entity() == edit.entity))
+        });
+        let before = self.session.revision;
+        if self.run("set_entity", set).is_none() || kept {
+            return;
+        }
+        let resized = self.session.revision != before;
+        let dimension = json!({ "kind": "radius", "value": radius, "entities": [edit.entity], "sketch": edit.sketch.0 });
+        let kept_now = self.run("constrain", dimension).is_some();
+        if resized && kept_now {
+            self.session.join_last_step();
+        } else if resized {
+            self.session.drop_last_step();
+        }
     }
 }
 
@@ -1552,6 +1572,55 @@ mod moved_tests {
         };
         assert_eq!((shown(&[0]), shown(&[1])), (vec![], vec![1]));
         assert_eq!(shown(&[0, 1]), Vec::<u32>::new(), "a corner shows its angle alone");
+    }
+}
+
+#[cfg(test)]
+mod typed_circle_tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use shapecraft_doc::Constraint;
+    use std::sync::Arc;
+
+    /// A circle of radius 4 at (10, 10) in an open sketch, nothing picked.
+    fn circle() -> (Workspace, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Circle");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [10, 10], "radius": 4})).unwrap();
+        s.selection.clear();
+        let sketch = s.active_sketch.unwrap();
+        (Workspace::new(s, crate::settings::Settings::default()), sketch)
+    }
+
+    /// The circle's radius and the values of the radii it keeps.
+    fn radius_and_kept(ws: &Workspace) -> (f64, Vec<f64>) {
+        let sk = ws.session.active_sketch().unwrap();
+        let SketchEntity::Circle { radius, .. } = sk.entities[0] else { panic!("no circle") };
+        let kept =
+            sk.constraints.iter().filter_map(|c| if let Constraint::Radius { value, .. } = c { Some(*value) } else { None }).collect();
+        (radius, kept)
+    }
+
+    /// A diameter of 12 typed on a drawn circle: radius 6, kept as a dimension, and one undo takes both back.
+    #[test]
+    fn a_typed_diameter_stays_as_a_dimension() {
+        let (mut ws, sketch) = circle();
+        ws.apply_dim(DimEdit { sketch, entity: 0, kind: DimKind::Diameter, other: None, pair: None }, 12.0);
+        assert_eq!(radius_and_kept(&ws), (6.0, vec![6.0]));
+        ws.run("undo", json!({})).unwrap();
+        assert_eq!(radius_and_kept(&ws), (4.0, vec![]));
+    }
+
+    /// Typed again, the circle keeps one dimension with the new value.
+    #[test]
+    fn typing_a_kept_diameter_again_changes_the_one_dimension() {
+        let (mut ws, sketch) = circle();
+        let edit = DimEdit { sketch, entity: 0, kind: DimKind::Diameter, other: None, pair: None };
+        ws.apply_dim(edit, 12.0);
+        ws.apply_dim(edit, 20.0);
+        let (radius, kept) = radius_and_kept(&ws);
+        // (The solve that keeps it lands within a hair of 10.)
+        assert!((radius - 10.0).abs() < 1e-6 && kept == [10.0], "{radius} {kept:?}");
     }
 }
 
