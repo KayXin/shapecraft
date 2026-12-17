@@ -21,7 +21,9 @@ Face that works on imported panels.** Most of this version comes from @jmtscaff:
   @jmtscaff, #165 and #168).
 - **A step's card and its handles always show the same values** (thanks @jmtscaff, #164).
 - **Return or a click away keeps a step's edits, Esc drops them** (thanks @jmtscaff, #170).
-- **A click on empty space finishes the running tool,** as Done does (thanks @jmtscaff, #174).
+- **A click on empty space finishes the running tool,** as Done does, in sketches too. With nothing to make yet it leaves the
+  tool, and a number you're typing is taken first (thanks @jmtscaff, #174).
+- **Union, Subtract and Intersect wait for you to click the parts** when you start them with nothing picked.
 - **Fillet and Chamfer: after a pull, click more edges to add them to the same step,** and the arrow can always be grabbed
   again (thanks @jmtscaff, #175 and #177).
 - **Union and Subtract with many parts are much faster.** Joining the 50 parts of a detailed drone took almost two minutes

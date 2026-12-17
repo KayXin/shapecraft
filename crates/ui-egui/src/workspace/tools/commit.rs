@@ -284,6 +284,10 @@ impl Workspace {
                         self.tool = Tool::Idle;
                         self.session.selection.clear();
                     }
+                } else if t.op == "union" && !t.targets.is_empty() {
+                    // One body has nothing to join with: Done just ends it.
+                    self.tool = Tool::Idle;
+                    self.session.selection.clear();
                 }
             }
             Tool::BodyEdgeOffset(t) => {

@@ -432,7 +432,7 @@ impl Workspace {
         // Union offers Done at once; Subtract and Intersect once they have what they need (s11-112/113); the
         // others once they'd change something.
         match &self.tool {
-            Tool::Boolean(t) => t.op == "union" || t.ready(),
+            Tool::Boolean(t) => t.op == "union" && !t.targets.is_empty() || t.ready(),
             Tool::Pattern(t) => t.spacing.abs() > 1e-9,
             Tool::Translate { to, .. } => to.is_some(),
             Tool::Align { to, .. } => to.is_some(),

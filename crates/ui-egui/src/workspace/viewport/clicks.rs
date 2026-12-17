@@ -650,32 +650,73 @@ impl Workspace {
         })
     }
 
-    /// A click on empty canvas does what Done does, when Done would make something. Returns whether it did.
+    /// A click on empty canvas ends the running tool: as Done does when Done would make something, else as Cancel does.
+    /// A number being typed is only taken; the next click ends the tool. Returns whether the click was used.
     fn accept_on_empty_click(&mut self, c: Pos2) -> bool {
-        if self.session.active_sketch.is_some() {
-            if !self.sketch_done_ready() || !self.empty_canvas_at(c) {
-                return false;
-            }
-            self.press_sketch_done();
-            return true;
-        }
-        if self.tool.keeps_own_empty_click() || !self.empty_canvas_at(c) {
+        let sketching = self.session.active_sketch.is_some();
+        if !sketching && self.tool.keeps_own_empty_click() || !self.empty_canvas_at(c) {
             return false;
         }
-        // Offset Edge has its own Done, once pulled.
-        if let Tool::OffsetEdge(t) = &self.tool {
-            if t.distance.abs() <= 1e-9 {
-                return false;
+        if self.take_typed_value() {
+            return true;
+        }
+        if sketching {
+            if self.sketch_done_ready() {
+                self.press_sketch_done();
+                return true;
             }
+        } else if let Tool::OffsetEdge(t) = &self.tool {
+            // Offset Edge has its own Done, once pulled.
+            if t.distance.abs() > 1e-9 {
+                self.commit_tool();
+                return true;
+            }
+        } else {
+            let live = self.is_live() && !matches!(self.tool, Tool::Idle);
+            if (live || self.picked_modify_tool()) && (live || self.done_ready()) {
+                self.press_done();
+                return true;
+            }
+        }
+        if self.predicted || !self.tool.empty_click_cancels() {
+            return false;
+        }
+        self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        self.session.selection.clear();
+        true
+    }
+
+    /// Puts the number being typed into the running tool, which stays open. Returns whether one was being typed (one
+    /// that doesn't work keeps its box open with the reason).
+    fn take_typed_value(&mut self) -> bool {
+        let Some(text) = self.numeric.clone() else { return false };
+        if !matches!(
+            self.tool,
+            Tool::OffsetPlane(_) | Tool::OffsetEdge(_) | Tool::BodyEdgeOffset(_) | Tool::RotateAxis(_) | Tool::Revolve(_)
+        ) {
+            return false;
+        }
+        if !self.typed_ok() {
+            return true;
+        }
+        // A turn applies at once and stays up for more.
+        if matches!(self.tool, Tool::RotateAxis(_)) {
             self.commit_tool();
             return true;
         }
-        let live = self.is_live() && !matches!(self.tool, Tool::Idle);
-        if (live || self.picked_modify_tool()) && (live || self.done_ready()) {
-            self.press_done();
-            return true;
+        let (length, angle) = (self.eval_typed(&text), self.eval_angle(&text));
+        match &mut self.tool {
+            Tool::OffsetPlane(t) => t.distance = length.unwrap_or(t.distance),
+            Tool::OffsetEdge(t) => t.distance = length.unwrap_or(t.distance),
+            Tool::BodyEdgeOffset(t) => t.distance = length.unwrap_or(t.distance),
+            Tool::Revolve(t) if t.height_typed => t.height = length.unwrap_or(t.height),
+            Tool::Revolve(t) => t.angle = angle.unwrap_or(t.angle),
+            _ => {}
         }
-        false
+        self.numeric = None;
+        self.numeric_fresh = false;
+        self.preview = None;
+        true
     }
 
     fn click_at(&mut self, c: Pos2, shift: bool) {
@@ -2178,7 +2219,8 @@ mod world_axis_tests {
         assert_eq!(axis(&ws), None, "Z is square to XY");
         ws.settings.show_axes = false;
         click(&mut ws, DVec3::X * -20.0);
-        assert_eq!(axis(&ws), None, "the axes are switched off");
+        assert!(matches!(ws.tool, Tool::Idle), "the axes are switched off, that's empty canvas: {:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 0);
     }
 
     /// Looking straight over a sketch on XZ, Y runs along Z on screen: the one that can't be used doesn't hide the other.
@@ -2408,6 +2450,21 @@ mod world_axis_tests {
         assert_eq!(ws.session.doc.bodies.len(), 1);
     }
 
+    /// Started with nothing picked, Subtract takes the first body clicked to cut from and the next to cut with.
+    #[test]
+    fn subtract_started_with_nothing_picked_takes_clicked_bodies() {
+        let mut ws = two_blocks(ToolKind::Subtract, 0);
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        click(&mut ws, DVec3::new(2.0, 0.0, 5.0));
+        assert!(matches!(&ws.tool, Tool::Boolean(t) if t.targets == [a] && t.tools.is_empty()), "{:?}", ws.tool);
+        click(&mut ws, DVec3::new(15.0, 5.0, 5.0));
+        assert!(matches!(&ws.tool, Tool::Boolean(t) if t.targets == [a] && t.tools == [b]), "{:?}", ws.tool);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+    }
+
     #[test]
     fn an_empty_click_makes_the_linear_pattern() {
         let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::Pattern);
@@ -2624,7 +2681,7 @@ mod world_axis_tests {
         assert!((first_centre(&ws) - glam::DVec2::new(-10.0, -10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
     }
 
-    /// A turn already applied, then another angle typed: the empty click applies the typed one before ending.
+    /// A turn already applied, then another angle typed: the empty click applies the typed one, the next one ends it.
     #[test]
     fn an_empty_click_in_a_sketch_takes_a_typed_angle() {
         let mut ws = sketching(&[("line", json!({ "a": [0, 0], "b": [0, 5] }))], ToolKind::RotateAxis);
@@ -2635,6 +2692,8 @@ mod world_axis_tests {
         assert!(ws.is_live(), "{:?}", ws.tool);
         ws.numeric = Some("90".into());
         let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::RotateAxis(_)) && ws.numeric.is_none(), "{:?}", ws.tool);
         ws.click_at(p, false);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
         assert!((first_centre(&ws) - glam::DVec2::new(-10.0, 10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
@@ -2657,12 +2716,42 @@ mod world_axis_tests {
     }
 
     #[test]
-    fn an_empty_click_in_a_sketch_leaves_a_tool_that_is_not_ready_open() {
-        let mut ws = sketching(&[], ToolKind::Pattern);
+    fn an_empty_click_in_a_sketch_cancels_a_tool_that_is_not_ready() {
+        for tool in [ToolKind::Pattern, ToolKind::CircularPattern, ToolKind::OffsetEdge, ToolKind::RotateAxis] {
+            let mut ws = sketching(&[], tool);
+            assert!(!matches!(ws.tool, Tool::Idle));
+            let p = empty(&ws);
+            ws.click_at(p, false);
+            assert!(matches!(ws.tool, Tool::Idle), "{tool:?}: {:?}", ws.tool);
+            assert!(ws.session.selection.is_empty(), "{tool:?}");
+            assert!(ws.session.active_sketch.is_some(), "the sketch stays open");
+            assert_eq!(curves(&ws), 1);
+        }
+    }
+
+    /// The first click takes the number being typed, the next one makes it.
+    #[test]
+    fn an_empty_click_takes_the_number_being_typed_first() {
+        let mut ws = sketching(&[], ToolKind::OffsetEdge);
+        ws.numeric = Some("2".into());
         let p = empty(&ws);
         ws.click_at(p, false);
-        assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        assert!(matches!(&ws.tool, Tool::OffsetEdge(t) if t.distance == 2.0) && ws.numeric.is_none(), "{:?}", ws.tool);
         assert_eq!(curves(&ws), 1);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(curves(&ws), 2);
+
+        let mut ws = revolving("xy", [5.0, 5.0], [15.0, 15.0]);
+        click(&mut ws, DVec3::X * -20.0);
+        ws.numeric = Some("90".into());
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(&ws.tool, Tool::Revolve(t) if t.angle == 90.0), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 0);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 1);
     }
 
     #[test]
@@ -2686,19 +2775,28 @@ mod world_axis_tests {
     }
 
     #[test]
-    fn an_empty_click_leaves_a_tool_that_is_not_ready_open() {
+    fn an_empty_click_cancels_a_tool_that_is_not_ready() {
         let mut ws = two_blocks(ToolKind::Subtract, 1);
         let p = empty(&ws);
         ws.click_at(p, false);
-        assert!(matches!(&ws.tool, Tool::Boolean(t) if !t.ready()), "{:?}", ws.tool);
+        assert!(matches!(ws.tool, Tool::Idle) && ws.session.selection.is_empty(), "{:?}", ws.tool);
         assert_eq!(ws.session.doc.bodies.len(), 2);
+
+        // Waiting for a first pick.
+        for tool in [ToolKind::RotateAxis, ToolKind::Union, ToolKind::Subtract] {
+            let mut ws = two_blocks(tool, 0);
+            assert!(!matches!(ws.tool, Tool::Idle), "{tool:?}");
+            let p = empty(&ws);
+            ws.click_at(p, false);
+            assert!(matches!(ws.tool, Tool::Idle), "{tool:?}: {:?}", ws.tool);
+        }
 
         let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * -20.0);
         let steps = ws.session.undo_depth();
         let p = empty(&ws);
         ws.click_at(p, false);
-        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_some()), "{:?}", ws.tool);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
         assert_eq!(ws.session.undo_depth(), steps);
     }
 

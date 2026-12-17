@@ -465,26 +465,6 @@ impl Workspace {
                 }
             }
         }
-        // Body edges on the sketch's plane can be picked like its own curves: blue under the pointer (as when snapping
-        // onto one), orange once picked.
-        if let (Some(pl), Tool::Idle) = (plane, &self.tool) {
-            let picked = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.sketch_selected;
-            for e in self.body_edges_on(&pl).iter() {
-                let pick = Pick::Edge { body: e.body, edge: e.edge };
-                let color = if self.session.selection.contains(&pick) {
-                    picked
-                } else if self.hover == Some(pick) {
-                    Rgba::hex(0x2e68ff)
-                } else {
-                    continue;
-                };
-                for outline in e.curve.outlines() {
-                    for w in outline.windows(2) {
-                        out.push(Overlay::Line { a: pl.to_world(w[0]), b: pl.to_world(w[1]), color, width: 2.5 });
-                    }
-                }
-            }
-        }
         if let (Some(pl), Some((c, on_point)), true) = (plane, snapped, self.tool.is_sketch_tool() || body_edge.is_some()) {
             if on_point {
                 // A purple disc with a dark gap round a bright purple center (s11-030).

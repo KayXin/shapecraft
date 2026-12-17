@@ -344,7 +344,8 @@ impl BooleanTool {
         if self.op == "subtract" && self.targets.contains(&body) {
             return;
         }
-        let list = if self.op == "subtract" { &mut self.tools } else { &mut self.targets };
+        // The first body clicked is the one cut from.
+        let list = if self.op == "subtract" && !self.targets.is_empty() { &mut self.tools } else { &mut self.targets };
         match list.iter().position(|b| *b == body) {
             Some(i) => {
                 list.remove(i);
@@ -1751,6 +1752,26 @@ impl Tool {
                     | Tool::Fill(_)
                     | Tool::Primitive(_)
                     | Tool::Thread(_)
+            ),
+        }
+    }
+
+    /// Tools a click on empty canvas cancels while they have nothing to make yet.
+    pub fn empty_click_cancels(&self) -> bool {
+        match self {
+            Tool::Mirror(t) => t.split,
+            _ => matches!(
+                self,
+                Tool::Await { .. }
+                    | Tool::Revolve(_)
+                    | Tool::RotateAxis(_)
+                    | Tool::Pattern(_)
+                    | Tool::CircularPattern(_)
+                    | Tool::Boolean(_)
+                    | Tool::Onto(_)
+                    | Tool::OffsetPlane(_)
+                    | Tool::OffsetEdge(_)
+                    | Tool::BodyEdgeOffset(_)
             ),
         }
     }

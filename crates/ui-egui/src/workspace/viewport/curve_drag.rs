@@ -1016,31 +1016,25 @@ mod tests {
             assert!(matches!(sk.entities[0], SketchEntity::Circle { center, .. } if center.distance(glam::DVec2::new(50.0, 0.0)) < 1e-5));
         }
 
+        /// Body edges keep the look they have outside a sketch, hovered and picked; a side picked with one counts as two edges.
         #[test]
-        fn a_body_edge_on_the_sketch_plane_shows_blue_under_the_pointer_and_orange_when_picked() {
+        fn a_body_edge_on_the_sketch_plane_keeps_its_own_look() {
             use glam::DVec3;
             use shapecraft_doc::Pick;
-            use shapecraft_render::{Overlay, Rgba, SceneColors};
+            use shapecraft_render::Overlay;
 
             let (mut ws, ctx) = on_body(json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20}), 1400.0);
+            ws.session.execute("line", &json!({"a": [0, 0], "b": [0, 50]})).unwrap();
             frame(&ctx, &mut ws, Vec::new());
             let side = ws.to_screen(DVec3::new(200.0, 0.0, 20.0)).unwrap();
             let Some((edge @ Pick::Edge { .. }, _)) = ws.pick_at(side) else { panic!("no edge") };
-            let lines = |ws: &Workspace, color: Rgba| {
-                ws.overlays()
-                    .iter()
-                    .filter(|o| matches!(o, Overlay::Line { color: c, width, .. } if *c == color && (*width - 2.5).abs() < 1e-6))
-                    .count()
-            };
-            let (blue, orange) = (Rgba::hex(0x2e68ff), SceneColors::default().sketch_selected);
-            assert_eq!(lines(&ws, blue), 0);
+            let lines = |ws: &Workspace| ws.overlays().iter().filter(|o| matches!(o, Overlay::Line { .. })).count();
+            let before = lines(&ws);
             ws.hover = Some(edge);
-            assert!(lines(&ws, blue) > 0);
-            ws.session.selection = vec![edge];
-            assert!(lines(&ws, orange) > 0);
-            assert_eq!(lines(&ws, blue), 0, "picked, it shows orange only");
-            ws.session.execute("exit_sketching", &json!({})).unwrap();
-            assert_eq!(lines(&ws, orange), 0, "outside a sketch, body edges keep their own look");
+            assert_eq!(lines(&ws), before);
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![edge, Pick::SketchEntity { sketch, entity: 0 }];
+            assert_eq!(ws.session.selection_summary().as_deref(), Some("2 edges"));
         }
 
         /// The rectangle line 0 belongs to: its width, height and middle.

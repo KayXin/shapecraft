@@ -810,6 +810,8 @@ impl Session {
             SelectionKind::Planes => "plane",
             SelectionKind::Axes => "axis",
             SelectionKind::Images => "image",
+            // A sketch's curves and body edges picked together are all edges.
+            SelectionKind::Mixed if self.selection.iter().all(|p| matches!(p, Pick::Edge { .. } | Pick::SketchEntity { .. })) => "edge",
             SelectionKind::Mixed => "item",
         };
         Some(match (n, noun) {
