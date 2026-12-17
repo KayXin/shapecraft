@@ -731,7 +731,7 @@ pub fn offset(e: &SketchEntity, d: f64) -> Option<SketchEntity> {
         }
         SketchEntity::Polygon { center, radius, sides, angle } => {
             // Sides move by d, so corners move by d / cos(half the corner angle at the center).
-            let r = radius + d / (PI / sides.clamp(3, 64) as f64).cos();
+            let r = radius + d / (PI / sides.clamp(3, SketchEntity::MAX_SIDES) as f64).cos();
             (r > EPS).then_some(SketchEntity::Polygon { center, radius: r, sides, angle })?
         }
         SketchEntity::Arc { a, mid, b } => {

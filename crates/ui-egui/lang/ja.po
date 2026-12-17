@@ -9331,3 +9331,7 @@ msgstr "寸法で固定されています"
 #: crates/ui-egui/src/workspace/panels/popups.rs
 msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
 msgstr "寸法またはロックで位置が固定されています。サイズを変えるには、寸法を変更または削除してください"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "{#} 辺"

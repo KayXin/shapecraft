@@ -39,6 +39,8 @@ pub(super) enum SpanStyle {
     Leader,
     ArcLeader,
     Offset,
+    /// Its value alone, in the middle.
+    Bare,
 }
 
 /// A straight measurement with its model and projected endpoints and its value position.
@@ -70,7 +72,7 @@ impl PlaneSpan {
                 let text = proj.lifted_label(PlaneLabel { anchor: mid, along }, 9.0)?;
                 (text.anchor, along)
             }
-            SpanStyle::Radius | SpanStyle::DashedRadius => (mid, along),
+            SpanStyle::Radius | SpanStyle::DashedRadius | SpanStyle::Bare => (mid, along),
         };
         let text = PlaneLabel { anchor, along };
         Some(Self { plane, model, ends: [proj.project(a)?, proj.project(b)?], text, label: proj.project(anchor)?, style, tail, room: 0.0 })

@@ -9331,3 +9331,7 @@ msgstr "Удерживается размерами"
 #: crates/ui-egui/src/workspace/panels/popups.rs
 msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
 msgstr "Размеры или фиксация удерживают его на месте. Чтобы изменить величину, измените или удалите размер"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "Сторон: {#}"

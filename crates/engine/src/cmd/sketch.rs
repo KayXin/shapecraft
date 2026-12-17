@@ -145,8 +145,11 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 let center = p.vec2("center")?;
                 let radius = p.f64("radius")?;
                 let sides = p.f64_or("sides", 5.0)?;
-                if radius <= 1e-9 || !(3.0..=64.0).contains(&sides) {
-                    return Err(EngineError::BadParams("a polygon needs a positive radius and 3–64 sides".into()));
+                if radius <= 1e-9 || !(3.0..=f64::from(SketchEntity::MAX_SIDES)).contains(&sides) {
+                    return Err(EngineError::BadParams(format!(
+                        "a polygon needs a positive radius and 3–{} sides",
+                        SketchEntity::MAX_SIDES
+                    )));
                 }
                 let angle = p.f64_or("angle", 90.0)?.to_radians();
                 add_entity(s, p, SketchEntity::Polygon { center, radius, sides: sides as u32, angle })
@@ -481,7 +484,8 @@ fn set_entity(s: &mut Session, p: &Params) -> Result<Value> {
         let ok = match value {
             SketchEntity::Line { a, b } => a.distance(*b) > 1e-9,
             SketchEntity::Rectangle { min, max } => max.x - min.x > 1e-9 && max.y - min.y > 1e-9,
-            SketchEntity::Circle { radius, .. } | SketchEntity::Polygon { radius, .. } => *radius > 1e-9,
+            SketchEntity::Circle { radius, .. } => *radius > 1e-9,
+            SketchEntity::Polygon { radius, sides, .. } => *radius > 1e-9 && (3..=SketchEntity::MAX_SIDES).contains(sides),
             SketchEntity::Ellipse { rx, ry, .. } => *rx > 1e-9 && *ry > 1e-9,
             SketchEntity::Arc { a, mid, b } => shapecraft_doc::circle_through(*a, *mid, *b).is_some(),
             SketchEntity::Spline { points } | SketchEntity::ControlSpline { poles: points } => (2..=1000).contains(&points.len()),
@@ -503,6 +507,25 @@ fn set_entity(s: &mut Session, p: &Params) -> Result<Value> {
             return Err(EngineError::BadParams(format!("no element {index}")));
         }
         numbered.push((index as u32, value));
+    }
+    // A polygon with fewer sides than before: what was tied to a corner or a side it no longer has lets go.
+    let fewer: Vec<(u32, u32)> = numbered
+        .iter()
+        .filter_map(|(k, now)| match (sketch.entities.get(*k as usize), now) {
+            (Some(SketchEntity::Polygon { sides: was, .. }), SketchEntity::Polygon { sides, .. }) if sides < was => Some((*k, *sides)),
+            _ => None,
+        })
+        .collect();
+    if !fewer.is_empty()
+        && let Some(sketch) = s.doc.sketch_mut(id)
+    {
+        use shapecraft_doc::Element;
+        let gone = |el: &Element| match *el {
+            Element::Point { entity, index } => fewer.iter().any(|&(k, n)| k == entity && index > n),
+            Element::Segment { entity, index } => fewer.iter().any(|&(k, n)| k == entity && index >= n),
+            _ => false,
+        };
+        sketch.constraints.retain(|c| !c.elements().iter().any(gone));
     }
     crate::links::edit(s, p, id, &numbered)?;
     Ok(json!({ "sketch": id.0, "entity": numbered[0].0 }))

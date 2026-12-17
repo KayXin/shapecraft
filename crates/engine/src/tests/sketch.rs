@@ -2604,3 +2604,35 @@ fn a_kept_radius_holds_when_the_circle_is_edited_with_keep_sizes() {
     assert_eq!(kept, Some(10.0));
     assert!((radius - 10.0).abs() < 1e-6, "{radius}");
 }
+
+/// Any number of sides, quickly; what was tied to a side a polygon no longer has lets go (#169).
+#[test]
+fn polygons_take_any_number_of_sides() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("polygon", &json!({"center": [0, 0], "radius": 20, "sides": 100})).unwrap();
+    s.execute("line", &json!({"a": [30, 0], "b": [50, 10]})).unwrap();
+    let tie = |index: u32| json!({"kind": "point_distance", "value": 25, "elements": [{"kind": "point", "entity": 1, "index": 0}, {"kind": "point", "entity": 0, "index": index}]});
+    s.execute("constrain", &tie(90)).unwrap();
+    s.execute("constrain", &tie(2)).unwrap();
+    let sides = |s: &mut Session, sides: u32| {
+        let Some(SketchEntity::Polygon { center, radius, angle, .. }) = s.doc.sketch(id).unwrap().entities.first().cloned() else {
+            return false;
+        };
+        let value = SketchEntity::Polygon { center, radius, sides, angle };
+        s.execute("set_entity", &json!({"sketch": id.0, "entity": 0, "value": value})).is_ok()
+    };
+    assert!(sides(&mut s, 12));
+    assert_eq!(s.doc.sketch(id).unwrap().constraints.len(), 1, "the one to corner 2 stays");
+    assert!(!sides(&mut s, 2) && !sides(&mut s, SketchEntity::MAX_SIDES + 1));
+    let t = std::time::Instant::now();
+    assert!(sides(&mut s, SketchEntity::MAX_SIDES));
+    let edited = t.elapsed();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.selection = vec![shapecraft_doc::Pick::Region { sketch: id, region: 0 }];
+    s.execute("extrude", &json!({"distance": 5})).unwrap();
+    println!("5000 sides: edit {edited:?}, extruded {:?}", t.elapsed());
+    assert_eq!(s.doc.bodies.len(), 1);
+}

@@ -2028,7 +2028,7 @@ impl Workspace {
     /// length.
     pub fn typed_kind(&self) -> VarKind {
         if let Some(edit) = &self.dim_edit {
-            return if edit.kind == super::viewport::DimKind::Angle { VarKind::Angle } else { VarKind::Length };
+            return edit.kind.typed();
         }
         match &self.tool {
             Tool::Scale(_) => VarKind::Number,

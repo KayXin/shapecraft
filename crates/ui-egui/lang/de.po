@@ -9331,3 +9331,7 @@ msgstr "Durch seine Maße gehalten"
 #: crates/ui-egui/src/workspace/panels/popups.rs
 msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
 msgstr "Maße oder eine Sperre halten es an Ort und Stelle. Ändere oder lösche ein Maß, um die Größe zu ändern"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "{#} Seiten"

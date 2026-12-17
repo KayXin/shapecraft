@@ -9331,3 +9331,7 @@ msgstr "Preso pelas suas cotas"
 #: crates/ui-egui/src/workspace/panels/popups.rs
 msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
 msgstr "As cotas ou uma trava o mantêm no lugar. Altere ou exclua uma cota para redimensioná-lo"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "{#} lados"

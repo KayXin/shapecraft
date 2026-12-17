@@ -9331,3 +9331,7 @@ msgstr "Bloccato dalle sue quote"
 #: crates/ui-egui/src/workspace/panels/popups.rs
 msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
 msgstr "Le sue quote o un blocco lo tengono fermo. Modifica o elimina una quota per ridimensionarlo"
+
+#: crates/ui-egui/src/workspace/viewport/dimensions.rs
+msgid "{#} sides"
+msgstr "{#} lati"

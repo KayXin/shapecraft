@@ -72,6 +72,7 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
         SpanStyle::DashedRadius => {
             dashed(a, b);
         }
+        SpanStyle::Bare => {}
         SpanStyle::Leader | SpanStyle::ArcLeader => {
             if let Some(tail) = proj.project(span.tail) {
                 painter.line_segment([b, tail], stroke);
@@ -189,11 +190,16 @@ fn span_min_length(style: SpanStyle) -> f32 {
 }
 
 fn span_shows_label(span: PlaneSpan) -> bool {
-    matches!(span.style, SpanStyle::Radius | SpanStyle::Diameter) || span.ends[0].distance(span.ends[1]) >= span_min_length(span.style)
+    matches!(span.style, SpanStyle::Radius | SpanStyle::Diameter | SpanStyle::Bare)
+        || span.ends[0].distance(span.ends[1]) >= span_min_length(span.style)
 }
 
 fn span_galley(painter: &egui::Painter, style: SpanStyle, text: &str) -> std::sync::Arc<egui::Galley> {
-    if style == SpanStyle::ArcLeader { plain_dimension_galley(painter, text) } else { sized_dimension_galley(painter, text) }
+    if matches!(style, SpanStyle::ArcLeader | SpanStyle::Bare) {
+        plain_dimension_galley(painter, text)
+    } else {
+        sized_dimension_galley(painter, text)
+    }
 }
 
 fn label_geometry(

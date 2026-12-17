@@ -345,8 +345,11 @@ impl SketchEntity {
     }
 
     /// Corners of a regular polygon, in order.
+    /// The most sides a polygon takes.
+    pub const MAX_SIDES: u32 = 5000;
+
     pub fn polygon_points(center: DVec2, radius: f64, sides: u32, angle: f64) -> Vec<DVec2> {
-        let n = sides.clamp(3, 64);
+        let n = sides.clamp(3, Self::MAX_SIDES);
         (0..n)
             .map(|i| {
                 let a = angle + i as f64 / n as f64 * std::f64::consts::TAU;

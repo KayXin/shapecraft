@@ -24,12 +24,25 @@ pub enum DimKind {
     Diameter,
     EllipseX,
     EllipseY,
+    /// How many sides a polygon has.
+    Sides,
     /// Between two lines meeting at a corner (`DimEdit::other` is the second line).
     Angle,
     /// From a point to another point or to a line, or between two parallel lines (`DimEdit::pair`).
     PointDistance,
     /// A whole offset, from a curve to its copy (`DimEdit::pair`).
     Offset,
+}
+
+impl DimKind {
+    /// What its field takes.
+    pub fn typed(self) -> shapecraft_doc::VarKind {
+        match self {
+            DimKind::Angle => shapecraft_doc::VarKind::Angle,
+            DimKind::Sides => shapecraft_doc::VarKind::Number,
+            _ => shapecraft_doc::VarKind::Length,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +408,9 @@ impl Workspace {
     }
 
     fn entity_dim_text(&self, d: &Dim) -> String {
+        if d.kind == DimKind::Sides {
+            return crate::i18n::tr_s(format!("{} sides", d.value.round() as u32));
+        }
         format!("{}{}", d.prefix, format_length(d.value, self.session.doc.units))
     }
 
@@ -773,7 +789,7 @@ impl Workspace {
                 }
                 Some(SketchEntity::Line { a, b }) => line_dim(DimKind::Length, a.distance(*b), [*a, *b], 45.0, None),
                 Some(SketchEntity::Circle { center, radius }) => out.extend(self.circle_dim(sk, entity, *center, *radius)),
-                Some(SketchEntity::Polygon { center, radius, angle, .. }) => {
+                Some(SketchEntity::Polygon { center, radius, sides, angle }) => {
                     let model = [*center, *center + DVec2::from_angle(*angle) * *radius];
                     if let Some(span) = PlaneSpan::new(self, sk.plane, model, SpanStyle::DashedRadius, 0) {
                         out.push(Dim {
@@ -784,6 +800,27 @@ impl Workspace {
                             label: span.label,
                             line: DimLine::Span(span),
                             prefix: "R ",
+                            dimension: None,
+                        });
+                    }
+                    // How many sides it has, beside the side across from the corner its radius runs to (#169).
+                    let at =
+                        |k: u32| *center + DVec2::from_angle(*angle + std::f64::consts::TAU * f64::from(k) / f64::from(*sides)) * *radius;
+                    let side = [at(sides / 2), at(sides / 2 + 1)];
+                    let middle = side[0].midpoint(side[1]);
+                    if let Some(away) = (middle - *center).try_normalize()
+                        && let Some(projection) = PlaneProjection::new(self, sk.plane, middle)
+                        && let off = away * 42.0 * projection.mm_per_point
+                        && let Some(span) = PlaneSpan::new(self, sk.plane, side.map(|p| p + off), SpanStyle::Bare, 0)
+                    {
+                        out.push(Dim {
+                            sketch,
+                            entity,
+                            kind: DimKind::Sides,
+                            value: f64::from(*sides),
+                            label: span.label,
+                            line: DimLine::Span(span),
+                            prefix: "",
                             dimension: None,
                         });
                     }
@@ -842,7 +879,7 @@ impl Workspace {
     /// observed: #88), anything else just closes the box.
     pub(in crate::workspace) fn commit_dim_edit(&mut self) {
         let Some(edit) = self.dim_edit.take() else { return };
-        let kind = if edit.kind == DimKind::Angle { shapecraft_doc::VarKind::Angle } else { shapecraft_doc::VarKind::Length };
+        let kind = edit.kind.typed();
         if let Some(v) = self.numeric.take().filter(|t| !t.trim().is_empty()).and_then(|t| self.eval_field(&t, kind).ok()) {
             self.apply_dim(edit, v);
         }
@@ -854,7 +891,42 @@ impl Workspace {
         self.keep_moved(edit.sketch);
     }
 
+    /// Gives a polygon this many sides, its center, radius and first corner kept. The polygons offset from it (or it from)
+    /// follow, or the offset couldn't hold.
+    fn set_sides(&mut self, edit: DimEdit, value: f64) {
+        let Some(sk) = self.session.doc.sketch(edit.sketch) else { return };
+        let sides = value.round().clamp(3.0, f64::from(SketchEntity::MAX_SIDES)) as u32;
+        let mut group = vec![edit.entity];
+        let mut k = 0;
+        while let Some(&of) = group.get(k) {
+            for c in &sk.constraints {
+                let Constraint::Offset { pairs, .. } = c else { continue };
+                for (a, b) in pairs.iter().map(|p| (p.source.entity(), p.copy.entity())) {
+                    let other = if a == of { b } else { a };
+                    if [a, b].contains(&of) && !group.contains(&other) {
+                        group.push(other);
+                    }
+                }
+            }
+            k += 1;
+        }
+        let edits: Vec<serde_json::Value> = group
+            .into_iter()
+            .filter_map(|k| match sk.entities.get(k as usize)? {
+                SketchEntity::Polygon { center, radius, angle, .. } => {
+                    Some(json!([k, SketchEntity::Polygon { center: *center, radius: *radius, sides, angle: *angle }]))
+                }
+                _ => None,
+            })
+            .collect();
+        let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits }));
+    }
+
     fn set_dim(&mut self, mut edit: DimEdit, value: f64) {
+        if edit.kind == DimKind::Sides {
+            self.set_sides(edit, value);
+            return;
+        }
         // A point distance: the second element moves to meet it, and it's kept.
         if edit.kind == DimKind::PointDistance {
             if let Some((a, b)) = edit.pair
@@ -1952,6 +2024,34 @@ mod moved_tests {
 
     /// Two picked lines that don't touch show their angle where they'd meet, with a thin line from each to there; parallel
     /// ones show none (#171).
+    /// A picked polygon shows how many sides it has; a click on that opens it to type another number, in inches too
+    /// (#169).
+    #[test]
+    fn a_polygons_sides_are_typed() {
+        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 5, "angle": 0}])]);
+        ws.session.doc.units = shapecraft_doc::Units::Inches;
+        let sketch = ws.session.active_sketch.unwrap();
+        let pick = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        let label = |ws: &Workspace| ws.entity_dims().into_iter().find(|d| d.kind == DimKind::Sides).map(|d| (d.value, d.label));
+        ws.session.selection = pick.clone();
+        let (value, at) = label(&ws).unwrap();
+        assert_eq!(value, 5.0);
+        assert!(at.x < screen(&ws, DVec2::new(-9.0, 0.0)).x, "across from its first corner: {at:?}");
+        tap(&ctx, &mut ws, at);
+        assert!(matches!(ws.dim_edit, Some(DimEdit { entity: 0, kind: DimKind::Sides, .. })), "{:?}", ws.dim_edit);
+        ws.numeric = Some("12".into());
+        ws.commit_dim_edit();
+        let polygon = |ws: &Workspace| ws.session.doc.sketch(sketch).unwrap().entities[0].clone();
+        let want = |sides| SketchEntity::Polygon { center: DVec2::ZERO, radius: 10.0, sides, angle: 0.0 };
+        assert_eq!(polygon(&ws), want(12));
+        for (typed, sides) in [(2.0, 3), (7.4, 7), (1e9, SketchEntity::MAX_SIDES)] {
+            ws.apply_dim(DimEdit { sketch, entity: 0, kind: DimKind::Sides, other: None, pair: None }, typed);
+            assert_eq!(polygon(&ws), want(sides));
+        }
+        ws.run("undo", json!({})).unwrap();
+        assert_eq!(polygon(&ws), want(7));
+    }
+
     #[test]
     fn picked_lines_apart_show_their_angle() {
         let (mut ws, _) = sketch(&[line([10.0, 0.0], [30.0, 0.0]), line([8.0, 8.0], [20.0, 20.0]), line([0.0, -5.0], [9.0, -5.0])]);
