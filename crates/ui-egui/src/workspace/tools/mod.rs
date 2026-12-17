@@ -1729,6 +1729,30 @@ pub struct TwoDistance {
 }
 
 impl Tool {
+    /// Tools that finish on a click on empty canvas themselves, or take empty space as a target (Translate's end
+    /// point, Align's world planes): the shared empty-click Done leaves them alone.
+    pub fn keeps_own_empty_click(&self) -> bool {
+        match self {
+            Tool::Mirror(t) => !t.split,
+            _ => matches!(
+                self,
+                Tool::Translate { .. }
+                    | Tool::Align { .. }
+                    | Tool::Extrude(_)
+                    | Tool::Fillet(_)
+                    | Tool::Shell(_)
+                    | Tool::Move(_)
+                    | Tool::OffsetFace(_)
+                    | Tool::Scale(_)
+                    | Tool::Loft(_)
+                    | Tool::Sweep(_)
+                    | Tool::Fill(_)
+                    | Tool::Primitive(_)
+                    | Tool::Thread(_)
+            ),
+        }
+    }
+
     /// The History step this tool has open on the canvas, and the undo depth when it opened.
     pub fn opened_step(&self) -> Option<(usize, usize)> {
         match self {
