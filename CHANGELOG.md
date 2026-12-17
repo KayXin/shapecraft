@@ -31,6 +31,10 @@ Face that works on imported panels.** Most of this version comes from @jmtscaff:
   the shape moves instead, and a note says so when its dimensions hold it in place (thanks @jmtscaff, #173).
 - **Offset Face works on imported panels.** Parts from STEP files whose corners are slightly rounded off were refused with
   "The face can't move that far", and some longer walls kept a seam line (thanks @jgjd691995, #162).
+- **Rounded tips and dimples keep their shape** in saved projects and STEP files. Parts with a lens-like end or the dimple
+  of a drill could come back swollen or cut short; projects saved with such parts open right again.
+- **STEP export writes every repeated part.** In projects with repeated parts, the first of each kind could be missing
+  from the file.
 - **Angles between lines that don't touch** are drawn where the lines would cross and keep their value (thanks @Rafita3D,
   #171). Angles like that now also come in with projects and go out with them.
 - **A Union no longer leaves a loose line in a face** (thanks @jmtscaff, #167).
