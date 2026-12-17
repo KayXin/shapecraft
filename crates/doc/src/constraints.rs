@@ -1120,8 +1120,8 @@ fn crossing(s: (DVec2, DVec2), t: (DVec2, DVec2)) -> Option<DVec2> {
 
 /// The corner an angle between two straight sides is measured at, and the rays along them. Sides that touch meet at
 /// their shared end ([`corner_rays`]); the others where they would if they ran on, each ray towards its side's far
-/// end. A kept angle (`value`, in degrees) is read whichever of the two ways is nearer to it, so a side that comes
-/// loose keeps its angle.
+/// end. Two lines make two angles where they cross: a kept one (`value`, in degrees) is read as the one nearer to it,
+/// so it holds while the sides slide past each other.
 pub fn angle_rays(s: (DVec2, DVec2), t: (DVec2, DVec2), value: Option<f64>) -> (DVec2, DVec2, DVec2) {
     let ends = corner_rays(s, t);
     if share_corner(s, t) {
@@ -1129,10 +1129,9 @@ pub fn angle_rays(s: (DVec2, DVec2), t: (DVec2, DVec2), value: Option<f64>) -> (
     }
     let Some(at) = crossing(s, t) else { return ends };
     let ray = |(a, b): (DVec2, DVec2)| if a.distance(at) <= b.distance(at) { b - a } else { a - b };
-    let apart = (at, ray(s), ray(t));
-    let Some(value) = value.map(f64::to_radians) else { return apart };
-    let off = |(_, d1, d2): &(DVec2, DVec2, DVec2)| (ray_angle(*d1, *d2) - value).abs();
-    if off(&ends) < off(&apart) - 1e-9 { (at, ends.1, ends.2) } else { apart }
+    let (d1, d2) = (ray(s), ray(t));
+    let off = |d1| value.map_or(0.0, |v| (ray_angle(d1, d2) - v.to_radians()).abs());
+    (at, if off(-d1) < off(d1) { -d1 } else { d1 }, d2)
 }
 
 /// The unsigned angle between two rays, 0..π.
