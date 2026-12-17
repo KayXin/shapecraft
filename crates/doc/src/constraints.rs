@@ -1374,7 +1374,9 @@ pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u3
         .iter()
         .filter(|c| {
             let els = c.elements();
-            els.iter().any(|e| on_selection(*e)) && els.iter().all(|e| on_selection(*e) || e.is_fixed() || locked.contains(&e.entity()))
+            let fixed = |e: &Element| e.is_fixed() || locked.contains(&e.entity());
+            // Ties within the selection move with it and can't hold it back.
+            els.iter().any(|e| on_selection(*e)) && els.iter().any(fixed) && els.iter().all(|e| on_selection(*e) || fixed(e))
         })
         .collect();
     let moved = |d: DVec2| -> Option<Vec<SketchEntity>> {
@@ -1399,12 +1401,13 @@ pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u3
     let size = es.iter().flat_map(points).fold(1.0f64, |m, q| m.max(q.length())).max(want.length());
     // ponytail: Gauss-Newton on the two offset numbers, ≤ 20 steps; enough for the axis, origin and edge ties a
     // drag meets. Damped so a direction nothing holds stays as wanted.
+    let norm = |r: Vec<f64>| r.iter().map(|x| x * x).sum::<f64>().sqrt();
+    // What the ties already miss by before the move (a solved or loaded sketch is rarely exact).
+    let leftover = norm(misfit(DVec2::ZERO)?);
     let mut d = want;
-    let mut held = false;
     for _ in 0..20 {
         let r = misfit(d)?;
-        if r.iter().map(|x| x * x).sum::<f64>().sqrt() <= 1e-9 * size {
-            held = true;
+        if r.is_empty() {
             break;
         }
         let h = 1e-6 * size;
@@ -1424,16 +1427,24 @@ pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u3
         if !det.is_finite() || det.abs() < 1e-300 {
             return None;
         }
-        d -= DVec2::new(c * gx - b * gy, a * gy - b * gx) / det;
+        let step = DVec2::new(c * gx - b * gy, a * gy - b * gx) / det;
+        d -= step;
         if !d.is_finite() {
             return None;
         }
+        if step.length() <= 1e-12 * size {
+            break;
+        }
     }
-    if !held {
+    if norm(misfit(d)?) > leftover.max(1e-6 * size) {
         return None;
     }
+    // Held where it is: exactly as it was, so the drag adds no step.
+    if d.length() <= 1e-9 * size {
+        return Some(es.to_vec());
+    }
     let out = moved(d)?;
-    if error(&out, cs) <= 1e-7 * size {
+    if error(&out, cs) <= error(es, cs) + 1e-7 * size {
         return Some(out);
     }
     solve(&out, cs, selected)
@@ -1966,7 +1977,21 @@ mod tests {
         let (es, mut cs) = rect_and_ellipse();
         cs.push(Constraint::Coincident { a: Element::Point { entity: 0, index: 0 }, b: Element::Origin { u: 0, v: 0 } });
         let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0));
-        assert!(out.is_none_or(|out| out.iter().zip(&es).all(|(a, b)| moved_by(b, a).iter().all(|d| d.length() < 1e-9))));
+        assert!(out.is_none_or(|out| out == es), "exactly as it was, so the drag adds no step");
+    }
+
+    #[test]
+    fn a_group_whose_own_constraints_are_a_hair_off_still_moves() {
+        let (mut es, mut cs) = rect_and_ellipse();
+        // The bottom side a millionth out of level, as a solved or loaded sketch can be.
+        if let SketchEntity::Line { b, .. } = &mut es[0] {
+            b.y += 1e-6;
+        }
+        cs.push(Constraint::Horizontal { a: Element::Segment { entity: 0, index: 0 } });
+        let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0)).unwrap();
+        for (a, b) in es.iter().zip(&out) {
+            assert!(moved_by(a, b).iter().all(|d| d.distance(DVec2::new(5.0, 7.0)) < 1e-9), "{a:?} → {b:?}");
+        }
     }
 
     #[test]
