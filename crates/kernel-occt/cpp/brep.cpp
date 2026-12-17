@@ -2572,13 +2572,13 @@ static bool crossed_turn(const Handle(StepGeom_Surface)& step, const StepData_Fa
     out.circle = Handle(Geom_Circle)::DownCast(rev->BasisCurve());
   }
   if (out.circle.IsNull()) return false;
-  const double r = out.circle->Radius(), small = 1e-6 * r;
+  const double r = out.circle->Radius(), slack = 1e-6 * r;
   const gp_Vec along(out.axis.Direction()), from(out.axis.Location(), out.circle->Location());
   const gp_Vec away = from - along * from.Dot(along);
   const double d = away.Magnitude();
   // The axis runs through the circle, off its center, in its plane.
-  if (!(d > small && d < r - small)) return false;
-  if (std::fabs(along.Dot(gp_Vec(out.circle->Axis().Direction()))) > 1e-7 || std::fabs(away.Dot(gp_Vec(out.circle->Axis().Direction()))) > small) return false;
+  if (!(d > slack && d < r - slack)) return false;
+  if (std::fabs(along.Dot(gp_Vec(out.circle->Axis().Direction()))) > 1e-7 || std::fabs(away.Dot(gp_Vec(out.circle->Axis().Direction()))) > slack) return false;
   out.pole = M_PI - std::acos(d / r);
   // Measured from the direction away from the axis.
   const gp_Ax2 at = out.circle->Position();
@@ -2603,9 +2603,9 @@ static int arc_of_face(const CrossedTurn& c, const Handle(StepShape_FaceSurface)
         const gp_Pnt q = gp_Pnt(p->CoordinatesValue(1), p->CoordinatesValue(2), p->CoordinatesValue(3)).Scaled(gp::Origin(), mm_per_unit);
         const gp_Vec w(c.axis.Location(), q);
         const double z = w.Dot(along), rho = (w - along * z).Magnitude();
-        const double near = std::fabs(std::hypot(rho - d, z - z0) - r), far = std::fabs(std::hypot(rho + d, z - z0) - r);
+        const double off_outer = std::fabs(std::hypot(rho - d, z - z0) - r), off_inner = std::fabs(std::hypot(rho + d, z - z0) - r);
         // On the axis it is on both.
-        if (std::min(near, far) < 1e-3 * r && std::fabs(near - far) > 4 * std::min(near, far) + 1e-9 * r) ++votes[near < far ? 0 : 1];
+        if (std::min(off_outer, off_inner) < 1e-3 * r && std::fabs(off_outer - off_inner) > 4 * std::min(off_outer, off_inner) + 1e-9 * r) ++votes[off_outer < off_inner ? 0 : 1];
       }
     }
   }
