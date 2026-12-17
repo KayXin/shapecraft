@@ -615,10 +615,16 @@ impl Workspace {
         })
     }
 
-    /// Outside a sketch, a click on empty canvas does what Done does, when Done would make something. Returns whether
-    /// it did.
+    /// A click on empty canvas does what Done does, when Done would make something. Returns whether it did.
     fn accept_on_empty_click(&mut self, c: Pos2) -> bool {
-        if self.session.active_sketch.is_some() || self.tool.keeps_own_empty_click() || !self.empty_canvas_at(c) {
+        if self.session.active_sketch.is_some() {
+            if !self.sketch_done_ready() || !self.empty_canvas_at(c) {
+                return false;
+            }
+            self.press_sketch_done();
+            return true;
+        }
+        if self.tool.keeps_own_empty_click() || !self.empty_canvas_at(c) {
             return false;
         }
         // Offset Edge has its own Done, once pulled.
@@ -2470,6 +2476,123 @@ mod world_axis_tests {
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
         assert!(ws.live_step.is_none());
         assert_eq!(ws.session.doc.bodies.len(), 2);
+    }
+
+    /// A sketch on XY with a circle at (10, 10), radius 3, and `more`, left open; the circle picked and `tool` started.
+    fn sketching(more: &[(&str, Value)], tool: ToolKind) -> Workspace {
+        let mut setup = vec![("sketch", json!({ "plane": "xy" })), ("circle", json!({ "center": [10, 10], "radius": 3 }))];
+        setup.extend(more.iter().cloned());
+        let mut ws = ready(&setup);
+        let sketch = ws.session.doc.sketches[0].id;
+        ws.session.active_sketch = Some(sketch);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        ws.start_tool(tool);
+        ws
+    }
+
+    fn curves(ws: &Workspace) -> usize {
+        ws.session.doc.sketches[0].entities.len()
+    }
+
+    fn first_centre(ws: &Workspace) -> glam::DVec2 {
+        match ws.session.doc.sketches[0].entities[0] {
+            shapecraft_doc::SketchEntity::Circle { center, .. } => center,
+            ref e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_makes_the_offset() {
+        let mut ws = sketching(&[], ToolKind::OffsetEdge);
+        let Tool::OffsetEdge(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.distance = 2.0;
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(curves(&ws), 2);
+        assert!(ws.session.active_sketch.is_some());
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_makes_the_linear_pattern() {
+        let mut ws = sketching(&[], ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.spacing = 20.0;
+        t.count = 2;
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(curves(&ws), 2);
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_makes_the_circular_pattern() {
+        let mut ws = sketching(&[("circle", json!({ "center": [0, 0], "radius": 1 }))], ToolKind::CircularPattern);
+        // The second circle is the centre it goes around.
+        click(&mut ws, DVec3::new(1.0, 0.0, 0.0));
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.ready(), "{t:?}");
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(curves(&ws) > 2, "{}", curves(&ws));
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_turns_the_curves() {
+        let mut ws = sketching(&[("line", json!({ "a": [0, 0], "b": [0, 5] }))], ToolKind::RotateAxis);
+        // The line's end at the origin is the point it turns around.
+        click(&mut ws, DVec3::ZERO);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.about.is_some(), "{:?}", t.about);
+        t.angle = 180.0;
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!((first_centre(&ws) - glam::DVec2::new(-10.0, -10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_ends_the_move() {
+        let mut ws = sketching(&[], ToolKind::Move);
+        let Tool::Move(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.items.is_empty());
+        t.value = 5.0;
+        // The move applies live, as a drag does; the tool stays up.
+        ws.commit_tool();
+        assert!(matches!(ws.tool, Tool::Move(_)), "{:?}", ws.tool);
+        assert!((first_centre(&ws) - glam::DVec2::new(15.0, 10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!((first_centre(&ws) - glam::DVec2::new(15.0, 10.0)).length() < 1e-6, "{:?}", first_centre(&ws));
+    }
+
+    #[test]
+    fn an_empty_click_in_a_sketch_leaves_a_tool_that_is_not_ready_open() {
+        let mut ws = sketching(&[], ToolKind::Pattern);
+        let p = empty(&ws);
+        ws.click_at(p, false);
+        assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        assert_eq!(curves(&ws), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_curve_in_a_sketch_does_not_apply_the_tool() {
+        let mut ws = sketching(&[("circle", json!({ "center": [30, 10], "radius": 3 }))], ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.spacing = 20.0;
+        t.count = 2;
+        click(&mut ws, DVec3::new(30.0, 13.0, 0.0));
+        assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        assert_eq!(curves(&ws), 2);
+    }
+
+    #[test]
+    fn a_sketch_point_is_not_empty_canvas() {
+        // An arc's centre: on no curve and in no region.
+        let ws = sketching(&[("arc", json!({ "a": [40, 0], "mid": [50, 10], "b": [60, 0] }))], ToolKind::Pattern);
+        assert!(!ws.empty_canvas_at(ws.to_screen(DVec3::new(50.0, 0.0, 0.0)).unwrap()));
     }
 
     #[test]

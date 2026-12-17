@@ -392,9 +392,7 @@ impl Workspace {
         if let Some(changed) = self.sketch_transform() {
             match self.bottom_actions(ui, changed) {
                 Some("Cancel") => self.escape(),
-                // A move is already applied (live): Done ends it, as Return does.
-                Some(_) if matches!(self.tool, Tool::Move(_)) && self.is_live() => self.finish_live(),
-                Some(_) => self.commit_tool(),
+                Some(_) => self.press_sketch_done(),
                 None => {}
             }
         }
@@ -404,11 +402,29 @@ impl Workspace {
             let pulled = matches!(&self.tool, Tool::OffsetEdge(t) if t.distance.abs() > 1e-9);
             match self.bottom_actions(ui, pulled) {
                 Some("Cancel") => self.escape(),
-                Some(_) => self.commit_tool(),
+                Some(_) => self.press_sketch_done(),
                 None => {}
             }
         }
     }
+    /// Whether a sketch tool's Done is up and would apply it: a sketch transform that changed something, or Offset
+    /// Edge once pulled.
+    pub(super) fn sketch_done_ready(&self) -> bool {
+        self.session.active_sketch.is_some()
+            && (self.sketch_transform() == Some(true) || matches!(&self.tool, Tool::OffsetEdge(t) if t.distance.abs() > 1e-9))
+    }
+
+    /// A sketch tool's Done (and Offset Edge's).
+    pub(super) fn press_sketch_done(&mut self) {
+        // A move or a turn applies live and stays up for more: Done applies it if it isn't yet, then ends it.
+        if !self.is_live() {
+            self.commit_tool();
+        }
+        if self.is_live() {
+            self.finish_live();
+        }
+    }
+
     /// Whether Done does something now (the tools that apply on Done, once they have what they need).
     pub(super) fn done_ready(&self) -> bool {
         // Booleans apply on Done (shown from the start, s11-112).
