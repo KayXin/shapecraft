@@ -1024,8 +1024,9 @@ impl OffsetFaceTool {
             }),
             _ => None,
         };
-        // Several faces just offset: a plain "0 mm" pill, no Total / Radius choice.
-        let kinds = (flat || radius.is_some()) && faces.len() == 1;
+        // Several faces just offset: a plain "0 mm" pill, no Total / Radius choice. Nor is there a Total where no
+        // parallel face lies opposite (a panel's end whose other end is mitred, #162).
+        let kinds = (thickness.is_some() || radius.is_some()) && faces.len() == 1;
         Some(Self { body, faces, distance: 0.0, anchor, dir, dragging: None, thickness, radius, fillet, kinds, whole: false })
     }
 

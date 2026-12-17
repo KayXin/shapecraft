@@ -8,12 +8,14 @@ use shapecraft_kernel::{Aabb, DVec3};
 /// `before` and `after`: (volume, tight bounds). `levels`: each moved face's outward normal and level when it lies
 /// on an analytic plane. `reach`: how far the body before and the one after really go along a normal, (low, high) each;
 /// only asked where the boxes don't settle it, as with a body that isn't square to the axes (its box grows sideways
-/// and behind when a face moves out).
+/// and behind when a face moves out). `loose`: how far apart the body's own parts may lie where they meet (its largest
+/// tolerance): an imported body with rounded coordinates lands that much off when its walls are fitted again (#162).
 pub(crate) fn plausible(
     before: (f64, Aabb),
     levels: &[Option<(DVec3, f64)>],
     distance: f64,
     after: (f64, Aabb),
+    loose: f64,
     reach: impl Fn(DVec3) -> Option<[(f64, f64); 2]>,
 ) -> bool {
     let ((v0, a), (v1, b)) = (before, after);
@@ -22,7 +24,8 @@ pub(crate) fn plausible(
     if !right_way {
         return false;
     }
-    let tol = 1e-6 * (a.max - a.min).length() + 1e-7;
+    let size = (a.max - a.min).length();
+    let tol = 1e-6 * size + 1e-7 + (4.0 * loose).clamp(0.0, 1e-3 * size);
     if distance < 0.0 {
         return (b.min - a.min).min_element() >= -tol && (a.max - b.max).min_element() >= -tol;
     }
@@ -53,7 +56,7 @@ mod tests {
 
     /// As the boxes say: for bodies square to the axes.
     fn plausible(before: (f64, Aabb), levels: &[Option<(DVec3, f64)>], distance: f64, after: (f64, Aabb)) -> bool {
-        super::plausible(before, levels, distance, after, |_| None)
+        super::plausible(before, levels, distance, after, 1e-7, |_| None)
     }
 
     fn bx(min: [f64; 3], max: [f64; 3]) -> Aabb {

@@ -501,6 +501,25 @@ fn moving_faces_raises_a_pocket_floor_and_slides_a_whole_pocket() {
     assert!(s.execute("move_faces", &json!({"body": body.0, "faces": [0], "by": [f64::NAN, 0, 0]})).is_err());
 }
 
+/// A panel from a STEP file whose corners are rounded to a thousandth, as many programs write them: its walls don't quite
+/// meet, so a longer panel lands a hair off at the far end, which was taken for a broken body (#162). Every face moves
+/// both ways, and the walls stay whole (no seam where the new part starts).
+#[test]
+fn faces_of_an_imported_panel_with_rounded_corners_move() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/files/rounded_panel.step");
+    let mut s = session();
+    s.execute("import_file", &json!({"path": file})).unwrap();
+    let body = s.doc.bodies[0].id;
+    let before = volume(&mut s);
+    for (face, by) in [(0, 100.0), (0, -50.0), (1, 100.0), (1, -50.0), (2, 10.0), (3, -30.0), (4, 10.0), (5, -3.0)] {
+        s.execute("offset_face", &json!({"body": body.0, "faces": [face], "distance": by})).unwrap_or_else(|e| panic!("{face} {by}: {e}"));
+        let now = volume(&mut s);
+        assert!((now > before) == (by > 0.0), "{face} {by}: {before} to {now}");
+        assert_eq!(faces_of(&mut s).len(), 6, "{face} {by}");
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
+
 /// Copied faces stay where they are and a second set is made in the same body: a pocket's wall and floor make a
 /// second pocket, a through hole's wall alone a second hole, slid or turned (#161).
 #[test]

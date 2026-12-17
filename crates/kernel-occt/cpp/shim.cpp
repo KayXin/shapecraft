@@ -31,6 +31,7 @@
 #include <BRepOffsetAPI_NormalProjection.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepTools.hxx>
 #include <BinTools.hxx>
@@ -237,10 +238,20 @@ int put_checked(SkShape** out, const TopoDS_Shape& result, const TopoDS_Shape& b
 
 // The result of a boolean with the faces that ended up on the same surface merged, so no seams show where parts met.
 // Merging can throw on a result that is fine (threads of some sizes, #94): it then stays as cut.
-// Whether two planar faces meet along some edge while their planes are a hair apart (parallel, under `tol` off each
-// other) but not the same to OCCT's own precision: a seam the boolean's own merge leaves where a profile's edge was
-// put on a body's edge by way of single-precision display points (4e-7 mm off).
-bool near_coplanar_seam(const TopoDS_Shape& shape, double tol) {
+// How far the directions of two planes may differ for `merge_near_coplanar` to join them: under `tol` over the body's
+// whole size.
+double near_angle(const TopoDS_Shape& shape, double tol) {
+  Bnd_Box box;
+  BRepBndLib::Add(shape, box);
+  if (box.IsVoid()) return 1e-9;
+  return std::min(1e-7, std::max(1e-9, tol / (std::sqrt(box.SquareExtent()) + 1.0)));
+}
+
+// Whether two planar faces meet along some edge while their planes are a hair apart (parallel to `angle`, under `tol`
+// off each other) but not the same to OCCT's own precision: a seam the boolean's own merge leaves where a profile's
+// edge was put on a body's edge by way of single-precision display points (4e-7 mm off), or where a wall came from a
+// file with rounded directions (#162).
+bool near_coplanar_seam(const TopoDS_Shape& shape, double tol, double angle) {
   TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
   TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
   for (int i = 1; i <= edge_faces.Extent(); ++i) {
@@ -249,9 +260,10 @@ bool near_coplanar_seam(const TopoDS_Shape& shape, double tol) {
     BRepAdaptor_Surface a(TopoDS::Face(faces.First())), b(TopoDS::Face(faces.Last()));
     if (a.GetType() != GeomAbs_Plane || b.GetType() != GeomAbs_Plane) continue;
     const gp_Pln pa = a.Plane(), pb = b.Plane();
-    if (!pa.Axis().Direction().IsParallel(pb.Axis().Direction(), 1e-9)) continue;
+    const gp_Dir da = pa.Axis().Direction(), db = pb.Axis().Direction();
+    if (!da.IsParallel(db, angle)) continue;
     const double gap = pa.Distance(pb.Location());
-    if (gap > Precision::Confusion() && gap < tol) return true;
+    if (gap < tol && (gap > Precision::Confusion() || !da.IsParallel(db, Precision::Angular()))) return true;
   }
   return false;
 }
@@ -259,9 +271,11 @@ bool near_coplanar_seam(const TopoDS_Shape& shape, double tol) {
 // `shape` with faces whose planes lie within `tol` of each other merged, when there are such and the merge stays valid.
 TopoDS_Shape merge_near_coplanar(const TopoDS_Shape& shape, double tol) {
   try {
-    if (!near_coplanar_seam(shape, tol)) return shape;
+    const double angle = near_angle(shape, tol);
+    if (!near_coplanar_seam(shape, tol, angle)) return shape;
     ShapeUpgrade_UnifySameDomain unify(shape, Standard_True, Standard_True, Standard_False);
     unify.SetLinearTolerance(tol);
+    unify.SetAngularTolerance(angle);
     unify.Build();
     TopoDS_Shape merged = unify.Shape();
     if (merged.IsNull()) return shape;
@@ -3341,6 +3355,15 @@ int sk_offset_planar_walls(const SkShape* s, const uint32_t* ids, size_t n, doub
     BRepCheck_Analyzer check(r);
     if (!check.IsValid()) return fail("offset failed");
     return put(out, r);
+  });
+}
+
+// The largest tolerance of the shape's faces, edges and corners: how far apart its parts may lie where they meet.
+int sk_max_tolerance(const SkShape* s, double* out) {
+  return guard([&] {
+    ShapeAnalysis_ShapeTolerance t;
+    *out = t.Tolerance(s->shape, 1);
+    return 0;
   });
 }
 
