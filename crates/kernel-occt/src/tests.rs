@@ -530,6 +530,90 @@ fn a_lemon_torus_keeps_its_signed_radius_and_surface_parameters() {
     }
 }
 
+/// A ring thicker than its hole crosses itself on its axis. A face there is the small cap inside its edge, not the rest
+/// of the ring: the dimple at the bottom of a drilled hole came in as a ball around it.
+#[test]
+fn a_cap_at_the_pole_of_a_self_crossing_ring_stays_small() {
+    use shapecraft_kernel::brep::*;
+    let kernel = k();
+    let (minor, r) = (5.0f64, 0.5f64);
+    for major in [2.0f64, -2.0] {
+        // The height of the cap at a distance from the axis: a dimple on the outer part, a tip on the inner.
+        let top = |d: f64| (minor * minor - (major - d).powi(2)).sqrt();
+        let circle = |z: f64| Curve::Circle { center: DVec3::Z * z, normal: DVec3::Z, x: DVec3::X, radius: r };
+        let rim = |edge, forward| vec![Fin { edge, forward, pcurve: None }];
+        let face = |surface, loops| Face { surface, flip: false, loops, color: None };
+        let edge = |c| Edge { curve: Some(c), reversed: false, start: None, end: None, tolerance: None };
+        let rod = Brep {
+            kind: BodyKind::Solid,
+            surfaces: vec![
+                Surface::Torus { center: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, major, minor },
+                Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: r },
+                Surface::Plane { origin: DVec3::ZERO, normal: -DVec3::Z, x: DVec3::X },
+            ],
+            curves: vec![circle(top(r)), circle(0.0)],
+            edges: vec![edge(0), edge(1)],
+            faces: vec![face(0, vec![rim(0, true)]), face(1, vec![rim(0, false), rim(1, true)]), face(2, vec![rim(1, false)])],
+            shells: vec![vec![0, 1, 2]],
+            ..Brep::default()
+        };
+        let n = 2000;
+        let volume: f64 =
+            (0..n).map(|i| (f64::from(i) + 0.5) * r / f64::from(n)).map(|d| std::f64::consts::TAU * d * top(d) * r / f64::from(n)).sum();
+        let shape = kernel.from_brep(&rod).unwrap();
+        for _ in 0..2 {
+            let shape = kernel.from_brep(&kernel.to_brep(&shape).unwrap().remove(0)).unwrap();
+            let found = kernel.mass_props(&shape).unwrap().volume;
+            assert!((found - volume).abs() < 1e-5, "{major}: {found} for {volume}");
+            let (lo, hi) = kernel.tessellate(&shape, 0.02).unwrap().bounds().unwrap();
+            assert!(lo[2] > -1e-4 && f64::from(hi[2]) < top(r).max(top(0.0)) + 1e-4, "{major}: {lo:?} {hi:?}");
+        }
+        let found = kernel.mass_props(&shape).unwrap().volume;
+        assert!((found - volume).abs() < 1e-5, "{major}: {found} for {volume}");
+    }
+}
+
+/// A rim in two halves on one closed curve: one of them runs over the place where the curve starts.
+#[test]
+fn half_a_ring_can_run_over_its_start() {
+    use shapecraft_kernel::brep::*;
+    let kernel = k();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)];
+    let top = Curve::BSpline(Nurbs {
+        degree: 2,
+        poles: corners.iter().map(|(x, y)| DVec3::new(*x, *y, 1.0)).collect(),
+        weights: Some((0..9).map(|i| if i % 2 == 0 { 1.0 } else { half }).collect()),
+        knots: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+        mults: vec![3, 2, 2, 2, 3],
+        periodic: false,
+    });
+    let fin = |edge, forward| Fin { edge, forward, pcurve: None };
+    let face = |surface, loops| Face { surface, flip: false, loops, color: None };
+    let edge = |curve, start, end| Edge { curve: Some(curve), reversed: false, start, end, tolerance: None };
+    let rod = Brep {
+        kind: BodyKind::Solid,
+        surfaces: vec![
+            Surface::Cylinder { origin: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: 1.0 },
+            Surface::Plane { origin: DVec3::Z, normal: DVec3::Z, x: DVec3::X },
+            Surface::Plane { origin: DVec3::ZERO, normal: -DVec3::Z, x: DVec3::X },
+        ],
+        curves: vec![top, Curve::Circle { center: DVec3::ZERO, normal: DVec3::Z, x: DVec3::X, radius: 1.0 }],
+        vertices: vec![DVec3::new(0.0, 1.0, 1.0), DVec3::new(0.0, -1.0, 1.0)],
+        edges: vec![edge(0, Some(0), Some(1)), edge(0, Some(1), Some(0)), edge(1, None, None)],
+        faces: vec![
+            face(0, vec![vec![fin(1, false), fin(0, false)], vec![fin(2, true)]]),
+            face(1, vec![vec![fin(0, true), fin(1, true)]]),
+            face(2, vec![vec![fin(2, false)]]),
+        ],
+        shells: vec![vec![0, 1, 2]],
+    };
+    let shape = kernel.from_brep(&rod).unwrap();
+    let props = kernel.mass_props(&shape).unwrap();
+    assert!((props.volume - std::f64::consts::PI).abs() < 5e-3, "{}", props.volume);
+    assert!((props.area - 4.0 * std::f64::consts::PI).abs() < 5e-3, "{}", props.area);
+}
+
 #[test]
 fn unused_offset_of_a_creased_surface_does_not_block_a_solid() {
     use shapecraft_kernel::brep::{NurbsSurface, Surface};

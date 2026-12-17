@@ -72,6 +72,8 @@ struct Cx<'a> {
     f: &'a XtFile,
     b: Brep,
     surfaces: HashMap<u32, (usize, bool)>,
+    /// The rolling-ball blends among the built surfaces.
+    balls: blend::Balls,
     curves: HashMap<u32, (usize, bool)>,
     vertices: HashMap<u32, usize>,
     edges: HashMap<u32, usize>,
@@ -164,6 +166,56 @@ impl<'a> Cx<'a> {
             self.corners = Some(map);
         }
         self.corners.as_ref().and_then(|m| m.get(&p)).cloned().unwrap_or_default()
+    }
+
+    /// The middles of the arcs that bound the faces on surface `p`. Two fillets that go halfway round the same pipe have
+    /// the same corners; these tell which half each has.
+    fn arc_middles(&mut self, p: u32) -> Vec<DVec3> {
+        let mut edges: Vec<u32> = Vec::new();
+        for face in self.f.nodes.iter().filter(|n| self.f.type_name(n.ty) == "FACE" && self.ptr(n, "surface") == p) {
+            let mut lp = self.ptr(face, "loop");
+            for _ in 0..1 << 16 {
+                let Some(l) = self.node(lp) else { break };
+                let first = self.ptr(l, "fin");
+                let mut fp = first;
+                for _ in 0..1 << 16 {
+                    let Some(fin) = self.node(fp) else { break };
+                    edges.push(self.ptr(fin, "edge"));
+                    fp = self.ptr(fin, "forward");
+                    if fp == first {
+                        break;
+                    }
+                }
+                lp = self.ptr(l, "next");
+            }
+        }
+        edges.into_iter().filter_map(|e| self.arc_middle(e)).collect()
+    }
+
+    fn arc_middle(&mut self, edge: u32) -> Option<DVec3> {
+        let n = self.node(edge)?;
+        let cp = self.ptr(n, "curve");
+        if !matches!(self.node(cp).map(|c| self.f.type_name(c.ty)), Some("CIRCLE" | "ELLIPSE")) {
+            return None;
+        }
+        let fins = self.edge_fins(n);
+        let at = |minus: bool| {
+            let fin = fins.iter().find(|f| self.minus(f, "sense") == minus)?;
+            let point = self.node(self.ptr(self.node(self.ptr(fin, "vertex"))?, "point"))?;
+            self.vec(point, "pvec").ok().map(|p| p * MM)
+        };
+        let (start, end) = (at(true)?, at(false)?);
+        let (curve, reversed) = self.curve(cp).ok()?;
+        let (center, normal, x, major, minor) = match self.b.curves.get(curve)? {
+            Curve::Circle { center, normal, x, radius } => (*center, *normal, *x, *radius, *radius),
+            Curve::Ellipse { center, normal, x, major, minor } => (*center, *normal, *x, *major, *minor),
+            _ => return None,
+        };
+        let y = normal.cross(x);
+        let angle = |p: DVec3| ((p - center).dot(y) / minor).atan2((p - center).dot(x) / major);
+        let (from, to) = if reversed { (angle(end), angle(start)) } else { (angle(start), angle(end)) };
+        let (sin, cos) = (from + (to - from).rem_euclid(std::f64::consts::TAU) / 2.0).sin_cos();
+        Some(center + major * cos * x + minor * sin * y)
     }
 
     /// Surface index in the B-rep and whether its natural normal points opposite the file's.
@@ -267,8 +319,13 @@ impl<'a> Cx<'a> {
                     }
                     _ => return Err(bad(format!("blend #{p} has a spine we can't follow yet"))),
                 };
-                let near = self.face_corners(p);
-                let s = blend::rolling_ball(&self.b.surfaces, supports, &centers, &near).map_err(|e| bad(format!("blend #{p}: {e}")))?;
+                let mut near = self.face_corners(p);
+                near.extend(self.arc_middles(p));
+                let surfaces = blend::Set { list: &self.b.surfaces, balls: &self.balls };
+                let s = blend::rolling_ball(surfaces, supports, &centers, &near).map_err(|e| bad(format!("blend #{p}: {e}")))?;
+                if let Some(side) = blend::ball_side(surfaces, supports, &s) {
+                    self.balls.insert(self.b.surfaces.len(), (supports, side));
+                }
                 (Surface::BSpline(s), !reversed)
             }
             "BLENDED_EDGE" => {
@@ -441,23 +498,27 @@ impl<'a> Cx<'a> {
                 return Ok(out);
             }
             "SP_CURVE" => {
-                let (surface, _) = self.surface(self.ptr(n, "surface"))?;
-                let map = self.uv_map(self.ptr(n, "surface")).ok_or_else(|| bad(format!("SP-curve #{p} on a surface we can't map")))?;
-                let (nb, dim) = self.nurbs_curve(self.node(self.ptr(n, "b_curve")).map(|b| self.ptr(b, "nurbs")).unwrap_or(0))?;
-                if dim != 2 {
-                    return Err(bad("SP-curve must be 2D"));
-                }
-                Curve::OnSurface {
-                    surface,
-                    uv: Nurbs {
-                        degree: nb.degree,
-                        // An affine map of the poles is the same map of the curve.
-                        poles: nb.poles.iter().map(|c| map.apply(DVec2::new(c[0], c[1]))).collect(),
-                        weights: nb.weights,
-                        knots: nb.knots,
-                        mults: nb.mults,
-                        periodic: false,
-                    },
+                if self.on_blend(p) {
+                    Curve::Through(self.curve_on_blend(n)?)
+                } else {
+                    let (surface, _) = self.surface(self.ptr(n, "surface"))?;
+                    let map = self.uv_map(self.ptr(n, "surface")).ok_or_else(|| bad(format!("SP-curve #{p} on a surface we can't map")))?;
+                    let (nb, dim) = self.nurbs_curve(self.node(self.ptr(n, "b_curve")).map(|b| self.ptr(b, "nurbs")).unwrap_or(0))?;
+                    if dim != 2 {
+                        return Err(bad("SP-curve must be 2D"));
+                    }
+                    Curve::OnSurface {
+                        surface,
+                        uv: Nurbs {
+                            degree: nb.degree,
+                            // An affine map of the poles is the same map of the curve.
+                            poles: nb.poles.iter().map(|c| map.apply(DVec2::new(c[0], c[1]))).collect(),
+                            weights: nb.weights,
+                            knots: nb.knots,
+                            mults: nb.mults,
+                            periodic: false,
+                        },
+                    }
                 }
             }
             "INTERSECTION" => {
@@ -486,6 +547,68 @@ impl<'a> Cx<'a> {
         Ok((i, reversed))
     }
 
+    /// The surface an SP-curve lies on, through a trimmed curve.
+    fn under(&self, c: u32) -> Option<&'a Node> {
+        let mut n = self.node(c);
+        for _ in 0..4 {
+            match n {
+                Some(x) if self.f.type_name(x.ty) == "TRIMMED_CURVE" => n = self.node(self.ptr(x, "basis_curve")),
+                _ => break,
+            }
+        }
+        n.filter(|x| self.f.type_name(x.ty) == "SP_CURVE").and_then(|x| self.node(self.ptr(x, "surface")))
+    }
+
+    fn on_blend(&self, c: u32) -> bool {
+        self.under(c).is_some_and(|s| self.f.type_name(s.ty) == "BLENDED_EDGE")
+    }
+
+    /// Points along an SP-curve on a rolling-ball blend.
+    fn curve_on_blend(&mut self, n: &Node) -> Result<Vec<DVec3>> {
+        let blend = self.node(self.ptr(n, "surface")).ok_or_else(|| bad("SP-curve without a surface"))?;
+        let spine = self.node(self.ptr(blend, "spine")).filter(|s| self.f.type_name(s.ty) == "INTERSECTION");
+        let chart = spine.and_then(|s| self.node(self.ptr(s, "chart"))).ok_or_else(|| bad("curve on a blend whose spine has no chart"))?;
+        let centers: Vec<DVec3> = match self.get(chart, "hvec") {
+            Some(Val::Arr(a)) => a
+                .iter()
+                .filter_map(|h| match h {
+                    Val::Reals(r) if r.len() >= 3 => Some(DVec3::new(r[0], r[1], r[2]) * MM),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let (base, scale) = (self.real(chart, "base_parameter")? * MM, self.real(chart, "base_scale")?);
+        let supports = self.blend_supports(blend)?;
+        let (uv, dim) = self.nurbs_curve(self.node(self.ptr(n, "b_curve")).map(|b| self.ptr(b, "nurbs")).unwrap_or(0))?;
+        if dim != 2 {
+            return Err(bad("SP-curve must be 2D"));
+        }
+        let surfaces = blend::Set { list: &self.b.surfaces, balls: &self.balls };
+        let path = blend::Path::new(surfaces, supports, &centers, base, scale)
+            .ok_or_else(|| bad("blend's spine has no parameter we can follow"))?;
+        // v runs from the second support to the first, the other way where the spine is turned round (measured: the ends
+        // then meet the edges' corners).
+        let turned = spine.is_some_and(|s| self.minus(s, "sense"));
+        let full = nurbs::expand(&uv.knots, &uv.mults);
+        let (from, to) = (uv.knots.first().copied().unwrap_or(0.0), uv.knots.last().copied().unwrap_or(1.0));
+        let pieces = 24.max(uv.poles.len() * 4).min(400);
+        let points: Option<Vec<DVec3>> = (0..=pieces)
+            .map(|k| {
+                let basis = nurbs::basis_all(&full, uv.degree as usize, from + (to - from) * k as f64 / pieces as f64);
+                let (mut at, mut w) = (DVec2::ZERO, 0.0);
+                for (i, (b, pole)) in basis.iter().zip(&uv.poles).enumerate() {
+                    let b = b * uv.weights.as_ref().map_or(1.0, |w| w.get(i).copied().unwrap_or(1.0));
+                    at += b * DVec2::new(*pole.first()?, *pole.get(1)?);
+                    w += b;
+                }
+                let at = at / w;
+                path.point(at.x * MM, if turned { at.y } else { 1.0 - at.y })
+            })
+            .collect();
+        points.ok_or_else(|| bad("curve on a blend leaves it"))
+    }
+
     /// A fin's own SP-curve (a tolerant edge's fins carry one each) when it lies in the face's surface.
     fn fin_pcurve(&mut self, c: u32, surface: usize) -> Option<usize> {
         if c == 0 {
@@ -498,15 +621,7 @@ impl<'a> Cx<'a> {
     /// How hard projecting onto the surface under an SP-curve (through a trimmed curve) is, lowest first sorted
     /// last: planes 0, other elementary surfaces 1, anything else 2 (returned negated for an ascending sort).
     fn projection_cost(&self, c: u32) -> i32 {
-        let mut n = self.node(c);
-        for _ in 0..4 {
-            match n {
-                Some(x) if self.f.type_name(x.ty) == "TRIMMED_CURVE" => n = self.node(self.ptr(x, "basis_curve")),
-                _ => break,
-            }
-        }
-        let surface = n.filter(|x| self.f.type_name(x.ty) == "SP_CURVE").and_then(|x| self.node(self.ptr(x, "surface")));
-        -match surface.map(|s| self.f.type_name(s.ty)) {
+        -match self.under(c).map(|s| self.f.type_name(s.ty)) {
             Some("PLANE") => 0,
             Some("CYLINDER" | "CONE" | "SPHERE" | "TORUS") => 1,
             _ => 2,
@@ -547,6 +662,17 @@ impl<'a> Cx<'a> {
         })
     }
 
+    /// Whether points are put on this surface (or the one it's offset from) as the file has it, where that's a blend.
+    fn exact(&self, mut s: usize) -> bool {
+        for _ in 0..8 {
+            match self.b.surfaces.get(s) {
+                Some(Surface::Offset { basis, .. }) => s = *basis,
+                _ => break,
+            }
+        }
+        self.balls.contains_key(&s)
+    }
+
     /// A blend's supports, each with the offset that carries it through the ball's center.
     fn blend_supports(&mut self, n: &Node) -> Result<[Support; 2]> {
         let ptrs = match self.get(n, "surface") {
@@ -570,20 +696,24 @@ impl<'a> Cx<'a> {
                     Some(Val::Arr(a)) if a.len() == 2 => [a[0].ptr(), a[1].ptr()],
                     _ => return Err(bad("edge blend without two supports")),
                 };
-                let (Ok((a, false)), Ok((b, false))) = (self.surface(a), self.surface(b)) else {
-                    return Err(bad("blend on an edge between surfaces whose normal we turn"));
+                let (Ok((a, fa)), Ok((b, fb))) = (self.surface(a), self.surface(b)) else {
+                    return Err(bad("blend on an edge between surfaces we can't build"));
                 };
+                // Nothing is offset along these, so the way they face doesn't matter; that they're exact does.
+                if (fa && !self.exact(a)) || (fb && !self.exact(b)) {
+                    return Err(bad("blend on an edge between surfaces whose normal we turn"));
+                }
                 out[k] = Support::Edge(a, b, range[k] * MM);
                 continue;
             }
             let (s, flip) = self.surface(ptrs[k])?;
-            // (Tried: offsetting along our turned normal builds these, but a blend rolled on our approximation of
-            // another blend lands up to a millimeter off; refuse rather than build a bad solid.)
-            if flip {
+            // A blend rolled on our approximation of another lands up to a millimeter off: only on the pipe itself.
+            if flip && !self.exact(s) {
                 return Err(bad("blend on a surface whose normal we turn"));
             }
+            let along = if flip { -1.0 } else { 1.0 };
             let sense = if self.node(ptrs[k]).is_some_and(|sn| self.minus(sn, "sense")) { -1.0 } else { 1.0 };
-            out[k] = Support::Surface(s, range[k] * MM * sense);
+            out[k] = Support::Surface(s, range[k] * MM * sense * along);
         }
         Ok(out)
     }
@@ -609,14 +739,17 @@ impl<'a> Cx<'a> {
                 return Ok(None);
             }
             let Ok(s) = self.blend_supports(blend) else { return Ok(None) };
-            let Ok((x, false)) = self.surface(support) else { return Ok(None) };
+            let Ok((x, flip)) = self.surface(support) else { return Ok(None) };
+            if flip && !self.exact(x) {
+                return Ok(None);
+            }
             let Some(off) = s.iter().find_map(|k| match *k {
                 Support::Surface(k, off) if k == x => Some(off),
                 _ => None,
             }) else {
                 return Ok(None);
             };
-            let surfaces = &self.b.surfaces;
+            let surfaces = blend::Set { list: &self.b.surfaces, balls: &self.balls };
             // The ball touching the support at p has its center straight out from p.
             return Ok(blend::densify(chart, 32, |p| {
                 let (f, n) = blend::project(surfaces, x, p)?;
@@ -640,7 +773,7 @@ impl<'a> Cx<'a> {
             };
             let Ok(s) = self.blend_supports(blend) else { return Ok(None) };
             let Ok((other, _)) = self.surface(other) else { return Ok(None) };
-            let surfaces = &self.b.surfaces;
+            let surfaces = blend::Set { list: &self.b.surfaces, balls: &self.balls };
             if local_only(surfaces, other) {
                 return Ok(None);
             }
@@ -648,8 +781,11 @@ impl<'a> Cx<'a> {
                 blend::meet(|p| blend::project(surfaces, other, p), |p| blend::on_ball(surfaces, s, p), p)
             }));
         }
-        let (Ok((a, false)), Ok((b, false))) = (self.surface(ptrs[0]), self.surface(ptrs[1])) else { return Ok(None) };
-        let surfaces = &self.b.surfaces;
+        let (Ok((a, fa)), Ok((b, fb))) = (self.surface(ptrs[0]), self.surface(ptrs[1])) else { return Ok(None) };
+        if (fa && !self.exact(a)) || (fb && !self.exact(b)) {
+            return Ok(None);
+        }
+        let surfaces = blend::Set { list: &self.b.surfaces, balls: &self.balls };
         let exact = |p: DVec3| blend::on_both(surfaces, Support::Surface(a, 0.0), Support::Surface(b, 0.0), p);
         if [a, b].into_iter().any(|k| local_only(surfaces, k)) {
             // A coarse chart (points 270 mm apart seen, the curve between them 1.6 mm off) is still worth refining
@@ -721,6 +857,8 @@ impl<'a> Cx<'a> {
                 let size = |c: u32| fins.iter().find(|f| self.ptr(f, "curve") == c).map_or(f64::MAX, |f| self.face_span(f));
                 cands.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
             }
+            // One on a blend is followed point by point: only where there's no other.
+            cands.sort_by_key(|&c| self.on_blend(c));
             let mut found = Err(bad(format!("edge #{p} has no curve")));
             for c in cands {
                 found = self.curve(c);
@@ -859,6 +997,7 @@ fn body(f: &XtFile, n: &Node, bare: bool) -> Result<Body> {
         f,
         b: Brep::default(),
         surfaces: HashMap::new(),
+        balls: blend::Balls::new(),
         curves: HashMap::new(),
         vertices: HashMap::new(),
         edges: HashMap::new(),
@@ -1616,12 +1755,12 @@ fn comb(cx: &Cx<'_>, comb: &Node, count_field: &str) -> Vec<f64> {
 /// Closest points on a spline surface (or an offset of one) are only local: on a thread's flank they can jump a turn,
 /// round a closed duct they land on the far side. An intersection keeps its chart there (blends still use them, near
 /// their supports).
-fn local_only(surfaces: &[Surface], mut k: usize) -> bool {
+fn local_only(surfaces: blend::Set<'_>, mut k: usize) -> bool {
     // An offset is as local as the surface under it.
     for _ in 0..8 {
-        match surfaces.get(k) {
+        match surfaces.list.get(k) {
             Some(Surface::Offset { basis, .. }) => k = *basis,
-            other => return matches!(other, Some(Surface::BSpline(_))),
+            other => return matches!(other, Some(Surface::BSpline(_))) && !surfaces.balls.contains_key(&k),
         }
     }
     true

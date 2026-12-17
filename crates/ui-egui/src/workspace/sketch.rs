@@ -196,7 +196,7 @@ impl Workspace {
                 && matches!(&self.tool, Tool::Scale(t) if t.items.is_empty() && t.edge.is_none() && t.face.is_none())
                 && self.session.selection.iter().any(|p| matches!(p, Pick::Region { .. } | Pick::SketchEntity { .. }))
             || self.session.active_sketch.is_none()
-                && (matches!(self.tool, Tool::Await { kind: ToolKind::OffsetEdge | ToolKind::Trim, .. } | Tool::BodyEdgeOffset(_))
+                && (matches!(self.tool, Tool::Await { kind: ToolKind::OffsetEdge, .. } | Tool::BodyEdgeOffset(_) | Tool::Trim { .. } | Tool::Extend { .. })
                     || matches!(&self.tool, Tool::Onto(t) if t.sketch))
     }
 
@@ -253,7 +253,7 @@ impl Workspace {
         }
     }
 
-    /// A shown sketch with curves lying on the plane through `origin` square to `normal`: Space over that plane opens
+    /// A shown sketch with curves lying on the plane through `origin` square to `normal`: starting a sketch there opens
     /// it instead of starting another (s24 matrix).
     pub(super) fn shown_sketch_on(&self, origin: glam::DVec3, normal: glam::DVec3) -> Option<ItemId> {
         let n = normal.try_normalize()?;
@@ -278,8 +278,37 @@ impl Workspace {
         true
     }
 
-    /// Starts a sketch where the user clicked, without turning the camera or closing History.
+    /// Opens the shown sketch already on the plane a new one would be started on, so its curves can be worked on
+    /// instead of lying under an empty sketch that takes no part in them (#176).
+    fn continue_sketch_on(&mut self, params: &Value) -> bool {
+        use glam::DVec3;
+        let id = |key: &str| params.get(key).and_then(Value::as_u64);
+        let vec = |key: &str| params.get(key).and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok()).map(DVec3::from);
+        let on = if let Some((body, face)) = id("body").zip(id("face")) {
+            let shape = self.session.doc.body(ItemId(body)).map(|b| b.shape.clone());
+            shape.and_then(|s| self.session.kernel.face_plane(&s, face as u32).ok().flatten()).map(|p| (p.origin, p.normal))
+        } else if let Some(plane) = id("construction") {
+            self.session.doc.plane(ItemId(plane)).map(|p| (p.plane.origin, p.plane.normal()))
+        } else if let Some(name) = params.get("plane").and_then(Value::as_str) {
+            let normal = match name {
+                "xy" => DVec3::Z,
+                "xz" => DVec3::Y,
+                _ => DVec3::X,
+            };
+            Some((DVec3::ZERO, normal))
+        } else {
+            vec("origin").zip(vec("normal"))
+        };
+        on.and_then(|(origin, normal)| self.shown_sketch_on(origin, normal)).is_some_and(|sk| self.open_sketch_in_place(sk))
+    }
+
+    /// Starts a sketch where the user clicked, or goes on with the one there, without turning the camera or closing
+    /// History. Only a new one arms Line when no tool was waiting.
     pub(super) fn start_sketch_in_place(&mut self, params: Value) -> bool {
+        if self.continue_sketch_on(&params) {
+            self.tool = self.pending_tool.take().map_or(Tool::Idle, |kind| self.sketch_tool(kind));
+            return true;
+        }
         if self.run("sketch", params).is_none() {
             return false;
         }
@@ -324,7 +353,8 @@ impl Workspace {
     /// click: turns to the plane (a face is framed too) with Line armed, and nothing drawn yet.
     pub fn start_sketch_on(&mut self, params: Value) -> bool {
         let face = params.get("body").and_then(Value::as_u64).zip(params.get("face").and_then(Value::as_u64));
-        if self.run("sketch", params).is_none() {
+        let there = self.continue_sketch_on(&params);
+        if !there && self.run("sketch", params).is_none() {
             return false;
         }
         if let Some(sk) = self.session.active_sketch() {
@@ -334,10 +364,48 @@ impl Workspace {
                 self.frame_face(plane, ItemId(body), face as u32);
             }
         }
-        // As observed, a new sketch starts with Line armed unless another sketch tool was waiting for the plane.
-        let kind = self.pending_tool.take().unwrap_or(ToolKind::Line);
-        self.tool = self.sketch_tool(kind);
+        // A new sketch starts with Line armed unless another sketch tool was waiting for the plane.
+        let kind = self.pending_tool.take().or((!there).then_some(ToolKind::Line));
+        self.tool = kind.map_or(Tool::Idle, |kind| self.sketch_tool(kind));
         true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod same_plane_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// #176: Sketch on a plane that has a shown sketch goes on with that one, so Trim reaches its curves. Another plane,
+    /// or a hidden sketch, gives a new one.
+    #[test]
+    fn a_sketch_on_the_same_plane_goes_on_with_the_one_there() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Again");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap();
+        s.execute("line", &json!({"a": [-20, 0], "b": [20, 0]})).unwrap();
+        let first = s.active_sketch.unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert!(ws.start_sketch_on(json!({ "plane": "xy" })));
+        assert_eq!(ws.session.active_sketch, Some(first));
+        assert!(matches!(ws.tool, Tool::Idle), "no tool armed over what's there");
+        ws.run("trim", json!({ "entity": 1, "at": [0, 0] })).unwrap();
+        assert_eq!(ws.session.doc.sketches[0].entities.len(), 3, "the middle is cut out of the line");
+        ws.run("exit_sketching", json!({}));
+        // With a tool waiting, that tool draws in it.
+        ws.pending_tool = Some(ToolKind::Circle);
+        assert!(ws.start_sketch_in_place(json!({ "plane": "xy" })));
+        assert_eq!(ws.session.active_sketch, Some(first));
+        assert!(matches!(ws.tool, Tool::Circle { .. }));
+        ws.run("exit_sketching", json!({}));
+        assert!(ws.start_sketch_on(json!({ "plane": "xz" })));
+        assert_ne!(ws.session.active_sketch, Some(first), "another plane");
+        ws.run("exit_sketching", json!({}));
+        ws.run("show_hide", json!({ "items": [first.0], "visible": false }));
+        assert!(ws.start_sketch_on(json!({ "plane": "xy" })));
+        assert_ne!(ws.session.active_sketch, Some(first), "a hidden sketch stays as it is");
     }
 }
 

@@ -798,12 +798,12 @@ impl Workspace {
                     }
                 }
             }
-            Tool::Trim { target: Some((entity, at)) } => {
-                let _ = self.run("trim", json!({ "entity": entity, "at": [at.x, at.y] }));
+            Tool::Trim { target: Some((sketch, entity, at)) } => {
+                let _ = self.run("trim", self.on_curve_params(sketch, entity, at));
                 self.tool = Tool::Trim { target: None };
             }
-            Tool::Extend { target: Some((entity, at)), from } => {
-                let _ = self.run("extend", json!({ "entity": entity, "at": [at.x, at.y] }));
+            Tool::Extend { target: Some((sketch, entity, at)), from } => {
+                let _ = self.run("extend", self.on_curve_params(sketch, entity, at));
                 self.tool = Tool::Extend { target: None, from };
             }
             // A click on nothing ends it.

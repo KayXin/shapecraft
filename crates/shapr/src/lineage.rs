@@ -68,8 +68,8 @@ impl<'a> Lineage<'a> {
         it
     }
 
-    /// The material the body of this name shows.
-    pub(crate) fn material(&self, body: i64) -> Option<i64> {
+    /// The material the body of this name shows, after the id of the setting that says so.
+    pub(crate) fn material(&self, body: i64) -> Option<(i64, i64)> {
         let (mut body, mut until) = (body, usize::MAX);
         let mut newest: Option<(i64, i64)> = None;
         for _ in 0..DEEPEST {
@@ -86,7 +86,7 @@ impl<'a> Lineage<'a> {
             let (Some(&from), Some(&at)) = (self.copied.get(&node), self.order.get(&node)) else { break };
             (body, until) = (from, until.min(at));
         }
-        newest.map(|n| n.1)
+        newest
     }
 
     /// Whether `body` is an earlier form of the one made of `made`.
@@ -181,7 +181,7 @@ mod tests {
             step(4, "Mirror", vec![(90, picks(21))]),
             step(5, "Union", vec![]),
         ];
-        let shown = |set: &[(i64, i64, i64, i64)], body| Lineage::new(&c, &steps, set.iter().copied()).material(body);
+        let shown = |set: &[(i64, i64, i64, i64)], body| Lineage::new(&c, &steps, set.iter().copied()).material(body).map(|m| m.1);
         // Set on the first form last: it wins over an older one on the body as it is now.
         assert_eq!(shown(&[(21, 3, 100, 7), (20, 2, 200, 8)], 21), Some(8));
         assert_eq!(shown(&[(21, 3, 300, 7), (20, 2, 200, 8)], 21), Some(7));

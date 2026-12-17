@@ -138,14 +138,14 @@ pub enum Tool {
     Loft(LoftTool),
     Sweep(SweepTool),
     Fill(FillTool),
-    /// The sketch curve under the cursor and where on it (sketch coordinates).
+    /// The curve under the cursor (of any shown sketch, open or not: #176) and where on it (sketch coordinates).
     Trim {
-        target: Option<(u32, DVec2)>,
+        target: Option<(ItemId, u32, DVec2)>,
     },
     /// The line or arc under the cursor and where on it; `from`: how many undo steps there were when it started (Escape
     /// goes back there).
     Extend {
-        target: Option<(u32, DVec2)>,
+        target: Option<(ItemId, u32, DVec2)>,
         from: usize,
     },
     OffsetEdge(OffsetEdgeTool),

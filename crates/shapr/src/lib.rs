@@ -11,6 +11,9 @@ mod json_nodes;
 mod legacy;
 mod lineage;
 mod materials;
+mod painted;
+mod same_names;
+mod whose;
 pub mod write;
 pub mod zip;
 
@@ -99,6 +102,22 @@ pub struct Db {
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Deletes the databases of sessions that ended before they could (a crash, a power cut): a large project's is gigabytes.
+fn remove_left_behind(dir: &Path, older_than: std::time::Duration) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let ours = name.to_str().and_then(|n| n.strip_prefix("shapecraft-shapr-")).and_then(|n| n.split_once(".db"));
+        let ours = ours.is_some_and(|(id, end)| {
+            let numbers = id.split('-').filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).count();
+            numbers == 2 && id.split('-').count() == 2 && ["", "-journal", "-wal", "-shm"].contains(&end)
+        });
+        let age = || file.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if ours && age().is_some_and(|a| a >= older_than) {
+            std::fs::remove_file(file.path()).ok();
+        }
+    }
+}
+
 impl Db {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let path = Self::fresh_path();
@@ -151,7 +170,11 @@ impl Db {
 
     fn fresh_path() -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("shapecraft-shapr-{}-{n}.db", std::process::id()))
+        let dir = std::env::temp_dir();
+        if n == 0 {
+            remove_left_behind(&dir, std::time::Duration::from_secs(24 * 3600));
+        }
+        dir.join(format!("shapecraft-shapr-{}-{n}.db", std::process::id()))
     }
 
     /// The database file as it is now.
@@ -469,6 +492,8 @@ pub struct Item {
     pub hidden: bool,
     /// Its material's base colour (0–1), when it isn't Shapr3D's default grey.
     pub color: Option<[f32; 3]>,
+    /// The id of the setting that gave it its material (a newer one is higher), 0 when none did.
+    pub color_set: i64,
 }
 
 /// A column's value as it lies in the file. SQLite lets a TEXT cell hold any bytes (the 2024 releases keep binary
@@ -680,7 +705,9 @@ impl Project {
             p.pictures = pictures(c);
             return Ok(p);
         }
+        let same = same_names::SameNames::merge(c)?;
         p.steps = history_steps(c)?;
+        p.steps.iter_mut().flat_map(|s| &mut s.params).for_each(|(_, v)| same.in_param(v));
         {
             let mut q = c.prepare("SELECT FolderID, FolderName, Hidden, NamedChildren FROM HistoryFolders")?;
             let rows = q.query_map([], |r| Ok((text(r.get(0)?), text(r.get(1)?), r.get::<_, Option<bool>>(2)?, text(r.get(3)?))))?;
@@ -705,25 +732,30 @@ impl Project {
                 .and_then(|b| String::from_utf8(b).ok());
         }
         p.items = items(c, &p.steps, &p.folders, &mut p.item_by_meta)?;
+        let listed = listed(c, &p.folders, &mut p.item_by_meta)?;
         p.pictures = pictures(c);
         p.sketches = sketches(c)?;
         p.extrudes = extrudes(c, &p.steps, &p.items)?;
         let unreadable;
-        let paint = FacePaint::read(c, &p.steps)?;
+        let paint = FacePaint::read(c, &p.steps, &same)?;
         (p.bodies, unreadable) = current_bodies(c, &paint)?;
         let gone = drop_removed(c, &p.steps, &mut Vec::new())?;
         // Imported bodies the file keeps no revision data for (it keeps revision blocks only for bodies that were
         // rebuilt): they come from their prototypes, beside the cached ones, so the project opens complete.
         let (extra_bodies, extra_unreadable) = uncovered_import_bodies(c, &p.steps, &gone)?;
         p.bodies.extend(extra_bodies);
-        name_bodies(c, &p.steps, &p.items, &gone, &mut p.bodies)?;
+        name_bodies(c, &same, &p.steps, (&p.items, &listed), &gone, &mut p.bodies)?;
         kept_items(c, &mut p.bodies)?;
         // A copy shares another body's partition: there is none of its own to write changes back into.
-        if place_bodies(c, &p.steps, &p.items, &mut p.bodies)? {
+        let mut since: std::collections::HashMap<i64, i64> = p.items.iter().map(|i| (i.name_id, i.color_set)).collect();
+        if place_bodies(c, &same, &p.steps, &p.items, &mut p.bodies, &mut since)? {
             p.patchable = false;
         }
         p.bodies.retain(|b| b.partition.is_none_or(|id| !gone.contains(&id)));
         p.bodies.iter_mut().for_each(|b| paint.apply(b));
+        for b in &mut p.bodies {
+            paint.painted.apply(b, b.item_name_id.and_then(|n| since.get(&n)).copied().unwrap_or(0));
+        }
         if !p.legacy {
             let made = fixed_construction(c, &p.steps, &p.items, &p.bodies)?;
             p.construction.extend(made);
@@ -1617,14 +1649,7 @@ fn items(
     });
     let lineage = lineage::Lineage::new(c, steps, set);
     let known = materials::Materials::read(c);
-    let colour = |instance: i64| -> Option<[f32; 3]> {
-        let (number, props): (i64, Vec<u8>) = c
-            .query_row("SELECT DefinitionID, Properties FROM MaterialInstances WHERE InstanceID = ?1", [instance], |r| {
-                Ok((r.get(0)?, blob(r.get(1)?)))
-            })
-            .ok()?;
-        known.colour(number, materials::base_colour(&props)?)
-    };
+    let colour = |instance: i64| material_colour(c, &known, instance);
     // A rename adds a name row on the anchor of the old one, and a copy of a body adds a
     // nameless row beside the named one: the item is the anchor, its display the newest name
     // on it, and its folder the tree entry of any of its rows.
@@ -1633,7 +1658,8 @@ fn items(
         let anchor = names.get(name_id).and_then(|d| d["nameToAnchor"].as_i64()).unwrap_or(*name_id);
         by_anchor.entry(anchor).or_default().push(*name_id);
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Item> = Vec::new();
+    let mut nameless = Vec::new();
     for rows in by_anchor.values() {
         let metas: Vec<(i64, i64, String)> = rows.iter().flat_map(|r| by_meta.get(r).cloned().unwrap_or_default()).collect();
         // The item speaks with its newest name row: the one the newest display metadata hangs off.
@@ -1643,6 +1669,7 @@ fn items(
             .max_by_key(|m| m.0)
             .and_then(|newest| rows.iter().copied().find(|r| by_meta.get(r).is_some_and(|ms| ms.iter().any(|m| m.0 == newest.0))))
         else {
+            nameless.push((rows[0], metas));
             continue;
         };
         // The folder tree names an item by any of its rows; bodies go by the display row. The pieces of a body that came
@@ -1655,13 +1682,73 @@ fn items(
         }
         let Some(name) = metas.iter().filter(|m| m.1 == 0).max_by_key(|m| m.0).map(|m| m.2.clone()) else { continue };
         let hidden = metas.iter().filter(|m| m.1 == 1).max_by_key(|m| m.0).is_some_and(|m| m.2.trim() == "1");
-        let color = wrapped(display_row).and_then(|w| lineage.material(w)).and_then(&colour);
+        let set = wrapped(display_row).and_then(|w| lineage.material(w));
+        let color = set.and_then(|(_, material)| colour(material));
         let folder = folders
             .iter()
             .find(|f| f.children.iter().any(|(id, ty)| *ty == 6 && metas.iter().any(|m| m.0.to_string() == *id)))
             .and_then(|f| paths.get(&f.id).cloned())
             .unwrap_or_default();
-        out.push(Item { name_id: display_row, import_body: None, name, folder, hidden, color });
+        out.push(Item { name_id: display_row, import_body: None, name, folder, hidden, color, color_set: set.map_or(0, |s| s.0) });
+    }
+    // A folder can also hold a body by a name that spells its faces as they were at another step. What the body is made
+    // of is the same in both.
+    let held: BTreeMap<i64, &Folder> = (folders.iter())
+        .flat_map(|f| f.children.iter().filter(|(_, ty)| *ty == 6).filter_map(move |(id, _)| Some((id.parse::<i64>().ok()?, f))))
+        .collect();
+    nameless.retain(|(_, metas)| metas.iter().any(|m| held.contains_key(&m.0)));
+    if nameless.is_empty() {
+        return Ok(out);
+    }
+    let mut row = c.prepare("SELECT Type, Data FROM HistoryNames WHERE NameID = ?1")?;
+    let mut made_of = |name_id: i64| -> Option<std::collections::BTreeSet<i64>> {
+        let mut json = |id: i64| -> Option<(i64, serde_json::Value)> {
+            let (ty, data) = row.query_row([id], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?)))).ok()?;
+            Some((ty, serde_json::from_str(&data).ok()?))
+        };
+        let (mut ty, mut name) = json(wrapped(name_id)?)?;
+        if ty == 8 {
+            (ty, name) = json(name["weakName"].as_i64()?)?;
+        }
+        (ty == 5).then(|| name["originals"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_i64).collect())
+    };
+    let mut named: BTreeMap<std::collections::BTreeSet<i64>, Vec<usize>> = BTreeMap::new();
+    for (i, item) in out.iter().enumerate() {
+        if let Some(of) = made_of(item.name_id) {
+            named.entry(of).or_default().push(i);
+        }
+    }
+    for (name_id, metas) in nameless {
+        let Some([i]) = made_of(name_id).and_then(|of| named.get(&of)).map(Vec::as_slice) else { continue };
+        let Some(item) = out.get_mut(*i) else { continue };
+        for (id, folder) in metas.iter().filter_map(|m| Some((m.0, held.get(&m.0)?))) {
+            let items = item_by_meta.entry(id.to_string()).or_default();
+            if !items.contains(&item.name_id) {
+                items.push(item.name_id);
+            }
+            if item.folder.is_empty() {
+                item.folder = paths.get(&folder.id).cloned().unwrap_or_default();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The names the folder tree holds bodies by, and whether a folder does (else the top of the list).
+type Listed = std::collections::HashMap<i64, bool>;
+
+/// A name of a folder's that no item goes by (it was set on the body at an earlier step, or never called anything) is
+/// noted in `item_by_meta` as itself.
+fn listed(c: &rusqlite::Connection, folders: &[Folder], item_by_meta: &mut std::collections::BTreeMap<String, Vec<i64>>) -> Result<Listed> {
+    let mut out = Listed::new();
+    let mut named = c.prepare("SELECT NameID FROM MetadataAssignments WHERE MetadataID = ?1")?;
+    for (folder, (id, _)) in folders.iter().flat_map(|f| f.children.iter().filter(|(_, ty)| *ty == 6).map(move |c| (f, c))) {
+        let Ok(mid) = id.parse::<i64>() else { continue };
+        let names: Vec<i64> = named.query_map([mid], |r| r.get(0))?.flatten().collect();
+        let items = item_by_meta.entry(id.clone()).or_insert_with(|| names.clone());
+        for name in names.iter().chain(items.iter()) {
+            *out.entry(*name).or_default() |= folder.name != "root";
+        }
     }
     Ok(out)
 }
@@ -1719,6 +1806,26 @@ fn drop_removed(c: &rusqlite::Connection, steps: &[Step], bodies: &mut Vec<Body>
     if !has_calls(c) {
         return Ok(std::collections::HashSet::new());
     }
+    let ordered = ordered_calls(c, steps)?;
+    if all_tagged(&ordered) {
+        let known: std::collections::HashSet<i64> = bodies.iter().filter_map(|b| b.partition).collect();
+        let shown: std::collections::HashSet<i64> =
+            instances(&ordered, &known, &BTreeMap::new(), &Default::default()).values().map(|i| i.partition).collect();
+        let gone: std::collections::HashSet<i64> = ordered
+            .iter()
+            .filter_map(|(_, c)| c.as_array())
+            .flat_map(|c| {
+                let t = tagged(c);
+                let touched = t.touched.into_iter().map(|t| t.1);
+                t.made.into_iter().chain(t.forked).map(|t| t.1).chain(touched).collect::<Vec<_>>()
+            })
+            .chain(known)
+            .filter(|p| !shown.contains(p))
+            .collect();
+        bodies.retain(|b| b.partition.is_none_or(|p| !gone.contains(&p)));
+        return Ok(gone);
+    }
+    drop(ordered);
     // A step may have several calls (`[node, [0]]`, `[node, [1]]`, …), kept in that order.
     let mut calls: BTreeMap<i64, BTreeMap<i64, Value>> = BTreeMap::new();
     {
@@ -1820,13 +1927,14 @@ fn drop_removed(c: &rusqlite::Connection, steps: &[Step], bodies: &mut Vec<Body>
 /// Each body's item: the step whose cached call first produced its partition anchors the item's name.
 fn name_bodies(
     c: &rusqlite::Connection,
+    same: &same_names::SameNames,
     steps: &[Step],
-    items: &[Item],
+    (items, listed): (&[Item], &Listed),
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
 ) -> Result<()> {
     let calls = call_partitions(c, bodies)?;
-    name_from_calls(c, steps, items, gone, bodies, &calls)
+    name_from_calls(c, same, steps, (items, listed), gone, bodies, &calls)
 }
 
 /// Step node → the cached partitions its call made or changed.
@@ -1886,6 +1994,8 @@ struct Instance {
     import: Option<i64>,
     /// That import's own placement, the start of `motion`: a body read from the import's prototype is put there already.
     base: glam::DMat4,
+    /// The names it's made of, where the file tells them by tag.
+    made_of: whose::MadeOf,
 }
 
 /// Every step's cached calls in order: (step, call).
@@ -1917,6 +2027,92 @@ fn motion(m: &[f64]) -> Option<glam::DMat4> {
 /// Steps whose call may list a partition for the first time because they made a body.
 const MAKES_BODIES: &[&str] = &["MaterializeImportedBodies", "Extrude", "Revolve", "Loft", "Sweep"];
 
+/// What a call says about its bodies by tag.
+#[derive(Default)]
+struct Tagged {
+    /// `(tag, partition)`: made here (slot 5).
+    made: Vec<(i64, i64)>,
+    /// `(tag, its partition from here on)`: a copy that was about to change got a partition of its own (slot 4).
+    forked: Vec<(i64, i64)>,
+    /// `(tag, partition, what the step did to it)` (slot 2).
+    touched: Vec<(i64, i64, Touch)>,
+    /// For each of `touched`: the name the step gave the body, and the tags of the bodies it joined to it.
+    named: Vec<(Option<i64>, Vec<i64>)>,
+    /// Every partition of slot 2 has its tag.
+    complete: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Touch {
+    Changed,
+    UsedUp,
+    /// Only looked at (the source of a mirrored copy).
+    Kept,
+}
+
+/// Slots 2, 4 and 5 of a call: `[true, [_, [[partition, [false] or [true, [before, after, …]]], …], [[tag, index into
+/// those, _], …]]]`, `[true, [[[tag, old partition, new partition, …], …]]]` and `[true, [[[index, partition, 3, tag], …]]]`.
+fn tagged(call: &[Value]) -> Tagged {
+    let list = |slot: usize| {
+        call.get(slot)
+            .and_then(Value::as_array)
+            .filter(|x| x.first().and_then(Value::as_bool) == Some(true))
+            .and_then(|x| x.get(1))
+            .and_then(Value::as_array)
+    };
+    let rows = |slot: usize| list(slot).into_iter().flatten().filter_map(Value::as_array).flatten().filter_map(Value::as_array);
+    let int = |e: &[Value], i: usize| e.get(i).and_then(Value::as_i64);
+    let entries = list(2).and_then(|l| l.get(1)).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let tags = list(2).and_then(|l| l.get(2)).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut named = std::collections::HashSet::new();
+    let tag_at: BTreeMap<i64, i64> = tags.iter().filter_map(Value::as_array).filter_map(|t| Some((int(t, 1)?, int(t, 0)?))).collect();
+    let mut made_from = Vec::new();
+    let touched = tags
+        .iter()
+        .filter_map(|t| {
+            let t = t.as_array()?;
+            let (tag, at) = (int(t, 0)?, usize::try_from(int(t, 1)?).ok()?);
+            let e = entries.get(at)?.as_array()?;
+            named.insert(at);
+            let after = (|| e.get(1)?.as_array()?.get(1)?.as_array()?.get(1)?.as_array()?.first()?.as_bool())();
+            let touch = match after {
+                Some(true) => Touch::Changed,
+                Some(false) => Touch::UsedUp,
+                None => Touch::Kept,
+            };
+            // Tag 0 of a body's faces and edges is the body itself.
+            let detail = (|| e.get(1)?.as_array()?.get(1)?.as_array())().map(Vec::as_slice).unwrap_or_default();
+            let ints = |k: usize| detail.get(k).and_then(Value::as_array).into_iter().flatten().map(Value::as_i64);
+            let own = ints(2).zip(ints(3)).find(|(tag, _)| *tag == Some(0)).and_then(|(_, name)| name);
+            let whole = (|| detail.get(6)?.as_array()?.iter().filter_map(Value::as_array).find(|l| int(l, 0) == Some(0)))();
+            let joined = whole.and_then(|l| l.get(2)).and_then(Value::as_array).into_iter().flatten();
+            let joined = joined.filter_map(|f| tag_at.get(&int(f.as_array()?, 0)?).copied()).collect();
+            made_from.push((own, joined));
+            Some((tag, int(e, 0)?, touch))
+        })
+        .collect();
+    Tagged {
+        made: rows(5).filter_map(|e| Some((int(e, 3)?, int(e, 1)?))).collect(),
+        forked: rows(4).filter_map(|e| Some((int(e, 0)?, int(e, 2)?))).collect(),
+        touched,
+        named: made_from,
+        complete: named.len() == entries.len(),
+    }
+}
+
+/// Whether the calls name every body they touch by its tag, so the bodies can be followed without guessing. Releases
+/// before about mid 2025 don't.
+fn all_tagged(calls: &[(&Step, Value)]) -> bool {
+    let mut any = false;
+    for t in calls.iter().filter_map(|(_, c)| c.as_array()).map(|c| tagged(c)) {
+        if !t.complete {
+            return false;
+        }
+        any |= !t.made.is_empty() || !t.touched.is_empty();
+    }
+    any
+}
+
 /// The bodies by tag, followed through the steps (#45). A step that rebuilds a body's partition bakes its placement in.
 /// `known` are the partitions there is a body for: where the file names no tag for one, the tag is the partition.
 ///
@@ -1927,13 +2123,18 @@ fn instances(
     calls: &[(&Step, Value)],
     known: &std::collections::HashSet<i64>,
     placements: &BTreeMap<i64, glam::DMat4>,
+    names: &whose::Names,
 ) -> BTreeMap<i64, Instance> {
-    let mut all: BTreeMap<i64, Instance> = known
-        .iter()
-        .map(|p| {
-            (*p, Instance { partition: *p, motion: glam::DMat4::IDENTITY, copied_by: None, import: None, base: glam::DMat4::IDENTITY })
-        })
-        .collect();
+    let still = |p: i64| Instance {
+        partition: p,
+        motion: glam::DMat4::IDENTITY,
+        copied_by: None,
+        import: None,
+        base: glam::DMat4::IDENTITY,
+        made_of: Default::default(),
+    };
+    let exact = all_tagged(calls);
+    let mut all: BTreeMap<i64, Instance> = if exact { BTreeMap::new() } else { known.iter().map(|p| (*p, still(*p))).collect() };
     let mut seen = std::collections::HashSet::new();
     for (step, call) in calls {
         let Some(a) = call.as_array() else { continue };
@@ -1954,9 +2155,40 @@ fn instances(
             // An import step's entry starts with the imported body.
             let import = (step.op == "MaterializeImportedBodies").then(|| e.first().and_then(Value::as_i64)).flatten();
             let motion = import.and_then(|i| placements.get(&i)).copied().unwrap_or(glam::DMat4::IDENTITY);
-            all.insert(tag, Instance { partition: pid, motion, copied_by: None, import, base: motion });
+            let made_of = import.map(|i| names.imported(i)).unwrap_or_default();
+            all.insert(tag, Instance { partition: pid, motion, copied_by: None, import, base: motion, made_of });
         }
-        for e in list(2).and_then(|l| l.get(1)).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_array) {
+        if exact {
+            let told = tagged(a);
+            for (tag, pid) in told.forked {
+                seen.insert(pid);
+                let i = all.entry(tag).or_insert_with(|| still(pid));
+                (i.partition, i.copied_by) = (pid, None);
+            }
+            let of: Vec<whose::MadeOf> = (told.touched.iter().zip(&told.named))
+                .map(|((tag, ..), (own, joined))| match own {
+                    Some(own) => [*own].into(),
+                    None => [tag].into_iter().chain(joined).filter_map(|t| all.get(t)).flat_map(|i| &i.made_of).copied().collect(),
+                })
+                .collect();
+            for ((tag, pid, touch), made_of) in told.touched.into_iter().zip(of) {
+                seen.insert(pid);
+                match touch {
+                    Touch::UsedUp => {
+                        all.remove(&tag);
+                    }
+                    Touch::Changed => {
+                        let i = all.entry(tag).or_insert_with(|| still(pid));
+                        (i.partition, i.motion, i.made_of) = (pid, glam::DMat4::IDENTITY, made_of);
+                    }
+                    Touch::Kept => {
+                        all.entry(tag).or_insert_with(|| still(pid));
+                    }
+                }
+            }
+        }
+        let entries = if exact { None } else { list(2).and_then(|l| l.get(1)).and_then(Value::as_array) };
+        for e in entries.into_iter().flatten().filter_map(Value::as_array) {
             let Some(pid) = e.first().and_then(Value::as_i64) else { continue };
             for i in all.values_mut().filter(|i| i.partition == pid) {
                 i.motion = glam::DMat4::IDENTITY;
@@ -1973,7 +2205,8 @@ fn instances(
             match change {
                 Change::Copy(tag, from) => {
                     if let Some(source) = all.get(&from).cloned() {
-                        all.insert(tag, Instance { copied_by: Some(step.node), ..source });
+                        let made_of = names.copied(step.node, &source.made_of);
+                        all.insert(tag, Instance { copied_by: Some(step.node), made_of, ..source });
                     }
                 }
                 Change::Move(tag, i) => {
@@ -1986,6 +2219,10 @@ fn instances(
                 }
             }
         }
+    }
+    // A partition no step mentions is a body as it is (tags are never negative).
+    if exact {
+        all.extend(known.iter().filter(|p| !seen.contains(p)).map(|p| (-1 - *p, still(*p))));
     }
     all
 }
@@ -2000,7 +2237,7 @@ pub(crate) fn changed_imports(c: &rusqlite::Connection) -> Result<std::collectio
     let steps = history_steps(c)?;
     let slots = import_slots(c, &steps)?;
     let calls = ordered_calls(c, &steps)?;
-    let placed = instances(&calls, &slots.iter().filter_map(|(_, pid)| *pid).collect(), &import_placements(c)?);
+    let placed = instances(&calls, &slots.iter().filter_map(|(_, pid)| *pid).collect(), &import_placements(c)?, &Default::default());
     let mut rebuilt = std::collections::HashSet::new();
     for (_, call) in calls.iter().filter(|(s, _)| s.op != "MaterializeImportedBodies") {
         let changed = call.as_array().and_then(|a| a.get(2)?.as_array()?.get(1)?.as_array()?.get(1)?.as_array());
@@ -2031,7 +2268,7 @@ pub(crate) fn changed_imports(c: &rusqlite::Connection) -> Result<std::collectio
         })
         .collect();
     let items = items(c, &steps, &[], &mut Default::default())?;
-    name_bodies(c, &steps, &items, &Default::default(), &mut bodies)?;
+    name_bodies(c, &Default::default(), &steps, (&items, &Listed::default()), &Default::default(), &mut bodies)?;
     out.extend(bodies.iter().filter_map(|b| b.item_name_id));
     Ok(out)
 }
@@ -2059,7 +2296,14 @@ fn kept_items(c: &rusqlite::Connection, bodies: &mut [Body]) -> Result<()> {
 
 /// Puts each body where the steps left it: a move that is a body's last change is left out of its cached partition and
 /// kept in the call instead (#45). Copies a step made that way are bodies of their own; returns whether there are any.
-fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies: &mut Vec<Body>) -> Result<bool> {
+fn place_bodies(
+    c: &rusqlite::Connection,
+    same: &same_names::SameNames,
+    steps: &[Step],
+    items: &[Item],
+    bodies: &mut Vec<Body>,
+    since: &mut std::collections::HashMap<i64, i64>,
+) -> Result<bool> {
     // Files from before about 2025 keep no cached calls.
     if !has_calls(c) {
         return Ok(false);
@@ -2069,7 +2313,11 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
     let slots = import_slots(c, steps)?;
     let slot_of = |b: &Body| b.partition.or_else(|| slots.iter().find(|(id, _)| Some(*id) == b.import).and_then(|(_, pid)| *pid));
     let known: std::collections::HashSet<i64> = bodies.iter().filter_map(slot_of).collect();
-    let placed = instances(&calls, &known, &import_placements(c)?);
+    let names = if all_tagged(&calls) { whose::Names::read(c, same)? } else { Default::default() };
+    let placed = instances(&calls, &known, &import_placements(c)?, &names);
+    let known_materials = materials::Materials::read(c);
+    let colour = |material: i64| material_colour(c, &known_materials, material);
+    let whose = names.whose(placed.iter().map(|(tag, i)| (*tag, &i.made_of)));
     // Tags the file doesn't explain: those moves go by the step that made the body.
     let explained: std::collections::HashSet<i64> = placed.keys().copied().collect();
     let mut unexplained = Vec::new();
@@ -2092,14 +2340,14 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
     }
     // The copies first, from the shapes as the file has them: a copy's own placement starts from its source's.
     let mut copies = Vec::new();
-    for i in placed.values() {
+    for (tag, i) in &placed {
         if let Some(step) = i.copied_by
             && let Some(source) = bodies.iter().find(|b| slot_of(b) == Some(i.partition))
         {
             let mut b = source.clone();
             (b.partition, b.import, b.step, b.name, b.item_name_id, b.hidden) = (None, None, Some(step), None, None, false);
             b.painted_as = i.import.or(b.painted_as);
-            copies.push((step, b, i.motion));
+            copies.push((step, b, i.motion, whose.get(tag).copied()));
         }
     }
     // A body that was copied and then deleted leaves its partition to the copy.
@@ -2172,12 +2420,29 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
         }
     }
     apply_moves(c, steps, bodies, &unexplained)?;
-    let any = !copies.is_empty() || !shared.is_empty();
+    let mut any = !copies.is_empty() || !shared.is_empty();
     bodies.extend(shared);
+    // A body with a partition to itself is the item made of the same.
+    for group in by_partition.iter().filter(|(_, g)| g.len() == 1) {
+        let tag = placed.iter().find(|(_, i)| i.partition == *group.0 && i.copied_by.is_none()).map(|(tag, _)| *tag);
+        let Some(whose) = tag.and_then(|t| whose.get(&t)) else { continue };
+        let mut mine = bodies.iter_mut().filter(|b| b.partition == Some(*group.0));
+        if let (Some(b), None) = (mine.next(), mine.next()) {
+            let before = b.item_name_id;
+            is_item(b, items, *whose, &colour, since);
+            // Written back by the names the faces give, which don't agree.
+            any |= before != b.item_name_id;
+        }
+    }
     // The copy's item hangs off a name its step made.
     let mut named = names_made_by(c)?;
-    for (step, mut b, m) in copies {
+    for (step, mut b, m, whose) in copies {
         put(&mut b, m);
+        if let Some(whose) = whose.filter(|w| w.name_id.is_some()) {
+            is_item(&mut b, items, whose, &colour, since);
+            bodies.push(b);
+            continue;
+        }
         let item = named.get_mut(&step).and_then(|ids| {
             let at =
                 ids.iter().position(|id| items.iter().any(|i| i.name_id == *id) && bodies.iter().all(|b| b.item_name_id != Some(*id)))?;
@@ -2193,6 +2458,41 @@ fn place_bodies(c: &rusqlite::Connection, steps: &[Step], items: &[Item], bodies
         bodies.push(b);
     }
     Ok(any)
+}
+
+/// The colour of one of the project's materials.
+fn material_colour(c: &rusqlite::Connection, known: &materials::Materials, instance: i64) -> Option<[f32; 3]> {
+    let (number, props): (i64, Vec<u8>) = c
+        .query_row("SELECT DefinitionID, Properties FROM MaterialInstances WHERE InstanceID = ?1", [instance], |r| {
+            Ok((r.get(0)?, blob(r.get(1)?)))
+        })
+        .ok()?;
+    known.colour(number, materials::base_colour(&props)?)
+}
+
+/// Makes a body the item it was found to be. `colour`: that of a material. `since`: the row that set each item's
+/// material, by its name.
+fn is_item(
+    b: &mut Body,
+    items: &[Item],
+    whose: whose::Whose,
+    colour: &impl Fn(i64) -> Option<[f32; 3]>,
+    since: &mut std::collections::HashMap<i64, i64>,
+) {
+    if let Some(item) = whose.name_id.and_then(|n| items.iter().find(|i| i.name_id == n)) {
+        b.name = Some(item.name.clone());
+        b.item_name_id = Some(item.name_id);
+        b.folder = item.folder.clone();
+        b.hidden = item.hidden;
+        b.color = item.color.or(b.color);
+    }
+    b.hidden = whose.hidden.unwrap_or(b.hidden);
+    if let (Some((set, material)), Some(name_id)) = (whose.material, b.item_name_id)
+        && since.get(&name_id).is_none_or(|s| set > *s)
+    {
+        b.color = colour(material);
+        since.insert(name_id, set);
+    }
 }
 
 /// Each imported body's placement, where it isn't the identity.
@@ -2283,8 +2583,9 @@ fn apply_moves(c: &rusqlite::Connection, steps: &[Step], bodies: &mut [Body], mo
 
 fn name_from_calls(
     c: &rusqlite::Connection,
+    same: &same_names::SameNames,
     steps: &[Step],
-    items: &[Item],
+    (items, listed): (&[Item], &Listed),
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
     calls: &BTreeMap<i64, Vec<i64>>,
@@ -2554,7 +2855,7 @@ fn name_from_calls(
         }
     }
     resolve_transformed_items(c, steps, items, gone, bodies)?;
-    name_by_topology(c, steps, items, gone, bodies)?;
+    name_by_topology(c, same, steps, (items, listed), gone, bodies)?;
     // A copy a step made without an item of its own (a pattern's copies) is listed under the body it was copied
     // from: the one named body the same step worked on.
     for pids in calls.values() {
@@ -2621,8 +2922,9 @@ fn imported_items<'a>(c: &rusqlite::Connection, items: &'a [Item]) -> Result<BTr
 /// that item's body, and the newest name and visibility set on it are the ones that count.
 fn name_by_topology(
     c: &rusqlite::Connection,
+    same: &same_names::SameNames,
     steps: &[Step],
-    items: &[Item],
+    (items, listed): (&[Item], &Listed),
     gone: &std::collections::HashSet<i64>,
     bodies: &mut [Body],
 ) -> Result<()> {
@@ -2642,6 +2944,8 @@ fn name_by_topology(
     }
     calls.sort_by_key(|(at, sub, _)| (*at, *sub));
     let mut carried: HashMap<i64, HashSet<i64>> = HashMap::new(); // partition → topology names on its faces
+    // partition → what the body itself is made of: the name of the body it began as and of those joined to it.
+    let mut made_of: HashMap<i64, std::collections::BTreeSet<i64>> = HashMap::new();
     for (_, _, data) in &calls {
         let changed = data
             .as_array()
@@ -2655,6 +2959,7 @@ fn name_by_topology(
         let Some(changed) = changed else { continue };
         let pids: Vec<Option<i64>> = changed.iter().map(|e| e.as_array().and_then(|a| a.first()).and_then(Value::as_i64)).collect();
         let mut gained: Vec<(i64, HashSet<i64>)> = Vec::new();
+        let mut remade = Vec::new();
         for (e, pid) in changed.iter().zip(&pids) {
             let Some(pid) = *pid else { continue };
             let Some(detail) =
@@ -2687,16 +2992,29 @@ fn name_by_topology(
                 .get(6)
                 .and_then(Value::as_array)
                 .and_then(|l| l.iter().filter_map(Value::as_array).find(|el| el.first().and_then(Value::as_i64) == Some(0)));
+            let mut joined = std::collections::BTreeSet::new();
             for from in whole.and_then(|el| el.get(2)).and_then(Value::as_array).into_iter().flatten() {
                 let index = from.as_array().and_then(|f| f.first()).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
-                if let Some(names_of) = index.and_then(|i| pids.get(i).copied().flatten()).and_then(|p| carried.get(&p)) {
+                let source = index.and_then(|i| pids.get(i).copied().flatten());
+                if let Some(names_of) = source.and_then(|p| carried.get(&p)) {
                     names.extend(names_of.iter().copied());
                 }
+                joined.extend(source.and_then(|p| made_of.get(&p)).into_iter().flatten().copied());
             }
-            gained.push((pid, names));
+            // A body the step made (or copied) is named by it; one it changed stays what it was, and what was joined to it.
+            let list = |k: usize| detail.get(k).and_then(Value::as_array).into_iter().flatten().map(Value::as_i64);
+            let own = list(2).zip(list(3)).find(|(tag, _)| *tag == Some(0)).and_then(|(_, name)| name);
+            remade.push((pid, own.map(|n| same.of(n)), joined));
+            gained.push((pid, names.into_iter().map(|n| same.of(n)).collect()));
         }
         for (pid, names) in gained {
             carried.entry(pid).or_default().extend(names);
+        }
+        for (pid, own, joined) in remade {
+            match own {
+                Some(own) => drop(made_of.insert(pid, [own].into())),
+                None => made_of.entry(pid).or_default().extend(joined),
+            }
         }
     }
     let alive: HashSet<i64> = bodies.iter().filter_map(|b| b.partition).filter(|p| !gone.contains(p)).collect();
@@ -2721,18 +3039,25 @@ fn name_by_topology(
             set_on.entry(name).or_default().push((mid, ty, data));
         }
     }
-    let mut row = c.prepare("SELECT Type, Data FROM HistoryNames WHERE NameID = ?1")?;
-    let mut json = |id: i64| -> Option<(i64, serde_json::Value)> {
+    let json = |id: i64| -> Option<(i64, serde_json::Value)> {
+        let mut row = c.prepare_cached("SELECT Type, Data FROM HistoryNames WHERE NameID = ?1").ok()?;
         let (ty, data) = row.query_row([id], |r| Ok((r.get::<_, i64>(0)?, text(r.get(1)?)))).ok()?;
         Some((ty, serde_json::from_str(&data).ok()?))
+    };
+    // What a name's anchor names: the body itself, or a wrapper of its name.
+    let target_of = |name_id: i64| -> Option<(i64, serde_json::Value)> {
+        let (18, anchor) = json(name_id)? else { return None };
+        match json(anchor["nameToAnchor"].as_i64()?)? {
+            (19, wrapper) => json(wrapper["wrappedName"].as_i64()?),
+            found => Some(found),
+        }
     };
     // A step's own names by (step, qualifier), with their entropy: what a call-prefix name stands for.
     type Entropies = Vec<(Vec<i64>, i64)>;
     let mut by_call: HashMap<(i64, i64), Entropies> = HashMap::new();
     // Only those an item hangs off: there are millions.
     for name_id in set_on.keys() {
-        let Some((18, anchor)) = json(*name_id) else { continue };
-        let Some((1, target)) = anchor["nameToAnchor"].as_i64().and_then(&mut json) else { continue };
+        let Some((1, target)) = target_of(*name_id) else { continue };
         if let (Some(node), Some(qualifier)) = (target["callKeyPrefix"]["nodeID"].as_i64(), target["qualifier"].as_i64()) {
             by_call.entry((node, qualifier)).or_default();
         }
@@ -2764,10 +3089,16 @@ fn name_by_topology(
     let in_folders: HashSet<i64> = items.iter().filter(|i| !i.folder.is_empty()).map(|i| i.name_id).collect();
     let mut filed: HashMap<i64, (i64, i64)> = HashMap::new(); // partition → (metadata id, name) of the newest name in a folder
     let mut file = |pid: i64, name_id: i64, mid: i64| {
-        if in_folders.contains(&name_id) && filed.get(&pid).is_none_or(|f| mid > f.0) {
+        if (in_folders.contains(&name_id) || listed.get(&name_id) == Some(&true)) && filed.get(&pid).is_none_or(|f| mid > f.0) {
             filed.insert(pid, (mid, name_id));
         }
     };
+    // The one current partition made of exactly these bodies.
+    let mut exactly: HashMap<&std::collections::BTreeSet<i64>, Vec<i64>> = HashMap::new();
+    for (pid, set) in made_of.iter().filter(|(pid, set)| alive.contains(pid) && !set.is_empty()) {
+        exactly.entry(set).or_default().push(*pid);
+    }
+    let mut exact: HashMap<i64, Newest> = HashMap::new();
     // A copy carries the original's names too, so those point at both. The copy has a name of its own, from the step
     // that made it or a later one; the names they share are the original's.
     let copying: HashSet<i64> = (steps.iter())
@@ -2782,8 +3113,7 @@ fn name_by_topology(
     let mut weak: HashMap<i64, i64> = HashMap::new();
     let called = |metas: &[(i64, i64, String)]| metas.iter().rev().find(|m| m.1 == 0).map(|m| m.2.clone());
     for (name_id, metas) in &set_on {
-        let Some((18, anchor)) = json(*name_id) else { continue };
-        let Some((ty, target)) = anchor["nameToAnchor"].as_i64().and_then(&mut json) else { continue };
+        let Some((ty, target)) = target_of(*name_id) else { continue };
         // A call-prefix name (a body a step made, named by the step itself) stands for the step's names that start
         // with it: the partitions carrying those are that body.
         let prefixed: Vec<i64> = if ty == 1 {
@@ -2799,6 +3129,20 @@ fn name_by_topology(
         } else {
             Vec::new()
         };
+        let ids = |v: &serde_json::Value| -> std::collections::BTreeSet<i64> {
+            v.as_array().into_iter().flatten().filter_map(serde_json::Value::as_i64).take(100_000).collect()
+        };
+        let body: Vec<std::collections::BTreeSet<i64>> = match ty {
+            5 => vec![ids(&target["originals"])],
+            8 => target["weakName"].as_i64().and_then(&json).map(|(_, w)| ids(&w["originals"])).into_iter().collect(),
+            _ => prefixed.iter().map(|n| [*n].into()).collect(),
+        };
+        let mut whole: Vec<i64> = body.iter().filter_map(|set| exactly.get(set)).flatten().copied().collect();
+        whole.sort_unstable();
+        whole.dedup();
+        if let [pid] = whole.as_slice() {
+            note(exact.entry(*pid).or_default(), *name_id, metas);
+        }
         let faces: Vec<i64> = match ty {
             8 => target["faceNames"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_i64).take(100_000).collect(),
             5 => target["originals"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_i64).take(100_000).collect(),
@@ -2851,6 +3195,12 @@ fn name_by_topology(
             note(newest.entry(pid).or_default(), name_id, metas);
         }
     }
+    // What the file says outright goes before what the faces suggest.
+    for (pid, (named, shown)) in exact {
+        if named.is_some() {
+            newest.insert(pid, (named, shown.or_else(|| newest.get(&pid).and_then(|n| n.1))));
+        }
+    }
     for (pid, (named, _)) in &mut newest {
         let Some((mid, name_id)) = *named else { continue };
         let Some(called) = set_on.get(&name_id).and_then(|m| called(m)) else { continue };
@@ -2870,6 +3220,29 @@ fn name_by_topology(
         }
         if let Some((_, hidden)) = shown {
             b.hidden = *hidden;
+        }
+    }
+    // A body joined to others since a folder took it in: what it was made of is part of what one body is made of now.
+    // (Only for a body listed nowhere, not even at the top, under the name it goes by.)
+    let unlisted: HashSet<i64> = (bodies.iter())
+        .filter(|b| b.item_name_id.is_some_and(|n| !in_folders.contains(&n) && !listed.contains_key(&n)))
+        .filter_map(|b| b.partition.filter(|p| !filed.contains_key(p)))
+        .collect();
+    if !unlisted.is_empty() {
+        for name_id in listed.iter().filter(|(_, in_folder)| **in_folder).map(|(n, _)| *n) {
+            let Some((ty, target)) = target_of(name_id) else { continue };
+            let weak = if ty == 8 { target["weakName"].as_i64().and_then(&json).map(|(_, w)| w) } else { Some(target) };
+            let parts: Vec<i64> = (weak.as_ref().and_then(|w| w["originals"].as_array()).into_iter().flatten())
+                .filter_map(serde_json::Value::as_i64)
+                .map(|n| same.of(n))
+                .take(100_000)
+                .collect();
+            let mut now = made_of.iter().filter(|(pid, of)| alive.contains(pid) && parts.iter().all(|n| of.contains(n)));
+            let (false, Some((pid, _)), None) = (parts.is_empty(), now.next(), now.next()) else { continue };
+            let newest_row = set_on.get(&name_id).into_iter().flatten().map(|m| m.0).max().unwrap_or(0);
+            if unlisted.contains(pid) && filed.get(pid).is_none_or(|f| newest_row > f.0) {
+                filed.insert(*pid, (newest_row, name_id));
+            }
         }
     }
     for b in bodies.iter_mut().filter(|b| b.item_name_id.is_none_or(|n| !in_folders.contains(&n))) {
@@ -3302,10 +3675,12 @@ struct FacePaint {
     colours: BTreeMap<i64, BTreeMap<i64, [f32; 3]>>,
     /// Partition the import step made → its imported body.
     import_of: BTreeMap<i64, i64>,
+    /// And on the faces of the project's own bodies.
+    painted: painted::Painted,
 }
 
 impl FacePaint {
-    fn read(c: &rusqlite::Connection, steps: &[Step]) -> Result<Self> {
+    fn read(c: &rusqlite::Connection, steps: &[Step], same: &same_names::SameNames) -> Result<Self> {
         let mut paint = FacePaint::default();
         if !has_table(c, "MaterialInstances") || !has_table(c, "HistoryNames") || !has_table(c, "MetadataAssignments") {
             return Ok(paint);
@@ -3345,6 +3720,7 @@ impl FacePaint {
                 None => faces.remove(&id),
             };
         }
+        paint.painted = painted::Painted::read(c, steps, same, |m| palette.get(m).copied())?;
         Ok(paint)
     }
 
@@ -3724,7 +4100,7 @@ mod identity_tests {
             c.execute("INSERT INTO Metadata VALUES (?1, 2, ?2)", (mid, instance))?;
             c.execute("INSERT INTO MetadataAssignments VALUES (?1, ?2, ?1)", (mid, anchor))?;
         }
-        let paint = FacePaint::read(&c, &[])?;
+        let paint = FacePaint::read(&c, &[], &Default::default())?;
         let face = || shapecraft_kernel::brep::Face { surface: 0, flip: false, loops: vec![], color: None };
         let body = |import: i64| Body {
             partition: None,
@@ -3807,8 +4183,15 @@ mod identity_tests {
         let key = list(vec![Value::from(7), names(&[0])]);
         c.execute("INSERT INTO PersistedCalls VALUES (?1, ?2)", (pack(&key), pack(&call)))?;
         let step = Step { node: 7, name: "Import".into(), op: "MaterializeImportedBodies".into(), params: vec![] };
-        let item =
-            |name_id: i64, name: &str| Item { name_id, import_body: None, name: name.into(), folder: vec![], hidden: false, color: None };
+        let item = |name_id: i64, name: &str| Item {
+            name_id,
+            import_body: None,
+            name: name.into(),
+            folder: vec![],
+            hidden: false,
+            color: None,
+            color_set: 0,
+        };
         let items = [item(10, "Seat"), item(11, "Seat*"), item(12, "Seat (1)")];
         let body = |partition: i64| Body {
             partition: Some(partition),
@@ -3826,7 +4209,7 @@ mod identity_tests {
             filed_as: None,
         };
         let mut bodies = [body(200), body(300)];
-        name_by_topology(&c, &[step], &items, &Default::default(), &mut bodies)?;
+        name_by_topology(&c, &Default::default(), &[step], (&items, &Listed::default()), &Default::default(), &mut bodies)?;
         assert_eq!(bodies.map(|b| b.name), [Some("Seat".to_string()), Some("Seat (1)".to_string())]);
         Ok(())
     }
@@ -3863,6 +4246,7 @@ mod identity_tests {
             folder: if folder.is_empty() { vec![] } else { vec![folder.into()] },
             hidden,
             color: None,
+            color_set: 0,
         };
         let items = vec![item(100, "v1", true), item(101, "", false), item(102, "v2", false)];
         let mut bodies: Vec<Body> = [7, 8, 9]
@@ -3883,7 +4267,7 @@ mod identity_tests {
                 filed_as: None,
             })
             .collect();
-        name_from_calls(&c, &steps, &items, &Default::default(), &mut bodies, &BTreeMap::new())?;
+        name_from_calls(&c, &Default::default(), &steps, (&items, &Listed::default()), &Default::default(), &mut bodies, &BTreeMap::new())?;
         let got: Vec<(Option<i64>, Option<i64>, Vec<String>, bool)> =
             bodies.iter().map(|b| (b.import, b.item_name_id, b.folder.clone(), b.hidden)).collect();
         assert_eq!(
@@ -3905,7 +4289,15 @@ mod identity_tests {
         let steps = vec![Step { node: 10, name: "Import".into(), op: "MaterializeImportedBodies".into(), params: vec![] }];
         let items: Vec<Item> = [100, 101]
             .into_iter()
-            .map(|name_id| Item { name_id, import_body: None, name: format!("Body {name_id}"), folder: vec![], hidden: false, color: None })
+            .map(|name_id| Item {
+                name_id,
+                import_body: None,
+                name: format!("Body {name_id}"),
+                folder: vec![],
+                hidden: false,
+                color: None,
+                color_set: 0,
+            })
             .collect();
         let mut bodies: Vec<Body> = [20, 21]
             .into_iter()
@@ -3926,7 +4318,7 @@ mod identity_tests {
             })
             .collect();
         let calls = BTreeMap::from([(10, vec![20, 21])]);
-        name_from_calls(&c, &steps, &items, &Default::default(), &mut bodies, &calls)?;
+        name_from_calls(&c, &Default::default(), &steps, (&items, &Listed::default()), &Default::default(), &mut bodies, &calls)?;
         assert_eq!(bodies.iter().map(|b| (b.step, b.item_name_id)).collect::<Vec<_>>(), vec![(Some(10), Some(100)), (Some(10), Some(101))]);
         Ok(())
     }
@@ -4011,7 +4403,7 @@ mod identity_tests {
             op: "Rotate".into(),
             params: vec![(1, Value::Array(vec![Value::from(7), Value::from(12)]))],
         };
-        let item = Item { name_id: 10, import_body: None, name: "Current".into(), folder: vec![], hidden: true, color: None };
+        let item = Item { name_id: 10, import_body: None, name: "Current".into(), folder: vec![], hidden: true, color: None, color_set: 0 };
         let mut bodies = vec![Body {
             partition: Some(100),
             import: None,
@@ -4061,7 +4453,8 @@ mod identity_tests {
         let mut copy = bodies[0].clone();
         copy.partition = Some(101);
         bodies.push(copy);
-        let output = Item { name_id: 61, import_body: None, name: "Mirror".into(), folder: vec![], hidden: true, color: None };
+        let output =
+            Item { name_id: 61, import_body: None, name: "Mirror".into(), folder: vec![], hidden: true, color: None, color_set: 0 };
         resolve_transformed_items(&c, &[mirror], &[item, output], &Default::default(), &mut bodies)?;
         assert_eq!((bodies[0].name.as_deref(), bodies[0].hidden), (Some("Current"), false));
         assert_eq!((bodies[1].name.as_deref(), bodies[1].hidden), (Some("Mirror"), true));
@@ -4107,8 +4500,10 @@ mod identity_tests {
                 body
             })
             .collect();
-        let result = Item { name_id: 71, import_body: None, name: "Boolean result".into(), folder: vec![], hidden: true, color: None };
-        let input = Item { name_id: 10, import_body: None, name: "Current".into(), folder: vec![], hidden: false, color: None };
+        let result =
+            Item { name_id: 71, import_body: None, name: "Boolean result".into(), folder: vec![], hidden: true, color: None, color_set: 0 };
+        let input =
+            Item { name_id: 10, import_body: None, name: "Current".into(), folder: vec![], hidden: false, color: None, color_set: 0 };
         resolve_transformed_items(
             &c,
             std::slice::from_ref(&boolean),
@@ -4121,7 +4516,8 @@ mod identity_tests {
         c.execute_batch(
             "INSERT INTO Metadata VALUES (9,0,'Renamed'), (10,1,'0'); INSERT INTO MetadataAssignments VALUES (11,9), (11,10);",
         )?;
-        let renamed = Item { name_id: 11, import_body: None, name: "Renamed".into(), folder: vec![], hidden: false, color: None };
+        let renamed =
+            Item { name_id: 11, import_body: None, name: "Renamed".into(), folder: vec![], hidden: false, color: None, color_set: 0 };
         resolve_transformed_items(&c, &[boolean], &[renamed, result], &std::collections::HashSet::from([201, 202]), &mut boolean_bodies)?;
         assert_eq!((boolean_bodies[0].name.as_deref(), boolean_bodies[0].hidden), (Some("Renamed"), false));
         Ok(())
@@ -4251,7 +4647,7 @@ mod older_layout_tests {
         }
         let gone = drop_removed(&c, &steps, &mut Vec::new())?;
         assert_eq!(gone.into_iter().collect::<Vec<_>>(), [12], "only the deleted one, not the moved ones");
-        let placed = instances(&ordered_calls(&c, &steps)?, &[10, 11, 12].into_iter().collect(), &BTreeMap::new());
+        let placed = instances(&ordered_calls(&c, &steps)?, &[10, 11, 12].into_iter().collect(), &BTreeMap::new(), &Default::default());
         let z = |tag: i64| placed.get(&tag).map(|i| (i.partition, (i.motion.w_axis.z * 1000.0).round() / 1000.0, i.copied_by));
         assert_eq!(z(0), Some((10, 20.0, None)));
         assert_eq!(z(1), Some((11, 1.0, None)), "the moves before it was rebuilt are in its shape already");
@@ -4276,8 +4672,8 @@ mod older_layout_tests {
         let step = |node: i64, op: &str| Step { node, name: String::new(), op: op.into(), params: vec![] };
         let (pattern, join) = (step(1, "LinearPattern"), step(2, "Union"));
         let known = [1].into_iter().collect();
-        assert_eq!(instances(&[(&pattern, copy.clone())], &known, &BTreeMap::new()).len(), 2);
-        assert_eq!(instances(&[(&pattern, copy), (&join, union)], &known, &BTreeMap::new()).len(), 1);
+        assert_eq!(instances(&[(&pattern, copy.clone())], &known, &BTreeMap::new(), &Default::default()).len(), 2);
+        assert_eq!(instances(&[(&pattern, copy), (&join, union)], &known, &BTreeMap::new(), &Default::default()).len(), 1);
     }
 
     /// Where a file names no tags, the tag is the partition; junk is passed over.
@@ -4294,7 +4690,7 @@ mod older_layout_tests {
         ]));
         let call = Value::Array(vec![Value::from(0), Value::Nil, no(), placed, no(), no()]);
         let step = Step { node: 1, name: String::new(), op: "Transform".into(), params: vec![] };
-        let all = instances(&[(&step, call)], &[6199].into_iter().collect(), &BTreeMap::new());
+        let all = instances(&[(&step, call)], &[6199].into_iter().collect(), &BTreeMap::new(), &Default::default());
         assert_eq!(all.len(), 1);
         assert!((all[&6199].motion.w_axis.z - 7.0).abs() < 1e-9);
     }
@@ -4325,6 +4721,24 @@ mod older_layout_tests {
     }
 
     #[test]
+    fn databases_left_behind_are_removed() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("shapecraft-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let files = ["shapecraft-shapr-12-0.db", "shapecraft-shapr-12-0.db-wal", "shapecraft-shapr-mine.db", "shapecraft-shapr-12-0.shapr"];
+        for f in files {
+            std::fs::write(dir.join(f), b"")?;
+        }
+        let left = || files.iter().filter(|f| dir.join(f).exists()).count();
+        remove_left_behind(&dir, std::time::Duration::from_secs(3600));
+        assert_eq!(left(), 4, "too new: they may be in use");
+        remove_left_behind(&dir, std::time::Duration::ZERO);
+        assert_eq!(left(), 2);
+        assert!(dir.join("shapecraft-shapr-mine.db").exists());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn deleted_partition_rows_are_not_bodies() -> Result<()> {
         let c = rusqlite::Connection::open_in_memory()?;
         c.execute_batch(
@@ -4335,6 +4749,71 @@ mod older_layout_tests {
         let (bodies, unreadable) = current_bodies(&c, &FacePaint::default())?;
         assert!(bodies.is_empty() && unreadable.is_empty(), "{unreadable:?}");
         assert!(drop_removed(&c, &[], &mut Vec::new())?.is_empty());
+        Ok(())
+    }
+
+    /// A folder goes on holding a body it knows by a name no item has, or by what the body was made of before others
+    /// were joined to it.
+    #[test]
+    fn a_body_stays_in_the_folder_that_took_in_what_it_was() -> Result<()> {
+        let c = rusqlite::Connection::open_in_memory()?;
+        c.execute_batch(
+            r#"CREATE TABLE PersistedCalls (CallKey BLOB, CallData BLOB);
+             CREATE TABLE HistoryNames (NameID INTEGER, Type INT, Data TEXT);
+             CREATE TABLE Metadata (MetadataID INTEGER, MetadataTypeID INTEGER, Data TEXT);
+             CREATE TABLE MetadataAssignments (NameID INTEGER, MetadataID INTEGER);
+             INSERT INTO HistoryNames VALUES
+                (10,18,'{"nameToAnchor":30}'), (30,5,'{"originals":[500,501]}'),
+                (11,18,'{"nameToAnchor":31}'), (31,8,'{"weakName":32,"faceNames":[900]}'), (32,5,'{"originals":[500]}'),
+                (12,18,'{"nameToAnchor":33}'), (33,5,'{"originals":[600]}');
+             INSERT INTO Metadata VALUES (1,0,'Gear'), (2,3,''), (3,0,'Rack');
+             INSERT INTO MetadataAssignments VALUES (10,1), (11,2), (12,3);"#,
+        )?;
+        let list = |v: Vec<Value>| Value::Array(v);
+        let names = |v: &[i64]| Value::Array(v.iter().map(|n| Value::from(*n)).collect());
+        // [partition, [true, [before, after, tags, names, _, _, [[0, [own], [[another in this record, [0]], …]]]]]]
+        let made = |pid: i64, own: i64| {
+            let detail = vec![names(&[]), names(&[]), names(&[0]), names(&[own])];
+            list(vec![Value::from(pid), list(vec![Value::from(true), list(detail)])])
+        };
+        let joined = |pid: i64, with: i64| {
+            let whole = list(vec![Value::from(0), names(&[0]), list(vec![list(vec![Value::from(with), names(&[0])])])]);
+            let detail = vec![names(&[]), names(&[]), names(&[]), names(&[]), names(&[]), names(&[]), list(vec![whole])];
+            list(vec![Value::from(pid), list(vec![Value::from(true), list(detail)])])
+        };
+        let mut steps = Vec::new();
+        for (node, changed) in [(7, vec![made(200, 500), made(201, 501), made(300, 600)]), (8, vec![joined(200, 1), made(201, 501)])] {
+            let call = list(vec![Value::from(0), names(&[0]), list(vec![Value::from(true), list(vec![names(&[]), list(changed)])])]);
+            let key = list(vec![Value::from(node), names(&[0])]);
+            c.execute("INSERT INTO PersistedCalls VALUES (?1, ?2)", (pack(&key), pack(&call)))?;
+            steps.push(Step { node, name: "Union".into(), op: "Boolean".into(), params: vec![] });
+        }
+        let folder = |id: &str, children: Vec<(String, i64)>| Folder { id: id.into(), name: id.into(), hidden: false, children };
+        let folders = [folder("root", vec![("g".into(), 0), ("3".into(), 6)]), folder("g", vec![("2".into(), 6)])];
+        let mut by_meta = Default::default();
+        let items = items(&c, &steps, &folders, &mut by_meta)?;
+        let listed = listed(&c, &folders, &mut by_meta)?;
+        assert_eq!(by_meta.get("2"), Some(&vec![11]), "known as itself");
+        assert_eq!((listed.get(&11), listed.get(&12), listed.get(&10)), (Some(&true), Some(&false), None));
+        let body = |partition: i64| Body {
+            partition: Some(partition),
+            import: None,
+            folder: vec![],
+            step: None,
+            name: None,
+            item_name_id: None,
+            brep: Brep::default(),
+            color: None,
+            hidden: false,
+            mesh: None,
+            face_ids: vec![],
+            painted_as: None,
+            filed_as: None,
+        };
+        let mut bodies = vec![body(200), body(300)];
+        name_by_topology(&c, &Default::default(), &steps, (&items, &listed), &Default::default(), &mut bodies)?;
+        let got: Vec<_> = bodies.iter().map(|b| (b.name.as_deref(), b.filed_as)).collect();
+        assert_eq!(got, [(Some("Gear"), Some(11)), (Some("Rack"), None)], "the one at the top of the list stays there");
         Ok(())
     }
 }

@@ -229,7 +229,11 @@ pub fn tablet(ui: &mut Ui, choice: &mut Option<usize>) -> Option<usize> {
                     theme::strong(14.0),
                     Tokens::text_strong(),
                 );
-                p.text(pos2(card.left() + 280.0, y), Align2::LEFT_CENTER, crate::i18n::tr_s(*what), theme::body(14.0), Tokens::text_dim());
+                // A long line (the stylus button's, or a translation) gets smaller rather than run off the card.
+                let left = card.left() + 280.0;
+                let text = crate::i18n::tr_s(*what);
+                let line = crate::workspace::drawings::fit_text(&p, &text, 14.0, card.right() - 24.0 - left, Tokens::text_dim());
+                p.galley(pos2(left, y - line.size().y / 2.0), line, Tokens::text_dim());
                 y += pitch;
             }
             let go = Rect::from_min_size(

@@ -178,7 +178,7 @@ fn verified_cached_targets(c: &rusqlite::Connection) -> Result<HashMap<(i64, i64
             filed_as: None,
         })
         .collect();
-    crate::name_bodies(c, &steps, &items, &gone, &mut bodies)?;
+    crate::name_bodies(c, &Default::default(), &steps, (&items, &crate::Listed::default()), &gone, &mut bodies)?;
     let mut names = BTreeMap::new();
     let mut q = c.prepare("SELECT NameID, Data FROM HistoryNames WHERE Type IN (18, 19)")?;
     for (id, data) in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, crate::text(r.get(1)?))))?.flatten().take(1_000_000) {

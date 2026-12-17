@@ -359,10 +359,21 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// What Trim and Extend are asked: the curve and where on it, with its sketch when that isn't the open one.
+    pub(super) fn on_curve_params(&self, sketch: ItemId, entity: u32, at: DVec2) -> serde_json::Value {
+        let mut params = json!({ "entity": entity, "at": [at.x, at.y] });
+        if Some(sketch) != self.session.active_sketch
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert("sketch".into(), sketch.0.into());
+        }
+        params
+    }
+
     /// Continuous trimming: with Trim running, a drag cuts away every piece of curve the pointer crosses,
     /// as a click would one by one; the whole drag is one undo step. Returns whether the drag was this one's.
     pub(super) fn trim_drags(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
-        if !matches!(self.tool, Tool::Trim { .. }) || self.session.active_sketch.is_none() {
+        if !matches!(self.tool, Tool::Trim { .. }) {
             self.trim_drag = None;
             return false;
         }
@@ -380,11 +391,8 @@ impl Workspace {
         for k in 0..=steps {
             let q = last + (now - last) * (k as f32 / steps as f32);
             let Some((Pick::SketchEntity { sketch, entity }, hit)) = self.pick_at(q) else { continue };
-            if Some(sketch) != self.session.active_sketch {
-                continue;
-            }
-            let Some(at) = self.sketch_plane().map(|pl| pl.to_local(hit)) else { continue };
-            if self.run("trim", json!({ "entity": entity, "at": [at.x, at.y] })).is_some() {
+            let Some(at) = self.session.doc.sketch(sketch).map(|sk| sk.plane.to_local(hit)) else { continue };
+            if self.run("trim", self.on_curve_params(sketch, entity, at)).is_some() {
                 if cut > 0 {
                     self.session.join_last_step();
                 }
@@ -1092,6 +1100,38 @@ mod tests {
             assert_eq!(es.len(), 3, "{es:?}");
             assert!(matches!(ws.tool, crate::workspace::tools::Tool::Trim { .. }), "Trim keeps running");
             assert_eq!(ws.session.undo_depth(), depth + 1, "one undo step");
+        }
+
+        /// #176: Trim cuts a shown sketch's curve with no sketch open, and with another sketch open.
+        #[test]
+        fn trim_reaches_the_curves_of_a_sketch_that_isnt_open() {
+            use crate::workspace::tools::Tool;
+            for other in [false, true] {
+                let (mut ws, ctx) =
+                    sketch_with(&[json!(["line", {"a": [-30, 0], "b": [30, 0]}]), json!(["line", {"a": [0, -15], "b": [0, 15]}])]);
+                let first = ws.session.active_sketch.unwrap();
+                ws.session.execute("exit_sketching", &json!({})).unwrap();
+                if other {
+                    ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+                }
+                let open = ws.session.active_sketch;
+                ws.settings.animate_camera = false;
+                ws.standard_view(shapecraft_render::StandardView::Top);
+                ws.start_tool(crate::workspace::toolbar::ToolKind::Trim);
+                for _ in 0..3 {
+                    frame(&ctx, &mut ws, Vec::new());
+                }
+                let at = ws.to_screen(ws.session.doc.sketch(first).unwrap().plane.to_world(DVec2::new(8.0, 0.0))).unwrap();
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(at + egui::vec2(0.0, 20.0))]);
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+                assert!(matches!(ws.tool, Tool::Trim { target: Some((s, 0, _)) } if s == first), "{other} {:?}", ws.tool);
+                frame(&ctx, &mut ws, vec![button(at, true)]);
+                frame(&ctx, &mut ws, vec![button(at, false)]);
+                let es = &ws.session.doc.sketch(first).unwrap().entities;
+                assert!(es.iter().any(|e| matches!(e, SketchEntity::Line { b, .. } if b.length() < 1e-9)), "{es:?}");
+                assert_eq!(ws.session.active_sketch, open);
+                assert!(matches!(ws.tool, Tool::Trim { .. }), "Trim keeps running");
+            }
         }
 
         /// Nothing else lights up while a curve is dragged, whichever way it goes.

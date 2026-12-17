@@ -269,10 +269,11 @@ fn mesh_of(shape: &Shape, deflection: f64, angle: f64, fresh: bool) -> Result<Me
     };
     Ok(mesh)
 }
-/// The stream the shim builds from, with the seams of coaxial faces lined up.
+/// The stream the shim builds from, with the seams of coaxial faces lined up and no edge over a sphere's pole.
 fn encode_aligned(brep: &shapecraft_kernel::brep::Brep) -> Vec<f64> {
     let mut b = brep.clone();
     b.align_seams();
+    b.clear_poles();
     shapecraft_kernel::brep::flat::encode(&b)
 }
 

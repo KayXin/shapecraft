@@ -281,9 +281,9 @@ fn bp_row() -> Color32 {
 fn bp_grip() -> Color32 {
     theme::c(0xababac)
 }
-/// A slim bar 14 pt tall, 10 pt in from both sides, #454548, a 12×4 grip
+/// A bar nearly as tall as a step, 10 pt in from both sides, #454548, a 12×4 grip
 /// in the icon column; it always closes the list (dragged up from there it becomes a breakpoint).
-const BP_H: f32 = 14.0;
+const BP_H: f32 = 22.0;
 /// The red panel of a failing step (s14-010).
 fn error_panel() -> Color32 {
     theme::c(0x54302f)
@@ -341,8 +341,8 @@ fn clear_filter(ws: &mut Workspace) {
 /// column for groups sits left of it) and the name from 60 pt.
 const ROW_H: f32 = 24.0;
 const ROW_PITCH: f32 = 24.5;
-const ICON_X: f32 = 44.5;
-const TEXT_X: f32 = 60.0;
+const ICON_X: f32 = 46.5;
+const TEXT_X: f32 = 61.0;
 const FIELD_PITCH: f32 = 32.0;
 /// The gray of the reference's pop-up buttons.
 fn pill() -> Color32 {
@@ -570,8 +570,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     let mut drops: Vec<(f32, usize, Option<u32>)> = Vec::new();
     // Group rows a dragged step can be dropped on (it goes in last).
     let mut group_rows: Vec<(Rect, u32)> = Vec::new();
-    // In a sketch (26.202, s37): its step isn't listed until something is drawn in it; then every step is dimmed
-    // and the sketch's own row is lit grey.
+    // In a sketch: its step isn't listed until something is drawn in it; then its own row is lit grey. The steps dim only
+    // while a tool such as Trim or Mirror runs, not while drawing.
     let sketching = ws.session.active_sketch;
     let empty_sketch = sketching.filter(|&k| ws.session.doc.sketch(k).is_some_and(|sk| sk.entities.is_empty()));
     // A tool holding a result not yet applied (Cancel / Done showing) dims the filter and its steps,
@@ -583,8 +583,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     let started = !matches!(ws.tool, super::tools::Tool::Idle | super::tools::Tool::PickPlane { .. })
         && !step_open
         && !ws.tool.is_sketch_tool()
-        && !ws.predicted
-        && sketching.is_none();
+        && !ws.predicted;
     let busy = held || started;
     let live = held && past > 0;
     let steps: Vec<(usize, HistoryStep)> = ws
@@ -729,7 +728,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                 }
                 let ink = if picked {
                     Color32::WHITE
-                } else if future || busy || sketching.is_some() {
+                } else if future || busy {
                     Tokens::text_faint()
                 } else {
                     Tokens::text_strong()
@@ -830,14 +829,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         let (row_top, row_from) = (y, crate::motion::row_begin(ui));
         let open = ws.history.open == Some(i) && !future;
         let lit = sketching.is_some() && step.kind == "sketch" && step.sketch == sketching;
-        let dim = future || step.suppressed || busy || sketching.is_some() || ws.history.step_drag == Some(i);
-        let text_color = if lit {
-            theme::c(0x919094)
-        } else if dim {
-            Tokens::text_faint()
-        } else {
-            Tokens::text_strong()
-        };
+        let dim = future || step.suppressed || busy || ws.history.step_drag == Some(i);
+        let text_color = if dim { Tokens::text_faint() } else { Tokens::text_strong() };
         let err_h = if open && step.error.is_some() { ERROR_H + 8.0 } else { 0.0 };
         let feature = history::feature(&step.kind);
         let fields = feature.map_or(&[][..], |f| f.fields);
@@ -876,7 +869,9 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         } else if open {
             p.rect_filled(block, radius(6), theme::c(0x2b2b2d));
             p.rect_filled(row, radius(6), theme::c(0x37373a));
-        } else if lit || ws.history.picked.contains(&i) {
+        } else if lit {
+            p.rect_filled(row, radius(6), bp_row());
+        } else if ws.history.picked.contains(&i) {
             p.rect_filled(row, radius(6), theme::c(0x58575d));
         } else if hover_lit > 0.0 {
             // #343334 under the pointer.
@@ -884,7 +879,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         }
         icons::paint(
             &p,
-            Rect::from_center_size(pos2(r.left() + ICON_X + indent, row.center().y), vec2(15.0, 15.0)),
+            Rect::from_center_size(pos2(r.left() + ICON_X + indent, row.center().y), vec2(17.0, 17.0)),
             icon_for(step),
             if dim { Tokens::text_faint() } else { Tokens::text() },
         );
@@ -921,8 +916,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             // Room for the error badge and the row's ⋯ button; longer names end in "…".
             let x = r.left() + TEXT_X + indent;
             let room = row.right() - 40.0 - if step.error.is_some() { 22.0 } else { 0.0 } - x;
-            let shown = theme::elide(&p, &step.label, theme::strong(13.0), room);
-            let name = p.text(pos2(x, row.center().y), Align2::LEFT_CENTER, shown, theme::strong(13.0), text_color);
+            let shown = theme::elide(&p, &step.label, theme::body(13.0), room);
+            let name = p.text(pos2(x, row.center().y), Align2::LEFT_CENTER, shown, theme::body(13.0), text_color);
             if step.error.is_some() {
                 icons::paint(
                     &p,
@@ -1363,7 +1358,7 @@ fn drag_step(
     p.rect_filled(ghost, radius(6), theme::c(0x343334).gamma_multiply(0.6));
     icons::paint(
         p,
-        Rect::from_center_size(pos2(x0 + ICON_X, ghost.center().y), vec2(15.0, 15.0)),
+        Rect::from_center_size(pos2(x0 + ICON_X, ghost.center().y), vec2(17.0, 17.0)),
         icon_for(step),
         Tokens::text().gamma_multiply(0.8),
     );
@@ -1371,7 +1366,7 @@ fn drag_step(
         pos2(x0 + TEXT_X, ghost.center().y),
         Align2::LEFT_CENTER,
         &step.label,
-        theme::strong(13.0),
+        theme::body(13.0),
         Tokens::text_strong().gamma_multiply(0.8),
     );
     ui.ctx().request_repaint();

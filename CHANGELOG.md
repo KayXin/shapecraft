@@ -2,6 +2,26 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.15-alpha
+**Trim works on any sketch you can see, and parts in projects from earlier versions come in where they belong, with their
+names, folders and colours.**
+### Changed
+- **Trim and Extend reach the lines of any visible sketch,** not only the one that is open (thanks @micide0606, #176).
+- **Sketch on a plane that already has a visible sketch carries on with that sketch** instead of starting an empty one
+  on top of it.
+- **Changes to a finished sketch stay in its own step in History,** rather than adding a step at the end.
+- **History stays readable while you sketch.** Its steps dim only while a tool such as Trim is running.
+### Fixed
+- **Copied, moved, mirrored and split parts from older projects are where they belong,** under the right names, in the
+  right folders and in the right colours, single faces included. Some were missing, doubled or out of place.
+- **Rounded parts that were left out come in.** Fillets that run along other fillets, or only part of the way round a
+  ring, could not be read.
+- **Imported shapes are truer:** small caps and dimples no longer blow up into egg shapes, coiled pipes are smooth all
+  the way along, holes in rounded faces stay holes, and rims cut in two go the right way round.
+- **Temporary files a crashed session left behind are cleared** the next time a project is opened. For large projects
+  they were gigabytes.
+- **The pen and finger guide shown at first start on tablets** no longer runs off the side of its card.
+
 ## 0.14.14-alpha
 **Imported projects look the way they were made: pictures on parts, true colours, hidden folders that stay hidden.**
 ### New

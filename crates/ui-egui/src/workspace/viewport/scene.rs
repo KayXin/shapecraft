@@ -705,7 +705,8 @@ impl Workspace {
             }
         }
         // Trim: the piece that would go, in the orange of a hovered curve (26.200, s11-084).
-        if let (Tool::Trim { target: Some((i, at)) }, Some(sk)) = (&self.tool, self.session.active_sketch())
+        if let Tool::Trim { target: Some((sketch, i, at)) } = &self.tool
+            && let Some(sk) = self.session.doc.sketch(*sketch)
             && let Ok(shapecraft_doc::sketch_ops::Trimmed { removed: gone, .. }) =
                 shapecraft_doc::sketch_ops::trim(&sk.entities, *i as usize, *at)
         {
@@ -714,7 +715,8 @@ impl Workspace {
             }
         }
         // Extend: the curve it would grow, and a ring where it would end.
-        if let (Tool::Extend { target: Some((i, at)), .. }, Some(sk)) = (&self.tool, self.session.active_sketch())
+        if let Tool::Extend { target: Some((sketch, i, at)), .. } = &self.tool
+            && let Some(sk) = self.session.doc.sketch(*sketch)
             && let Some(e) = sk.entities.get(*i as usize)
         {
             let orange = Rgba::hex(0xd0861a);

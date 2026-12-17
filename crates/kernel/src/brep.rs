@@ -121,6 +121,16 @@ pub enum Curve {
     },
 }
 
+/// How near a chain of points comes to `to`.
+fn clearance(line: &[DVec3], to: DVec3) -> f64 {
+    let near = |a: DVec3, b: DVec3| {
+        let d = b - a;
+        let k = if d == DVec3::ZERO { 0.0 } else { ((to - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) };
+        (a + k * d).distance(to)
+    };
+    line.windows(2).map(|w| near(w[0], w[1])).fold(f64::MAX, f64::min)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub curve: Option<usize>,
@@ -427,6 +437,86 @@ impl Brep {
             if let Curve::Circle { x, .. } = &mut self.curves[c] {
                 *x = to;
             }
+        }
+    }
+
+    /// Turns spheres whose poles lie under an edge, so that no edge runs over a pole.
+    ///
+    /// At a pole every longitude is the same point: an edge over it jumps half way round in (u, v), and a kernel may then
+    /// trim the face to the wrong side. Any axis makes the same sphere, so one clear of all its edges is taken. An edge
+    /// that ends at a pole (the corner of a rounded box) is fine as it is, and so is a sphere with curves in its (u, v).
+    pub fn clear_poles(&mut self) {
+        const OVER: f64 = 1e-3;
+        let mut fixed = vec![false; self.surfaces.len()];
+        let on = self.curves.iter().filter_map(|c| if let Curve::OnSurface { surface, .. } = c { Some(*surface) } else { None });
+        let under = self.surfaces.iter().filter_map(|s| if let Surface::Offset { basis, .. } = s { Some(*basis) } else { None });
+        for i in on.chain(under) {
+            if let Some(f) = fixed.get_mut(i) {
+                *f = true;
+            }
+        }
+        for (i, fixed) in fixed.into_iter().enumerate() {
+            let Some(&Surface::Sphere { center, axis, radius, .. }) = self.surfaces.get(i) else { continue };
+            if fixed || radius <= 0.0 {
+                continue;
+            }
+            // Every edge on it, as points on the unit sphere.
+            let fins = self.faces.iter().filter(|f| f.surface == i).flat_map(|f| f.loops.iter().flatten());
+            let edges: Vec<Vec<DVec3>> = fins
+                .filter_map(|f| self.edges.get(f.edge))
+                .map(|e| self.along(e).into_iter().map(|p| (p - center) / radius).collect())
+                .collect();
+            let passes = |line: &Vec<DVec3>, pole: DVec3| {
+                let ends = [line.first(), line.last()].into_iter().flatten().any(|p| p.distance(pole) < 2.0 * OVER);
+                !ends && clearance(line, pole) < OVER
+            };
+            let axis = axis.normalize_or_zero();
+            if axis == DVec3::ZERO || !edges.iter().any(|l| passes(l, axis) || passes(l, -axis)) {
+                continue;
+            }
+            let room = |d: DVec3| edges.iter().map(|l| clearance(l, d).min(clearance(l, -d))).fold(f64::MAX, f64::min);
+            let around = (0..6).flat_map(|a| (1..6).map(move |b| (f64::from(a) * 30f64.to_radians(), f64::from(b) * 15f64.to_radians())));
+            let best = around
+                .map(|(lon, lat)| DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()))
+                .map(|d| (room(d), d))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, to)) = best.filter(|b| b.0 > OVER)
+                && let Some(Surface::Sphere { axis, x, .. }) = self.surfaces.get_mut(i)
+            {
+                (*axis, *x) = (to, to.any_orthonormal_vector());
+            }
+        }
+    }
+
+    /// Points along an edge, close enough together to tell what it runs over.
+    fn along(&self, e: &Edge) -> Vec<DVec3> {
+        let end = |v: Option<usize>| v.and_then(|v| self.vertices.get(v)).copied();
+        let (start, end) = (end(e.start), end(e.end));
+        let turn = |center: DVec3, normal: DVec3, x: DVec3, major: f64, minor: f64| {
+            use std::f64::consts::TAU;
+            let y = normal.cross(x);
+            let angle = |p: DVec3| ((p - center).dot(y) / minor).atan2((p - center).dot(x) / major);
+            let (from, mut to) = match (start, end) {
+                (Some(a), Some(b)) if e.start != e.end => (angle(a), angle(b)),
+                (a, _) => (a.map_or(0.0, angle), a.map_or(0.0, angle) + TAU),
+            };
+            if e.reversed {
+                to = from - (from - to).rem_euclid(TAU);
+            } else {
+                to = from + (to - from).rem_euclid(TAU);
+            }
+            if from == to {
+                to = from + TAU;
+            }
+            let at = |k: u32| from + (to - from) * f64::from(k) / 256.0;
+            (0..=256).map(|k| center + major * at(k).cos() * x + minor * at(k).sin() * y).collect()
+        };
+        match e.curve.and_then(|c| self.curves.get(c)) {
+            Some(Curve::Circle { center, normal, x, radius }) => turn(*center, *normal, *x, *radius, *radius),
+            Some(Curve::Ellipse { center, normal, x, major, minor }) => turn(*center, *normal, *x, *major, *minor),
+            Some(Curve::Through(points)) => points.clone(),
+            Some(Curve::BSpline(n)) => n.poles.clone(),
+            _ => start.into_iter().chain(end).collect(),
         }
     }
 
@@ -929,5 +1019,51 @@ mod tests {
         };
         assert_eq!(flat::decode(&flat::encode(&b)), Some(b));
         assert_eq!(flat::decode(&[0.0, 5.0]), None);
+    }
+
+    #[test]
+    fn a_sphere_turns_away_from_an_edge_over_its_pole() {
+        // A cap of a sphere whose rim runs over the pole, and half of it, from pole to pole.
+        let cap = |corners: &[DVec3]| Brep {
+            surfaces: vec![Surface::Sphere { center: DVec3::ZERO, axis: DVec3::Z, x: DVec3::X, radius: 5.0 }],
+            curves: vec![Curve::Circle { center: DVec3::ZERO, normal: DVec3::Y, x: DVec3::X, radius: 5.0 }],
+            vertices: corners.to_vec(),
+            edges: vec![Edge {
+                curve: Some(0),
+                reversed: false,
+                start: corners.first().map(|_| 0),
+                end: corners.get(1).map(|_| 1),
+                tolerance: None,
+            }],
+            faces: vec![Face { surface: 0, flip: false, loops: vec![vec![Fin { edge: 0, forward: true, pcurve: None }]], color: None }],
+            shells: vec![vec![0]],
+            ..Default::default()
+        };
+        let axis = |b: &Brep| match b.surfaces[0] {
+            Surface::Sphere { axis, x, .. } => {
+                assert!(axis.is_normalized() && x.dot(axis).abs() < 1e-12);
+                axis
+            }
+            _ => panic!(),
+        };
+        let mut over = cap(&[]);
+        over.clear_poles();
+        assert!(axis(&over).y.abs() > 0.5, "well off the rim's plane: {:?}", axis(&over));
+        let mut corner = cap(&[DVec3::Z * 5.0, DVec3::Z * -5.0]);
+        corner.clear_poles();
+        assert_eq!(axis(&corner), DVec3::Z, "an edge that ends at the pole is fine");
+        // With a curve in its (u, v), the sphere stays.
+        let mut held = cap(&[]);
+        let uv = Nurbs {
+            degree: 1,
+            poles: vec![DVec2::ZERO, DVec2::X],
+            weights: None,
+            knots: vec![0.0, 1.0],
+            mults: vec![2, 2],
+            periodic: false,
+        };
+        held.curves.push(Curve::OnSurface { surface: 0, uv });
+        held.clear_poles();
+        assert_eq!(axis(&held), DVec3::Z);
     }
 }
