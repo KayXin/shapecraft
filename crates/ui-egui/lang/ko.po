@@ -9323,3 +9323,11 @@ msgstr "폴더와 내용 삭제"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "격리할 항목을 선택하세요"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "치수로 고정됨"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "치수나 잠금이 제자리에 고정하고 있습니다. 크기를 바꾸려면 치수를 변경하거나 삭제하세요"

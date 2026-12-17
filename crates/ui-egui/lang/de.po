@@ -9323,3 +9323,11 @@ msgstr "Ordner und Inhalt löschen"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "Wähle Objekte zum Isolieren"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "Durch seine Maße gehalten"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "Maße oder eine Sperre halten es an Ort und Stelle. Ändere oder lösche ein Maß, um die Größe zu ändern"

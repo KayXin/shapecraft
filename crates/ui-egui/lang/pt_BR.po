@@ -9323,3 +9323,11 @@ msgstr "Excluir pasta e conteúdo"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "Selecione itens para isolar"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "Preso pelas suas cotas"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "As cotas ou uma trava o mantêm no lugar. Altere ou exclua uma cota para redimensioná-lo"

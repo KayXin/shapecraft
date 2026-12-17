@@ -9323,3 +9323,11 @@ msgstr "Supprimer le dossier et son contenu"
 #: crates/ui-egui/src/workspace/actions.rs
 msgid "Select items to isolate"
 msgstr "Sélectionnez des éléments à isoler"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Held by its dimensions"
+msgstr "Maintenu par ses cotes"
+
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Its dimensions or a lock keep it in place. Change or delete a dimension to resize it"
+msgstr "Ses cotes ou un verrou le maintiennent en place. Modifiez ou supprimez une cote pour changer sa taille"
