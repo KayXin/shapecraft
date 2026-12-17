@@ -1,0 +1,16 @@
+{"task":{"about":"Arch circle tangent to two sides, trimmed, extruded: its edges fillet","category":"modeling"}}
+{"size":[1840,1324]}
+{"control":"project.new","params":{}}
+{"control":"engine.execute","params":{"command":"sketch","params":{"plane":"xy"}}}
+{"control":"engine.execute","params":{"command":"line","params":{"a":[-13,0],"b":[13,0]}}}
+{"control":"engine.execute","params":{"command":"line","params":{"a":[13,0],"b":[13,27]}}}
+{"control":"engine.execute","params":{"command":"line","params":{"a":[-13,27],"b":[-13,0]}}}
+{"control":"engine.execute","params":{"command":"circle","params":{"center":[0,27],"radius":10.8}}}
+{"control":"engine.execute","params":{"command":"constrain","params":{"entities":[3,1],"kind":"tangent"}}}
+{"control":"engine.execute","params":{"command":"constrain","params":{"entities":[3,2],"kind":"tangent"}}}
+{"control":"engine.execute","params":{"command":"trim","params":{"entity":3,"at":[0,16]}}}
+{"control":"engine.execute","params":{"command":"extrude","params":{"distance":5.0,"region":0,"sketch":1}}}
+{"control":"engine.execute","params":{"command":"deselect_all","params":{}}}
+{"control":"engine.execute","tag":"before","params":{"command":"inspect","params":{}}}
+{"control":"engine.execute","params":{"command":"fillet","params":{"body":2,"edges":["@edge:2:0,40,5"],"radius":1}}}
+{"expect":{"bodies":1,"failed_steps":0,"volume_between":[4000,4837]}}
