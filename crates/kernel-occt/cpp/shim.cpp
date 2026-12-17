@@ -136,7 +136,6 @@
 #include <BRepGProp.hxx>
 #include <BRepGProp_Domain.hxx>
 #include <BRepGProp_Face.hxx>
-#include <BRepGProp_MeshProps.hxx>
 #include <BRepGProp_Vinert.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -697,58 +696,79 @@ bool dense_bsplines(const TopoDS_Shape& shape) {
   return false;
 }
 
-// Volume and surface properties from the geometry itself, each face with the method it needs. The fixed Gauss rule is
-// exact on faces bounded by lines and conics, but off, by percents on round ones, on any other bounded by free-form
-// curves (a wrapped profile's hole): those are integrated adaptively. Not the others: the adaptive
-// one takes ten times as long on a big body and is unstable on free-form surfaces such as a G2 round.
+// Whether a face is a round one (cylinder, cone, sphere, torus) bounded by free-form curves (a wrapped profile's hole).
+bool round_with_free_edges(const TopoDS_Face& f) {
+  const GeomAbs_SurfaceType st = BRepAdaptor_Surface(f, Standard_False).GetType();
+  if (st != GeomAbs_Cylinder && st != GeomAbs_Cone && st != GeomAbs_Sphere && st != GeomAbs_Torus) return false;
+  for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const GeomAbs_CurveType c = BRepAdaptor_Curve(TopoDS::Edge(ex.Current())).GetType();
+    if (c == GeomAbs_BSplineCurve || c == GeomAbs_BezierCurve || c == GeomAbs_OtherCurve) return true;
+  }
+  return false;
+}
+
+// How much there is to integrate on a body's free-form faces: the pieces of each surface and of the curves round it.
+long integration_work(const TopoDS_Shape& shape) {
+  long work = 0;
+  for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
+    const TopoDS_Face& f = TopoDS::Face(fx.Current());
+    TopLoc_Location loc;
+    if (BRep_Tool::Surface(f, loc).IsNull()) continue;
+    BRepAdaptor_Surface s(f, Standard_False);
+    const long pieces = s.GetType() == GeomAbs_BSplineSurface ? long(s.NbUKnots() - 1) + long(s.NbVKnots() - 1) : 1;
+    for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More(); ex.Next()) {
+      BRepAdaptor_Curve c(TopoDS::Edge(ex.Current()));
+      work += pieces * (c.GetType() == GeomAbs_BSplineCurve ? c.NbKnots() - 1 : 1);
+    }
+  }
+  return work;
+}
+
+// Volume and surface properties from the geometry itself. The fixed Gauss rule is exact on faces bounded by lines and
+// conics, but percents off on round ones bounded by free-form curves: a body with such a face is integrated adaptively.
+// Everything else keeps the fixed rule (the adaptive one is slow on big imports, and unstable on free-form surfaces such
+// as a G2 round); so do the other faces of a body too big to be done in time otherwise.
 void exact_props(const TopoDS_Shape& shape, GProp_GProps& vol, GProp_GProps& surf) {
   // 1e-4 relative: the wrapped faces converge to the same volume from 1e-3 down; tighter only costs time.
   constexpr double kRelative = 1e-4;
-  // Volumes are measured from the middle of the corners: far from the origin, small errors would weigh more.
+  constexpr long kWork = 80000;  // a second's worth or less
+  bool any = false;
+  for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More() && !any; fx.Next()) any = round_with_free_edges(TopoDS::Face(fx.Current()));
+  if (!any) {
+    BRepGProp::VolumeProperties(shape, vol);
+    BRepGProp::SurfaceProperties(shape, surf);
+    return;
+  }
+  if (integration_work(shape) <= kWork) {
+    BRepGProp::VolumeProperties(shape, vol, kRelative);
+    BRepGProp::SurfaceProperties(shape, surf, kRelative);
+    return;
+  }
+  // Volumes of single faces add up when they are measured from one point.
   gp_XYZ middle(0, 0, 0);
   int corners = 0;
   for (TopExp_Explorer vx(shape, TopAbs_VERTEX); vx.More(); vx.Next(), ++corners) middle += BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).XYZ();
   const gp_Pnt at(corners > 0 ? middle / corners : middle);
   for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
     const TopoDS_Face& f = TopoDS::Face(fx.Current());
-    const bool bounds_solid = f.Orientation() == TopAbs_FORWARD || f.Orientation() == TopAbs_REVERSED;
-    GProp_GProps skin;
     TopLoc_Location loc;
-    if (BRep_Tool::Surface(f, loc).IsNull()) {
-      // Nothing but triangles.
-      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(f, loc);
-      if (tri.IsNull() || tri->NbTriangles() == 0) continue;
-      BRepGProp::SurfaceProperties(f, skin);
-      surf.Add(skin);
-      if (!bounds_solid) continue;
-      BRepGProp_MeshProps part(BRepGProp_MeshProps::Vinert);
-      part.SetLocation(at);
-      part.Perform(tri, loc, f.Orientation());
-      vol.Add(part);
-      continue;
-    }
-    const GeomAbs_SurfaceType st = BRepAdaptor_Surface(f, Standard_False).GetType();
-    bool suspect = false;
-    if (st != GeomAbs_BSplineSurface && st != GeomAbs_BezierSurface && st != GeomAbs_OffsetSurface && st != GeomAbs_OtherSurface) {
-      for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && !suspect; ex.Next()) {
-        const GeomAbs_CurveType c = BRepAdaptor_Curve(TopoDS::Edge(ex.Current())).GetType();
-        suspect = c == GeomAbs_BSplineCurve || c == GeomAbs_BezierCurve || c == GeomAbs_OtherCurve;
-      }
-    }
-    if (suspect) BRepGProp::SurfaceProperties(f, skin, kRelative);
+    if (BRep_Tool::Surface(f, loc).IsNull()) continue;
+    const bool adaptive = round_with_free_edges(f);
+    GProp_GProps skin;
+    if (adaptive) BRepGProp::SurfaceProperties(f, skin, kRelative);
     else BRepGProp::SurfaceProperties(f, skin);
     surf.Add(skin);
-    if (!bounds_solid) continue;
+    if (f.Orientation() != TopAbs_FORWARD && f.Orientation() != TopAbs_REVERSED) continue;
     BRepGProp_Face face;
     face.Load(f);
     BRepGProp_Vinert part;
     part.SetLocation(at);
     if (f.NbChildren() == 0) {
-      if (suspect) part.Perform(face, kRelative);
+      if (adaptive) part.Perform(face, kRelative);
       else part.Perform(face);
     } else {
       BRepGProp_Domain domain(f);
-      if (suspect) part.Perform(face, domain, kRelative);
+      if (adaptive) part.Perform(face, domain, kRelative);
       else part.Perform(face, domain);
     }
     vol.Add(part);
