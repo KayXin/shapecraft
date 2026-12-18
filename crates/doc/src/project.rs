@@ -242,7 +242,7 @@ fn version_of(doc: &Document) -> u32 {
     };
     // A point lock, or the steps that make or remove one (a replay needs them).
     let locks_points = |e: &crate::LogEntry| {
-        e.command == "unlock" || (e.command == "constrain" && e.params["kind"] == "lock" && e.params.get("elements").is_some())
+        e.command == "unlock" || (e.command == "constrain" && e.params["kind"] == "lock" && e.params["elements"].as_array().is_some_and(|a| !a.is_empty()))
     };
     if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::LockPoint { .. }))
         || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(locks_points)
@@ -1740,6 +1740,11 @@ mod file_ops_tests {
         assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "elements": [point]})), 8);
         assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "entities": [0]})), 2, "an older version replays it");
         assert_eq!(with("constrain", serde_json::json!({"kind": "lock"})), 2, "the selection locks curves only");
+        assert_eq!(
+            with("constrain", serde_json::json!({"kind": "lock", "entities": [0], "elements": []})),
+            2,
+            "a curve-only lock from the toolbar sends an empty list"
+        );
     }
 
     #[test]
