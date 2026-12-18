@@ -310,7 +310,8 @@ impl Workspace {
             && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
         {
             let hot = hover.is_some_and(|p| r.contains(p));
-            painter.rect_filled(r, radius(4), if hot { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) });
+            // Under the pointer it darkens, almost to the canvas.
+            painter.rect_filled(r, radius(4), if hot { theme::c(0x1e1e20) } else { theme::c(0x2c2c2f) });
             crate::icons::paint(painter, r.shrink(2.0), padlock_icon(locked, hot), Color32::WHITE);
         }
     }
