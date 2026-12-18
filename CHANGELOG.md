@@ -2,6 +2,15 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.19-alpha
+**Align shows its arrows right away.**
+### Changed
+- **Align shows the move arrows as soon as you pick the target.** The piece lands on the target face with two arrows,
+  a tab and a turning handle in that face's plane (on an edge: an arrow along it and a turn around it), plus the Flip
+  badge. Slide and turn it there, flip it, then Done keeps it all as one "Align" step; Cancel takes it all back. The
+  pieces being aligned show see-through, and an edge picked before Align is the one it lines up. Thanks
+  [@jgjd691995](https://github.com/jgjd691995).
+
 ## 0.14.18-alpha
 **Big projects open without freezing and stay drawn up close.**
 ### Changed
