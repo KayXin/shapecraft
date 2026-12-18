@@ -224,6 +224,25 @@ impl Camera {
     }
 
     /// Zooms by `factor` (<1 moves in), keeping the world point under the cursor fixed.
+    /// Slides the target along the line of sight to the depth of `p` (a point of the model under the pointer), the eye
+    /// and the picture staying put, so the next zoom closes in on that surface and slows down as it nears it, rather
+    /// than flying through it towards a target behind (as observed). Not for orthographic views, where the distance
+    /// is the scale.
+    pub fn aim_at_depth(&mut self, p: DVec3) {
+        if self.is_ortho() || !p.is_finite() {
+            return;
+        }
+        let eye = self.eye();
+        let forward = -self.back();
+        let depth = (p - eye).dot(forward);
+        let k = self.effective().1 / self.distance.max(1e-12);
+        if !(depth > 1e-6) || !k.is_finite() || k <= 0.0 {
+            return;
+        }
+        self.distance = (depth / k).clamp(1e-3, 1e7);
+        self.target = eye + forward * (self.distance * k);
+    }
+
     pub fn zoom_at(&mut self, factor: f64, cursor: DVec2, size: DVec2) {
         let factor = factor.clamp(0.2, 5.0);
         let (o, d) = self.ray(cursor, size);
@@ -302,6 +321,27 @@ fn short_turn(d: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Zooming in over a surface nearer than the target slows down on it instead of flying through it.
+    #[test]
+    fn zooming_at_a_surface_never_passes_it() {
+        let size = DVec2::new(800.0, 600.0);
+        let mut c = Camera::default();
+        let cursor = DVec2::new(500.0, 250.0);
+        let (o, d) = c.ray(cursor, size);
+        // A surface point halfway to the target's depth, under the pointer.
+        let depth = (c.target - o).dot(-c.back()) / 2.0;
+        let p = o + d * (depth / d.dot(-c.back()));
+        let seen = c.project(p, size).unwrap();
+        c.aim_at_depth(p);
+        let again = c.project(p, size).unwrap();
+        assert!(seen.0.distance(again.0) < 1e-6, "the picture stays put");
+        for _ in 0..200 {
+            c.aim_at_depth(p);
+            c.zoom_at(0.88, cursor, size);
+            assert!((p - c.eye()).dot(-c.back()) > 0.0, "still in front of the surface");
+        }
+    }
 
     #[test]
     fn ray_hits_the_target_through_the_centre() {
