@@ -3086,3 +3086,15 @@ fn an_explicit_entities_lock_ignores_selected_points() {
     s.execute("constrain", &json!({"kind": "lock", "entities": [1]})).unwrap();
     assert_eq!(lock_kinds(&s), (1, 0));
 }
+
+#[test]
+fn a_lock_from_the_selection_takes_only_curves() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.selection = vec![Pick::SketchPoint { sketch: id, entity: 0, index: 0 }, Pick::SketchEntity { sketch: id, entity: 1 }];
+    s.execute("constrain", &json!({"kind": "lock"})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 0));
+}

@@ -219,7 +219,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: the points to hold where they are, besides the curves in "entities"; default the picked points)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
@@ -229,8 +229,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             label: "Unlock",
             menu: "",
             shortcut: None,
-            help: "Free the selected sketch curves and points that were locked in place",
-            params: r#"{"sketch": id?, "entities": [n]? (default: the selected elements), "elements": [{"kind": "point", "entity", "index"} | {"kind": "center", "lines": [a, b, c, d]}]? (default: the picked points)}"#,
+            help: "Free sketch curves and points that were locked in place (curves: the selected ones; points: given as elements)",
+            params: r#"{"sketch": id?, "entities": [n]? (default: the selected elements), "elements": [{"kind": "point", "entity", "index"} | {"kind": "center", "lines": [a, b, c, d]}]? (the points to free; none by default)}"#,
             modifies: true,
             enabled: in_sketch,
             run: unlock,
@@ -1424,8 +1424,8 @@ fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
     label.and_then(|p| c.placed_at(&sketch.entities, p)).unwrap_or(c)
 }
 
-/// What Lock and Unlock work on: the curves in `entities` (else the selected ones) and the points in `elements` (else the
-/// picked ones). Either list may be empty, not both.
+/// What Lock and Unlock work on: the curves in `entities` (else the selected ones) and the points in `elements` (only
+/// those given). Either list may be empty, not both.
 fn lock_targets(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>, Vec<Element>)> {
     let id = target_sketch(s, p)?;
     let sk = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
@@ -1440,14 +1440,8 @@ fn lock_targets(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>, Vec<Elemen
     if ents.iter().any(|&e| e as usize >= sk.entities.len()) {
         return Err(EngineError::BadParams("no such sketch element".into()));
     }
-    // Points come from the selection only when the call names neither curves nor points.
-    let elements: Vec<Element> = if p.has("elements") {
-        p.parse("elements")?
-    } else if p.has("entities") {
-        Vec::new()
-    } else {
-        picked_points(s, p)?
-    };
+    // Points are only locked when given: the selection supplies curves.
+    let elements: Vec<Element> = if p.has("elements") { p.parse("elements")? } else { Vec::new() };
     if ents.is_empty() && elements.is_empty() {
         return Err(EngineError::NotAvailable("select sketch elements first".into()));
     }

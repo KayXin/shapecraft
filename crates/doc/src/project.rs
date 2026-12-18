@@ -1739,6 +1739,7 @@ mod file_ops_tests {
         assert_eq!(with("unlock", serde_json::json!({"entities": [0]})), 8);
         assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "elements": [point]})), 8);
         assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "entities": [0]})), 2, "an older version replays it");
+        assert_eq!(with("constrain", serde_json::json!({"kind": "lock"})), 2, "the selection locks curves only");
     }
 
     #[test]
