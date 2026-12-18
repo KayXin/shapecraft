@@ -57,6 +57,12 @@ pub struct DimEdit {
     pub pair: Option<(Element, Element)>,
 }
 
+/// Whether the value being typed shows in `d`'s field. An angle's edit names its first line too, but its field is
+/// drawn on the angle.
+fn takes_typed_value(edit: &DimEdit, d: &Dim) -> bool {
+    edit.kind != DimKind::Angle && edit.sketch == d.sketch && edit.entity == d.entity
+}
+
 pub struct Dim {
     pub sketch: shapecraft_doc::ItemId,
     pub entity: u32,
@@ -596,8 +602,7 @@ impl Workspace {
         let units = self.session.doc.units;
         let worn = |sketch, dimension: &Constraint| self.wears_lock(sketch, |c| c.same_dimension(dimension));
         for mut d in dims {
-            let typed =
-                self.dim_edit.filter(|e| e.sketch == d.sketch && e.entity == d.entity).map(|_| self.numeric.as_deref().unwrap_or(""));
+            let typed = self.dim_edit.filter(|e| takes_typed_value(e, &d)).map(|_| self.numeric.as_deref().unwrap_or(""));
             if d.dimension.as_ref().is_some_and(|c| worn(d.sketch, c)) {
                 self.room_for_lock(&mut d.line);
             }
@@ -2327,6 +2332,22 @@ mod moved_tests {
         }
         ws.run("undo", json!({})).unwrap();
         assert_eq!(polygon(&ws), want(7));
+    }
+
+    #[test]
+    fn an_angle_being_typed_leaves_its_first_lines_length_without_a_field() {
+        let (ws, _) = sketch(&[
+            line([0.0, 0.0], [41.0, 0.0]),
+            line([0.0, 0.0], [0.0, 6.0]),
+            keep(json!({"kind": "distance", "entities": [0], "value": 41})),
+        ]);
+        let sketch = ws.session.active_sketch.unwrap();
+        let (dims, _) = ws.driving_dims();
+        let length = dims.iter().find(|d| d.entity == 0 && d.kind == DimKind::Length).expect("the kept length");
+        let angle = DimEdit { sketch, entity: 0, kind: DimKind::Angle, other: Some(1), pair: None };
+        let own = DimEdit { sketch, entity: 0, kind: DimKind::Length, other: None, pair: None };
+        assert!(!takes_typed_value(&angle, length), "an angle edit opens no field on the length");
+        assert!(takes_typed_value(&own, length), "a length edit still opens its own field");
     }
 
     #[test]
