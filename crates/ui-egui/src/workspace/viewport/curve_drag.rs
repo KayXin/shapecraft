@@ -57,6 +57,25 @@ enum Grab {
 }
 
 impl CurveDrag {
+    /// Whether this grab takes hold of a point a lock keeps in place: the point itself, or a rectangle's corner.
+    fn grabs_locked_point(&self, sk: &shapecraft_doc::Sketch) -> bool {
+        use shapecraft_doc::{Element, constraints};
+        let locked = |el| constraints::locked_at(&sk.entities, &sk.constraints, el).is_some();
+        match self.grab {
+            Grab::Point => self.pick().point_element(sk).is_some_and(locked),
+            Grab::Corner(lines, k) => {
+                let Some(corner) = shapecraft_doc::rectangle_frame(&sk.entities, lines).map(|f| f.corners()[k]) else { return false };
+                lines.iter().any(|&entity| {
+                    (0..2).any(|index| {
+                        let el = Element::Point { entity, index };
+                        constraints::point_of(&sk.entities, el).is_some_and(|p| p.distance(corner) < 1e-9) && locked(el)
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// The group's changed curves for the pointer at `at`, as `set_entity` takes them; where the group can't go, the
     /// last place it could.
     fn group_step(&mut self, at: DVec2) -> Vec<serde_json::Value> {
@@ -452,6 +471,10 @@ impl Workspace {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some(mut drag) = self.grab_curve(origin)
         {
+            if self.session.active_sketch().is_some_and(|sk| drag.grabs_locked_point(sk)) {
+                self.toast("Locked point can't be moved.");
+                return true;
+            }
             if drag.grab != Grab::Point {
                 drag.start = self.grid_snapped(drag.start);
             }
@@ -2583,6 +2606,56 @@ mod tests {
                 );
                 assert_eq!(kept(&ws, 0), 20.0);
             }
+        }
+
+        fn lock_point_of(ws: &mut Workspace, entity: u32, index: u32) {
+            let el = json!({"kind": "point", "entity": entity, "index": index});
+            ws.session.execute("constrain", &json!({"kind": "lock", "entities": [], "elements": [el]})).unwrap();
+            ws.session.selection.clear();
+        }
+
+        const LOCKED_POINT_TOAST: &str = "Locked point can't be moved.";
+
+        fn locked_toasts(ws: &Workspace) -> usize {
+            ws.toasts.iter().filter(|t| t.text == LOCKED_POINT_TOAST).count()
+        }
+
+        #[test]
+        fn dragging_a_locked_point_says_it_cant_move() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let before = ends(&ws, 4);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 12.0)), screen(&ws, DVec2::new(-12.0, 20.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert!(ends(&ws, 4).iter().zip(before).all(|(a, b)| a.distance(b) < 1e-6), "{:?}", ends(&ws, 4));
+            assert_eq!(locked_toasts(&ws), 1, "said once");
+        }
+
+        #[test]
+        fn dragging_the_other_end_solves_around_the_lock() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let before = ends(&ws, 4);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 4.0)), screen(&ws, DVec2::new(-20.0, 4.0)));
+            drag(&ctx, &mut ws, from, to);
+            let after = ends(&ws, 4);
+            assert!(after[0].distance(before[0]) < 1e-6, "the locked end stays");
+            assert!(after[1].distance(before[1]) > 1.0, "the other end follows: {:?}", after[1]);
+            assert_eq!(locked_toasts(&ws), 0);
+        }
+
+        #[test]
+        fn dragging_a_locked_rectangle_corner_is_refused() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 0, 0);
+            let before = rect_of(&ws);
+            let es = ws.session.active_sketch().unwrap().entities.clone();
+            let corner = shapecraft_doc::constraints::point_of(&es, shapecraft_doc::Element::Point { entity: 0, index: 0 }).unwrap();
+            let (from, to) = (screen(&ws, corner), screen(&ws, corner + DVec2::new(-6.0, 6.0)));
+            drag(&ctx, &mut ws, from, to);
+            let now = rect_of(&ws);
+            assert!((now.0 - before.0).abs() < 1e-6 && (now.1 - before.1).abs() < 1e-6 && now.2.distance(before.2) < 1e-6, "{now:?}");
+            assert_eq!(locked_toasts(&ws), 1, "said once");
         }
 
         /// The rectangle 8 from a locked line and 20 wide: its right side can't move, and the banner says why.
