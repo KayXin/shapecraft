@@ -369,10 +369,9 @@ impl Workspace {
         if let Some((r, _, el, locked)) = self.lock_button()
             && r.contains(c)
         {
-            let params = json!({ "kind": "lock", "entities": [], "elements": [el] });
             if locked {
-                let _ = self.run("unlock", params);
-            } else if self.run("constrain", params).is_some() {
+                let _ = self.run("unlock", json!({ "entities": [], "elements": [el] }));
+            } else if self.run("constrain", json!({ "kind": "lock", "entities": [], "elements": [el] })).is_some() {
                 self.session.selection.clear();
             }
             return;

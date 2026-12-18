@@ -243,7 +243,8 @@ fn version_of(doc: &Document) -> u32 {
     };
     // A point lock, or the steps that make or remove one (a replay needs them).
     let locks_points = |e: &crate::LogEntry| {
-        e.command == "unlock" || (e.command == "constrain" && e.params["kind"] == "lock" && e.params["elements"].as_array().is_some_and(|a| !a.is_empty()))
+        e.command == "unlock"
+            || (e.command == "constrain" && e.params["kind"] == "lock" && e.params["elements"].as_array().is_some_and(|a| !a.is_empty()))
     };
     if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::LockPoint { .. }))
         || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(locks_points)

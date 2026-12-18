@@ -1598,6 +1598,10 @@ pub fn locked_at(es: &[SketchEntity], cs: &[Constraint], el: Element) -> Option<
 
 /// The index of the point lock that holds the place `p`, give or take the drift a solve leaves.
 pub fn locked_near(es: &[SketchEntity], cs: &[Constraint], p: DVec2) -> Option<usize> {
+    // Most sketches hold no point lock: don't measure them for it.
+    if !cs.iter().any(|c| matches!(c, Constraint::LockPoint { .. })) {
+        return None;
+    }
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
     cs.iter().position(|c| matches!(c, Constraint::LockPoint { at, .. } if at.distance(p) <= size * 1e-7))
 }
@@ -3357,6 +3361,25 @@ mod lock_point_tests {
         cs.push(length(10.0));
         cs.push(Constraint::Distance { a: side(1), value: 6.0, along: Along::default(), spot: None });
         assert_eq!(fully_defined(&es, &cs), vec![true; 4]);
+    }
+
+    #[test]
+    fn a_locked_rectangle_center_with_width_and_height_is_fully_defined() {
+        let (es, mut cs) = rectangle();
+        let center = Element::Center { lines: [0, 1, 2, 3] };
+        cs.push(lock_point(&es, center).unwrap());
+        cs.push(length(10.0));
+        cs.push(Constraint::Distance { a: side(1), value: 6.0, along: Along::default(), spot: None });
+        assert_eq!(fully_defined(&es, &cs), vec![true; 4]);
+    }
+
+    #[test]
+    fn a_polygon_with_a_locked_center_and_vertex_is_fully_defined() {
+        let es = vec![SketchEntity::Polygon { center: DVec2::new(1.0, 2.0), radius: 5.0, sides: 6, angle: 0.3, inner: false }];
+        let mut cs = vec![lock_point(&es, end(0, 0)).unwrap()];
+        assert_eq!(fully_defined(&es, &cs), vec![false], "the center alone leaves its size and turn free");
+        cs.push(lock_point(&es, end(0, 3)).unwrap());
+        assert_eq!(fully_defined(&es, &cs), vec![true]);
     }
 
     #[test]

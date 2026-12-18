@@ -3130,3 +3130,16 @@ fn a_fillet_or_chamfer_at_a_locked_corner_is_refused() {
         assert_eq!(s.active_sketch().unwrap().entities, before, "{command}");
     }
 }
+
+#[test]
+fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"center": [7, 5], "size": [10, 6]})).unwrap();
+    let defined = |s: &mut Session| s.execute("inspect", &json!({})).unwrap().value["sketches"][0]["defined"].clone();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 0}]})).unwrap();
+    assert_eq!(defined(&mut s), json!(false));
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 6})).unwrap();
+    assert_eq!(defined(&mut s), json!(true));
+}

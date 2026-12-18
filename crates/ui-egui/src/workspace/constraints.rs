@@ -188,7 +188,12 @@ impl Workspace {
             "lock" => {
                 let (entities, elements) = self.picked_lock_items();
                 let command = if self.picked_all_locked() { "unlock" } else { "constrain" };
-                let _ = self.run(command, json!({ "kind": "lock", "entities": entities, "elements": elements }));
+                let params = if command == "unlock" {
+                    json!({ "entities": entities, "elements": elements })
+                } else {
+                    json!({ "kind": "lock", "entities": entities, "elements": elements })
+                };
+                let _ = self.run(command, params);
             }
             // Two points: they line up.
             "horizontal_vertical" if self.picked_elements().is_empty() => {
@@ -310,7 +315,7 @@ impl Workspace {
             && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
         {
             let hot = hover.is_some_and(|p| r.contains(p));
-            // Under the pointer it darkens, almost to the canvas.
+            // Under the pointer the padlock darkens, almost to the canvas (the link button lightens instead).
             painter.rect_filled(r, radius(4), if hot { theme::c(0x1e1e20) } else { theme::c(0x2c2c2f) });
             crate::icons::paint(painter, r.shrink(2.0), padlock_icon(locked, hot), Color32::WHITE);
         }
