@@ -1549,3 +1549,84 @@ fn a_two_sided_extrude_goes_each_way_by_its_own_length() {
     assert!((bb.min.z + 3.0).abs() < 1e-6 && (bb.max.z - 5.0).abs() < 1e-6);
     assert!(s.execute("extrude", &json!({"sketch": k.0, "region": 0, "distance": 5, "sides": "two"})).is_err());
 }
+
+/// A keyhole whose arch circle was trimmed at the two sides it touches: the saved ends miss each other by
+/// ~6e-5 mm. Drawn as saved (the construction centre line left out), then extruded 5 mm.
+fn trimmed_keyhole(s: &mut crate::Session) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let lines = [
+        [3.2037843321280747E-10, -1.3913152127983355E-10, -7.999999999750312, 2.867913952623502E-9],
+        [-7.999999999837613, 2.7101099130717245E-9, -7.9999999954625345, 4.000000002593333],
+        [-7.999999995537237, 4.000000002452991, -12.999999995587636, 4.0000000143953836],
+        [-12.999999995639147, 4.00000001427471, -12.999999937523784, 27.000000014167334],
+        [-10.999999930651926, 27.000000009849654, 7.360421780970147E-8, 26.999999981023947],
+        [10.999999978205658, 27.00000001323374, 7.360421781010461E-8, 26.999999981036986],
+        [13.000000018464567, 3.9999999441573095, 13.000000084480432, 26.99999994397828],
+        [8.000000018329168, 3.9999999593254354, 13.000000018449624, 3.999999944197484],
+        [8.000000001012719, -4.0412749431898734E-8, 8.000000018320845, 3.9999999593721633],
+        [4.607137999560599E-10, -1.1105214030361226E-10, 8.000000001002999, -4.0360203043984966E-8],
+    ];
+    for [ax, ay, bx, by] in lines {
+        s.execute("line", &json!({"a": [ax, ay], "b": [bx, by]})).unwrap();
+    }
+    let arcs = [
+        [13.000000084366954, 26.999938682601012, 0.00003457707583138804, 39.99999999222955, -12.999999937535147, 27.000000014135708],
+        [11.000000079746092, 26.999948480194227, 0.000021332492458951105, 37.99999998686705, -10.99999993215601, 27.00000000981707],
+    ];
+    for [ax, ay, mx, my, bx, by] in arcs {
+        s.execute("arc", &json!({"a": [ax, ay], "mid": [mx, my], "b": [bx, by]})).unwrap();
+    }
+    // The near-miss is really there.
+    let shapecraft_doc::SketchEntity::Arc { a, .. } = s.doc.sketches[0].entities[10] else { panic!("{:?}", s.doc.sketches[0].entities) };
+    assert_eq!(a.y, 26.999938682601012);
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 5})).unwrap();
+    s.execute("deselect_all", &json!({})).unwrap();
+    s.doc.bodies[0].id.0
+}
+
+#[test]
+fn a_keyhole_with_a_trimmed_arch_fillets_and_chamfers() {
+    let mut s = session();
+    let body = trimmed_keyhole(&mut s);
+    let full = volume(&mut s);
+    assert!((full - 3686.99112).abs() < 1e-3, "{full}");
+    // One front face, one face under the arch.
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let faces = v["bodies"][0]["faces"].as_array().unwrap().clone();
+    let flat = |ny: f64, y: f64| {
+        faces
+            .iter()
+            .filter(|f| f["normal"][1].as_f64() == Some(ny) && (f["center"][1].as_f64().unwrap_or(f64::NAN) - y).abs() < 1e-3)
+            .count()
+    };
+    assert_eq!(flat(-1.0, 0.0), 1, "{faces:?}");
+    assert_eq!(flat(1.0, 27.0), 1, "{faces:?}");
+    let front_top = super::edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[2] - 5.0).abs() < 1e-3);
+    s.execute("fillet", &json!({"body": body, "edges": front_top, "radius": 1})).unwrap();
+    assert!(volume(&mut s) < full);
+    s.execute("undo", &json!({})).unwrap();
+    let on_arch = |p: [f32; 3]| {
+        let (x, y) = (p[0] as f64, p[1] as f64 - 27.0);
+        y > -1e-3 && ((x * x + y * y).sqrt() - 13.0).abs() < 1e-3 && (p[2] - 5.0).abs() < 1e-3
+    };
+    let arch_top = super::edges_where(&s, 0, on_arch);
+    assert!(!arch_top.is_empty());
+    s.execute("fillet", &json!({"body": body, "edges": arch_top, "radius": 1})).unwrap();
+    assert!(volume(&mut s) < full);
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("chamfer", &json!({"body": body, "distance": 0.5})).unwrap();
+    assert!(volume(&mut s) < full);
+}
+
+#[test]
+fn a_fillet_on_the_keyhole_follows_a_deeper_extrude() {
+    let mut s = session();
+    let body = trimmed_keyhole(&mut s);
+    let front_top = super::edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[2] - 5.0).abs() < 1e-3);
+    s.execute("fillet", &json!({"body": body, "edges": front_top, "radius": 1})).unwrap();
+    s.execute("edit_step", &json!({"step": 1, "params": {"distance": 8}})).unwrap();
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    assert_eq!(v["failed_steps"].as_array().map(Vec::len), Some(0), "{}", v["failed_steps"]);
+    let deep = volume(&mut s);
+    assert!(deep > 3686.99112 && deep < 737.3982245762452 * 8.0, "{deep}");
+}

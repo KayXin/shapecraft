@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use shapecraft_kernel::{Mesh, PlanarCurve, PlaneFrame, Shape};
 
 use crate::ItemId;
+use crate::sketch_ops::JOIN_TOL;
 
 /// A sketch plane: origin plus an orthonormal frame. Sketch coordinates are (u, v) along `x` and `y`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -721,12 +722,28 @@ impl Sketch {
     }
 
     /// The sketch's curves in world space, for the kernel.
+    /// Line and arc ends closer than [`JOIN_TOL`] to an end of an earlier curve are moved onto it, so curves that
+    /// meet make one corner and not a sliver between two near-misses. A curve's own two ends never join each other.
     pub fn curves(&self) -> Vec<PlanarCurve> {
         let mut out = Vec::new();
+        let mut seen: Vec<DVec2> = Vec::new();
         for (i, e) in self.entities.iter().enumerate() {
-            if !self.construction.contains(&(i as u32)) {
-                self.push_curves(e, &mut out);
+            if self.construction.contains(&(i as u32)) {
+                continue;
             }
+            let join = |p: DVec2| seen.iter().copied().find(|q| q.distance(p) < JOIN_TOL).unwrap_or(p);
+            let joined = match *e {
+                SketchEntity::Line { a, b } => SketchEntity::Line { a: join(a), b: join(b) },
+                SketchEntity::Arc { a, mid, b } => SketchEntity::Arc { a: join(a), mid, b: join(b) },
+                _ => {
+                    self.push_curves(e, &mut out);
+                    continue;
+                }
+            };
+            if let SketchEntity::Line { a, b } | SketchEntity::Arc { a, b, .. } = joined {
+                seen.extend([a, b]);
+            }
+            self.push_curves(&joined, &mut out);
         }
         out
     }
@@ -1008,5 +1025,46 @@ mod tests {
         assert!(pts.iter().all(|p| p.y >= -1e-9), "upper half only");
         let pts = arc_points(DVec2::new(1.0, 0.0), DVec2::new(0.0, -1.0), DVec2::new(-1.0, 0.0), 32);
         assert!(pts.iter().all(|p| p.y <= 1e-9), "lower half only");
+    }
+
+    fn arch(arc_start: DVec2) -> Sketch {
+        let mut k = Sketch::new(ItemId(1), "S".into(), SketchPlane::from_normal(DVec3::ZERO, DVec3::Z).unwrap(), None);
+        let v = DVec2::new;
+        k.entities = vec![
+            SketchEntity::Line { a: v(-13.0, 4.0), b: v(13.0, 4.0) },
+            SketchEntity::Line { a: v(13.0, 4.0), b: v(13.0, 27.0) },
+            SketchEntity::Arc { a: arc_start, mid: v(0.0, 40.0), b: v(-13.0, 27.0) },
+            SketchEntity::Line { a: v(-13.0, 27.0), b: v(-13.0, 4.0) },
+        ];
+        k
+    }
+
+    #[test]
+    fn curves_join_ends_a_hair_apart() {
+        let c = arch(DVec2::new(13.0, 26.99993868)).curves();
+        let (PlanarCurve::Line { b: line_end, .. }, PlanarCurve::Arc { a: arc_start, .. }) = (&c[1], &c[2]) else { panic!("{c:?}") };
+        assert_eq!(arc_start, line_end);
+    }
+
+    #[test]
+    fn curves_leave_ends_a_thousandth_of_a_millimetre_apart() {
+        let k = arch(DVec2::new(13.0, 26.999));
+        let c = k.curves();
+        let PlanarCurve::Arc { a: arc_start, .. } = c[2] else { panic!("{c:?}") };
+        assert_eq!(arc_start, k.plane.to_world(DVec2::new(13.0, 26.999)));
+    }
+
+    #[test]
+    fn curves_keep_an_arc_whose_own_ends_are_a_hair_apart() {
+        // An almost-full arc closed by a 6e-5 mm line: the arc's ends join the line, not each other.
+        let mut k = Sketch::new(ItemId(1), "S".into(), SketchPlane::from_normal(DVec3::ZERO, DVec3::Z).unwrap(), None);
+        let v = DVec2::new;
+        k.entities = vec![
+            SketchEntity::Arc { a: v(10.0, 3e-5), mid: v(-10.0, 0.0), b: v(10.0, -3e-5) },
+            SketchEntity::Line { a: v(10.0, -3e-5), b: v(10.0, 3e-5) },
+        ];
+        let c = k.curves();
+        let PlanarCurve::Arc { a, b, .. } = c[0] else { panic!("{c:?}") };
+        assert!(a.distance(b) > 5e-5, "{a} {b}");
     }
 }

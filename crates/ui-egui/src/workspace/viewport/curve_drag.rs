@@ -2287,5 +2287,18 @@ mod tests {
             let (center, radius) = circle(&ws);
             assert!(center.distance(DVec2::new(13.0, 12.0)) < 1e-6 && (radius - 4.0).abs() < 1e-6, "{center} {radius}");
         }
+
+        /// A point on a curve also lines up with a key point: ending a line on an axis level with where it began
+        /// gives a level line, not one a hair off.
+        #[test]
+        fn a_point_on_a_curve_lines_up_with_a_key_point() {
+            let (mut ws, ctx) =
+                sketch_with(&[json!(["line", {"a": [0, 20], "b": [0, -20]}]), json!(["line", {"a": [-7, 0], "b": [-7, -10]}])]);
+            let near = screen(&ws, DVec2::new(0.02, -9.9));
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(near)]);
+            let snap = ws.sketch_snap().unwrap();
+            assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(0.0, -10.0)) < 1e-9, "{:?}", snap.p);
+            assert_eq!(snap.guides.len(), 1, "the guide back to (-7, -10)");
+        }
     }
 }
