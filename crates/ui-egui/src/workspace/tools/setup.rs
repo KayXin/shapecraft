@@ -424,6 +424,7 @@ impl FilletTool {
             slider: None,
             lines: Vec::new(),
             step: None,
+            replace_rounds: false,
         };
         t.lines = t.edge_lines(s);
         // Worked out now: once a live chamfer is applied the body's edges are numbered anew.

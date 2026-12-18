@@ -2122,6 +2122,7 @@ fn fillet_step_tool(ws: &mut Workspace, i: usize, chamfer: bool, params: &Value)
     t.setback = params.get("corner").and_then(Value::as_str) == Some("setback");
     t.curvature = params.get("curvature").and_then(Value::as_f64).unwrap_or(0.0);
     t.tangent = params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
+    t.replace_rounds = params.get("replace_rounds").and_then(Value::as_bool) == Some(true);
     t.step = Some((i, ws.session.undo_depth()));
     ws.predicted = false;
     ws.tool = Tool::Fillet(t);

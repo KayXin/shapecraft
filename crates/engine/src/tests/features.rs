@@ -46,7 +46,7 @@ fn sketch_on_face_merges_and_cuts() {
 }
 
 /// #185: a sketch on a body that's hidden makes a body of its own when extruded; the hidden one stays as it was, and
-/// showing it again doesn't change the step on the next rebuild (observed in the reference 26.230).
+/// showing it again doesn't change the step on the next rebuild (as observed).
 #[test]
 fn a_sketch_on_a_hidden_body_extrudes_a_new_body() {
     let mut s = session();

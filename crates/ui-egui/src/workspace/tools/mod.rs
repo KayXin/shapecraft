@@ -1718,6 +1718,8 @@ pub struct FilletTool {
     pub lines: Vec<Vec<DVec3>>,
     /// A History step opened on the canvas: its place and the undo depth when it opened (see ExtrudeTool::step).
     pub step: Option<(usize, usize)>,
+    /// ShapeCraft Extras: a picked side edge of an existing round replaces that round (refused when off).
+    pub replace_rounds: bool,
 }
 
 /// The second side of a Two-Distance chamfer: each distance has its own arrow lying on its face.
@@ -2122,6 +2124,9 @@ pub fn fillet_request(t: &FilletTool, size: f64) -> (&'static str, serde_json::V
     }
     if !t.tangent {
         p.insert("tangent_edges".into(), json!(false));
+    }
+    if t.replace_rounds {
+        p.insert("replace_rounds".into(), json!(true));
     }
     (if t.chamfer { "chamfer" } else { "fillet" }, serde_json::Value::Object(p))
 }

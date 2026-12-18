@@ -239,7 +239,8 @@ impl Workspace {
             }
             Tool::Fillet(t) => {
                 let r = t.radius;
-                (r > 1e-9).then(|| tools::fillet_request(t, r))
+                let extras = t.step.is_none() && self.settings.extras;
+                (r > 1e-9).then(|| tools::fillet_request(&tools::FilletTool { replace_rounds: t.replace_rounds || extras, ..t.clone() }, r))
             }
             Tool::Shell(t) => {
                 let th = t.thickness;

@@ -68,12 +68,12 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         let mut list = if edges.is_empty() { b.mesh.edge_ids.clone() } else { edges.clone() };
         list.sort_unstable();
         list.dedup();
-        // Shapr3D's setback distance isn't on its card; twice the radius reads like its pictures.
+        // The setback distance isn't on the card; twice the radius reads like the pictures.
         let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
             let shape = s.kernel.fillet_edges_ex(start, list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
             if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius) }
         };
-        let shape = rework(s, b, &list, "fillet", &run)?;
+        let shape = rework(s, b, &list, "fillet", p.bool_or("replace_rounds", false), &run)?;
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
@@ -93,7 +93,7 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
                 };
                 if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius.max(r2.unwrap_or(0.0))) }
             };
-            let shape = rework(s, b, &edges, "fillet", &run)?;
+            let shape = rework(s, b, &edges, "fillet", p.bool_or("replace_rounds", false), &run)?;
             set_body_shape(s, body, shape)?;
             s.selection.clear();
             return Ok(json!({ "body": body.0 }));
@@ -263,7 +263,7 @@ pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
         if tangent { Ok(shape) } else { picked_only(s, start, list, shape, distance.max(d2.unwrap_or(0.0))) }
     };
     // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
-    let shape = rework(s, b, &edges, "chamfer", &run)?;
+    let shape = rework(s, b, &edges, "chamfer", p.bool_or("replace_rounds", false), &run)?;
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))

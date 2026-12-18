@@ -678,7 +678,7 @@ impl Workspace {
             self.tool = Tool::Fillet(FilletTool { dragging: None, ..t.clone() });
             return;
         }
-        let (id, params) = fillet_request(t, t.radius);
+        let (id, params) = fillet_request(&FilletTool { replace_rounds: self.settings.extras, ..t.clone() }, t.radius);
         if self.run_live(id, params, false) {
             // Pulled, the tool is the one in use: Cancel and Done show, and clicks add edges to it.
             self.predicted = false;

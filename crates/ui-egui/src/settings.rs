@@ -14,7 +14,8 @@ pub struct Settings {
     #[serde(default)]
     pub free_orbit: bool,
     /// Preferences ▸ ShapeCraft ▸ ShapeCraft Extras: tool options beyond what a .shapr file holds (a Two-Sided
-    /// extrude); ShapeCraft projects keep them, a .shapr export takes such a body as it is. Off = only what a .shapr can hold.
+    /// extrude, a Fillet or Chamfer on a round's side edge replacing that round); ShapeCraft projects keep them, a .shapr
+    /// export takes such a body as it is. Off = only what a .shapr can hold.
     #[serde(default, alias = "visual_extras")]
     pub extras: bool,
     /// Adding to the selection needs Shift held (otherwise every click adds).

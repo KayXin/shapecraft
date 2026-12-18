@@ -831,7 +831,7 @@ fn rounded_box(s: &mut Session, corners: &[(f32, f32)]) -> u64 {
     let body = s.doc.bodies[0].id.0;
     for &(x, y) in corners {
         let edge = vertical_at(s, x, y);
-        s.execute("fillet", &json!({"body": body, "edges": [edge], "radius": 0.9})).unwrap();
+        s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [edge], "radius": 0.9})).unwrap();
     }
     body
 }
@@ -848,7 +848,7 @@ fn a_rounded_corner_takes_a_bigger_fillet() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 3})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [side], "radius": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
 }
@@ -858,7 +858,7 @@ fn rounded_and_sharp_edges_fillet_together() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0), (20.0, 0.0)]);
     let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 20.0, 0.9), vertical_at(&s, 20.0, 20.0)];
-    s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 3})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": edges, "radius": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - 3.0 * cut(3.0))).abs() < 1e-3, "{v}");
 }
@@ -868,7 +868,7 @@ fn both_side_edges_of_one_round_refillet_once() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 0.0, 0.9)];
-    s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 3})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": edges, "radius": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
 }
@@ -878,7 +878,7 @@ fn a_rounded_corner_refillets_with_tangent_edges_off() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 3, "tangent_edges": false})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [side], "radius": 3, "tangent_edges": false})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - cut(3.0))).abs() < 1e-3, "{v}");
 }
@@ -888,7 +888,7 @@ fn a_rounded_corner_takes_a_variable_fillet() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("fillet", &json!({"body": body, "edges": [side], "radius": 2, "radius2": 3})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [side], "radius": 2, "radius2": 3})).unwrap();
     let v = volume(&mut s);
     assert!(v < 8000.0 - cut(0.9) - 1.0, "{v}");
 }
@@ -903,7 +903,7 @@ fn a_rounded_corner_takes_a_chamfer() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 3})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": [side], "distance": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - chop(3.0))).abs() < 1e-3, "{v}");
 }
@@ -913,7 +913,7 @@ fn rounded_and_sharp_edges_chamfer_together() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0), (20.0, 0.0)]);
     let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 20.0, 0.9), vertical_at(&s, 20.0, 20.0)];
-    s.execute("chamfer", &json!({"body": body, "edges": edges, "distance": 3})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": edges, "distance": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - 3.0 * chop(3.0))).abs() < 1e-3, "{v}");
 }
@@ -923,7 +923,7 @@ fn both_side_edges_of_one_round_chamfer_once() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let edges = [vertical_at(&s, 0.9, 0.0), vertical_at(&s, 0.0, 0.9)];
-    s.execute("chamfer", &json!({"body": body, "edges": edges, "distance": 3})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": edges, "distance": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - chop(3.0))).abs() < 1e-3, "{v}");
 }
@@ -933,7 +933,7 @@ fn a_rounded_corner_takes_a_two_distance_chamfer() {
     let mut s = session();
     let body = rounded_box(&mut s, &[(0.0, 0.0)]);
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 2, "distance2": 3})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": [side], "distance": 2, "distance2": 3})).unwrap();
     let v = volume(&mut s);
     assert!((v - (8000.0 - 0.5 * 2.0 * 3.0 * 20.0)).abs() < 1e-3, "{v}");
 }
@@ -950,7 +950,7 @@ fn cut_post(s: &mut Session, r: Option<f64>) -> u64 {
     let body = s.doc.bodies[0].id.0;
     if let Some(r) = r {
         let cut_edges = post_cut_edges(s);
-        s.execute("fillet", &json!({"body": body, "edges": cut_edges, "radius": r})).unwrap();
+        s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": cut_edges, "radius": r})).unwrap();
     }
     body
 }
@@ -968,7 +968,7 @@ fn a_round_beside_a_wall_that_reads_as_a_round_refillets() {
     let mut s = session();
     let body = cut_post(&mut s, None);
     let cut_edges = post_cut_edges(&s);
-    s.execute("fillet", &json!({"body": body, "edges": cut_edges, "radius": 2})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": cut_edges, "radius": 2})).unwrap();
     let want = volume(&mut s);
 
     let mut s = session();
@@ -976,7 +976,7 @@ fn a_round_beside_a_wall_that_reads_as_a_round_refillets() {
     // Each round's edge on the post's wall.
     let side = edges_where(&s, 0, |p| p[1].abs() > 7.0 && p[0] > 0.0 && p[0] < 4.99 && ((p[0] * p[0] + p[1] * p[1]) - 100.0).abs() < 1e-2);
     assert_eq!(side.len(), 2);
-    s.execute("fillet", &json!({"body": body, "edges": side, "radius": 2})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": side, "radius": 2})).unwrap();
     let v = volume(&mut s);
     assert!((v - want).abs() < 1e-3, "{v} against {want}");
 }
@@ -1001,9 +1001,9 @@ fn filleting_the_end_of_a_round_keeps_the_round() {
     let mut s = session();
     let body = rounded_box(&mut s, &[]);
     let corner = vertical_at(&s, 0.0, 0.0);
-    s.execute("fillet", &json!({"body": body, "edges": [corner], "radius": 2})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [corner], "radius": 2})).unwrap();
     let arc = round_top_arc(&s, 2.0);
-    s.execute("fillet", &json!({"body": body, "edges": [arc], "radius": 1})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [arc], "radius": 1})).unwrap();
     assert!(has_round(&s, 2.0), "the corner's 2 mm round is still there");
 }
 
@@ -1012,9 +1012,9 @@ fn chamfering_the_end_of_a_round_keeps_the_round() {
     let mut s = session();
     let body = rounded_box(&mut s, &[]);
     let corner = vertical_at(&s, 0.0, 0.0);
-    s.execute("fillet", &json!({"body": body, "edges": [corner], "radius": 2})).unwrap();
+    s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": [corner], "radius": 2})).unwrap();
     let arc = round_top_arc(&s, 2.0);
-    s.execute("chamfer", &json!({"body": body, "edges": [arc], "distance": 1})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": [arc], "distance": 1})).unwrap();
     assert!(has_round(&s, 2.0), "the corner's 2 mm round is still there");
 }
 
@@ -1029,7 +1029,8 @@ fn a_two_distance_chamfer_on_a_rounded_corner_keeps_its_first_distance_on_the_pi
             .as_u64()
             .unwrap();
     let side = vertical_at(&s, 0.9, 0.0);
-    s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": 1, "distance2": 3, "face": front})).unwrap();
+    s.execute("chamfer", &json!({"replace_rounds": true, "body": body, "edges": [side], "distance": 1, "distance2": 3, "face": front}))
+        .unwrap();
     // The first distance runs along the front: the bevel meets it 1 mm from the corner.
     assert_eq!(edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[0] - 1.0).abs() < 1e-3).len(), 1, "a bevel edge on the front at x = 1");
 }
@@ -1044,7 +1045,11 @@ fn a_two_distance_chamfer_measured_from_the_round_runs_along_the_face_beside_it(
     for (d1, d2, x) in [(1.0, 3.0, 1.0), (3.0, 1.0, 3.0)] {
         let mut s = session();
         rounded_box(&mut s, &[(0.0, 0.0)]);
-        s.execute("chamfer", &json!({"body": body, "edges": [side], "distance": d1, "distance2": d2, "face": round})).unwrap();
+        s.execute(
+            "chamfer",
+            &json!({"replace_rounds": true, "body": body, "edges": [side], "distance": d1, "distance2": d2, "face": round}),
+        )
+        .unwrap();
         // The picked edge lies on the front: the first distance runs along it.
         assert_eq!(edges_where(&s, 0, |p| p[1].abs() < 1e-3 && (p[0] - x).abs() < 1e-3).len(), 1, "a bevel edge on the front at x = {x}");
     }
@@ -1058,8 +1063,8 @@ fn a_g2_fillet_with_a_rounded_edge_picked_leaves_the_body_as_it_was() {
     let top_back = edges_where(&s, 0, |p| (p[1] - 20.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3);
     let edges = [vertical_at(&s, 0.9, 0.0), top_back[0]];
     // A shaped round runs on straight edges between flat faces only, and on the body as it stands.
-    let _ = s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 1, "continuity": "g2"}));
-    let _ = s.execute("fillet", &json!({"body": body, "edges": edges, "radius": 1, "curvature": -0.5}));
+    let _ = s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": edges, "radius": 1, "continuity": "g2"}));
+    let _ = s.execute("fillet", &json!({"replace_rounds": true, "body": body, "edges": edges, "radius": 1, "curvature": -0.5}));
     assert!(has_round(&s, 0.9), "the corner's round is still there");
     assert!(volume(&mut s) <= v0 + 1e-6);
 }

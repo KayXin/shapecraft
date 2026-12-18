@@ -16,8 +16,13 @@ pub(super) fn rework(
     body: &Body,
     edges: &[u32],
     op: &'static str,
+    replace: bool,
     run: &dyn Fn(&Shape, &[u32]) -> Result<Shape>,
 ) -> Result<Shape> {
+    // Replacing a round is a ShapeCraft Extra (`replace_rounds`), off by default since a round's side edge is normally refused.
+    if !replace {
+        return together_or_apart(s, &body.shape, edges, run);
+    }
     let k = &s.kernel;
     // The faces either side of each picked edge, from the body's mesh (the kernel would walk every face).
     let mesh_faces = |e: u32| -> Vec<u32> {

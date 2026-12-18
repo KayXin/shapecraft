@@ -552,7 +552,7 @@ pub(super) fn extrude(s: &mut Session, p: &Params) -> Result<Value> {
         }
     };
     // A sketch on a hidden body (or resting on one) makes a body of its own and leaves the hidden one alone, as
-    // the reference does (#185). The step keeps "new" as its Result, so showing the body again doesn't change it.
+    // observed (#185). The step keeps "new" as its Result, so showing the body again doesn't change it.
     let (opts, on_body) = if opts.result == "auto" && sketch.is_some() && !s.replaying && hides_its_body(s, on_body, &faces, plane_normal)?
     {
         let mut logged = p.all().clone();
