@@ -2,6 +2,15 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.22-alpha
+**Updates install without scripts, and every download can be checked.**
+### Changed
+- **Updates install with ShapeCraft's own small helper program** instead of a script. On Windows that was a hidden
+  PowerShell window, which some antivirus tools flag; now nothing like it runs. The helper still waits for
+  ShapeCraft to close, swaps the new version in and reopens it if you asked.
+- **Releases sign their checksum list.** `SHA256SUMS.txt.asc` sits beside `SHA256SUMS.txt`, signed with the key at
+  https://jackharvest.github.io/shapecraft/shapecraft.asc, which also signs the apt and rpm repositories.
+
 ## 0.14.21-alpha
 **Union never loses parts.**
 ### Fixed
