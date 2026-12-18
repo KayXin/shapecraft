@@ -59,19 +59,13 @@ enum Grab {
 impl CurveDrag {
     /// Whether this grab takes hold of a point a lock keeps in place: the point itself, or a rectangle's corner.
     fn grabs_locked_point(&self, sk: &shapecraft_doc::Sketch) -> bool {
-        use shapecraft_doc::{Element, constraints};
-        let locked = |el| constraints::locked_at(&sk.entities, &sk.constraints, el).is_some();
+        use shapecraft_doc::constraints;
         match self.grab {
-            Grab::Point => self.pick().point_element(sk).is_some_and(locked),
-            Grab::Corner(lines, k) => {
-                let Some(corner) = shapecraft_doc::rectangle_frame(&sk.entities, lines).map(|f| f.corners()[k]) else { return false };
-                lines.iter().any(|&entity| {
-                    (0..2).any(|index| {
-                        let el = Element::Point { entity, index };
-                        constraints::point_of(&sk.entities, el).is_some_and(|p| p.distance(corner) < 1e-9) && locked(el)
-                    })
-                })
+            Grab::Point => {
+                self.pick().point_element(sk).is_some_and(|el| constraints::locked_at(&sk.entities, &sk.constraints, el).is_some())
             }
+            Grab::Corner(lines, k) => shapecraft_doc::rectangle_frame(&sk.entities, lines)
+                .is_some_and(|f| constraints::locked_near(&sk.entities, &sk.constraints, f.corners()[k]).is_some()),
             _ => false,
         }
     }
@@ -2642,6 +2636,32 @@ mod tests {
             assert!(after[0].distance(before[0]) < 1e-6, "the locked end stays");
             assert!(after[1].distance(before[1]) > 1.0, "the other end follows: {:?}", after[1]);
             assert_eq!(locked_toasts(&ws), 0);
+        }
+
+        #[test]
+        fn a_locked_corner_still_refuses_after_drifting() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 0, 0);
+            let es = ws.session.active_sketch().unwrap().entities.clone();
+            let corner = shapecraft_doc::constraints::point_of(&es, shapecraft_doc::Element::Point { entity: 0, index: 0 }).unwrap();
+            let sketch = ws.session.active_sketch;
+            let moved = {
+                let sk = ws.session.doc.sketch_mut(sketch.unwrap()).unwrap();
+                for e in sk.entities.iter_mut().take(4) {
+                    if let SketchEntity::Line { a, b } = e {
+                        for p in [a, b] {
+                            if p.distance(corner) < 1e-6 {
+                                p.x += 5e-9;
+                            }
+                        }
+                    }
+                }
+                sk.entities.clone()
+            };
+            assert!(moved != es, "the corner drifted");
+            let (from, to) = (screen(&ws, corner), screen(&ws, corner + DVec2::new(-6.0, 6.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert_eq!(locked_toasts(&ws), 1, "said once");
         }
 
         #[test]

@@ -1593,7 +1593,11 @@ pub fn error(es: &[SketchEntity], cs: &[Constraint]) -> f64 {
 
 /// The index of the point lock that holds the point `el` is at (so either end of a joined corner reads locked).
 pub fn locked_at(es: &[SketchEntity], cs: &[Constraint], el: Element) -> Option<usize> {
-    let p = point_of(es, el)?;
+    locked_near(es, cs, point_of(es, el)?)
+}
+
+/// The index of the point lock that holds the place `p`, give or take the drift a solve leaves.
+pub fn locked_near(es: &[SketchEntity], cs: &[Constraint], p: DVec2) -> Option<usize> {
     let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
     cs.iter().position(|c| matches!(c, Constraint::LockPoint { at, .. } if at.distance(p) <= size * 1e-7))
 }
