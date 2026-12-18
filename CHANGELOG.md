@@ -2,6 +2,15 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.17-alpha
+**Plugins do several things at once.**
+### Changed
+- **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
+  way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
+  running, and each request gets back the pictures it made.
+- **Assistants using ShapeCraft's MCP server get plugin runs answered side by side,** and a plugin run they start no
+  longer holds up the window.
+
 ## 0.14.16-alpha
 **History steps you can pull and see change as you go, dimensions that lie in their sketch, holes you can copy, and Offset
 Face that works on imported panels.** Most of this version comes from @jmtscaff: thank you!
