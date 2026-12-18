@@ -25,6 +25,13 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **Assistants using ShapeCraft's MCP server get plugin runs answered side by side,** and a plugin run they start no
   longer holds up the window.
 
+### Fixed
+- **Trimmed and mirrored sketches extrude to solids that take fillets and chamfers.** Trimming a circle at a line it
+  only touches cuts right at the touch point and keeps the corner joined. A straight side drawn in pieces (two
+  mirrored halves) extrudes to one face, areas side by side extrude with no wall between them, and a line left inside
+  an area (a center line) no longer becomes a paper-thin wall in the solid. A point snapped onto a line also lines up
+  with the points around it, so a line ended on an axis comes out exactly level. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#181).
 ## 0.14.16-alpha
 **History steps you can pull and see change as you go, dimensions that lie in their sketch, holes you can copy, and Offset
 Face that works on imported panels.** Most of this version comes from @jmtscaff: thank you!
