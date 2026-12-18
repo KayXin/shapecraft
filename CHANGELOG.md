@@ -13,6 +13,9 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
   by the same amount, live, as far as their constraints allow; curves joined to them stretch to follow, the pick stays
   and one Undo puts it back. **Select All (⌘A) in a sketch picks all its curves.** Thanks
   [@jmtscaff](https://github.com/jmtscaff) (#184).
+- **Drag any sketch dimension out of the way.** Angles, radii and diameters, offsets, an ellipse's radii and an arc's
+  sweep can be moved like lengths: a radius turns around its circle, an angle slides around its corner, and where you
+  put them is saved with the project. Thanks [@jmtscaff](https://github.com/jmtscaff) (#172).
 ### Changed
 - **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
   way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
