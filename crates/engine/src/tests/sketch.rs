@@ -3132,6 +3132,29 @@ fn a_fillet_or_chamfer_at_a_locked_corner_is_refused() {
 }
 
 #[test]
+fn a_fillet_away_from_a_lock_left_within_solve_tolerance_goes_ahead() {
+    use shapecraft_doc::constraints::Constraint;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"center": [70, 50], "size": [100, 60]})).unwrap();
+    s.execute("rectangle", &json!({"center": [-70, -50], "size": [40, 20]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+    // A solve may leave a locked point a hair off its lock, well inside the solver's tolerance for a sketch this size.
+    let id = s.active_sketch.unwrap();
+    for c in &mut s.doc.sketch_mut(id).unwrap().constraints {
+        if let Constraint::LockPoint { at, .. } = c {
+            at.x += 1e-8;
+        }
+    }
+    let far = shapecraft_doc::constraints::point_of(
+        &s.active_sketch().unwrap().entities,
+        shapecraft_doc::constraints::Element::Point { entity: 4, index: 1 },
+    )
+    .unwrap();
+    s.execute("sketch_fillet", &json!({"radius": 2, "corners": [[far.x, far.y]]})).unwrap();
+}
+
+#[test]
 fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();

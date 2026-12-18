@@ -1962,10 +1962,12 @@ fn cut_off_body(c: &Constraint, before: &[SketchEntity], after: &[SketchEntity])
 }
 
 /// A corner cut off moves the point a lock holds: the cut is refused, as a drag of that point is.
-fn refuse_moved_point_locks(cs: &[Constraint], list: &[SketchEntity]) -> Result<()> {
-    let moved = cs.iter().any(|c| {
-        matches!(c, Constraint::LockPoint { .. })
-            && shapecraft_doc::constraints::residuals(list, c).is_none_or(|r| r.iter().any(|v| v.abs() > 1e-9))
+/// Each lock is compared with itself before the cut, so one a solve left a hair off its spot doesn't count.
+fn refuse_moved_point_locks(cs: &[Constraint], before: &[SketchEntity], list: &[SketchEntity]) -> Result<()> {
+    use shapecraft_doc::constraints::residuals;
+    let moved = cs.iter().filter(|c| matches!(c, Constraint::LockPoint { .. })).any(|c| match (residuals(before, c), residuals(list, c)) {
+        (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-9),
+        _ => true,
     });
     if moved {
         return Err(EngineError::NotAvailable("Locked point can't be moved.".into()));
@@ -2002,7 +2004,7 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::fillet_corners(&sketch.entities, &corners, r).map_err(|m| EngineError::NotAvailable(m.into()))?;
-    refuse_moved_point_locks(&sketch.constraints, &list)?;
+    refuse_moved_point_locks(&sketch.constraints, &sketch.entities, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // The lines keep their numbers and the order of their ends, so their constraints still point at them; but the
@@ -2076,7 +2078,7 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::chamfer_corners(&sketch.entities, &corners, d1, d2).map_err(|m| EngineError::NotAvailable(m.into()))?;
-    refuse_moved_point_locks(&sketch.constraints, &list)?;
+    refuse_moved_point_locks(&sketch.constraints, &sketch.entities, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // Corners cut off no longer hold two ends together, or at the origin (as with Fillet, #125).
