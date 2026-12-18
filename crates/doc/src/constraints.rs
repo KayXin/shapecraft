@@ -1628,6 +1628,16 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
     source_first(es, cs, pinned).or_else(|| solve_together(es, cs, pinned))
 }
 
+/// The curves that own a locked point.
+pub fn point_locked_curves(cs: &[Constraint]) -> BTreeSet<u32> {
+    cs.iter()
+        .flat_map(|c| match c {
+            Constraint::LockPoint { a, .. } => a.curves(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 /// The sketch with the `selected` curves moved together by the offset nearest `want` that their constraints allow,
 /// and the curves joined to them settled. `None` when they can't move that way at all.
 ///
@@ -1640,11 +1650,11 @@ pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u3
     // A curve with a locked point doesn't move as a whole either.
     let locked: BTreeSet<u32> = cs
         .iter()
-        .flat_map(|c| match c {
-            Constraint::Lock { entity } => vec![*entity],
-            Constraint::LockPoint { a, .. } => a.curves(),
-            _ => Vec::new(),
+        .filter_map(|c| match c {
+            Constraint::Lock { entity } => Some(*entity),
+            _ => None,
         })
+        .chain(point_locked_curves(cs))
         .collect();
     if !locked.is_disjoint(selected) {
         return None;

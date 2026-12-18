@@ -3098,3 +3098,35 @@ fn a_lock_from_the_selection_takes_only_curves() {
     s.execute("constrain", &json!({"kind": "lock"})).unwrap();
     assert_eq!(lock_kinds(&s), (1, 0));
 }
+
+#[test]
+fn moving_a_curve_with_a_locked_point_is_refused() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [2, 2], "b": [10, 3]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+    let before = s.active_sketch().unwrap().entities.clone();
+    s.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch: id, entity: 0 }];
+    let err = s.execute("translate", &json!({"by": [5, 0, 0]})).unwrap_err();
+    assert!(err.to_string().contains("Locked point can't be moved."), "{err}");
+    assert_eq!(s.active_sketch().unwrap().entities, before);
+}
+
+#[test]
+fn a_fillet_or_chamfer_at_a_locked_corner_is_refused() {
+    for (command, params) in [("sketch_fillet", json!({"radius": 2})), ("sketch_chamfer", json!({"distance": 2}))] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"center": [7, 5], "size": [10, 6]})).unwrap();
+        let corner = shapecraft_doc::constraints::Element::Point { entity: 0, index: 1 };
+        let at = shapecraft_doc::constraints::point_of(&s.active_sketch().unwrap().entities, corner).unwrap();
+        s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+        let before = s.active_sketch().unwrap().entities.clone();
+        let mut params = params;
+        params["corners"] = json!([[at.x, at.y]]);
+        let err = s.execute(command, &params).unwrap_err();
+        assert!(err.to_string().contains("Locked point can't be moved."), "{command}: {err}");
+        assert_eq!(s.active_sketch().unwrap().entities, before, "{command}");
+    }
+}

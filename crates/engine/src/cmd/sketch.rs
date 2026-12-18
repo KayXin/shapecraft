@@ -1961,6 +1961,18 @@ fn cut_off_body(c: &Constraint, before: &[SketchEntity], after: &[SketchEntity])
     c.on_body() && off(after) > off(before) + 1e-6
 }
 
+/// A corner cut off moves the point a lock holds: the cut is refused, as a drag of that point is.
+fn refuse_moved_point_locks(cs: &[Constraint], list: &[SketchEntity]) -> Result<()> {
+    let moved = cs.iter().any(|c| {
+        matches!(c, Constraint::LockPoint { .. })
+            && shapecraft_doc::constraints::residuals(list, c).is_none_or(|r| r.iter().any(|v| v.abs() > 1e-9))
+    });
+    if moved {
+        return Err(EngineError::NotAvailable("Locked point can't be moved.".into()));
+    }
+    Ok(())
+}
+
 fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let r = p.f64("radius")?;
@@ -1990,6 +2002,7 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::fillet_corners(&sketch.entities, &corners, r).map_err(|m| EngineError::NotAvailable(m.into()))?;
+    refuse_moved_point_locks(&sketch.constraints, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // The lines keep their numbers and the order of their ends, so their constraints still point at them; but the
@@ -2063,6 +2076,7 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::chamfer_corners(&sketch.entities, &corners, d1, d2).map_err(|m| EngineError::NotAvailable(m.into()))?;
+    refuse_moved_point_locks(&sketch.constraints, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // Corners cut off no longer hold two ends together, or at the origin (as with Fillet, #125).

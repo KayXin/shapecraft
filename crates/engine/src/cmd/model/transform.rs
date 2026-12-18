@@ -151,6 +151,9 @@ fn sketch_xform(s: &mut Session, (sketch, ents): (ItemId, Vec<u32>), maps: &[DAf
         }
         picked.extend(ents.iter().copied());
     } else {
+        if shapecraft_doc::constraints::point_locked_curves(&sk.constraints).iter().any(|e| ents.contains(e)) {
+            return Err(EngineError::NotAvailable("Locked point can't be moved.".into()));
+        }
         sk.constraints.retain(|c| {
             let moved = |e| ents.contains(e);
             match c {
