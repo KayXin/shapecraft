@@ -30,13 +30,16 @@ pub fn save(dir: &Path, picture: &Picture, title: &str, details: &str) -> Result
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let f = folder(dir);
     // Unique even for several in the same millisecond.
+    std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
+    // The name is claimed by creating the file, so two actions keeping a picture in the same millisecond get two names.
     let mut n = 0;
     let path = loop {
         let p = f.join(format!("{time}-{n}.png"));
-        if !p.exists() {
-            break p;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+            Err(e) => return Err(e.to_string()),
         }
-        n += 1;
     };
     let entry = Entry {
         path: path.clone(),

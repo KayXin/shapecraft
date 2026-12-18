@@ -177,19 +177,49 @@ impl Server {
         Self { backend: Backend::Bridge { addr: addr.into(), conn: None, next_id: 1 }, kernel }
     }
 
-    /// Serves until the input closes.
-    pub fn run(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    /// Serves until the input closes. Bridged, a plugin run (which can take minutes) is answered on a thread and a
+    /// connection of its own, so other calls, more runs among them, go on meanwhile.
+    pub fn run(&mut self, input: impl BufRead, output: impl Write + Send + 'static) -> std::io::Result<()> {
+        fn say(output: &std::sync::Mutex<impl Write>, reply: Value) -> std::io::Result<()> {
+            let mut out = output.lock().map_err(|_| std::io::Error::other("output lock"))?;
+            writeln!(out, "{reply}")?;
+            out.flush()
+        }
+        let output = Arc::new(std::sync::Mutex::new(output));
+        let mut running = Vec::new();
         for line in input.lines() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
+            if let Some(mut side) = self.beside(&line) {
+                let output = output.clone();
+                running.retain(|h: &std::thread::JoinHandle<()>| !h.is_finished());
+                running.push(std::thread::spawn(move || {
+                    if let Some(reply) = side.handle_line(&line) {
+                        let _ = say(&output, reply);
+                    }
+                }));
+                continue;
+            }
             if let Some(reply) = self.handle_line(&line) {
-                writeln!(output, "{reply}")?;
-                output.flush()?;
+                say(&output, reply)?;
             }
         }
+        for h in running {
+            let _ = h.join();
+        }
         Ok(())
+    }
+
+    /// A server of its own for `line` when it's a plugin run on a bridge, to answer beside the others.
+    fn beside(&self, line: &str) -> Option<Server> {
+        let Backend::Bridge { addr, .. } = &self.backend else { return None };
+        let msg: Value = serde_json::from_str(line).ok()?;
+        let long = msg.get("method").and_then(Value::as_str) == Some("tools/call")
+            && msg.pointer("/params/name").and_then(Value::as_str) == Some("plugin_run")
+            && msg.get("id").is_some();
+        long.then(|| Server::bridge(self.kernel.clone(), addr.clone()))
     }
 
     /// One JSON-RPC message in, maybe one out (notifications get no reply).
@@ -414,8 +444,11 @@ impl Server {
     /// pictures; a run that's still going when this gives up keeps going in the app.
     fn plugin_run(&mut self, id: &str, panel: &str, action: &str) -> Result<Value, String> {
         let panel = if panel.is_empty() { "main" } else { panel };
-        let first = self.control("plugins.run", json!({ "id": id, "panel": panel, "action": action, "wait": true }))?;
-        let Some(ask) = first.get("needs_approval").cloned() else { return Ok(self.run_result(&first)) };
+        // `poll`: the app answers at once and runs it beside anything else (an older app ignores it and waits).
+        let first = self.control("plugins.run", json!({ "id": id, "panel": panel, "action": action, "wait": true, "poll": true }))?;
+        let Some(ask) = first.get("needs_approval").or_else(|| first.get("started")).cloned() else {
+            return Ok(self.run_result(&first));
+        };
         let request = ask.get("request").and_then(Value::as_u64).ok_or("no request number")?;
         let start = std::time::Instant::now();
         loop {

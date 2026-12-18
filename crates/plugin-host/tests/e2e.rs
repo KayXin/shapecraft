@@ -82,15 +82,22 @@ fn hello_end_to_end() -> Result<(), Error> {
     assert!(matches!(err, Err(Error::Trap(_))), "{err:?}");
     assert!(p.run("greet", &json!({}), None).wait().is_ok());
 
-    // Cancel stops a plugin that never finishes; one action at a time.
+    // Other actions run beside one that never finishes, each knowing its own pictures; Cancel stops what runs then.
     let t = p.run("spin", &json!({}), None);
     std::thread::sleep(Duration::from_millis(200));
     assert!(p.busy());
-    assert!(p.run("greet", &json!({}), None).wait().is_err());
+    let both: Vec<_> = (0..2).map(|_| p.run("picture", &json!({}), None)).collect();
+    assert!(p.run("greet", &json!({}), None).wait().is_ok(), "an action runs beside a long one");
+    for b in both {
+        let run = b.run();
+        b.wait()?;
+        assert_eq!(p.activity.take_made(run).len(), 1, "run {run}");
+    }
     p.cancel();
     let err = t.wait();
     assert!(matches!(err, Err(Error::Cancelled) | Err(Error::Plugin(_))), "{err:?}");
     assert!(!p.busy());
+    assert!(p.run("greet", &json!({}), None).wait().is_ok(), "a Cancel before an action doesn't stop it");
 
     lib.remove("hello")?;
     assert!(lib.list().is_empty());

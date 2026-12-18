@@ -3,7 +3,7 @@
 //! memory and time. A trap (a panic in the plugin, running out of memory, Cancel) is an error, never a crash.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -76,14 +76,21 @@ pub fn load(bytes: &[u8]) -> Result<Component> {
     unsafe { Component::deserialize(&engine, bytes) }.map_err(|e| Error::Load(format!("{e:#}")))
 }
 
-/// Progress, Cancel and new results of a plugin's running action, shared with the UI.
+/// Progress, Cancel and new results of a plugin's running actions, shared with the UI. Several actions may run at
+/// once (each on an instance of its own); progress is the latest any of them reported.
 #[derive(Default)]
 pub struct Activity {
-    pub cancel: AtomicBool,
-    pub busy: AtomicBool,
+    /// Counts Cancel presses: a run stops when this moved on since it started, so a new run can't undo a Cancel.
+    pub cancel: AtomicU64,
+    /// Actions started and not answered yet.
+    pub running: AtomicUsize,
+    /// The number the last run started was given.
+    pub runs: AtomicU64,
     pub progress: Mutex<(f32, String)>,
     /// Results made since the UI last looked.
     pub new_results: Mutex<Vec<results::Entry>>,
+    /// Results by the run that made them, until that run's caller takes them.
+    pub made: Mutex<Vec<(u64, results::Entry)>>,
 }
 
 impl Activity {
@@ -93,6 +100,19 @@ impl Activity {
 
     pub fn take_results(&self) -> Vec<results::Entry> {
         self.new_results.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
+
+    /// The results run `run` made, taken out (oldest first).
+    pub fn take_made(&self, run: u64) -> Vec<results::Entry> {
+        let Ok(mut made) = self.made.lock() else { return Vec::new() };
+        let (mine, rest) = std::mem::take(&mut *made).into_iter().partition::<Vec<_>, _>(|(r, _)| *r == run);
+        *made = rest;
+        mine.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// Whether run `run` should stop: Cancel was pressed after it started.
+    pub fn cancelled_since(&self, seen: u64) -> bool {
+        self.cancel.load(Ordering::Acquire) != seen
     }
 }
 
@@ -118,6 +138,9 @@ pub struct State {
     pub dir: PathBuf,
     pub activity: Arc<Activity>,
     pub capture: Option<Capture>,
+    /// The run in progress (0 for panels) and the Cancel count when it started.
+    pub run: u64,
+    cancel_seen: u64,
     /// When the current call must be done by (panels are quick; actions run until done or cancelled).
     pub deadline: Option<Instant>,
     limits: StoreLimits,
@@ -129,11 +152,11 @@ const MEMORY: usize = 1 << 30;
 impl State {
     pub fn new(id: &str, perms: Permissions, dir: PathBuf, activity: Arc<Activity>) -> Self {
         let limits = StoreLimitsBuilder::new().memory_size(MEMORY).instances(8).tables(64).memories(8).build();
-        Self { id: id.to_string(), perms, dir, activity, capture: None, deadline: None, limits }
+        Self { id: id.to_string(), perms, dir, activity, capture: None, run: 0, cancel_seen: 0, deadline: None, limits }
     }
 
     fn cancelled(&self) -> bool {
-        self.activity.cancel.load(Ordering::Relaxed)
+        self.run != 0 && self.activity.cancelled_since(self.cancel_seen)
     }
 }
 
@@ -178,14 +201,18 @@ impl Instance {
         out.map_err(trap)?.map_err(Error::Plugin)
     }
 
-    pub fn run(&mut self, action: &str, values: &str, capture: Option<Capture>) -> Result<String> {
+    /// Runs `action` as run number `run` (from 1), stopping if Cancel is pressed after `cancel_seen`.
+    pub fn run(&mut self, action: &str, values: &str, capture: Option<Capture>, run: u64, cancel_seen: u64) -> Result<String> {
         let data = self.store.data_mut();
         data.capture = capture;
         data.deadline = None;
-        data.activity.cancel.store(false, Ordering::Relaxed);
+        data.run = run;
+        data.cancel_seen = cancel_seen;
         self.store.set_epoch_deadline(1);
         let out = self.plugin.call_run(&mut self.store, action, values);
-        self.store.data_mut().capture = None;
+        let data = self.store.data_mut();
+        data.capture = None;
+        data.run = 0;
         out.map_err(trap)?.map_err(Error::Plugin)
     }
 }
@@ -337,6 +364,13 @@ impl wit::Host for State {
     fn add_result(&mut self, picture: wit::Image, title: String, details: String) {
         match results::save(&self.dir, &to_picture(picture), &title, &details) {
             Ok(e) => {
+                // Kept for the run's caller (an assistant's request); the newest few hundred, in case none asks.
+                if let Ok(mut v) = self.activity.made.lock() {
+                    if v.len() >= 256 {
+                        v.remove(0);
+                    }
+                    v.push((self.run, e.clone()));
+                }
                 if let Ok(mut v) = self.activity.new_results.lock() {
                     v.push(e);
                 }
@@ -358,7 +392,8 @@ impl wit::Host for State {
         if let Ok(mut v) = URLS.lock() {
             v.push(signin::fill(&url, &redirect));
         }
-        let query = waiting.wait(Duration::from_secs(300), &self.activity.cancel)?;
+        let (activity, seen) = (self.activity.clone(), self.cancel_seen);
+        let query = waiting.wait(Duration::from_secs(300), &|| activity.cancelled_since(seen))?;
         Ok(wit::SignInResult { redirect, query })
     }
 

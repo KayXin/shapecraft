@@ -3,7 +3,6 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>ShapeCraft</title>\
@@ -42,7 +41,7 @@ fn percent(s: &str) -> String {
 impl Waiting {
     /// Waits for the browser's request to /callback; returns its query string. Gives up after `limit` or when
     /// `stop` is set.
-    pub fn wait(self, limit: Duration, stop: &AtomicBool) -> Result<String, String> {
+    pub fn wait(self, limit: Duration, stop: &dyn Fn() -> bool) -> Result<String, String> {
         let v6 = self.redirect.split(':').nth(2).and_then(|p| p.split('/').next()?.parse::<u16>().ok()).and_then(|port| {
             let l = TcpListener::bind(("::1", port)).ok()?;
             l.set_nonblocking(true).ok()?;
@@ -50,7 +49,7 @@ impl Waiting {
         });
         let start = Instant::now();
         while start.elapsed() < limit {
-            if stop.load(Ordering::Relaxed) {
+            if stop() {
                 return Err("sign-in cancelled".into());
             }
             for l in std::iter::once(&self.listener).chain(v6.as_ref()) {
@@ -122,7 +121,7 @@ mod tests {
             let _ = s.read_to_string(&mut page);
             Ok::<String, String>(page)
         });
-        let q = w.wait(Duration::from_secs(5), &AtomicBool::new(false))?;
+        let q = w.wait(Duration::from_secs(5), &|| false)?;
         assert_eq!(q, "code=abc&state=xyz");
         let page = browser.join().map_err(|_| "browser thread")??;
         assert!(page.contains("signed in"));
