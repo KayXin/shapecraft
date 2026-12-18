@@ -801,6 +801,55 @@ impl Sketch {
             .collect()
     }
 
+    /// The region whose outline runs along curve `entity` at `p` (a point on it): what Offset Edge's Chain takes from
+    /// that curve, as observed. None where two regions meet (a divider between them) or no region does.
+    pub fn region_beside(&self, entity: u32, p: DVec2) -> Option<u32> {
+        if self.construction.contains(&entity) || self.entities.get(entity as usize).is_none() {
+            return None;
+        }
+        let size = self.entities.iter().flat_map(|e| e.outline()).fold(1.0_f64, |m, q| m.max(q.abs().max_element()));
+        let tol = (size * 1e-4).max(crate::project::deflection() * 2.0);
+        let gap = |a: DVec2, b: DVec2| {
+            let d = b - a;
+            let t = if d.length_squared() > 0.0 { ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            (a + d * t).distance(p)
+        };
+        let mut beside = self
+            .regions
+            .iter()
+            .filter(|r| self.region_boundary(r).iter().any(|line| line.windows(2).any(|w| gap(w[0], w[1]) <= tol)))
+            .map(|r| r.index);
+        let first = beside.next()?;
+        beside.next().is_none().then_some(first)
+    }
+
+    /// The curves connected to `seed`, itself included: joined end to end, or with an end resting on another curve (a
+    /// divider across an outline). Construction curves are left out. Offset Edge's Chain from a divider, as observed.
+    pub fn connected_curves(&self, seed: u32) -> Vec<u32> {
+        let size = self.entities.iter().flat_map(|e| e.outline()).fold(1.0_f64, |m, q| m.max(q.abs().max_element()));
+        let tol = size * 1e-7;
+        let live = |i: usize| !self.construction.contains(&(i as u32));
+        let ends: Vec<Vec<DVec2>> = self.entities.iter().map(|e| e.ends()).collect();
+        let meet = |i: usize, j: usize| {
+            ends[i].iter().any(|p| touches(&self.entities[j], *p, tol)) || ends[j].iter().any(|p| touches(&self.entities[i], *p, tol))
+        };
+        if !live(seed as usize) || self.entities.get(seed as usize).is_none() {
+            return Vec::new();
+        }
+        let mut found = vec![seed as usize];
+        let mut k = 0;
+        while k < found.len() {
+            let i = found[k];
+            for j in 0..self.entities.len() {
+                if live(j) && !found.contains(&j) && meet(i, j) {
+                    found.push(j);
+                }
+            }
+            k += 1;
+        }
+        found.into_iter().map(|i| i as u32).collect()
+    }
+
     pub fn outline_points(&self) -> impl Iterator<Item = DVec3> + '_ {
         self.entities.iter().flat_map(|e| e.outlines().into_iter().flatten().map(|p| self.plane.to_world(p)))
     }

@@ -12,6 +12,37 @@ use super::tools::Tool;
 
 impl Workspace {
     /// Offset Edge, Chain: grows the picked sketch curves to every curve joined to them end to end.
+    /// Offset Edge's Chain, as observed: one picked curve takes the outline of the region it borders where it was
+    /// picked (`at`), the dividers along that region included, and only that region's part of a curve that goes on
+    /// past it. A curve between two regions there (a divider), or beside none, takes in every curve connected to it,
+    /// dividers and the outline they rest on too. Several picks take in the curves joined to them end to end. (An
+    /// outline with nothing inside it is the same either way: its curves stay picked.)
+    pub(super) fn select_offset_chain(&mut self, at: Option<glam::DVec3>) {
+        let one = match self.session.selection.as_slice() {
+            &[Pick::SketchEntity { sketch, entity }] => Some((sketch, entity)),
+            _ => None,
+        };
+        let Some((sketch, entity)) = one else { return self.select_chains() };
+        let Some(sk) = self.session.doc.sketch(sketch) else { return };
+        let beside = at.and_then(|at| sk.region_beside(entity, sk.plane.to_local(at))).map(|r| (r, sk.region_entities(r)));
+        let connected = sk.connected_curves(entity);
+        // A construction curve: the curves joined to it end to end, as before.
+        if connected.is_empty() {
+            return self.select_chains();
+        }
+        self.session.selection = connected.iter().map(|&entity| Pick::SketchEntity { sketch, entity }).collect();
+        self.chain_picked = Some(self.session.selection.clone());
+        if let Some((region, mut outline)) = beside {
+            let mut chain = connected;
+            chain.sort_unstable();
+            outline.sort_unstable();
+            if chain != outline {
+                self.session.selection = vec![Pick::Region { sketch, region }];
+                self.chain_picked = Some(self.session.selection.clone());
+            }
+        }
+    }
+
     pub(super) fn select_chains(&mut self) {
         // In a sketch, picked edges of bodies on its plane grow to the outlines they're part of.
         let edges: Vec<(ItemId, u32)> = self

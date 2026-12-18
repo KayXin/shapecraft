@@ -16,6 +16,10 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **Edit Sketch in an item's menu opens the sketch where it sits in the History,** as a click on its row does: the
   steps after it wait and are rebuilt from the edited sketch, and a sketch that's open is finished first. Thanks
   [@jmtscaff](https://github.com/jmtscaff) (#179).
+- **Offset Edge's Chain takes the outline you clicked beside.** From one curve it offsets the outline of the area on
+  that side, a divider across a shape included, and only that area's part of a side that runs on past it. From a
+  divider it takes everything connected; construction lines stay out. An area being offset is outlined in orange
+  rather than filled, and the sketch's tools stay up. Thanks [@jmtscaff](https://github.com/jmtscaff) (#180).
 - Angles between lines that don't touch have more tests: wide angles hold without shrinking the lines, and a kept angle
   survives editing or resizing a line. Thanks [@jmtscaff](https://github.com/jmtscaff) (#183).
 - **Assistants using ShapeCraft's MCP server get plugin runs answered side by side,** and a plugin run they start no
