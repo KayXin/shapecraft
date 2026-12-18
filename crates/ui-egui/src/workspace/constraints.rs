@@ -202,16 +202,25 @@ impl Workspace {
         // Body edge marks show as soon as a point links. Other marks follow Always Show Constraints.
         let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
         let all = self.settings.always_show_constraints;
+        // A drawn rectangle's corner joins and right angles make it what it is and show no badges, for as long as
+        // its four lines still close up.
+        let rectangles: Vec<[u32; 4]> =
+            sk.starts.iter().filter_map(|start| shapecraft_doc::rectangle_loop(&sk.entities, start.entity())).collect();
+        let own = |c: &Constraint| {
+            matches!(c, Constraint::Perpendicular { .. } | Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } })
+                && rectangles.iter().any(|lines| c.elements().iter().all(|el| lines.contains(&el.entity())))
+        };
         // Driving dimensions show as dimensions, not badges.
         for (i, c) in sk.constraints.iter().enumerate().filter(|(_, c)| {
-            !matches!(
-                c,
-                Constraint::Distance { .. }
-                    | Constraint::Radius { .. }
-                    | Constraint::Angle { .. }
-                    | Constraint::PointDistance { .. }
-                    | Constraint::Coincident { b: Element::BodyCorner { .. }, .. }
-            )
+            !own(c)
+                && !matches!(
+                    c,
+                    Constraint::Distance { .. }
+                        | Constraint::Radius { .. }
+                        | Constraint::Angle { .. }
+                        | Constraint::PointDistance { .. }
+                        | Constraint::Coincident { b: Element::BodyCorner { .. }, .. }
+                )
         }) {
             if !all
                 && !c.on_body()
@@ -359,5 +368,68 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
                 s,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn shown(ws: &Workspace) -> Vec<Constraint> {
+        ws.constraint_badges().into_iter().map(|b| b.3).collect()
+    }
+
+    fn workspace(draw: impl FnOnce(&mut shapecraft_engine::Session)) -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Badges");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        draw(&mut s);
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.settings.always_show_constraints = true;
+        ws
+    }
+
+    /// The joins and right angles that make a drawn rectangle show no badges, and its anchor on the origin still does.
+    #[test]
+    fn a_drawn_rectangle_hides_what_makes_it_a_rectangle() {
+        for params in [json!({"corner": [5, 5], "opposite": [25, 15]}), json!({"center": [0, 0], "size": [20, 10]})] {
+            let ws = workspace(|s| {
+                s.execute("rectangle", &params).unwrap();
+            });
+            let left = shown(&ws);
+            assert!(
+                !left.iter().any(|c| matches!(
+                    c,
+                    Constraint::Perpendicular { .. } | Constraint::Coincident { a: Element::Point { .. }, b: Element::Point { .. } }
+                )),
+                "{params}: {left:?}"
+            );
+            let anchored = left.iter().any(|c| matches!(c, Constraint::Coincident { a: Element::Center { .. }, .. }));
+            assert_eq!(anchored, params.get("center").is_some(), "{params}: {left:?}");
+        }
+    }
+
+    /// Four lines drawn one by one keep the right angles given to them.
+    #[test]
+    fn right_angles_given_to_loose_lines_show() {
+        let ws = workspace(|s| {
+            for (a, b) in [([0, 0], [20, 0]), ([20, 0], [20, 10]), ([20, 10], [0, 10]), ([0, 10], [0, 0])] {
+                s.execute("line", &json!({"a": a, "b": b})).unwrap();
+            }
+            s.execute("constrain", &json!({"kind": "perpendicular", "entities": [0, 1]})).unwrap();
+        });
+        assert!(shown(&ws).iter().any(|c| matches!(c, Constraint::Perpendicular { .. })), "{:?}", shown(&ws));
+    }
+
+    /// A rectangle that loses a side isn't one any more: what's left of its constraints shows.
+    #[test]
+    fn a_rectangle_without_a_side_shows_its_constraints() {
+        let mut ws = workspace(|s| {
+            s.execute("rectangle", &json!({"corner": [5, 5], "opposite": [25, 15]})).unwrap();
+        });
+        let sketch = ws.session.active_sketch.unwrap();
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 1 }];
+        ws.session.execute("delete", &json!({})).unwrap();
+        assert!(shown(&ws).iter().any(|c| matches!(c, Constraint::Perpendicular { .. })), "{:?}", shown(&ws));
     }
 }
