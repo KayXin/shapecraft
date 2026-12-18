@@ -269,10 +269,12 @@ impl Workspace {
         true
     }
 
-    /// Escape while a point is dragged: the drag ends, the tool stays. Returns whether there was one.
+    /// Escape while a point is dragged: the drag ends, the tool stays, and the rest of the gesture does nothing.
+    /// Returns whether there was one.
     pub(in crate::workspace) fn cancel_align_drag(&mut self) -> bool {
         let Tool::Align { drag, .. } = &mut self.tool else { return false };
-        drag.take().is_some()
+        self.align_let_go = drag.take().is_some();
+        self.align_let_go
     }
 
     /// Align's points, and the drag of one: a dashed line from the grabbed point (a diamond) to the cursor, where a

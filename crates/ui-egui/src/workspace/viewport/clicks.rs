@@ -4368,6 +4368,7 @@ mod align_stage_tests {
 
         let drag = drag_of(&ws).expect("a point is being dragged");
         assert!(drag.at.distance(corner) < 1e-9 && drag.over.is_none(), "{drag:?}");
+        assert!(ws.plane_tiles().is_empty(), "the world planes are no drop targets, so their squares stay away");
         assert!(ws.to_screen(away).unwrap().distance(seen) < 1e-3, "the view stays as it was");
         frame(&ctx, &mut ws, vec![button(end, false)]);
         assert_eq!(ws.session.undo_depth(), undo, "no step");
@@ -4384,14 +4385,28 @@ mod align_stage_tests {
         let undo = ws.session.undo_depth();
         let end = hold(&ctx, &mut ws, DVec3::new(0.0, 0.0, 10.0), DVec3::new(42.5, 2.5, 10.0));
         assert!(drag_of(&ws).is_some_and(|d| d.over.is_some()));
+        let mark = DVec3::new(20.0, -30.0, 0.0);
+        let seen = ws.to_screen(mark).unwrap();
 
         ws.escape();
 
         assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, drag: None, .. } if *items == [ids[0]]), "{:?}", ws.tool.hint());
-        // The button is still down: letting go over the target does nothing now.
-        frame(&ctx, &mut ws, vec![Event::PointerMoved(end + egui::vec2(1.0, 0.0))]);
+        // The button is still down: moving on doesn't turn the view, and letting go over the target does nothing.
+        for i in 1..=8 {
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(end + egui::vec2(-10.0 * i as f32, -5.0 * i as f32))]);
+        }
+        assert!(ws.to_screen(mark).unwrap().distance(seen) < 1e-3, "the view stays as it was");
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(end)]);
         frame(&ctx, &mut ws, vec![button(end, false)]);
+        assert!(ws.to_screen(mark).unwrap().distance(seen) < 1e-3, "and on letting go");
         assert_eq!(ws.session.undo_depth(), undo, "no step");
+        // The next drag on empty space is the view's again.
+        let (from, to) = (egui::pos2(600.0, 700.0), egui::pos2(680.0, 660.0));
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(from)]);
+        frame(&ctx, &mut ws, vec![button(from, true)]);
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(to)]);
+        frame(&ctx, &mut ws, vec![button(to, false)]);
+        assert!(ws.to_screen(mark).unwrap().distance(seen) > 5.0, "a new drag turns the view");
         assert!(matches!(&ws.tool, Tool::Align { drag: None, .. }), "{:?}", ws.tool.hint());
         ws.escape();
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());

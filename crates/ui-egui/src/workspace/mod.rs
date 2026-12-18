@@ -329,6 +329,9 @@ pub struct Workspace {
     /// The flat face of a body being aligned under the pointer: its points can be grabbed
     /// ([`Workspace::align_face_under`]).
     align_hover: Option<(ItemId, u32)>,
+    /// Escape ended Align's drag of a point with the button still down: until it is let go, moving the pointer
+    /// does nothing (it doesn't turn the view).
+    align_let_go: bool,
     pub(crate) anim: Option<Anim>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
@@ -995,6 +998,7 @@ impl Workspace {
             plane_edges: Default::default(),
             align_dots: Default::default(),
             align_hover: None,
+            align_let_go: false,
             tool: Tool::Idle,
             pending_tool: None,
             items_focus: false,

@@ -247,6 +247,9 @@ impl Workspace {
                 self.navigate(ui, &resp);
             }
         }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.align_let_go = false;
+        }
 
         let ppp = ui.ctx().pixels_per_point();
         self.ppp = ppp;
