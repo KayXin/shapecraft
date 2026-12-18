@@ -13,8 +13,9 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// The newest version, which only a project with a point lock (or a history that locks or unlocks points) is saved as. Each project gets the lowest version that can hold it, so earlier versions keep
-/// opening it, and one they would misread says it was made by a newer ShapeCraft instead.
+/// The newest version, which only a project with a point lock (or a history that locks or unlocks points) is saved as.
+/// Each project gets the lowest version that can hold it, so earlier versions keep opening it, and one they would
+/// misread says it was made by a newer ShapeCraft instead.
 pub const FILE_VERSION: u32 = 8;
 /// Projects whose history moves an angle, an offset or a radius past its center, or deletes an offset.
 const FILE_VERSION_MOVED: u32 = 7;
