@@ -1110,6 +1110,16 @@ mod tests {
         }
 
         #[test]
+        fn a_locked_point_shows_no_badge() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.settings.always_show_constraints = true;
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.constraint_badges().iter().all(|b| !matches!(b.3, shapecraft_doc::constraints::Constraint::LockPoint { .. })));
+        }
+
+        #[test]
         fn mixed_points_read_lock_and_lock_the_rest() {
             let (mut ws, sketch) = two_line_ends();
             ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];

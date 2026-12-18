@@ -232,7 +232,7 @@ impl Workspace {
         // Body edge marks show as soon as a point links. Other marks follow Always Show Constraints.
         let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
         let all = self.settings.always_show_constraints;
-        // Driving dimensions show as dimensions, not badges.
+        // Driving dimensions show as dimensions, not badges. A locked point shows by its green, and its padlock unlocks it.
         for (i, c) in sk.constraints.iter().enumerate().filter(|(_, c)| {
             !matches!(
                 c,
@@ -240,6 +240,7 @@ impl Workspace {
                     | Constraint::Radius { .. }
                     | Constraint::Angle { .. }
                     | Constraint::PointDistance { .. }
+                    | Constraint::LockPoint { .. }
                     | Constraint::Coincident { b: Element::BodyCorner { .. }, .. }
             )
         }) {
