@@ -48,10 +48,17 @@ fn union_leaves_bodies_that_dont_touch_as_they_are() {
     s.execute("undo", &json!({})).unwrap();
     // One that joins and one that doesn't.
     let alone = s.doc.body(shapecraft_doc::ItemId(apart)).unwrap().name.clone();
+    // In a folder, the one that met nothing stays in it (it came out at the top of Items, jgjd691995's video).
+    s.execute("new_folder", &json!({"items": [a, touching, apart]})).unwrap();
     let out = s.execute("union", &json!({"target": a, "tools": [touching, apart]})).unwrap().value;
     assert!(out["note"].as_str().unwrap().starts_with(&alone), "{out}");
     assert_eq!(s.doc.bodies.len(), 3);
     assert!(names(&s).contains(&alone));
+    let folder = s.doc.folders.last().unwrap();
+    assert_eq!(folder.items.len(), 2, "{:?}", folder.items);
+    let kept = s.doc.bodies.iter().find(|b| b.name == alone).unwrap().id;
+    assert!(folder.items.contains(&kept) && folder.items.contains(&shapecraft_doc::ItemId(a)), "{:?}", folder.items);
+    s.execute("undo", &json!({})).unwrap();
     s.execute("undo", &json!({})).unwrap();
     // The target apart from two that join: they take a name of their own, not the target's.
     let out = s.execute("union", &json!({"target": apart, "tools": [a, touching]})).unwrap().value;
@@ -562,4 +569,46 @@ fn align_takes_a_rim_made_a_spline_by_scaling() {
     let at = |k: &str, i: usize| bb[k][i].as_f64().unwrap();
     assert!((at("min", 0) + 10.0).abs() < 1e-3 && (at("max", 0) - 10.0).abs() < 1e-3, "centred on Z: {bb}");
     assert!((at("max", 2) - at("min", 2) - 10.0).abs() < 1e-3, "still upright: {bb}");
+}
+
+/// jgjd691995 (Discord video): a Union of a woofer's parts kept only the one that was a solid; the open parts
+/// (surfaces) went missing. As observed (26.230), a boolean with a surface fails ("would be non-manifold") and
+/// leaves every body as it was.
+#[test]
+fn union_with_a_surface_fails_and_loses_nothing() {
+    use glam::DVec3;
+    use std::sync::Arc;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let solid = s.doc.bodies[0].id;
+    // An open square standing through the box, and one off by itself.
+    let mut sheet = |x: f64| {
+        let pts = [DVec3::new(x, -5.0, -5.0), DVec3::new(x, 15.0, -5.0), DVec3::new(x, 15.0, 15.0), DVec3::new(x, -5.0, 15.0)];
+        let shape = s.kernel.shape_from_mesh(&pts, &[0, 1, 2, 0, 2, 3]).unwrap();
+        let mesh = Arc::new(s.kernel.tessellate(&shape, shapecraft_doc::project::deflection()).unwrap());
+        let id = s.doc.alloc_id();
+        let name = s.doc.next_body_name();
+        s.doc.bodies.push(shapecraft_doc::Body {
+            id,
+            name,
+            shape,
+            mesh,
+            visible: true,
+            appearance: None,
+            face_colors: Vec::new(),
+            facets: None,
+        });
+        id
+    };
+    let (through, apart) = (sheet(5.0), sheet(40.0));
+    let steps = s.doc.history.len();
+    for tools in [vec![apart.0], vec![through.0], vec![through.0, apart.0]] {
+        let e = s.execute("union", &json!({"target": solid.0, "tools": tools})).unwrap_err().to_string();
+        assert!(e.contains("non-manifold"), "{tools:?}: {e}");
+        assert_eq!(s.doc.bodies.len(), 3, "{tools:?}");
+        assert_eq!(s.doc.history.len(), steps, "{tools:?}");
+    }
+    assert!((volume(&mut s) - 1000.0).abs() < 1e-6);
 }

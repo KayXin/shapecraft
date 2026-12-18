@@ -36,6 +36,9 @@ pub(super) fn boolean_spec(
     }
 }
 
+/// What a boolean with an open body says, as observed (26.230).
+const NON_MANIFOLD: &str = "Operation failed because the resulting body would be non-manifold.";
+
 fn boolean(s: &mut Session, p: &Params, op: BoolOp) -> Result<Value> {
     let (target, tools) = if p.has("target") {
         (p.id("target")?, p.ids("tools")?)
@@ -54,6 +57,12 @@ fn boolean(s: &mut Session, p: &Params, op: BoolOp) -> Result<Value> {
     }
     let tool_shapes = tools.iter().filter(|t| **t != target).map(|t| working_shape(s, *t, true)).collect::<Result<Vec<_>>>()?;
     let whole = working_shape(s, target, true)?;
+    // A surface (no solid in it) fails at once, as observed, before any long kernel work.
+    for sh in std::iter::once(&whole).chain(&tool_shapes) {
+        if s.kernel.solids(sh)?.is_empty() {
+            return Err(EngineError::NotAvailable(NON_MANIFOLD.into()));
+        }
+    }
     let shape = s.kernel.boolean_many(op, &whole, &tool_shapes)?;
     // Keep Originals (observed 380, 383): "target" and/or "tools" stay as they were and the result is a new body.
     let keep = p.opt_str("keep").unwrap_or(if p.bool_or("keep", false) { "all" } else { "none" }).to_string();
@@ -65,6 +74,15 @@ fn boolean(s: &mut Session, p: &Params, op: BoolOp) -> Result<Value> {
     };
     // Pieces that came apart become bodies of their own, named after the target (observed 385).
     let mut pieces = s.kernel.solids(&shape)?;
+    // An open body (a surface) can't take part: the result would keep faces outside any solid, and keeping only the
+    // solids made the rest vanish (jgjd691995's woofer, a Discord video). The reference fails such a boolean and
+    // leaves every body as it was.
+    if !pieces.is_empty() {
+        let in_solids = pieces.iter().map(|p| s.kernel.face_count(p)).sum::<std::result::Result<u32, _>>()?;
+        if s.kernel.face_count(&shape)? > in_solids {
+            return Err(EngineError::NotAvailable(NON_MANIFOLD.into()));
+        }
+    }
     if pieces.is_empty() {
         pieces.push(shape);
     }
@@ -122,9 +140,18 @@ fn joined_name(s: &Session, whose: &[Option<ItemId>], target: ItemId, tools: &[I
 fn carry_over(s: &mut Session, id: ItemId) -> Result<ItemId> {
     let mut body = s.doc.body(id).cloned().ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)))?;
     body.id = s.doc.alloc_id();
-    let id = body.id;
+    let new = body.id;
     s.doc.bodies.push(body);
-    Ok(id)
+    // It stays where it was in the Items list: in its folder, at its place.
+    for f in &mut s.doc.folders {
+        if let Some(i) = f.items.iter().position(|i| *i == id) {
+            f.items.insert(i + 1, new);
+        }
+    }
+    if let Some(&(_, rank)) = s.doc.item_ranks.iter().find(|r| r.0 == id) {
+        s.doc.item_ranks.push((new, rank));
+    }
+    Ok(new)
 }
 
 /// A body that met nothing in a Union: who it is, and how to tell its piece in the result.
