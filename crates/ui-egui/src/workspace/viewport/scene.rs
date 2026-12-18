@@ -855,15 +855,19 @@ impl Workspace {
         }
     }
 
-    /// Bodies drawn see-through, their edges showing: a boolean's bodies, and the ones Align is lining up, from the
-    /// moment they are chosen to Done.
-    pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
-        let aligning = match &self.tool {
+    /// The bodies Align is lining up, from the moment they are chosen to Done.
+    pub(super) fn align_bodies(&self) -> Option<&[shapecraft_doc::ItemId]> {
+        match &self.tool {
             Tool::Align { items, chosen: true, .. } => Some(items),
             Tool::Move(t) if t.align.is_some() => Some(&t.items),
             _ => None,
-        };
-        if let Some(items) = aligning {
+        }
+    }
+
+    /// Bodies drawn see-through, their edges showing: a boolean's bodies, and the ones Align is lining up, from the
+    /// moment they are chosen to Done.
+    pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
+        if let Some(items) = self.align_bodies() {
             return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();
         }
         let Tool::Boolean(t) = &self.tool else { return Vec::new() };

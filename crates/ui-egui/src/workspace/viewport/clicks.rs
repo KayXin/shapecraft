@@ -3979,4 +3979,25 @@ mod align_stage_tests {
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
         assert!(ws.boolean_ghosts().is_empty(), "plain again after Done");
     }
+
+    #[test]
+    fn align_bodies_stay_picked_but_are_not_lit_as_picked() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let picked = Pick::Body { body: a };
+        ws.start_tool(ToolKind::Align);
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        assert_eq!(ws.scene_selection(), [picked], "lit while the bodies are being picked");
+        ws.align_next();
+        assert!(ws.scene_selection().is_empty(), "the ghost's faces keep its colour: {:?}", ws.scene_selection());
+        assert_eq!(ws.session.selection, [picked]);
+        let (fa, fb) = (face(&ws, a, DVec3::X), face(&ws, b, DVec3::Z));
+        let to = json!({ "body": b.0, "face": fb });
+        let al = AlignLive { items: vec![a], from: (a, fa), from_at: None, to, flip: false, edge: false, slide: DVec3::ZERO, turn: 0.0 };
+        assert!(ws.run_live("align", al.request(DVec3::ZERO, 0.0), false));
+        ws.align_gizmo(al);
+        assert!(matches!(&ws.tool, Tool::Move(t) if t.align.is_some() && t.dragging.is_none()));
+        assert!(ws.scene_selection().is_empty(), "nor with the handles up: {:?}", ws.scene_selection());
+        assert_eq!(ws.session.selection, [picked]);
+    }
 }

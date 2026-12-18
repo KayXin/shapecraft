@@ -110,6 +110,44 @@ impl Workspace {
     }
 
     /// Draws the 3D view and handles input over it.
+    /// The picks the scene lights up. The bodies Align draws see-through are left out, so their faces keep the
+    /// ghost's colour.
+    pub(super) fn scene_selection(&self) -> Vec<Pick> {
+        // Highlights refer to the real document's faces; drop them while showing a preview. Moving keeps whole
+        // bodies (same ids), so they stay selected as they move.
+        let mut picks = if let Some(a) = &self.area {
+            // A box being dragged shows what it would take.
+            self.area_picks(a)
+        } else if matches!(self.tool, Tool::OffsetFace(_)) && self.growing_face().is_some() {
+            Vec::new()
+        } else if let Some((body, face)) = self.growing_face() {
+            // The face it grew from stays picked on the part as it was; the new end face isn't.
+            vec![Pick::Face { body: Self::before_id(body), face }]
+        } else if matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
+            // While a Move handle is held the bodies show plain, unpicked.
+            Vec::new()
+        } else if self.has_live_preview() {
+            if matches!(self.tool, Tool::Move(_) | Tool::Scale(_) | Tool::Pattern(_) | Tool::RotateAxis(_))
+                || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_none())
+            {
+                self.session.selection.iter().filter(|p| matches!(p, Pick::Body { .. } | Pick::Plane { .. })).copied().collect()
+            } else if self.side_drag.is_some() || self.curve_drag.is_some() {
+                // A side being pushed (or a curve dragged) keeps its place in the sketch, so it stays picked.
+                self.session.selection.clone()
+            } else {
+                Vec::new()
+            }
+        } else if self.offsetting_region() || matches!(self.tool, Tool::SketchFillet { .. }) {
+            Vec::new()
+        } else {
+            self.session.selection.clone()
+        };
+        if let Some(items) = self.align_bodies() {
+            picks.retain(|p| !matches!(p, Pick::Body { body } if items.contains(body)));
+        }
+        picks
+    }
+
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;
@@ -217,43 +255,13 @@ impl Workspace {
         };
         let live = self.has_live_preview();
         let shown = self.shown_doc().into_owned();
-        // Highlights refer to the real document's faces; drop them while showing a preview. Moving keeps whole
-        // bodies (same ids), so they stay selected as they move, as observed.
-        // A box being dragged shows what it would take.
-        let boxed: Option<Vec<Pick>> = self.area.as_ref().map(|a| self.area_picks(a));
-        let kept: Vec<Pick> = if matches!(self.tool, Tool::OffsetFace(_)) && self.growing_face().is_some() {
-            Vec::new()
-        } else if let Some((body, face)) = self.growing_face() {
-            // The face it grew from stays picked on the part as it was; the new end face isn't.
-            vec![Pick::Face { body: Self::before_id(body), face }]
-        } else if matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
-            // While a Move handle is held the bodies show plain, unpicked.
-            Vec::new()
-        } else if live
-            && (matches!(self.tool, Tool::Move(_) | Tool::Scale(_) | Tool::Pattern(_) | Tool::RotateAxis(_))
-                || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_none()))
-        {
-            self.session.selection.iter().filter(|p| matches!(p, Pick::Body { .. } | Pick::Plane { .. })).copied().collect()
-        } else if self.side_drag.is_some() || self.curve_drag.is_some() {
-            // A side being pushed (or a curve dragged) keeps its place in the sketch, so it stays picked.
-            self.session.selection.clone()
-        } else {
-            Vec::new()
-        };
+        let selection = self.scene_selection();
         let ghosts = self.boolean_ghosts();
         let defined = self.defined_elements();
         let tints = self.split_tints();
         let scene = SceneInput {
             doc: &shown,
-            selection: if let Some(b) = &boxed {
-                b
-            } else if live || self.growing_face().is_some() || matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
-                &kept
-            } else if self.offsetting_region() || matches!(self.tool, Tool::SketchFillet { .. }) {
-                &[]
-            } else {
-                &self.session.selection
-            },
+            selection: &selection,
             // (While a Section View is being placed the model under the pointer doesn't light up, as observed.)
             // Nor while a primitive is being placed: its face fills purple instead.
             hover: if live
@@ -304,7 +312,7 @@ impl Workspace {
             tints: &tints,
             drawn: if self.session.selection == self.just_drawn { &self.just_drawn } else { &[] },
             defined: &defined,
-            boxing: boxed.is_some(),
+            boxing: self.area.is_some(),
             bare: matches!(self.tool, Tool::Trim { .. } | Tool::Extend { .. }),
         };
         // While the view moves, heavy bodies may show coarser (#25).
