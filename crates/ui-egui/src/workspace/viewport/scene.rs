@@ -105,7 +105,7 @@ impl Workspace {
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(200) });
         }
-        // Align: the face picked to align fills purple (386), and stays filled while it sits on the target. So do the
+        // Align: the face picked to align fills purple, and stays filled while it sits on the target. So do the
         // face under the pointer whose points can be grabbed, and the one a dragged point would land on.
         let aligning = self.align_lit_faces();
         let shown = (!aligning.is_empty()).then(|| self.shown_doc());

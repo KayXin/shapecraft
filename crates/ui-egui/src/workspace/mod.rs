@@ -828,19 +828,27 @@ impl Workspace {
         }
     }
 
-    /// Next while Align is picking its bodies: they are settled, and stay picked. Nothing without a body.
+    /// Next while Align is picking its bodies: the picked bodies are settled, and stay picked. Nothing without one.
     pub(crate) fn align_next(&mut self) {
-        if let tools::Tool::Align { items, chosen: chosen @ false, .. } = &mut self.tool
-            && !items.is_empty()
-        {
+        if !self.align_next_ready() {
+            return;
+        }
+        self.session.selection.retain(|p| matches!(p, shapecraft_doc::Pick::Body { .. }));
+        if let tools::Tool::Align { items, chosen, .. } = &mut self.tool {
+            items.clear();
+            for body in self.session.selection.iter().filter_map(shapecraft_doc::Pick::body) {
+                if !items.contains(&body) {
+                    items.push(body);
+                }
+            }
             *chosen = true;
-            self.session.selection = items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
         }
     }
 
-    /// Whether Next shows: Align is picking its bodies and has one.
+    /// Whether Next shows: Align is picking its bodies and one is picked, in the view or in the Items list.
     pub(crate) fn align_next_ready(&self) -> bool {
-        matches!(&self.tool, tools::Tool::Align { items, chosen: false, .. } if !items.is_empty())
+        matches!(self.tool, tools::Tool::Align { chosen: false, .. })
+            && self.session.selection.iter().any(|p| matches!(p, shapecraft_doc::Pick::Body { .. }))
     }
 
     /// Flip on Align's gizmo: the same step goes through to the other side, keeping the slide and turn.

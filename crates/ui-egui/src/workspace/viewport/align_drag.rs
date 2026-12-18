@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::{Color32, Pos2, Stroke, vec2};
 use glam::DVec3;
 use serde_json::json;
-use shapecraft_doc::{ItemId, Pick};
+use shapecraft_doc::{ItemId, Pick, format_length};
 use shapecraft_kernel::{EdgeCurve, Kernel, KernelError, Shape};
 
 use super::paint::axis_pill;
@@ -192,7 +192,7 @@ impl Workspace {
         }
     }
 
-    /// The snap points of a face or a straight edge of a body. None for a curved one.
+    /// The snap points of a face or a straight edge of a body. Empty for a curved one.
     fn align_points(&self, (body, index): (ItemId, u32), edge: bool) -> Vec<AlignDot> {
         if !edge {
             return self.align_face_dots(body, index).map(|f| f.dots.clone()).unwrap_or_default();
@@ -273,8 +273,9 @@ impl Workspace {
     /// Returns whether there was one.
     pub(in crate::workspace) fn cancel_align_drag(&mut self) -> bool {
         let Tool::Align { drag, .. } = &mut self.tool else { return false };
-        self.align_let_go = drag.take().is_some();
-        self.align_let_go
+        let had = drag.take().is_some();
+        self.align_let_go |= had;
+        had
     }
 
     /// Align's points, and the drag of one: a dashed line from the grabbed point (a diamond) to the cursor, where a
@@ -332,7 +333,7 @@ impl Workspace {
         if let Some(end) = end
             && end.distance(grabbed) > 40.0
         {
-            let text = format!("{:.4} mm", drag.at.distance(over.at));
+            let text = format_length(drag.at.distance(over.at), self.session.doc.units);
             axis_pill(painter, grabbed + (end - grabbed) / 2.0, (end - grabbed).normalized(), &text, false);
         }
     }

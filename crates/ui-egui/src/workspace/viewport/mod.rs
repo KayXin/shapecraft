@@ -109,7 +109,6 @@ impl Workspace {
         }
     }
 
-    /// Draws the 3D view and handles input over it.
     /// The picks the scene lights up. The bodies Align draws see-through are left out, so their faces keep the
     /// ghost's colour.
     pub(super) fn scene_selection(&self) -> Vec<Pick> {
@@ -168,6 +167,7 @@ impl Workspace {
         }
     }
 
+    /// Draws the 3D view and handles input over it.
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;

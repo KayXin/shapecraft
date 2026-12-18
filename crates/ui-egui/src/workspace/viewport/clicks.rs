@@ -1038,17 +1038,16 @@ impl Workspace {
                 _ => {}
             },
             // Still picking the bodies: a click on a body, or on a face or edge of it, takes it or lets it go.
-            Tool::Align { mut items, from, to, flip, edge, chosen: false, from_at, drag } => {
+            Tool::Align { chosen: false, .. } => {
                 if let Some(body) = self.pick_at(c).and_then(|(p, _)| p.body()) {
-                    match items.iter().position(|b| *b == body) {
+                    let picks = &mut self.session.selection;
+                    match picks.iter().position(|p| *p == Pick::Body { body }) {
                         Some(k) => {
-                            items.remove(k);
+                            picks.remove(k);
                         }
-                        None => items.push(body),
+                        None => picks.push(Pick::Body { body }),
                     }
-                    self.session.selection = items.iter().map(|&body| Pick::Body { body }).collect();
                 }
-                self.tool = Tool::Align { items, from, to, flip, edge, chosen: false, from_at, drag };
             }
             Tool::Align { items, from, to, flip, edge, chosen, from_at, drag } => match (from, self.pick_at(c)) {
                 (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => {
@@ -3863,13 +3862,13 @@ mod align_stage_tests {
         assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }), "Next waits for a body");
         // Empty space picks nothing.
         click(&mut ws, DVec3::new(40.0, 40.0, 0.0));
-        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.is_empty()));
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }) && ws.session.selection.is_empty());
         let top = DVec3::new(0.0, 0.0, 10.0);
         click(&mut ws, top);
-        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, from: None, .. } if *items == [body]), "a click takes the body");
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, from: None, .. }), "a click takes the body");
         assert_eq!(ws.session.selection, [Pick::Body { body }]);
         click(&mut ws, top);
-        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.is_empty()), "another click lets it go");
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }), "another click lets it go");
         assert!(ws.session.selection.is_empty());
         click(&mut ws, top);
         draw(&mut ws);
@@ -3880,6 +3879,36 @@ mod align_stage_tests {
         assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, from: None, to: None, .. } if *items == [body]));
         assert_eq!(ws.session.selection, [Pick::Body { body }]);
         assert_eq!(ws.tool.hint(), Some(("Align", "Select a face or an edge to align, then its target")));
+    }
+
+    #[test]
+    fn a_body_picked_in_the_items_list_is_one_of_the_bodies_to_align() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        ws.start_tool(ToolKind::Align);
+        // As a click on a row of the Items list does it.
+        ws.run("select", json!({ "picks": [{ "kind": "body", "body": b.0 }] })).unwrap();
+        ws.predict_tool();
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }), "{:?}", ws.tool.hint());
+        assert!(ws.align_next_ready());
+        draw(&mut ws);
+        assert_eq!(ws.seen_bottom, ["Cancel", "Next"]);
+        // One more in the view: both are picked, and both are aligned.
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        assert_eq!(ws.session.selection, [Pick::Body { body: b }, Pick::Body { body: a }]);
+        ws.align_next();
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, .. } if *items == [b, a]), "{:?}", ws.tool.hint());
+        assert_eq!(ws.session.selection, [Pick::Body { body: b }, Pick::Body { body: a }]);
+    }
+
+    #[test]
+    fn opening_the_bodies_stage_lets_go_of_what_is_not_a_body() {
+        let (mut ws, _) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.session.selection = vec![Pick::Sketch { sketch: ItemId(999) }];
+        ws.start_tool(ToolKind::Align);
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }), "{:?}", ws.tool.hint());
+        assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+        assert!(!ws.align_next_ready());
     }
 
     #[test]
@@ -3911,7 +3940,7 @@ mod align_stage_tests {
         let (mut ws, _) = cubes(&[[0.0, 0.0, 0.0]]);
         ws.start_tool(ToolKind::Align);
         click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
-        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.len() == 1));
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }) && ws.session.selection.len() == 1);
         let (steps, undo) = (ws.session.all_steps().len(), ws.session.undo_depth());
         ws.escape();
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
@@ -3965,7 +3994,7 @@ mod align_stage_tests {
         let teal = (a, ALIGN_TINT.with_alpha(255));
         ws.start_tool(ToolKind::Align);
         click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
-        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if *items == [a]));
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }) && ws.session.selection == [Pick::Body { body: a }]);
         assert!(ws.boolean_ghosts().is_empty(), "plain while the bodies are being picked");
         ws.align_next();
         assert_eq!(ws.boolean_ghosts(), [teal], "see-through once chosen, and nothing where it was");
@@ -4410,6 +4439,32 @@ mod align_stage_tests {
         assert!(matches!(&ws.tool, Tool::Align { drag: None, .. }), "{:?}", ws.tool.hint());
         ws.escape();
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+    }
+
+    #[test]
+    fn a_second_escape_in_the_same_hold_leaves_the_view_alone_too() {
+        let (ctx, mut ws, _) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        // A finger: its drag on nothing turns the view with no tool running too.
+        ws.touch_drag = true;
+        let end = hold(&ctx, &mut ws, DVec3::new(0.0, 0.0, 10.0), DVec3::new(42.5, 2.5, 10.0));
+        assert!(drag_of(&ws).is_some());
+        let mark = DVec3::new(20.0, -30.0, 0.0);
+        let seen = ws.to_screen(mark).unwrap();
+        ws.escape();
+        ws.escape();
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+        for i in 1..=8 {
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(end + egui::vec2(-10.0 * i as f32, -5.0 * i as f32))]);
+        }
+        assert!(ws.to_screen(mark).unwrap().distance(seen) < 1e-3, "the view stays as it was");
+        // Lifted and put down again, the finger turns the view.
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+        let (from, to) = (egui::pos2(600.0, 700.0), egui::pos2(680.0, 660.0));
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(from)]);
+        frame(&ctx, &mut ws, vec![button(from, true)]);
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(to)]);
+        frame(&ctx, &mut ws, vec![button(to, false)]);
+        assert!(ws.to_screen(mark).unwrap().distance(seen) > 5.0, "a new drag turns the view");
     }
 
     #[test]

@@ -697,14 +697,14 @@ pub(super) fn align(s: &mut Session, p: &Params) -> Result<Value> {
     let to: Value = p.parse("to")?;
     let ids = if p.has("items") { p.ids("items")? } else { vec![Params::new(&from).id("body")?] };
     // After lining up, the gizmo's slide (world mm) and turn (degrees about the aligned face's normal or edge,
-    // through the target's middle) ride along in the same step.
+    // through the target's anchor point: its middle unless "at" is given) ride along in the same step.
     let slide = if p.has("slide") { p.vec3("slide")? } else { DVec3::ZERO };
     let turn = p.f64_or("turn", 0.0)?;
     if !slide.is_finite() || !turn.is_finite() || slide.length() > 1e9 {
         return Err(EngineError::BadParams("slide and turn must be finite".into()));
     }
-    // Points and edges: a point goes onto a point (or an edge's middle); an edge turns parallel to the other and
-    // their middles meet.
+    // Points and edges: a point goes onto a point (or an edge's anchor point); an edge turns parallel to the other
+    // and their anchor points meet. An anchor point is the middle unless "at" is given.
     let (fa, ta) = (align_ref(s, &from)?, align_ref(s, &to)?);
     let (o_s, o_t, rotation, about) = if !matches!((&fa, &ta), (AlignRef::Face, AlignRef::Face)) {
         let (o_s, o_t) = match (&fa, &ta) {

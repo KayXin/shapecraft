@@ -472,6 +472,10 @@ impl Workspace {
                 self.remember("align");
                 let edge = from.is_some_and(|f| f.1);
                 let chosen = !items.is_empty();
+                if !chosen {
+                    // Only bodies are picked in that stage, so what else was picked lets go.
+                    self.session.selection.clear();
+                }
                 self.tool = Tool::Align { items, from: from.map(|f| f.0), to: None, flip: false, edge, chosen, from_at: None, drag: None };
             }
             // Project from outside a sketch is Project as Sketch: items, then the face or plane to project onto (s24 matrix).

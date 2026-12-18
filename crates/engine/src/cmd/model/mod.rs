@@ -149,7 +149,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Transform/Align",
             shortcut: None,
             help: "Turn and move bodies so one of their faces meets another face or plane, center to center or at the points given",
-            params: r#"{"from": {"body": id, "face": n, "at": [x,y,z]?} | {"body": id, "edge": n, "at": [x,y,z]?} | {"point": [x,y,z]}, "to": {"body": id, "face": n, "at": [x,y,z]?} | {"plane": id, "at": [x,y,z]?} | {"world": "xy"|"xz"|"yz", "at": [x,y,z]?} | {"body": id, "edge": n, "at": [x,y,z]?} (straight or round) | {"axis": "x"|"y"|"z"} | {"point": [x,y,z]}, "at": the point that meets, default the middle (a round edge always meets at its center), "items": [ids]? (default: the "from" body), "flip": bool?, "slide": [x,y,z]? (mm, after lining up), "turn": degrees? (about the target face's normal or edge, through its middle)}"#,
+            params: r#"{"from": {"body": id, "face": n, "at": [x,y,z]?} | {"body": id, "edge": n, "at": [x,y,z]?} | {"point": [x,y,z]}, "to": {"body": id, "face": n, "at": [x,y,z]?} | {"plane": id, "at": [x,y,z]?} | {"world": "xy"|"xz"|"yz", "at": [x,y,z]?} | {"body": id, "edge": n, "at": [x,y,z]?} (straight or round) | {"axis": "x"|"y"|"z"} | {"point": [x,y,z]} (a face, plane, world or straight-edge ref may carry "at": [x,y,z], the point of it that meets, default its middle; a round edge always meets at its center), "items": [ids]? (default: the "from" body), "flip": bool?, "slide": [x,y,z]? (mm, after lining up), "turn": degrees? (about the target face's normal or edge, through the target's point that meets: its "at" when given, else its middle)}"#,
             modifies: true,
             enabled: has_bodies,
             run: align,
