@@ -269,7 +269,7 @@ impl Workspace {
         let sketch = match &self.tool {
             Tool::Revolve(t) => t.sketch(),
             // The first axis stays, and sketch curves only turn around a sketch point.
-            Tool::RotateAxis(t) if t.about.is_none() && !t.items.is_empty() => None,
+            Tool::RotateAxis(t) if !t.curves && t.about.is_none() => None,
             _ => return None,
         };
         let usable = |i| !matches!(&self.tool, Tool::Revolve(t) if !t.spins_around(&self.session, i));

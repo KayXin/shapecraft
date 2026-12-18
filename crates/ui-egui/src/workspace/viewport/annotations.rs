@@ -381,7 +381,7 @@ impl Workspace {
                 };
                 ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("rotaxis-copy-pill"), pr));
                 // The Link badge after a lit Copy, as on Move's gizmo (s29-019).
-                if t.copy && t.faces.is_none() {
+                if t.copy {
                     let at = if shown.abs() > 1e-9 {
                         pr.center() + out * (pr.width().max(pr.height()) / 2.0 + 14.0)
                     } else {
