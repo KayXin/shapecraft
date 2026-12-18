@@ -13,6 +13,9 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
   way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
   running, and each request gets back the pictures it made.
+- **Edit Sketch in an item's menu opens the sketch where it sits in the History,** as a click on its row does: the
+  steps after it wait and are rebuilt from the edited sketch, and a sketch that's open is finished first. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#179).
 - Angles between lines that don't touch have more tests: wide angles hold without shrinking the lines, and a kept angle
   survives editing or resizing a line. Thanks [@jmtscaff](https://github.com/jmtscaff) (#183).
 - **Assistants using ShapeCraft's MCP server get plugin runs answered side by side,** and a plugin run they start no
