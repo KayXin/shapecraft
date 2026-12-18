@@ -3888,6 +3888,33 @@ mod align_stage_tests {
     }
 
     #[test]
+    fn next_shows_at_the_bottom_with_the_confirm_buttons_in_the_toolbar() {
+        let (mut ws, _) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.settings.confirm_buttons = "Toolbar".into();
+        ws.start_tool(ToolKind::Align);
+        draw(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "Cancel is in the toolbar: {:?}", ws.seen_bottom);
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        draw(&mut ws);
+        assert_eq!(ws.seen_bottom, ["Cancel", "Next"]);
+        ws.align_next();
+        draw(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+    }
+
+    #[test]
+    fn escape_while_picking_bodies_ends_align_without_a_step() {
+        let (mut ws, _) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.start_tool(ToolKind::Align);
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.len() == 1));
+        let (steps, undo) = (ws.session.all_steps().len(), ws.session.undo_depth());
+        ws.escape();
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+        assert_eq!((ws.session.all_steps().len(), ws.session.undo_depth()), (steps, undo));
+    }
+
+    #[test]
     fn align_with_a_body_selected_skips_the_bodies_stage() {
         let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
         ws.session.selection = vec![Pick::Body { body: ids[0] }];

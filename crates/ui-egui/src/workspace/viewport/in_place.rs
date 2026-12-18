@@ -340,15 +340,15 @@ impl Workspace {
         }
     }
 
-    /// "Cancel Esc" (and "Done ↩" when `done`) at the bottom middle of the view, as tools that apply in place show
-    /// them in 26.200 (Text, Offset Edge). Returns the label clicked. Align picking its bodies has a blue "Next ↩"
-    /// where Done would be, once it has a body.
+    /// "Cancel Esc" (and "Done ↩" when `done`) at the bottom middle of the view, for tools that apply in place (Text,
+    /// Offset Edge). Returns the label clicked. Align picking its bodies has a blue "Next ↩" where Done would be,
+    /// once it has a body.
     pub(in crate::workspace) fn bottom_actions(&mut self, ui: &mut Ui, done: bool) -> Option<&'static str> {
         self.confirm = Some(done || self.confirm == Some(true));
         // A click on the toolbar's ✓ / ✕ (Preferences ▸ Done / Cancel Buttons) lands here, for the same handling.
         let cell = self.confirm_click.take().filter(|c| *c == "Cancel" || done);
-        // (A tutorial has no toolbar cells to stand in for them.)
-        if self.settings.confirm_buttons == "Toolbar" && self.tutorial.is_none() {
+        // (A tutorial has no toolbar cells to stand in for them, and the toolbar has no cell for Next.)
+        if self.settings.confirm_buttons == "Toolbar" && self.tutorial.is_none() && !self.align_next_ready() {
             return cell;
         }
         let p = ui.painter().clone();
