@@ -20,8 +20,8 @@ ShapeCraft keeps itself up to date. Nobody has to visit a download page.
 `crates/update` (`shapecraft-update`, no UI) holds the flow; `crates/ui-egui/src/updates.rs` draws it.
 
 1. **Check:** one request to `api.github.com/repos/jackharvest/shapecraft/releases`. Nothing else is sent: no
-   identifiers, no usage data. The newest release with a higher `MAJOR.MINOR.PATCH` is offered (the `-alpha` on tags
-   names the stage and isn't compared). Drafts, and any release page or file outside this repository, are ignored.
+   identifiers, no usage data. The newest release with a higher `MAJOR.MINOR.PATCH` is offered (a label such as the
+   `-alpha` that tags carried up to 0.14.21 isn't compared). Drafts, and any release page or file outside this repository, are ignored.
 2. **Download** in the background into `<cache>/ShapeCraft/updates/<version>/`: the one file this installation
    updates from, checked against the release's `SHA256SUMS.txt`. A file that doesn't match is deleted.
 3. **Unpack** there: the `.app` out of the disk image, a portable copy's files out of the MSI (`msiexec /a`, which

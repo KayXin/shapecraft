@@ -89,7 +89,7 @@ pub fn bundle() -> Result<()> {
     let version = version()?;
     let arch = std::env::consts::ARCH;
     let name = format!("shapecraft-{version}-linux-{arch}");
-    let folder = format!("ShapeCraft-Alpha-{version}");
+    let folder = format!("ShapeCraft-{version}");
     let bundle_dir = target().join("bundle");
     let stage = bundle_dir.join(&folder);
     clear(&bundle_dir)?;

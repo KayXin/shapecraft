@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{DOWNLOAD_PREFIX, RELEASE_PAGE_PREFIX};
 
-/// `MAJOR.MINOR.PATCH`. Tags carry `-alpha` while ShapeCraft is in alpha (`v0.4.0-alpha`); the suffix names the stage,
+/// `MAJOR.MINOR.PATCH`. Tags are plain from 0.14.22 (`v0.14.22`) and carried `-alpha` before (`v0.4.0-alpha`); a suffix,
 /// not an order, so it is left out of comparisons.
 pub type Version = (u64, u64, u64);
 

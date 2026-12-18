@@ -1,4 +1,4 @@
-# Pushing a tag like v0.4.0-alpha builds every download and publishes them as a GitHub release:
+# Pushing a tag like v0.15.0 (up to 0.14.21: v0.14.21-alpha) builds every download and publishes them as a GitHub release:
 #   a universal macOS DMG (Apple silicon and Intel), Windows MSIs (x64 and Arm64), a Linux AppImage, .deb and .rpm, an
 #   Android APK
 #   (arm64, signed with the release key from the repository's secrets), an iPhone .ipa for sideloading, the plugins
@@ -366,7 +366,7 @@ jobs:
           {
             echo
             echo "---"
-            echo "Alpha: keep copies of anything important. ShapeCraft updates itself from here on: it downloads new"
+            echo "Keep copies of anything important. ShapeCraft updates itself from here on: it downloads new"
             echo "versions in the background and installs them when you close it."
             echo
             echo "**Mac:** the \`-macos-universal.dmg\` (Apple silicon and Intel). **Windows:** the \`-windows-x64.msi\`."
@@ -387,7 +387,7 @@ jobs:
           } >> notes.md
           gh release create "$tag" dist/* --title "ShapeCraft ${tag#v}" --notes-file notes.md --latest
           # The staging draft for the .ipa (if there was one) has done its job. It's named by the Cargo.toml version
-          # (ipa-0.9.3), not the tag (v0.9.3-alpha).
+          # (ipa-0.9.3), not the tag (v0.9.3, or v0.9.3-alpha up to 0.14.21).
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           gh release delete "ipa-$version" --yes 2>/dev/null || true
 

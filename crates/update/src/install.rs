@@ -375,10 +375,10 @@ mod tests {
     fn a_launcher_installed_msi_is_left_to_the_launcher() {
         let exe = "C:/Users/a/AppData/Local/Programs/ShapeCraft/shapecraft.exe";
         let marker = ["C:/Users/a/AppData/Local/Programs/ShapeCraft/installed-by-msi.txt"];
-        let ours = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.22-alpha","version":"0.14.22-alpha","package":"{06bff19d-3ffa-42a3-b5e1-f12e8259909e}"}}}"#;
+        let ours = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.22","version":"0.14.22","package":"{06bff19d-3ffa-42a3-b5e1-f12e8259909e}"}}}"#;
         let vars = [("LOCALAPPDATA", "C:/Users/a/AppData/Local")];
         assert_eq!(probe("windows", exe, &vars, &marker, Some(ours)), Install::Managed(LAUNCHER_NAME.into()));
-        let other = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.20-alpha","version":"0.14.20-alpha","package":"{220EF106-6D3A-4DDA-A724-E7A78461778B}"}}}"#;
+        let other = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.20","version":"0.14.20","package":"{220EF106-6D3A-4DDA-A724-E7A78461778B}"}}}"#;
         assert_eq!(
             probe("windows", exe, &vars, &marker, Some(other)),
             Install::WindowsMsi("C:/Users/a/AppData/Local/Programs/ShapeCraft".into())

@@ -2,9 +2,11 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
-## 0.14.22-alpha
+## 0.14.22
 **Updates install without scripts, and every download can be checked.**
 ### Changed
+- **Plain version numbers.** Releases are now tagged `v0.14.22` rather than `v0.14.22-alpha`: a 0.x number already
+  says ShapeCraft is young, and launchers and package managers hide versions with a label. Updating works the same.
 - **Updates install with ShapeCraft's own small helper program** instead of a script. On Windows that was a hidden
   PowerShell window, which some antivirus tools flag; now nothing like it runs. The helper still waits for
   ShapeCraft to close, swaps the new version in and reopens it if you asked.

@@ -1,4 +1,4 @@
-# ShapeCraft Alpha for Linux
+# ShapeCraft for Linux
 
 A local-first direct-modeling CAD app. This is an early alpha: expect rough edges, and keep copies of files you care
 about. It carries its own OpenCASCADE libraries; your desktop only needs Vulkan or OpenGL graphics (Mesa is fine).

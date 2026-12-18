@@ -33,7 +33,32 @@ pub fn base_url(app_version: &str) -> String {
     if let Ok(v) = std::env::var("SHAPECRAFT_PLUGIN_INDEX") {
         return v.trim_end_matches('/').to_string();
     }
-    format!("https://github.com/{REPO}/releases/download/v{app_version}-alpha")
+    format!("https://github.com/{REPO}/releases/download/{}", release_tag(app_version))
+}
+
+/// The release tag of a version: plain from 0.14.22 (`v0.14.22`), with `-alpha` before (`v0.14.21-alpha`).
+fn release_tag(app_version: &str) -> String {
+    let v = app_version.trim().trim_start_matches('v');
+    let core = v.split(['-', '+']).next().unwrap_or(v);
+    let n: Vec<u64> = core.split('.').filter_map(|p| p.parse().ok()).collect();
+    match n[..] {
+        [a, b, c] if (a, b, c) < (0, 14, 22) => format!("v{core}-alpha"),
+        _ => format!("v{core}"),
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::release_tag;
+
+    #[test]
+    fn plugin_lists_come_from_the_versions_own_release() {
+        assert_eq!(release_tag("0.14.21"), "v0.14.21-alpha");
+        assert_eq!(release_tag("0.9.3"), "v0.9.3-alpha");
+        assert_eq!(release_tag("0.14.22"), "v0.14.22");
+        assert_eq!(release_tag("0.15.0"), "v0.15.0");
+        assert_eq!(release_tag("1.0.0"), "v1.0.0");
+    }
 }
 
 impl Index {
