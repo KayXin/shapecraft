@@ -16,7 +16,9 @@
 //! - `paint`: small painter helpers (dimension lines, pills, value boxes, arrows).
 //! - `snap`: where the pointer lands on a sketch plane or the model, with snapping.
 //! - `picking`: what is under the pointer: sketch points, plane tiles, model picks.
+//! - `align_drag`: the snap points of a face or a straight edge, for Align by dragging.
 
+pub(in crate::workspace) mod align_drag;
 mod annotations;
 mod circular;
 mod clicks;
