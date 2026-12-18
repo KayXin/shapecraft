@@ -212,7 +212,8 @@ impl Workspace {
                 // As observed, the move stays live: the gizmo and its value stay where the drag left them, and
                 // another drag of the same handle (or a typed value) changes the same step.
                 let (id, params) = t.request(v);
-                if self.run_live(id, params, !t.moves(v)) {
+                // Align's gizmo re-runs the Align step: back at nothing added, the alignment itself stays.
+                if self.run_live(id, params, t.align.is_none() && !t.moves(v)) {
                     t.value = v;
                     self.tool = Tool::Move(t);
                 }

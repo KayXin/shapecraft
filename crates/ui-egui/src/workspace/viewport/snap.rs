@@ -545,6 +545,7 @@ impl Workspace {
             planar: false,
             turns: true,
             flips: None,
+            line: false,
         })
     }
 }

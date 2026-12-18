@@ -461,15 +461,18 @@ impl Workspace {
                         items.push(b);
                     }
                 }
+                // A picked face or edge is the one to align (as observed for both, 26.230).
                 let from = self.session.selection.iter().find_map(|p| match *p {
-                    Pick::Face { body, face } => Some((body, face)),
+                    Pick::Face { body, face } => Some(((body, face), false)),
+                    Pick::Edge { body, edge } => Some(((body, edge), true)),
                     _ => None,
                 });
                 if items.is_empty() {
                     self.toast("Select a body or face to align");
                 } else {
                     self.remember("align");
-                    self.tool = Tool::Align { items, from, to: None, flip: false, edge: false };
+                    let edge = from.is_some_and(|f| f.1);
+                    self.tool = Tool::Align { items, from: from.map(|f| f.0), to: None, flip: false, edge };
                 }
             }
             // Project from outside a sketch is Project as Sketch: items, then the face or plane to project onto (s24 matrix).

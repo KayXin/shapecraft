@@ -194,6 +194,42 @@ fn align_puts_one_face_on_another() {
     assert!((bb["max"][2].as_f64().unwrap() - 8.0).abs() < 1e-6, "{bb}");
 }
 
+/// The gizmo after Align slides and turns the piece in the same step: a turn goes about the target's normal through
+/// its middle, then the slide.
+#[test]
+fn align_slides_and_turns_in_its_own_step() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 10, "height": 4})).unwrap();
+    let a = s.doc.bodies.last().unwrap().id.0;
+    s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+    let b = s.doc.bodies.last().unwrap().id.0;
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let face = |body: u64, n: [f64; 3]| {
+        v["bodies"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(body)).unwrap()["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| (0..3).all(|i| (f["normal"][i].as_f64().unwrap_or(9.0) - n[i]).abs() < 1e-9))
+            .unwrap()["face"]
+            .as_u64()
+            .unwrap()
+    };
+    let (from, to) = (json!({"body": a, "face": face(a, [0.0, 0.0, -1.0])}), json!({"body": b, "face": face(b, [0.0, 0.0, 1.0])}));
+    let (at, axis) = crate::cmd::align_target(&s, &to).unwrap();
+    assert!((at - glam::DVec3::new(100.0, 0.0, 10.0)).length() < 1e-6, "{at}");
+    assert!((axis.unwrap() - glam::DVec3::Z).length() < 1e-9);
+    let steps = s.doc.history.len();
+    s.execute("align", &json!({"from": from, "to": to, "items": [a], "turn": 90, "slide": [5, 0, 0]})).unwrap();
+    assert_eq!(s.doc.history.len(), steps + 1, "one step");
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let bb = &v["bodies"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(a)).unwrap()["bounds"];
+    let g = |k: &str, i: usize| bb[k][i].as_f64().unwrap();
+    // Turned a quarter: 10 along x, 20 along y, sitting on top, its middle 5 mm along x from the target's.
+    assert!((g("max", 0) - g("min", 0) - 10.0).abs() < 1e-6 && (g("max", 1) - g("min", 1) - 20.0).abs() < 1e-6, "{bb}");
+    assert!(((g("max", 0) + g("min", 0)) / 2.0 - 105.0).abs() < 1e-6, "{bb}");
+    assert!((g("min", 2) - 10.0).abs() < 1e-6 && (g("max", 2) - 14.0).abs() < 1e-6, "{bb}");
+}
+
 /// Align reaches world planes and axes, and round edges line up by center and axis.
 #[test]
 fn align_to_world_planes_axes_and_round_edges() {

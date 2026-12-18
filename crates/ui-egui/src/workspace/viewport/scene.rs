@@ -19,6 +19,9 @@ const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 /// A hovered History step's faces: matched to the reference's look (faces × about 0.77 / 0.84 / 0.73).
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
 
+/// Pieces being aligned: see-through teal (as observed).
+const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
+
 impl Workspace {
     pub(super) fn overlays(&self) -> Vec<Overlay> {
         let mut out = Vec::new();
@@ -102,9 +105,15 @@ impl Workspace {
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(200) });
         }
-        // Align: the face picked to align fills purple (386).
-        if let Tool::Align { from: Some((body, face)), to: None, edge: false, .. } = &self.tool
-            && let Some(b) = self.session.doc.body(*body)
+        // Align: the face picked to align fills purple (386), and stays filled while it sits on the target.
+        let aligning = match &self.tool {
+            Tool::Align { from: Some((body, face)), to: None, edge: false, .. } => Some((*body, *face)),
+            Tool::Move(t) => t.align.as_deref().filter(|a| !a.edge).map(|a| a.from),
+            _ => None,
+        };
+        let shown = aligning.map(|_| self.shown_doc());
+        if let Some((body, face)) = aligning
+            && let Some(b) = shown.as_ref().and_then(|d| d.body(body))
         {
             let m = &b.mesh;
             let v = |i: u32| m.positions.get(i as usize).map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
@@ -114,7 +123,7 @@ impl Workspace {
                 .0
                 .iter()
                 .enumerate()
-                .filter(|(t, _)| m.triangle_faces.get(*t) == Some(face))
+                .filter(|(t, _)| m.triangle_faces.get(*t) == Some(&face))
                 .filter_map(|(_, tri)| Some([v(tri[0])?, v(tri[1])?, v(tri[2])?]))
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(235) });
@@ -828,6 +837,9 @@ impl Workspace {
         }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
+            // Align: the pieces being lined up see-through teal, from the first pick to Done (as observed, 26.230).
+            Tool::Align { items, from: Some(_), .. } => items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
+            Tool::Move(t) if t.align.is_some() => t.items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
             _ => Vec::new(),
         }
     }

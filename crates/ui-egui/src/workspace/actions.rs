@@ -877,10 +877,10 @@ mod align_then_slide {
     use super::*;
     use shapecraft_doc::Pick;
 
-    /// K23: after Align, Done keeps the alignment and opens Move/Rotate with its arrows in the aligned face's
-    /// plane, so the piece can still slide along what it was aligned to.
+    /// K23 (as observed in 26.230): once the target is picked, Align shows the Move gizmo in the target's plane at
+    /// once; its arrows and turn change the Align step itself, and Done ends with that one step and nothing picked.
     #[test]
-    fn done_after_align_opens_move_in_the_aligned_plane() {
+    fn align_shows_its_gizmo_and_slides_in_one_step() {
         let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
         let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Align"), crate::settings::Settings::default());
         let s = &mut ws.session;
@@ -894,20 +894,44 @@ mod align_then_slide {
         // A side face (its normal along X): aligned to the world XY plane it lies flat.
         let face = (0..n).find(|&f| s.kernel.face_plane(&shape, f).ok().flatten().is_some_and(|p| p.normal.x.abs() > 0.99)).unwrap();
         let undo = s.undo_depth();
-        let params = json!({ "from": { "body": body.0, "face": face }, "to": { "world": "xy" }, "items": [body.0], "flip": false });
+        let to = json!({ "world": "xy" });
+        let params = json!({ "from": { "body": body.0, "face": face }, "to": to, "items": [body.0], "flip": false });
         assert!(ws.run_live("align", params, false));
-        ws.tool = Tool::Align { items: vec![body], from: Some((body, face)), to: Some(json!({ "world": "xy" })), flip: false, edge: false };
-        // Return goes straight to finish_live; the Done button through ToolDone. Both hand over.
-        let before = (ws.tool.clone(), ws.live_step);
-        ws.finish_live();
-        assert!(matches!(ws.tool, Tool::Move(_)), "Return after Align opens Move/Rotate, not {:?}", ws.tool.hint());
-        (ws.tool, ws.live_step) = before;
+        let al =
+            tools::AlignLive { items: vec![body], from: (body, face), to, flip: false, edge: false, slide: glam::DVec3::ZERO, turn: 0.0 };
+        ws.align_gizmo(al);
+        let Tool::Move(t) = &ws.tool else { panic!("the gizmo after the target, not {:?}", ws.tool.hint()) };
+        assert!(t.align.is_some() && !t.copies(), "Align's gizmo, without Copy");
+        assert!(t.frame.planar && t.frame.axes[2].z.abs() > 0.99, "arrows in the target's plane: {:?}", t.frame.axes);
+        assert_eq!(ws.tool.hint().map(|h| h.0), Some("Align"));
+        assert!(ws.done_ready(), "Done shows");
+        let x = |ws: &Workspace| ws.session.doc.body(body).and_then(|b| shapecraft_engine::cmd::body_box(&ws.session, b).ok()).unwrap();
+        let before = x(&ws);
+        // Pull the first arrow 7 mm, then turn a quarter: both stay in the Align step.
+        if let Tool::Move(t) = &mut ws.tool {
+            t.handle = tools::Handle::Arrow(0);
+            t.value = 7.0;
+        }
+        ws.commit_tool();
+        let along = if let Tool::Move(t) = &ws.tool { t.frame.axes[0] } else { panic!() };
+        let moved = x(&ws);
+        assert!(((moved.min - before.min) - along * 7.0).length() < 1e-6, "slid 7 mm along the arrow");
+        assert_eq!(ws.session.undo_depth(), undo + 1, "still the one step");
+        // Another handle carries on in the same step.
+        assert!(ws.take_move_handle_for_test(tools::Handle::Ring(2)));
+        if let Tool::Move(t) = &mut ws.tool {
+            t.value = 90.0;
+        }
+        ws.commit_tool();
+        let turned = x(&ws);
+        let (a, b) = (moved.max - moved.min, turned.max - turned.min);
+        assert!((a.x - b.y).abs() < 1e-6 && (a.y - b.x).abs() < 1e-6, "turned a quarter: {a} → {b}");
+        assert_eq!(ws.session.undo_depth(), undo + 1, "still the one step");
         ws.ui_action(UiAction::ToolDone);
-        let Tool::Move(t) = &ws.tool else { panic!("Move/Rotate after Align's Done, not {:?}", ws.tool.hint()) };
-        assert!(t.frame.planar && t.frame.axes[2].z.abs() > 0.99, "arrows in the aligned (now flat) face's plane: {:?}", t.frame.axes);
-        assert_eq!(t.items, vec![body]);
-        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
-        assert_eq!(ws.session.undo_depth(), undo + 1, "the alignment is kept as its step");
+        assert!(matches!(ws.tool, Tool::Idle), "Done ends it, not {:?}", ws.tool.hint());
+        assert!(ws.session.selection.is_empty(), "nothing picked after Done");
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one Align step");
+        assert!(!ws.session.selection.contains(&Pick::Body { body }));
     }
 }
 

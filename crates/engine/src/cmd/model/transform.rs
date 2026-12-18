@@ -664,65 +664,85 @@ fn align_ref(s: &Session, v: &Value) -> Result<AlignRef> {
     Ok(AlignRef::Face)
 }
 
+/// Where an Align target sits and what its turn goes about: a face's middle and normal, an edge's middle and
+/// direction, a point (no axis). The gizmo after Align uses the same numbers as the step.
+pub fn align_target(s: &Session, to: &Value) -> Result<(DVec3, Option<DVec3>)> {
+    Ok(match align_ref(s, to)? {
+        AlignRef::Point(q) => (q, None),
+        AlignRef::Edge(o, d) => (o, Some(d)),
+        AlignRef::Face => {
+            let (o, n) = face_frame(s, to)?;
+            (o, Some(n.normalize_or_zero()))
+        }
+    })
+}
+
 pub(super) fn align(s: &mut Session, p: &Params) -> Result<Value> {
     let from: Value = p.parse("from")?;
     let to: Value = p.parse("to")?;
+    let ids = if p.has("items") { p.ids("items")? } else { vec![Params::new(&from).id("body")?] };
+    // After lining up, the gizmo's slide (world mm) and turn (degrees about the aligned face's normal or edge,
+    // through the target's middle) ride along in the same step.
+    let slide = if p.has("slide") { p.vec3("slide")? } else { DVec3::ZERO };
+    let turn = p.f64_or("turn", 0.0)?;
+    if !slide.is_finite() || !turn.is_finite() || slide.length() > 1e9 {
+        return Err(EngineError::BadParams("slide and turn must be finite".into()));
+    }
     // Points and edges: a point goes onto a point (or an edge's middle); an edge turns parallel to the other and
     // their middles meet.
     let (fa, ta) = (align_ref(s, &from)?, align_ref(s, &to)?);
-    if !matches!((&fa, &ta), (AlignRef::Face, AlignRef::Face)) {
-        let ids = if p.has("items") { p.ids("items")? } else { vec![Params::new(&from).id("body")?] };
+    let (o_s, o_t, rotation, about) = if !matches!((&fa, &ta), (AlignRef::Face, AlignRef::Face)) {
         let (o_s, o_t) = match (&fa, &ta) {
             (AlignRef::Point(a) | AlignRef::Edge(a, _), AlignRef::Point(b) | AlignRef::Edge(b, _)) => (*a, *b),
             _ => return Err(EngineError::NotAvailable("align a point or edge with a point or edge, or a face with a face".into())),
         };
-        let rotation = match (&fa, &ta) {
+        let (rotation, about) = match (&fa, &ta) {
             (AlignRef::Edge(_, d1), AlignRef::Edge(_, d2)) => {
                 let want = if (d1.dot(*d2) < 0.0) != p.bool_or("flip", false) { -*d2 } else { *d2 };
                 let cos = d1.dot(want).clamp(-1.0, 1.0);
                 let cross = d1.cross(want);
-                (cross.length() > 1e-9).then(|| (Axis::new(o_s, cross), cos.acos()))
+                ((cross.length() > 1e-9).then(|| (Axis::new(o_s, cross), cos.acos())), Some(*d2))
             }
-            _ => None,
+            _ => (None, None),
         };
-        for id in &ids {
-            let m = translation(o_t - o_s) * rotation.map_or(glam::DMat4::IDENTITY, |(axis, angle)| super::rotation(axis, angle));
-            let moved = Moved::of(s, *id, &m, |sh| {
-                let mut shape = sh.clone();
-                if let Some((axis, angle)) = rotation {
-                    shape = s.kernel.rotate(&shape, axis, angle)?;
-                }
-                Ok(s.kernel.translate(&shape, o_t - o_s)?)
-            })?;
-            put_moved(s, *id, moved)?;
-        }
-        s.selection = ids.iter().map(|&body| Pick::Body { body }).collect();
-        return Ok(json!({ "aligned": ids.len() }));
-    }
-    let (o_s, n_s) = face_frame(s, &from)?;
-    let (o_t, n_t) = face_frame(s, &to)?;
-    let ids = if p.has("items") { p.ids("items")? } else { vec![Params::new(&from).id("body")?] };
-    // Turn the source normal onto the reversed target normal (the faces end up touching), around the source
-    // face's center, then slide the centers together. Flipped, it goes through to the target's other side.
-    let want = if p.bool_or("flip", false) { n_t.normalize() } else { -n_t.normalize() };
-    let have = n_s.normalize();
-    let cos = have.dot(want).clamp(-1.0, 1.0);
-    let rotation = if cos > 1.0 - 1e-12 {
-        None
-    } else if cos < -1.0 + 1e-12 {
-        let perp = if have.x.abs() < 0.9 { have.cross(DVec3::X) } else { have.cross(DVec3::Y) };
-        Some((Axis::new(o_s, perp), std::f64::consts::PI))
+        (o_s, o_t, rotation, about)
     } else {
-        Some((Axis::new(o_s, have.cross(want)), cos.acos()))
+        let (o_s, n_s) = face_frame(s, &from)?;
+        let (o_t, n_t) = face_frame(s, &to)?;
+        // Turn the source normal onto the reversed target normal (the faces end up touching), around the source
+        // face's center, then slide the centers together. Flipped, it goes through to the target's other side.
+        let want = if p.bool_or("flip", false) { n_t.normalize() } else { -n_t.normalize() };
+        let have = n_s.normalize();
+        let cos = have.dot(want).clamp(-1.0, 1.0);
+        let rotation = if cos > 1.0 - 1e-12 {
+            None
+        } else if cos < -1.0 + 1e-12 {
+            let perp = if have.x.abs() < 0.9 { have.cross(DVec3::X) } else { have.cross(DVec3::Y) };
+            Some((Axis::new(o_s, perp), std::f64::consts::PI))
+        } else {
+            Some((Axis::new(o_s, have.cross(want)), cos.acos()))
+        };
+        (o_s, o_t, rotation, Some(n_t))
     };
+    let turned = about.filter(|d| d.length() > 1e-12 && turn.abs() > 1e-12).map(|d| (Axis::new(o_t, d), turn.to_radians()));
     for id in &ids {
-        let m = translation(o_t - o_s) * rotation.map_or(glam::DMat4::IDENTITY, |(axis, angle)| super::rotation(axis, angle));
+        let m = translation(slide)
+            * turned.map_or(glam::DMat4::IDENTITY, |(axis, angle)| super::rotation(axis, angle))
+            * translation(o_t - o_s)
+            * rotation.map_or(glam::DMat4::IDENTITY, |(axis, angle)| super::rotation(axis, angle));
         let moved = Moved::of(s, *id, &m, |sh| {
             let mut shape = sh.clone();
             if let Some((axis, angle)) = rotation {
                 shape = s.kernel.rotate(&shape, axis, angle)?;
             }
-            Ok(s.kernel.translate(&shape, o_t - o_s)?)
+            shape = s.kernel.translate(&shape, o_t - o_s)?;
+            if let Some((axis, angle)) = turned {
+                shape = s.kernel.rotate(&shape, axis, angle)?;
+            }
+            if slide.length() > 1e-12 {
+                shape = s.kernel.translate(&shape, slide)?;
+            }
+            Ok(shape)
         })?;
         put_moved(s, *id, moved)?;
     }

@@ -438,6 +438,7 @@ impl Workspace {
             Tool::Pattern(t) => t.spacing.abs() > 1e-9,
             Tool::Translate { to, .. } => to.is_some(),
             Tool::Align { to, .. } => to.is_some(),
+            Tool::Move(t) => t.align.is_some(),
             Tool::Onto(_) => self.is_live(),
             Tool::CircularPattern(t) => t.ready(),
             Tool::RotateAxis(t) => t.angle.abs() > 1e-9,

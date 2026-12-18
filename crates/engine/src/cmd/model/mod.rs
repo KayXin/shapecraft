@@ -20,6 +20,7 @@ pub use sweep::revolve_auto;
 use sweep::{loft, revolve, sweep};
 use thread::thread;
 pub use thread::{ThreadFace, ThreadSpec, thread_face};
+pub use transform::align_target;
 use transform::{align, mirror, paste_bodies, pattern, pattern_circular, rotate, scale, translate};
 use wrap::wrap_emboss;
 
@@ -148,7 +149,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Transform/Align",
             shortcut: None,
             help: "Turn and move bodies so one of their faces meets another face or plane, center to center",
-            params: r#"{"from": {"body": id, "face": n} | {"body": id, "edge": n} | {"point": [x,y,z]}, "to": {"body": id, "face": n} | {"plane": id} | {"world": "xy"|"xz"|"yz"} | {"body": id, "edge": n} (straight or round) | {"axis": "x"|"y"|"z"} | {"point": [x,y,z]}, "items": [ids]? (default: the "from" body), "flip": bool?}"#,
+            params: r#"{"from": {"body": id, "face": n} | {"body": id, "edge": n} | {"point": [x,y,z]}, "to": {"body": id, "face": n} | {"plane": id} | {"world": "xy"|"xz"|"yz"} | {"body": id, "edge": n} (straight or round) | {"axis": "x"|"y"|"z"} | {"point": [x,y,z]}, "items": [ids]? (default: the "from" body), "flip": bool?, "slide": [x,y,z]? (mm, after lining up), "turn": degrees? (about the target face's normal or edge, through its middle)}"#,
             modifies: true,
             enabled: has_bodies,
             run: align,

@@ -167,10 +167,17 @@ impl Workspace {
             t.handle = h;
             t.planar_start = t.planar;
         }
-        if settled {
+        // Align's gizmo keeps its one step: the handle's amount went into its slide or turn.
+        if settled && !matches!(&self.tool, Tool::Move(t) if t.align.is_some()) {
             self.settle_move();
         }
         carried
+    }
+
+    #[cfg(test)]
+    pub(in crate::workspace) fn take_move_handle_for_test(&mut self, h: Handle) -> bool {
+        self.take_move_handle(h);
+        self.is_live()
     }
 
     /// The live step is done: a copying move carries on with the copies, moved faces or a moved edge under the
@@ -317,7 +324,8 @@ impl Workspace {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let (shown, frame) = (t.shown_pivot(), self.move_frame(t));
         let live = self.is_live();
-        if self.relocate_gizmo(ui, resp, shown, live) {
+        // Align's gizmo stays on the target's middle.
+        if t.align.is_none() && self.relocate_gizmo(ui, resp, shown, live) {
             return;
         }
         if resp.drag_started_by(egui::PointerButton::Primary)
