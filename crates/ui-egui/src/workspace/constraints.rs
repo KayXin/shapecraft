@@ -30,7 +30,7 @@ pub const CHIPS: [(&str, &str, &str); 12] = [
 
 impl Workspace {
     /// The selected elements of the active sketch, in selection order.
-    fn picked_elements(&self) -> Vec<(u32, SketchEntity)> {
+    pub(in crate::workspace) fn picked_elements(&self) -> Vec<(u32, SketchEntity)> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
         self.session
             .selection

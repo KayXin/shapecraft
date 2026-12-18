@@ -462,6 +462,25 @@ impl Workspace {
         format!("Ø {}", format_length(radius * 2.0, self.session.doc.units))
     }
 
+    /// A sketch's locked dimension is drawn: always with Always Show Dimensions on; otherwise only in the open sketch,
+    /// when one of its elements is picked, it is the picked constraint, or its value is being typed or dragged.
+    pub(super) fn shows_locked(&self, sketch: ItemId, dimension: &Constraint) -> bool {
+        if self.settings.always_show_dimensions {
+            return true;
+        }
+        let Some(sk) = self.session.active_sketch().filter(|sk| sk.id == sketch) else { return false };
+        let elements = dimension.elements();
+        let picked = self.picked_elements();
+        elements.iter().any(|el| picked.iter().any(|(e, _)| *e == el.entity()))
+            || self.selected_constraint.is_some_and(|(s, i)| s == sketch && sk.constraints.get(i) == Some(dimension))
+            || self.dim_edit.is_some_and(|e| {
+                e.sketch == sketch
+                    && (elements.iter().any(|el| el.entity() == e.entity)
+                        || e.pair.is_some_and(|(x, y)| elements.contains(&x) && elements.contains(&y)))
+            })
+            || self.label_drag.as_ref().is_some_and(|d| d.sketch == sketch && d.dimension.same_dimension(dimension))
+    }
+
     /// The sketches' driving dimensions as drawn, where they were moved or else in their automatic places: a line's on
     /// its left of start→end 45 px out, a rectangle side's 70 px outside it, a circle's as a diameter across. Also
     /// every element that has one (with a rectangle's side, the one across from it).
@@ -473,6 +492,7 @@ impl Workspace {
                 && (self.session.active_sketch.is_none() || self.session.active_sketch == Some(s.id))
         }) {
             for c in &sk.constraints {
+                let before = dims.len();
                 match *c {
                     shapecraft_doc::Constraint::Distance { a, value, along, .. } => {
                         let entity = a.entity();
@@ -558,6 +578,10 @@ impl Workspace {
                         }
                     }
                     _ => {}
+                }
+                // A hidden one still counts in `has`, so no live value stands in for it.
+                if !self.shows_locked(sk.id, c) {
+                    dims.truncate(before);
                 }
             }
         }
@@ -665,7 +689,9 @@ impl Workspace {
                 .constraints
                 .iter()
                 .filter_map(|c| {
-                    if let shapecraft_doc::Constraint::Angle { a, b, value, .. } = c {
+                    if let shapecraft_doc::Constraint::Angle { a, b, value, .. } = c
+                        && self.shows_locked(sk.id, c)
+                    {
                         Some((a.entity(), b.entity(), Some(*value)))
                     } else {
                         None
@@ -773,8 +799,12 @@ impl Workspace {
                 && self.session.doc.item_shown(s.id)
                 && (self.session.active_sketch.is_none() || self.session.active_sketch == Some(s.id))
         }) {
-            let mut pairs: Vec<(Constraint, bool)> =
-                sk.constraints.iter().filter(|c| matches!(c, Constraint::PointDistance { .. })).map(|c| (c.clone(), false)).collect();
+            let mut pairs: Vec<(Constraint, bool)> = sk
+                .constraints
+                .iter()
+                .filter(|c| matches!(c, Constraint::PointDistance { .. }) && self.shows_locked(sk.id, c))
+                .map(|c| (c.clone(), false))
+                .collect();
             if let Some((s, a, b)) = live
                 && s == sk.id
             {
@@ -832,6 +862,9 @@ impl Workspace {
         }) {
             for c in &sk.constraints {
                 let shapecraft_doc::Constraint::Offset { pairs, value, at } = c else { continue };
+                if !self.shows_locked(sk.id, c) {
+                    continue;
+                }
                 let (Some(pair), Some((from, to))) =
                     (pairs.get(at.pair as usize), shapecraft_doc::constraints::offset_ends(&sk.entities, c))
                 else {
@@ -2526,5 +2559,76 @@ mod moved_tests {
         };
         assert_eq!((shown(&[0]), shown(&[1])), (vec![], vec![1]));
         assert_eq!(shown(&[0, 1]), Vec::<u32>::new(), "a corner shows its angle alone");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod always_show_tests {
+    use shapecraft_render::StandardView;
+
+    use super::super::in_app::{look_from, sketch_with};
+    use super::*;
+
+    /// An open sketch, seen from above, with a 30 mm line whose length is kept, the switch set to `always`.
+    fn kept_line(always: bool, more: &[serde_json::Value]) -> (Workspace, ItemId) {
+        let mut steps =
+            vec![json!(["line", {"a": [0, 0], "b": [30, 0]}]), json!(["constrain", {"kind": "distance", "entities": [0], "value": 30}])];
+        steps.extend_from_slice(more);
+        let (mut ws, ctx) = sketch_with(&steps);
+        look_from(&ctx, &mut ws, StandardView::Top);
+        ws.settings.always_show_dimensions = always;
+        let sketch = ws.session.active_sketch.unwrap();
+        (ws, sketch)
+    }
+
+    #[test]
+    fn locked_length_hides_when_off_and_nothing_picked() {
+        let (mut ws, _) = kept_line(false, &[]);
+        assert_eq!(ws.driving_dims().0.len(), 0);
+        ws.settings.always_show_dimensions = true;
+        assert_eq!(ws.driving_dims().0.len(), 1);
+    }
+
+    #[test]
+    fn picking_the_side_shows_its_locked_length() {
+        let (mut ws, sketch) = kept_line(false, &[]);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        assert_eq!(ws.driving_dims().0.len(), 1);
+    }
+
+    #[test]
+    fn hidden_length_still_counts_as_kept() {
+        let (ws, sketch) = kept_line(false, &[]);
+        assert!(ws.driving_dims().1.contains(&(sketch, 0)));
+    }
+
+    #[test]
+    fn closed_sketch_hides_locked_dimensions_when_off() {
+        let (mut ws, sketch) = kept_line(false, &[]);
+        ws.session.execute("exit_sketching", &json!({})).unwrap();
+        ws.session.selection = vec![Pick::Region { sketch, region: 0 }];
+        assert_eq!(ws.driving_dims().0.len(), 0);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        assert_eq!(ws.driving_dims().0.len(), 0);
+        ws.settings.always_show_dimensions = true;
+        assert_eq!(ws.driving_dims().0.len(), 1);
+    }
+
+    #[test]
+    fn edited_dimension_stays_with_the_switch_off() {
+        let (mut ws, sketch) = kept_line(false, &[]);
+        ws.dim_edit = Some(DimEdit { sketch, entity: 0, kind: DimKind::Length, other: None, pair: None });
+        assert_eq!(ws.driving_dims().0.len(), 1);
+    }
+
+    #[test]
+    fn live_angle_shows_with_the_switch_off() {
+        let (mut ws, sketch) = kept_line(false, &[json!(["line", {"a": [30, 0], "b": [30, 20]}])]);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }, Pick::SketchEntity { sketch, entity: 1 }];
+        assert_eq!(ws.angle_dims().len(), 1);
+        ws.session.execute("constrain", &json!({"kind": "angle", "entities": [0, 1], "value": 90})).unwrap();
+        ws.session.selection.clear();
+        assert_eq!(ws.angle_dims().len(), 0);
     }
 }
