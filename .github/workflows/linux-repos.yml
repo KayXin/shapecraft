@@ -1,0 +1,48 @@
+# apt and dnf/zypper repositories on GitHub Pages (https://jackharvest.github.io/shapecraft/), newest version only,
+# signed with PACKAGES_GPG_PRIVATE_KEY. release.yml calls this after publishing a tag; run it by hand (Actions ▸
+# linux-repos ▸ Run workflow, from main) to republish them from an existing release. Pages must be set to "GitHub
+# Actions", and the github-pages environment must allow main and v* tags.
+name: linux-repos
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Release tag, e.g. v0.14.22', type: string, required: true }
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: false }
+
+jobs:
+  repos:
+    runs-on: ubuntu-24.04
+    environment: { name: github-pages }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Key
+        id: key
+        # Plain bash: in the default login shell, `exit` runs the runner's .bash_logout, which fails the step.
+        shell: bash
+        env: { KEY: '${{ secrets.PACKAGES_GPG_PRIVATE_KEY }}' }
+        run: |
+          if [ -z "$KEY" ]; then echo "::notice::No PACKAGES_GPG_PRIVATE_KEY secret: the apt/rpm repositories weren't published."; exit 0; fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg" && mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$KEY" | gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')" >> "$GITHUB_OUTPUT"
+      - name: Repositories
+        if: steps.key.outputs.fpr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c rpm
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist -p '*-linux-x86_64.deb' -p '*-linux-x86_64.rpm' -p SHA256SUMS.txt
+          (cd dist && grep -E 'linux-x86_64\.(deb|rpm)$' SHA256SUMS.txt | sha256sum -c -)
+          bash packaging/linux/repo/build-repo.sh dist site "${{ steps.key.outputs.fpr }}"
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.key.outputs.fpr != ''
+        with: { path: site }
+      - uses: actions/deploy-pages@v4
+        if: steps.key.outputs.fpr != ''
+
