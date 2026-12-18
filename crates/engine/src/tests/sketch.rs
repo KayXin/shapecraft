@@ -586,6 +586,70 @@ fn an_angle_dimension_turns_the_second_line_about_the_corner() {
     }
 }
 
+#[allow(clippy::panic)]
+fn ends_of(e: &shapecraft_doc::SketchEntity) -> (glam::DVec2, glam::DVec2) {
+    let shapecraft_doc::SketchEntity::Line { a, b } = *e else { panic!("still a line") };
+    (a, b)
+}
+
+fn sketch_error(s: &Session) -> f64 {
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    shapecraft_doc::constraints::error(&sk.entities, &sk.constraints)
+}
+
+fn angle_between(first: &shapecraft_doc::SketchEntity, second: &shapecraft_doc::SketchEntity, value: f64) -> f64 {
+    let (_, d1, d2) = shapecraft_doc::constraints::angle_rays(ends_of(first), ends_of(second), Some(value));
+    shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees()
+}
+
+#[test]
+fn a_wide_angle_between_lines_apart_holds_and_survives_an_edit() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-20, 5], "b": [-5, 0]})).unwrap();
+    s.execute("line", &json!({"a": [-2, 5], "b": [2, -15]})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 150, "entities": [0, 1]})).unwrap();
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    assert!((angle_between(&sk.entities[0], &sk.entities[1], 150.0) - 150.0).abs() < 1e-6);
+    assert!(sketch_error(&s) < 1e-6);
+    let id = s.active_sketch.unwrap();
+    s.execute("set_entity", &json!({"sketch": id.0, "entity": 0, "value": {"type": "line", "a": [-20, 8], "b": [-5, 0]}})).unwrap();
+    // Editing a line re-measures a kept angle; the sketch stays solved.
+    assert!(sketch_error(&s) < 1e-6);
+}
+
+#[test]
+fn a_wide_angle_between_lines_apart_is_kept_or_refused_never_shrinks_them() {
+    for v in [170.0, 175.0, 179.0] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+        s.execute("line", &json!({"a": [20, 5], "b": [20, -5]})).unwrap();
+        if s.execute("constrain", &json!({"kind": "angle", "value": v, "entities": [0, 1]})).is_err() {
+            continue;
+        }
+        let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+        let ((p0, p1), (q0, q1)) = (ends_of(&sk.entities[0]), ends_of(&sk.entities[1]));
+        assert!((p0.distance(p1) - 10.0).abs() < 1e-6 && (q0.distance(q1) - 10.0).abs() < 1e-6, "{v}: lengths kept");
+        assert!((angle_between(&sk.entities[0], &sk.entities[1], v) - v).abs() < 1e-6, "{v}: reads the value");
+    }
+}
+
+#[test]
+fn a_kept_angle_between_lines_apart_holds_when_the_first_line_is_resized() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [0, 0]})).unwrap();
+    s.execute("line", &json!({"a": [-10, 7], "b": [3, 2]})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 30, "entities": [0, 1]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "value": 14, "entities": [0]})).unwrap();
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    let (p0, p1) = ends_of(&sk.entities[0]);
+    assert!((p0.distance(p1) - 14.0).abs() < 1e-6);
+    assert!((angle_between(&sk.entities[0], &sk.entities[1], 30.0) - 30.0).abs() < 1e-6);
+    assert!(sketch_error(&s) < 1e-6);
+}
+
 #[test]
 fn point_distances_between_points_and_to_a_line() {
     use shapecraft_doc::SketchEntity;
