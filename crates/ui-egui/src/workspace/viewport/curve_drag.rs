@@ -956,6 +956,69 @@ mod tests {
             assert!(!ws.constraint_applies("disconnect"));
         }
 
+        fn two_line_ends() -> (Workspace, shapecraft_doc::ItemId) {
+            let (mut ws, _ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            (ws, sketch)
+        }
+
+        fn lock_points(ws: &Workspace) -> usize {
+            let cs = &ws.session.active_sketch().unwrap().constraints;
+            cs.iter().filter(|c| matches!(c, shapecraft_doc::constraints::Constraint::LockPoint { .. })).count()
+        }
+
+        #[test]
+        fn lock_applies_to_a_picked_point() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            assert!(ws.constraint_applies("lock"));
+            ws.session.selection.clear();
+            assert!(!ws.constraint_applies("lock"));
+        }
+
+        #[test]
+        fn mixed_points_read_lock_and_lock_the_rest() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.picked_all_locked());
+            ws.session.selection =
+                vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            assert!(!ws.picked_all_locked());
+            let picks = ws.session.selection.clone();
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 2);
+            assert!(ws.picked_all_locked());
+            assert_eq!(ws.session.selection, picks);
+        }
+
+        #[test]
+        fn all_locked_points_and_curves_unlock_together() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.apply_constraint("lock");
+            assert!(ws.picked_all_locked());
+            let locked = ws.session.active_sketch().unwrap().constraints.clone();
+            let picks = ws.session.selection.clone();
+            ws.apply_constraint("lock");
+            assert!(!ws.picked_all_locked());
+            assert_eq!(lock_points(&ws), 0);
+            assert!(
+                !ws.session
+                    .active_sketch()
+                    .unwrap()
+                    .constraints
+                    .iter()
+                    .any(|c| matches!(c, shapecraft_doc::constraints::Constraint::Lock { .. }))
+            );
+            assert_eq!(ws.session.selection, picks);
+            ws.session.execute("undo", &json!({})).unwrap();
+            assert_eq!(ws.session.active_sketch().unwrap().constraints, locked);
+        }
+
         #[test]
         fn body_link_marks_show_after_drawing_and_dropping() {
             let (mut ws, ctx) = on_board();

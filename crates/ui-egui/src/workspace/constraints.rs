@@ -54,11 +54,21 @@ impl Workspace {
             .count()
     }
 
-    /// Every picked element is locked (Lock then reads Unlock).
+    /// The picked curves and points of the active sketch that Lock and Unlock act on.
+    pub(super) fn picked_lock_items(&self) -> (Vec<u32>, Vec<Element>) {
+        let curves = self.picked_elements().into_iter().map(|(e, _)| e).collect();
+        let Some(sk) = self.session.active_sketch() else { return (Vec::new(), Vec::new()) };
+        let points = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
+        (curves, points)
+    }
+
+    /// Something is picked and every picked curve and point is locked (Lock then reads Unlock).
     pub(super) fn picked_all_locked(&self) -> bool {
-        let picked = self.picked_elements();
+        let (curves, points) = self.picked_lock_items();
         let Some(sk) = self.session.active_sketch() else { return false };
-        !picked.is_empty() && picked.iter().all(|(e, _)| sk.constraints.contains(&Constraint::Lock { entity: *e }))
+        (!curves.is_empty() || !points.is_empty())
+            && curves.iter().all(|e| sk.constraints.contains(&Constraint::Lock { entity: *e }))
+            && points.iter().all(|el| constraints::locked_at(&sk.entities, &sk.constraints, *el).is_some())
     }
 
     fn point_is_held(&self, pick: &Pick) -> bool {
@@ -107,7 +117,11 @@ impl Workspace {
         }
         match kind {
             "disconnect" => n >= 1 || self.session.selection.iter().any(|p| self.point_is_held(p)),
-            "lock" | "make_construction" => n >= 1,
+            "lock" => {
+                let (curves, points) = self.picked_lock_items();
+                !curves.is_empty() || !points.is_empty()
+            }
+            "make_construction" => n >= 1,
             "horizontal_vertical" => {
                 (n >= 1 && picked.iter().all(|(_, e)| matches!(e, SketchEntity::Line { .. })))
                     || (n == 0 && self.picked_sketch_points() == 2)
@@ -145,25 +159,10 @@ impl Workspace {
             "make_construction" => {
                 let _ = self.run("make_construction", json!({}));
             }
-            "lock" if self.picked_all_locked() => {
-                // Unlock: drop the picked elements' locks (from the end, so the indices hold).
-                let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
-                let Some(sk) = self.session.active_sketch() else { return };
-                let mut locks: Vec<usize> = sk
-                    .constraints
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| matches!(c, Constraint::Lock { entity } if picked.contains(entity)))
-                    .map(|(i, _)| i)
-                    .collect();
-                locks.reverse();
-                for i in locks {
-                    let _ = self.run("delete_constraint", json!({ "index": i }));
-                }
-            }
             "lock" => {
-                let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
-                let _ = self.run("constrain", json!({ "kind": "lock", "entities": picked }));
+                let (entities, elements) = self.picked_lock_items();
+                let command = if self.picked_all_locked() { "unlock" } else { "constrain" };
+                let _ = self.run(command, json!({ "kind": "lock", "entities": entities, "elements": elements }));
             }
             // Two points: they line up.
             "horizontal_vertical" if self.picked_elements().is_empty() => {
