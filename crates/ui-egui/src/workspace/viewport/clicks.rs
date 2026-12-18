@@ -4115,6 +4115,53 @@ mod align_stage_tests {
     }
 
     #[test]
+    fn an_edge_drag_lands_on_the_edge_under_the_cursor_of_two_within_reach() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        // A plate a few pixels thick: the top and bottom edges of its side toward the viewer are both in reach.
+        let thick = ws.camera.world_per_pixel(ws.size().y) * 4.0;
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [40, 0, 0], "length": 10, "width": 10, "height": thick})).unwrap();
+        draw(&mut ws);
+        let (a, plate) = (ids[0], ws.session.doc.bodies[1].id);
+        let (_, d) = ws.camera.ray(ws.local(ws.to_screen(DVec3::new(40.0, 0.0, 0.0)).unwrap()), ws.size());
+        let y = if d.y > 0.0 { -5.0 } else { 5.0 };
+        let (ea, start, _) = edge(&ws, a, DVec3::new(5.0, 5.0, 0.0), DVec3::new(5.0, 5.0, 10.0));
+        dragging(&mut ws, &[a], AlignDrag { from: (a, ea), edge: true, at: start, over: None });
+        let (top, bottom) = (DVec3::new(43.0, y, thick), DVec3::new(43.0, y, 0.0));
+        let apart = ws.to_screen(top).unwrap().distance(ws.to_screen(bottom).unwrap());
+        assert!((1.0..5.0).contains(&apart), "both in reach of a cursor on either: {apart} px");
+
+        for (z, on) in [(thick, top), (0.0, bottom)] {
+            let (e, ..) = edge(&ws, plate, DVec3::new(35.0, y, z), DVec3::new(45.0, y, z));
+            let over = drop_at(&ws, (a, ea), true, on).unwrap();
+            assert_eq!((over.body, over.index), (plate, e), "the edge at z = {z}");
+            assert!(over.at.distance(on) < 0.05, "{}", over.at);
+        }
+    }
+
+    #[test]
+    fn an_edge_drag_lands_on_a_straight_edge_beside_a_nearer_round_one() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        // A cylinder beside the second cube, toward the viewer: its rim passes 0.1 mm from the cube's top edge.
+        let (_, d) = ws.camera.ray(ws.local(ws.to_screen(DVec3::new(40.0, 0.0, 10.0)).unwrap()), ws.size());
+        let side = if d.y > 0.0 { -1.0 } else { 1.0 };
+        ws.session.execute("primitive", &json!({"kind": "cylinder", "at": [40, side * 10.1, 0], "diameter": 10, "height": 10})).unwrap();
+        draw(&mut ws);
+        let (ea, start, _) = edge(&ws, a, DVec3::new(5.0, 5.0, 0.0), DVec3::new(5.0, 5.0, 10.0));
+        let (eb, ..) = edge(&ws, b, DVec3::new(35.0, side * 5.0, 10.0), DVec3::new(45.0, side * 5.0, 10.0));
+        dragging(&mut ws, &[a], AlignDrag { from: (a, ea), edge: true, at: start, over: None });
+        let on = DVec3::new(40.5, side * 5.0, 10.0);
+        let through = ws.hits_through(ws.to_screen(on).unwrap());
+        let rim = through.iter().position(|(p, _)| matches!(p, Pick::Edge { body, .. } if *body != b));
+        let straight = through.iter().position(|(p, _)| *p == Pick::Edge { body: b, edge: eb });
+        assert!(rim.is_some() && rim < straight, "the rim is in reach and nearer: {through:?}");
+
+        let over = drop_at(&ws, (a, ea), true, on).unwrap();
+
+        assert_eq!((over.body, over.index), (b, eb));
+    }
+
+    #[test]
     fn a_drop_on_nothing_or_on_an_item_changes_nothing() {
         let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]]);
         let (a, b, c) = (ids[0], ids[1], ids[2]);

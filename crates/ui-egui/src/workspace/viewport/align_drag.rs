@@ -161,19 +161,22 @@ impl Workspace {
             self.hits_through(cursor).into_iter().filter(|(p, _)| p.body().is_none_or(|b| !items.contains(&b))).collect();
         let to_screen = |p| self.to_screen(p);
         if drag.edge {
-            let (body, index, depth) = hits.iter().find_map(|&(p, depth)| match p {
-                Pick::Edge { body, edge } => Some((body, edge, depth)),
-                _ => None,
-            })?;
-            // Behind something else it isn't under the cursor. The faces it bounds are about as far away as it is.
+            // Behind something else an edge isn't under the cursor. The faces it bounds are about as far away as it is.
             let slack = self.camera.world_per_pixel(self.size().y) * 12.0;
-            if hits.iter().any(|(p, at)| !matches!(p, Pick::Edge { .. }) && *at < depth - slack) {
-                return None;
-            }
-            let shape = &self.session.doc.body(body)?.shape;
-            // An edge the kernel can't read is no target, like a curved one.
-            let dots = edge_dots(self.session.kernel.as_ref(), shape, index).ok().flatten()?;
-            let hit = nearest_on_segment(dots[0].at, dots[2].at, o, d);
+            let hidden = |depth: f64| hits.iter().any(|(p, at)| !matches!(p, Pick::Edge { .. }) && *at < depth - slack);
+            // Of the straight edges in reach, the one that passes nearest the cursor on screen.
+            let straight = hits.iter().filter_map(|&(p, depth)| {
+                let Pick::Edge { body, edge } = p else { return None };
+                if hidden(depth) {
+                    return None;
+                }
+                let shape = &self.session.doc.body(body)?.shape;
+                // An edge the kernel can't read is no target, like a curved one.
+                let dots = edge_dots(self.session.kernel.as_ref(), shape, edge).ok().flatten()?;
+                let hit = nearest_on_segment(dots[0].at, dots[2].at, o, d);
+                Some((self.to_screen(hit)?.distance(cursor), body, edge, dots, hit))
+            });
+            let (_, body, index, dots, hit) = straight.min_by(|p, q| p.0.total_cmp(&q.0))?;
             let (at, snapped) = snap_drop(&dots, false, hit, cursor, to_screen);
             return Some(AlignDrop { body, index, at, snapped });
         }
