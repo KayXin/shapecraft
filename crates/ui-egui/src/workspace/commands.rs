@@ -358,6 +358,28 @@ impl Workspace {
         shapecraft_doc::ItemId(body.0 | (1 << 48))
     }
 
+    /// The model before Rotate Around Axis turned its bodies (or turned copies of them), while they're turned by a
+    /// preview or its live step.
+    pub(crate) fn turned_from(&self) -> Option<&shapecraft_doc::Document> {
+        let Tool::RotateAxis(t) = &self.tool else { return None };
+        if t.curves || t.items.is_empty() || t.angle == 0.0 {
+            return None;
+        }
+        if self.is_live() { self.session.before_last_step() } else { self.has_live_preview().then_some(&self.session.doc) }
+    }
+
+    /// What shows picked while Rotate Around Axis has turned its bodies: with Copy the bodies it copied (where they
+    /// stay) unless the handle is held, otherwise nothing; the colour is on the ghost where they were.
+    pub(crate) fn turned_shows_picked(&self) -> Option<Vec<shapecraft_doc::Pick>> {
+        let Tool::RotateAxis(t) = &self.tool else { return None };
+        self.turned_from()?;
+        Some(if t.copy && t.dragging.is_none() {
+            t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect()
+        } else {
+            Vec::new()
+        })
+    }
+
     pub(crate) fn has_live_preview(&self) -> bool {
         self.preview.as_ref().is_some_and(|p| p.doc.is_some())
     }
@@ -422,6 +444,21 @@ impl Workspace {
                         let mut was = old.clone();
                         was.id = Self::before_id(*id);
                         d.bodies.push(was);
+                    }
+                }
+                std::borrow::Cow::Owned(d)
+            }
+            _ => base,
+        };
+        // The bodies Rotate Around Axis turns stay where they were too, see-through, while the tool is up.
+        let base = match (self.turned_from(), &self.tool) {
+            (Some(was), Tool::RotateAxis(t)) if show_uncut && !t.copy => {
+                let mut d = base.into_owned();
+                for id in &t.items {
+                    if let Some(old) = was.body(*id) {
+                        let mut ghost = old.clone();
+                        ghost.id = Self::before_id(*id);
+                        d.bodies.push(ghost);
                     }
                 }
                 std::borrow::Cow::Owned(d)

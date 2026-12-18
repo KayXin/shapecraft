@@ -372,10 +372,12 @@ impl Workspace {
                 }
             }
         }
-        // Rotate Around Axis's badges, once both halves have been picked: each stays put while its half is picked.
+        // Rotate Around Axis's badges, once both halves have been picked: each stays put while its half is picked, and both
+        // step aside while the handle is held.
         if let Tool::RotateAxis(t) = &self.tool
             && t.badged
             && !t.curves
+            && t.dragging.is_none()
         {
             if let Some(c) = self.rotate_badge_screen() {
                 body_badge(&painter, c);

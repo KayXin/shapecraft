@@ -762,7 +762,8 @@ impl Workspace {
     /// arrows and of the angle and Copy pills on its far side.
     pub(super) fn rotate_badge_screen(&self) -> Option<Pos2> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.items.is_empty() {
+        // Hidden while the handle is held.
+        if t.items.is_empty() || t.dragging.is_some() {
             return None;
         }
         let at = self.to_screen(t.body_at?)?;
@@ -783,7 +784,7 @@ impl Workspace {
     /// turns), `Some(false)` on the target badge (the axis).
     pub(super) fn rotate_badge_at(&self, c: Pos2) -> Option<bool> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.curves || !t.badged {
+        if t.curves || !t.badged || t.dragging.is_some() {
             return None;
         }
         let near = |at: Option<DVec3>| at.and_then(|p| self.to_screen(p)).is_some_and(|b| b.distance(c) <= 18.0);
@@ -2878,6 +2879,92 @@ mod world_axis_tests {
         assert!(matches!(ws.session.selection.as_slice(), [Pick::Body { .. }, Pick::Edge { .. }]), "{:?}", ws.session.selection);
         let t = turning(&mut ws);
         assert!(t.items == [body] && t.axis.is_some(), "{t:?}");
+    }
+
+    /// While a body turns, a see-through copy of it stays where it was.
+    #[test]
+    fn a_turning_body_leaves_a_ghost_where_it_was() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        turning(&mut ws).angle = 90.0;
+        ws.cursor = None;
+        ws.update_preview();
+        let shown = ws.shown_doc();
+        let ghost = shown.body(Workspace::before_id(body)).expect("the body where it was");
+        assert!(ghost.mesh.positions.iter().all(|p| p[0] >= 10.0 - 1e-4), "the ghost stays put");
+        let turned = shown.body(body).expect("the body");
+        assert!(turned.mesh.positions.iter().all(|p| p[0] <= 1e-4), "the body turned round Z");
+        drop(shown);
+        let ghosts = ws.boolean_ghosts();
+        assert!(ghosts.iter().any(|(id, _)| *id == Workspace::before_id(body)), "drawn see-through, its edges showing: {ghosts:?}");
+        assert!(ws.split_tints().iter().all(|(id, _)| *id != Workspace::before_id(body)));
+    }
+
+    /// Held by its handle, the ghost is see-through grey and the badges step aside; let go, it is see-through teal and
+    /// they come back.
+    #[test]
+    fn the_ghost_is_grey_while_dragging_and_teal_at_rest() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        let ghost_tint = |ws: &Workspace| ws.boolean_ghosts().into_iter().find(|(id, _)| *id == Workspace::before_id(body)).map(|(_, c)| c);
+        let rest = ghost_tint(&ws).expect("a ghost at rest");
+        assert!(rest.2 > rest.0 + 60, "teal at rest: {rest:?}");
+        assert!(ws.rotate_badge_screen().is_some());
+        turning(&mut ws).dragging = Some((0.0, 90.0));
+        let held = ghost_tint(&ws).expect("a ghost while dragging");
+        assert!(held.2.abs_diff(held.0) < 16, "grey while dragging: {held:?}");
+        assert!(ws.rotate_badge_screen().is_none() && ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)).is_none());
+    }
+
+    /// Turned with Copy on: the body that stays where it was shows picked as usual (plain while the handle is held), its
+    /// turned copy plain and unpicked, and no ghost. With Copy off the turned body shows unpicked too.
+    #[test]
+    fn a_turned_copy_is_plain_and_the_body_it_came_from_picked() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        assert_eq!(ws.turned_shows_picked(), Some(Vec::new()));
+        turning(&mut ws).copy = true;
+        ws.commit_tool();
+        let copy = ws.session.doc.bodies.iter().map(|b| b.id).find(|id| *id != body).expect("a turned copy");
+        assert_eq!(ws.turned_shows_picked(), Some(vec![Pick::Body { body }]));
+        turning(&mut ws).dragging = Some((0.0, 90.0));
+        assert_eq!(ws.turned_shows_picked(), Some(Vec::new()), "plain solid grey while the handle is held");
+        turning(&mut ws).dragging = None;
+        let tints = ws.split_tints();
+        assert!(tints.iter().all(|(id, _)| *id != body), "the body where it was keeps its own look: {tints:?}");
+        assert!(ws.shown_doc().body(Workspace::before_id(body)).is_none(), "no ghost over the body that stays");
+        assert!(ws.shown_doc().body(copy).is_some());
+    }
+
+    /// Once the turn is applied (the tool still up), the ghost stays where the body was.
+    #[test]
+    fn an_applied_turn_keeps_the_ghost_while_the_tool_is_up() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        assert!(ws.is_live());
+        let shown = ws.shown_doc();
+        let ghost = shown.body(Workspace::before_id(body)).expect("the body where it was");
+        assert!(ghost.mesh.positions.iter().all(|p| p[0] >= 10.0 - 1e-4), "the ghost stays put");
+        drop(shown);
+        assert!(ws.pick_doc().body(Workspace::before_id(body)).is_none(), "clicks go through the ghost");
     }
 
     /// The cube badge stays where the body was while it turns, and is clicked where it is drawn.

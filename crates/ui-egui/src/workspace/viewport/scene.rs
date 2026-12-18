@@ -849,6 +849,15 @@ impl Workspace {
                 items.iter().flat_map(|b| [(Self::before_id(*b), ALIGN_TINT), (*b, plain)]).collect()
             };
         }
+        // Rotate Around Axis turning bodies (not copies, which leave them picked where they are): where they're going
+        // plain (the ghost where they were is drawn see-through, see boolean_ghosts).
+        if let Tool::RotateAxis(t) = &self.tool
+            && !t.copy
+            && self.turned_from().is_some()
+        {
+            let plain = Rgba(grey.0, grey.1, grey.2, 255);
+            return t.items.iter().map(|b| (*b, plain)).collect();
+        }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
             // Align: the pieces being lined up see-through teal, from the first pick to Done (as observed, 26.230).
@@ -858,7 +867,17 @@ impl Workspace {
         }
     }
 
+    /// Bodies drawn see-through, their edges showing: a boolean's bodies, and where Rotate Around Axis's bodies were
+    /// (grey while the handle is held, teal once let go).
     pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
+        if let Tool::RotateAxis(t) = &self.tool
+            && !t.copy
+            && self.turned_from().is_some()
+        {
+            let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
+            let was = if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) };
+            return t.items.iter().map(|b| (Self::before_id(*b), was)).collect();
+        }
         let Tool::Boolean(t) = &self.tool else { return Vec::new() };
         if t.op == "subtract" {
             t.targets.iter().map(|b| (*b, Rgba::hex(0x3d7bff))).chain(t.tools.iter().map(|b| (*b, Rgba::hex(0x1fb8e8)))).collect()
