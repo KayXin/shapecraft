@@ -463,15 +463,31 @@ impl Workspace {
     }
 
     /// A sketch's locked dimension is drawn: always with Always Show Dimensions on; otherwise only in the open sketch,
-    /// when one of its elements is picked, it is the picked constraint, or its value is being typed or dragged.
+    /// when one of its elements is picked (for a rectangle, any of its sides or corners), it is the picked constraint,
+    /// or its value is being typed or dragged.
     pub(super) fn shows_locked(&self, sketch: ItemId, dimension: &Constraint) -> bool {
         if self.settings.always_show_dimensions {
             return true;
         }
         let Some(sk) = self.session.active_sketch().filter(|sk| sk.id == sketch) else { return false };
         let elements = dimension.elements();
-        let picked = self.picked_elements();
-        elements.iter().any(|el| picked.iter().any(|(e, _)| *e == el.entity()))
+        let curves: Vec<u32> = self
+            .session
+            .selection
+            .iter()
+            .filter_map(|p| match *p {
+                Pick::SketchEntity { sketch: s, entity } if s == sketch => Some(entity),
+                _ => None,
+            })
+            .collect();
+        let points: Vec<Element> = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
+        let picked = |el: &Element| {
+            points.contains(el)
+                || curves.contains(&el.entity())
+                || shapecraft_doc::rectangle_loop(&sk.entities, el.entity())
+                    .is_some_and(|lp| curves.iter().copied().chain(points.iter().map(|p| p.entity())).any(|e| lp.contains(&e)))
+        };
+        elements.iter().any(picked)
             || self.selected_constraint.is_some_and(|(s, i)| s == sketch && sk.constraints.get(i) == Some(dimension))
             || self.dim_edit.is_some_and(|e| {
                 e.sketch == sketch
@@ -2620,6 +2636,38 @@ mod always_show_tests {
         let (mut ws, sketch) = kept_line(false, &[]);
         ws.dim_edit = Some(DimEdit { sketch, entity: 0, kind: DimKind::Length, other: None, pair: None });
         assert_eq!(ws.driving_dims().0.len(), 1);
+    }
+
+    #[test]
+    fn locked_point_distance_shows_when_its_points_are_picked() {
+        let (mut ws, sketch) = kept_line(
+            false,
+            &[
+                json!(["line", {"a": [0, 10], "b": [30, 10]}]),
+                json!(["constrain", {"kind": "point_distance", "elements": [Element::Point { entity: 0, index: 0 }, Element::Point { entity: 1, index: 0 }], "value": 10}]),
+            ],
+        );
+        assert_eq!(ws.point_dims().len(), 0);
+        ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }, Pick::SketchPoint { sketch, entity: 1, index: 0 }];
+        assert_eq!(ws.point_dims().len(), 1);
+    }
+
+    /// A rectangle's sizes are locked on two of its sides; picking any side or corner shows both.
+    #[test]
+    fn rectangle_side_or_corner_shows_sizes_locked_on_other_sides() {
+        let (mut ws, ctx) = sketch_with(&[
+            json!(["rectangle", {"corner": [0, 0], "opposite": [30, 20]}]),
+            json!(["constrain", {"kind": "distance", "entities": [0], "value": 30}]),
+            json!(["constrain", {"kind": "distance", "entities": [1], "value": 20}]),
+        ]);
+        look_from(&ctx, &mut ws, StandardView::Top);
+        ws.settings.always_show_dimensions = false;
+        let sketch = ws.session.active_sketch.unwrap();
+        assert_eq!(ws.driving_dims().0.len(), 0);
+        ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 2 }];
+        assert_eq!(ws.driving_dims().0.len(), 2);
+        ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 2, index: 0 }];
+        assert_eq!(ws.driving_dims().0.len(), 2);
     }
 
     #[test]
