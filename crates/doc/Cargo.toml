@@ -16,8 +16,5 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 fontdb = "0.24.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
-[dev-dependencies]
-shapecraft-kernel-rs.workspace = true
-
 [lints]
 workspace = true

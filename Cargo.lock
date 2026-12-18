@@ -4222,7 +4222,6 @@ dependencies = [
  "serde",
  "serde_json",
  "shapecraft-kernel",
- "shapecraft-kernel-rs",
  "skrifa",
  "thiserror 2.0.21",
 ]

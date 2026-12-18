@@ -3074,3 +3074,15 @@ fn a_length_that_would_move_a_locked_point_is_refused() {
     assert!(s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 20})).is_err());
     assert_eq!(s.active_sketch().unwrap().entities, before);
 }
+
+#[test]
+fn an_explicit_entities_lock_ignores_selected_points() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.selection = vec![Pick::SketchPoint { sketch: id, entity: 0, index: 0 }, Pick::SketchEntity { sketch: id, entity: 1 }];
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1]})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 0));
+}

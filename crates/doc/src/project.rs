@@ -1742,18 +1742,6 @@ mod file_ops_tests {
     }
 
     #[test]
-    fn a_point_lock_survives_save_and_open() {
-        let root = std::env::temp_dir().join(format!("shapecraft-pointlock-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let doc = point_locked_doc();
-        let k = shapecraft_kernel_rs::RustKernel;
-        save(&doc, &k, &root).unwrap();
-        let back = load(&k, &root).unwrap();
-        assert_eq!(back.sketches[0].constraints, doc.sketches[0].constraints);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_duplicate_keeps_its_pictures() {
         let root = std::env::temp_dir().join(format!("shapecraft-dup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

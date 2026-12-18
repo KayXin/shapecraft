@@ -1440,7 +1440,14 @@ fn lock_targets(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>, Vec<Elemen
     if ents.iter().any(|&e| e as usize >= sk.entities.len()) {
         return Err(EngineError::BadParams("no such sketch element".into()));
     }
-    let elements: Vec<Element> = if p.has("elements") { p.parse("elements")? } else { picked_points(s, p)? };
+    // Points come from the selection only when the call names neither curves nor points.
+    let elements: Vec<Element> = if p.has("elements") {
+        p.parse("elements")?
+    } else if p.has("entities") {
+        Vec::new()
+    } else {
+        picked_points(s, p)?
+    };
     if ents.is_empty() && elements.is_empty() {
         return Err(EngineError::NotAvailable("select sketch elements first".into()));
     }
