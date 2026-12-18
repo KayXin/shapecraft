@@ -896,7 +896,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             }
         }
         // The angle between two lines (degrees): the later-picked line turns about the corner they share, keeping
-        // its length (s15-009), before the solver checks the rest.
+        // its length (s15-009), the ends joined to it coming along, before the solver checks the rest.
         "angle" => {
             let value = p.f64("value")?;
             if !(value.is_finite() && value > 1e-6 && value < 180.0 - 1e-6) {
@@ -928,6 +928,28 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             let turned = SketchEntity::Line { a, b };
             if let Some(slot) = sketch.entities.get_mut(eb as usize) {
                 *slot = turned;
+            }
+            // The ends joined to the turned line come along with it, so the solver still sees those corners as
+            // joined (it works joins out from where the ends are), as after a drag.
+            use shapecraft_doc::constraints::{points, with_point};
+            let size = sketch.entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+            let eps = size * 1e-7;
+            for (i, e) in sketch.entities.iter_mut().enumerate() {
+                if i == eb as usize || matches!(e, SketchEntity::Text { .. }) {
+                    continue;
+                }
+                for (k, p) in points(e).into_iter().enumerate() {
+                    let to = if p.distance(q0) <= eps {
+                        a
+                    } else if p.distance(q1) <= eps {
+                        b
+                    } else {
+                        continue;
+                    };
+                    if let Some(moved) = with_point(e, k, to) {
+                        *e = moved;
+                    }
+                }
             }
             Constraint::Angle {
                 a: shapecraft_doc::constraints::Element::Segment { entity: ea, index: 0 },

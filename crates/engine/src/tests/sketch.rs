@@ -2636,3 +2636,41 @@ fn polygons_take_any_number_of_sides() {
     println!("5000 sides: edit {edited:?}, extruded {:?}", t.elapsed());
     assert_eq!(s.doc.bodies.len(), 1);
 }
+
+#[test]
+fn angle_on_a_chained_profile_keeps_its_corners() {
+    use shapecraft_doc::SketchEntity;
+    for order in [[1u32, 2], [2, 1]] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        let pts = [[0.0, 0.0], [-41.0, 0.0], [-41.0, 6.0], [-34.9, 20.0], [0.0, 20.0]];
+        for i in 0..5 {
+            s.execute("line", &json!({"a": pts[i], "b": pts[(i + 1) % 5], "hold": true})).unwrap();
+        }
+        let id = s.active_sketch.unwrap();
+        s.execute("constrain", &json!({"kind": "distance", "value": 41, "entities": [0]})).unwrap();
+        s.execute("constrain", &json!({"kind": "distance", "value": 6, "entities": [1]})).unwrap();
+        for angle in [135.0, 120.0] {
+            s.execute("constrain", &json!({"kind": "angle", "value": angle, "entities": order})).unwrap();
+            let sk = s.doc.sketch(id).unwrap();
+            let ends: Vec<_> = sk
+                .entities
+                .iter()
+                .map(|e| match e {
+                    SketchEntity::Line { a, b } => (*a, *b),
+                    other => panic!("not a line: {other:?}"),
+                })
+                .collect();
+            for i in 0..5 {
+                let gap = ends[i].1.distance(ends[(i + 1) % 5].0);
+                assert!(gap < 1e-6, "order {order:?}, {angle}°: corner {i} gap {gap}");
+            }
+            assert!((ends[0].0.distance(ends[0].1) - 41.0).abs() < 1e-6, "order {order:?}: bottom {:?}", ends[0]);
+            assert!((ends[1].0.distance(ends[1].1) - 6.0).abs() < 1e-6, "order {order:?}: left {:?}", ends[1]);
+            // The angle inside the profile at the corner the two lines share (edge 1's end = edge 2's start).
+            let corner = ends[1].1;
+            let got = (ends[1].0 - corner).angle_to(ends[2].1 - corner).abs().to_degrees();
+            assert!((got - angle).abs() < 1e-6, "order {order:?}: angle {got}, wanted {angle}");
+        }
+    }
+}
