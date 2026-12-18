@@ -5,7 +5,7 @@ use egui::{Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use glam::DVec2;
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
-use super::dimensions::{AngleDim, format_degrees};
+use super::dimensions::{AngleDim, OffsetLead, format_degrees};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 
@@ -63,9 +63,24 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
                 paint_plane_arrow(painter, &proj, q, (p - q) * inward);
             }
         }
-        SpanStyle::Radius | SpanStyle::Offset => {
+        SpanStyle::Radius => {
             if a.distance(b) >= min {
                 painter.line_segment([a, b], stroke);
+                paint_plane_arrow(painter, &proj, q, p - q);
+            }
+        }
+        SpanStyle::Offset => {
+            if a.distance(b) >= min {
+                // Runs on under a value moved past either curve.
+                let u = (q - p).normalize_or_zero();
+                let under = line_under(
+                    span.model,
+                    p + u * (span.text.anchor - p).dot(u),
+                    f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point,
+                );
+                if let (Some(from), Some(to)) = (proj.project(under[0]), proj.project(under[1])) {
+                    painter.line_segment([from, to], stroke);
+                }
                 paint_plane_arrow(painter, &proj, q, p - q);
             }
         }
@@ -89,11 +104,51 @@ pub(super) fn paint_span(ws: &Workspace, painter: &egui::Painter, span: PlaneSpa
                 paint_plane_arrow(painter, &proj, q, q - p);
             }
         }
+        SpanStyle::Moved => {
+            // Broken for the value, unless it is being typed.
+            let (at, along) = (span.text.anchor, span.text.along);
+            let gap = if typed.is_none() { f64::from(galley.size().x / 2.0 + 5.0) * proj.mm_per_point } else { 0.0 };
+            for (from, to) in [(p, at - along * gap), (at + along * gap, q)] {
+                if (to - from).dot(along) > proj.mm_per_point
+                    && let (Some(from), Some(to)) = (proj.project(from), proj.project(to))
+                {
+                    painter.line_segment([from, to], stroke);
+                }
+            }
+            paint_plane_arrow(painter, &proj, q, p - q);
+            if let Some(points) = span.arc.and_then(|arc| arc.project(&proj, 24)) {
+                painter.add(egui::Shape::line(points, Stroke::new(0.6, Color32::WHITE.gamma_multiply(0.7))));
+            }
+        }
     }
     if let Some(t) = typed {
         value_field(painter, span.label, t);
     } else if let Some(label) = span.plain_label(&proj, live) {
         plane_label(painter, &proj, label, galley, live, false);
+    }
+}
+
+/// A moved offset's leads from the curves' ends to its line: thin where they carry an arc on, plain where they run straight.
+pub(super) fn paint_offset_leads(
+    ws: &Workspace,
+    painter: &egui::Painter,
+    plane: shapecraft_doc::SketchPlane,
+    leads: [Option<OffsetLead>; 2],
+) {
+    for lead in leads.into_iter().flatten() {
+        let (points, stroke) = match lead {
+            OffsetLead::Round(arc) => {
+                let Some(projection) = PlaneProjection::new(ws, plane, arc.at(0.0)) else { continue };
+                (arc.project(&projection, 24), Stroke::new(0.6, Color32::WHITE.gamma_multiply(0.7)))
+            }
+            OffsetLead::Straight(ends) => {
+                let Some(projection) = PlaneProjection::new(ws, plane, ends[0]) else { continue };
+                (ends.into_iter().map(|p| projection.project(p)).collect(), Stroke::new(1.0, Color32::WHITE))
+            }
+        };
+        if let Some(points) = points {
+            painter.add(egui::Shape::line(points, stroke));
+        }
     }
 }
 
@@ -196,7 +251,7 @@ pub(super) fn plain_dimension_galley(painter: &egui::Painter, text: &str) -> std
 }
 
 fn span_min_length(style: SpanStyle) -> f32 {
-    if matches!(style, SpanStyle::Diameter | SpanStyle::Polygon) { 4.0 } else { 2.0 }
+    if matches!(style, SpanStyle::Diameter | SpanStyle::Polygon | SpanStyle::Moved) { 4.0 } else { 2.0 }
 }
 
 fn span_shows_label(span: PlaneSpan) -> bool {
@@ -890,7 +945,25 @@ pub(super) fn angle_dim(ws: &Workspace, painter: &egui::Painter, angle: AngleDim
     for lead in angle.leads.into_iter().flatten() {
         painter.line_segment(lead, Stroke::new(1.0, Color32::WHITE));
     }
-    paint_plane_arc(painter, &projection, angle.arc, angle.path);
+    let white = Stroke::new(1.0, Color32::WHITE);
+    // In the opposite angle the sides are carried on past the corner to reach its arc.
+    if angle.opposite {
+        let reach = angle.arc.radius + 6.0 * projection.mm_per_point;
+        for side in angle.sides {
+            if let (Some(c), Some(end)) =
+                (projection.project(angle.arc.center), projection.project(angle.arc.center + DVec2::from_angle(side) * reach))
+            {
+                painter.line_segment([c, end], white);
+            }
+        }
+    }
+    painter.add(egui::Shape::line(angle.path, white));
+    // The arrows stay on the sides, wherever the value went, pointing in towards each other.
+    let turn = (angle.sides[1] - angle.sides[0]).signum();
+    for (side, sign) in [(angle.sides[0], 1.0), (angle.sides[1], -1.0)] {
+        let ray = DVec2::from_angle(side);
+        paint_plane_arrow(painter, &projection, angle.arc.center + ray * angle.arc.radius, ray.perp() * (turn * sign));
+    }
     if let Some(t) = typed {
         value_field(painter, angle.label, t);
     } else {

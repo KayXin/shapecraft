@@ -1250,7 +1250,7 @@ fn imported_constraints(
                 }
                 K::PointLine { point, line, value } => vec![C::PointDistance { a: pt(point)?, b: seg(line)?, value, spot: None }],
                 K::LineLine { a, b, value } => vec![C::PointDistance { a: seg(a)?, b: seg(b)?, value, spot: None }],
-                K::Angle { a, b, value, .. } => vec![C::Angle { a: seg(a)?, b: seg(b)?, value: value.to_degrees() }],
+                K::Angle { a, b, value, .. } => vec![C::Angle { a: seg(a)?, b: seg(b)?, value: value.to_degrees(), spot: None }],
                 K::Symmetric { a, b, axis } => vec![C::Symmetric { a: pt(a)?, b: pt(b)?, axis: seg(axis)? }],
             })
         })()
@@ -1357,7 +1357,7 @@ fn exported_constraints(sk: &Sketch, written: &[Option<Written>]) -> Vec<shapecr
                     K::LineLine { a: curve(a)?, b: curve(b)?, value }
                 }
                 C::PointDistance { a, b, value, .. } => K::PointLine { point: point(a)?, line: curve(b)?, value },
-                C::Angle { a, b, value } => {
+                C::Angle { a, b, value, .. } => {
                     // The corner the two lines share, by their ends; if they share none, the angle is where they'd cross.
                     let ends = |el: E| {
                         shapecraft_doc::constraints::segments(sk.entities.get(el.entity() as usize)?)

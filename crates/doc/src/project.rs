@@ -13,10 +13,12 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// The newest version, which only a project with a polygon of more than 64 sides is saved as. Each project gets the
-/// lowest version that can hold it, so earlier versions keep opening it, and one they would misread says it was made by a
-/// newer ShapeCraft instead.
-pub const FILE_VERSION: u32 = 6;
+/// The newest version, which only a project whose history moves an angle, an offset or a radius past its center, or
+/// deletes an offset, is saved as. Each project gets the lowest version that can hold it, so earlier versions keep
+/// opening it, and one they would misread says it was made by a newer ShapeCraft instead.
+pub const FILE_VERSION: u32 = 7;
+/// Projects with a polygon of more than 64 sides.
+const FILE_VERSION_POLYGONS: u32 = 6;
 /// Projects too large for one bodies file ([`PARTS_DIR`]).
 const FILE_VERSION_PARTS: u32 = 5;
 /// Projects with an offset dimension.
@@ -231,8 +233,16 @@ pub fn save_split(doc: &Document, kernel: &dyn Kernel, dir: &Path, parts_from: u
 fn version_of(doc: &Document) -> u32 {
     // Its step counts too: a replay makes the dimension again.
     let makes_offset = |e: &crate::LogEntry| e.command == "offset_edge" && e.params["dimension"] == true;
-    if doc.sketches.iter().flat_map(|s| &s.entities).any(|e| matches!(e, SketchEntity::Polygon { sides: 65.., .. })) {
+    // Steps an earlier version refuses even while rebuilding, failing the sketch.
+    let newer = |e: &crate::LogEntry| match (e.command.as_str(), e.params["kind"].as_str()) {
+        ("place_dimension", Some("angle" | "offset")) | ("delete_constraint", Some("offset")) => true,
+        ("place_dimension", Some("radius")) => e.params["along"].as_f64().is_some_and(|a| a < 0.0),
+        _ => false,
+    };
+    if doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(newer) {
         FILE_VERSION
+    } else if doc.sketches.iter().flat_map(|s| &s.entities).any(|e| matches!(e, SketchEntity::Polygon { sides: 65.., .. })) {
+        FILE_VERSION_POLYGONS
     } else if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
         || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(makes_offset)
     {
@@ -1654,6 +1664,36 @@ mod file_ops_tests {
         sketch.constraints.push(held);
         doc.sketches.push(sketch);
         assert_eq!(file_of(&doc).version, 4);
+    }
+
+    #[test]
+    fn a_project_with_moved_angles_or_unlocked_offsets_says_it_needs_a_newer_app() {
+        let mut doc = Document::new("Part");
+        let mut with = |command: &str, params| {
+            doc.history = vec![HistoryStep {
+                entries: vec![crate::LogEntry {
+                    command: command.into(),
+                    params,
+                    selection: Vec::new(),
+                    active_sketch: None,
+                    refs: Vec::new(),
+                }],
+                ..Default::default()
+            }];
+            file_of(&doc).version
+        };
+        let side = |entity| serde_json::json!({"kind": "segment", "entity": entity, "index": 0});
+        let rim = serde_json::json!({"kind": "curve", "entity": 0});
+        assert_eq!(with("place_dimension", serde_json::json!({"kind": "distance", "elements": [side(0)], "along": 0.5, "out": 3})), 2);
+        assert_eq!(with("place_dimension", serde_json::json!({"kind": "radius", "elements": [rim], "along": 0.5, "angle": 3})), 2);
+        assert_eq!(with("place_dimension", serde_json::json!({"kind": "radius", "elements": [rim], "along": -0.5, "angle": 3})), 7);
+        assert_eq!(
+            with("place_dimension", serde_json::json!({"kind": "angle", "elements": [side(0), side(1)], "out": 3, "along": 0.5})),
+            7
+        );
+        assert_eq!(with("place_dimension", serde_json::json!({"kind": "offset", "elements": [side(0), side(1)], "t": 0.5, "out": 1})), 7);
+        assert_eq!(with("delete_constraint", serde_json::json!({"kind": "offset", "elements": [side(0), side(1)]})), 7);
+        assert_eq!(with("delete_constraint", serde_json::json!({"kind": "angle", "elements": [side(0), side(1)]})), 2);
     }
 
     #[test]
