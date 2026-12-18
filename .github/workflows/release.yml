@@ -41,11 +41,11 @@ jobs:
       - name: Build for Apple silicon
         run: |
           OCCT_INCLUDE_DIR="$CONDA_PREFIX/include/opencascade" OCCT_LIB_DIR="$CONDA_PREFIX/lib" \
-            cargo build --release --locked --target aarch64-apple-darwin -p shapecraft -p shapecraft-cli
+            cargo build --release --locked --target aarch64-apple-darwin -p shapecraft -p shapecraft-cli -p shapecraft-update
       - name: Build for Intel
         run: |
           OCCT_INCLUDE_DIR="$OCCT_X64/include/opencascade" OCCT_LIB_DIR="$OCCT_X64/lib" \
-            cargo build --release --locked --target x86_64-apple-darwin -p shapecraft -p shapecraft-cli
+            cargo build --release --locked --target x86_64-apple-darwin -p shapecraft -p shapecraft-cli -p shapecraft-update
       - name: Universal app and DMG
         run: OCCT_LIB_DIR_ARM64="$CONDA_PREFIX/lib" OCCT_LIB_DIR_X86_64="$OCCT_X64/lib" cargo xtask bundle-mac --universal
       - name: Kernel smoke test, each chip
@@ -85,7 +85,7 @@ jobs:
         run: |
           $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
           if (-not (Test-Path $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER)) { throw "MSVC link.exe not found" }
-          cargo build --release --locked -p shapecraft -p shapecraft-cli
+          cargo build --release --locked -p shapecraft -p shapecraft-cli -p shapecraft-update
       # The MSI is what the Craft App Suite's launcher installs.
       - name: WiX
         shell: pwsh
@@ -113,7 +113,7 @@ jobs:
         run: |
           echo "OCCT_INCLUDE_DIR=$CONDA_PREFIX/include/opencascade" >> "$GITHUB_ENV"
           echo "OCCT_LIB_DIR=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked -p shapecraft -p shapecraft-cli
+      - run: cargo build --release --locked -p shapecraft -p shapecraft-cli -p shapecraft-update
       - name: Bundle (conda's OCCT needs its own C++ runtime along)
         run: LD_LIBRARY_PATH="$OCCT_LIB_DIR" BUNDLE_CXX_RUNTIME=1 cargo xtask bundle-linux
       - name: AppImage
@@ -301,7 +301,7 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cargo build --release --locked -p shapecraft -p shapecraft-cli
+          cargo build --release --locked -p shapecraft -p shapecraft-cli -p shapecraft-update
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
       - name: Smoke test (the kernel on Arm)
         shell: pwsh
@@ -338,6 +338,19 @@ jobs:
           find dist -mindepth 2 -type f -exec mv -t dist {} +
           find dist -mindepth 1 -type d -empty -delete
           cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Sign the checksums
+        # SHA256SUMS.txt.asc: a detached signature by the packages key (packaging/linux/repo/shapecraft.asc, also
+        # https://jackharvest.github.io/shapecraft/shapecraft.asc), so every download can be traced to us.
+        shell: bash
+        env: { KEY: '${{ secrets.PACKAGES_GPG_PRIVATE_KEY }}' }
+        run: |
+          if [ -z "$KEY" ]; then echo "::notice::No PACKAGES_GPG_PRIVATE_KEY secret: SHA256SUMS.txt isn't signed."; exit 0; fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg" && mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$KEY" | gpg --batch --import
+          gpg --batch --armor --detach-sign -o dist/SHA256SUMS.txt.asc dist/SHA256SUMS.txt
+          gpg --batch --import packaging/linux/repo/shapecraft.asc
+          gpg --batch --verify dist/SHA256SUMS.txt.asc dist/SHA256SUMS.txt
+          rm -rf "$GNUPGHOME"
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -369,6 +382,8 @@ jobs:
             echo "Or build it from source: docs/ios.md."
             echo
             echo "Check a download against SHA256SUMS.txt: \`shasum -a 256 FILE\` (macOS, Linux) or \`Get-FileHash FILE\` (Windows)."
+            echo "SHA256SUMS.txt is signed (SHA256SUMS.txt.asc) with the key at https://jackharvest.github.io/shapecraft/shapecraft.asc:"
+            echo "\`gpg --import shapecraft.asc && gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt\`."
           } >> notes.md
           gh release create "$tag" dist/* --title "ShapeCraft ${tag#v}" --notes-file notes.md --latest
           # The staging draft for the .ipa (if there was one) has done its job. It's named by the Cargo.toml version

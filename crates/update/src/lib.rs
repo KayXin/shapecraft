@@ -6,15 +6,20 @@
 //! `SHA256SUMS.txt`), and a copy that a launcher manages (`SHAPECRAFT_MANAGED_BY`, or the ArtCraft Launcher's
 //! `installed.json`) leaves installing to it, so ShapeCraft can join that launcher without changing how it updates.
 
-#![forbid(unsafe_code)]
+// Unsafe code only in msi.rs: Windows Installer's API, which has no safe wrapper, each call with a SAFETY note.
+#![deny(unsafe_code)]
 
 mod apply;
+pub mod helper;
 pub mod install;
+#[allow(unsafe_code)]
+mod msi;
 pub mod net;
 pub mod release;
 mod stage;
 pub mod updater;
 
+pub use apply::HELPER;
 pub use install::{Install, MANAGED_ENV};
 pub use release::{Release, Version, parse_version, version_text};
 pub use updater::{Phase, Prefs, Snapshot, Updater};

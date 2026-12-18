@@ -2,7 +2,7 @@
 //! load that Windows doesn't ship (OpenCASCADE, TBB, the VC runtime…). It's also what the Craft App Suite's launcher
 //! installs, and what portable copies update from (`msiexec /a`).
 //!
-//!   cargo build --release -p shapecraft -p shapecraft-cli
+//!   cargo build --release -p shapecraft -p shapecraft-cli -p shapecraft-update
 //!   cargo xtask bundle-windows          (in a Visual Studio developer shell, for dumpbin)
 //!   → target\shapecraft-<version>-windows-x64.msi
 //!
@@ -144,7 +144,8 @@ pub fn bundle() -> Result<()> {
     }
     clear(&target().join("windows-bundle"))?;
     std::fs::create_dir_all(&stage)?;
-    for exe in ["shapecraft.exe", "shapecraft-cli.exe"] {
+    // shapecraft-update.exe: the update helper (crates/update/src/helper.rs).
+    for exe in ["shapecraft.exe", "shapecraft-cli.exe", "shapecraft-update.exe"] {
         if !release.join(exe).exists() {
             bail!("no release build: {}", release.join(exe).display());
         }
@@ -152,7 +153,8 @@ pub fn bundle() -> Result<()> {
     }
 
     // The DLL closure: what each file imports, found in the search folders, copied, and walked in turn.
-    let mut queue: VecDeque<PathBuf> = VecDeque::from([stage.join("shapecraft.exe"), stage.join("shapecraft-cli.exe")]);
+    let mut queue: VecDeque<PathBuf> =
+        VecDeque::from([stage.join("shapecraft.exe"), stage.join("shapecraft-cli.exe"), stage.join("shapecraft-update.exe")]);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     while let Some(file) = queue.pop_front() {
         for dll in imports(&file)? {

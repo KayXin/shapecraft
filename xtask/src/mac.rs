@@ -1,7 +1,7 @@
 //! ShapeCraft.app and a DMG from a release build: the app, the CLI (MCP server) beside it, and every library they
 //! load that macOS doesn't ship (OpenCASCADE and what it brings), so the Mac needs nothing else installed.
 //!
-//!   cargo build --release -p shapecraft -p shapecraft-cli && cargo xtask bundle-mac
+//!   cargo build --release -p shapecraft -p shapecraft-cli -p shapecraft-update && cargo xtask bundle-mac
 //!   → target/shapecraft-<version>-macos-<arch>.dmg (this Mac's chip only)
 //!
 //!   cargo build --release --target aarch64-apple-darwin … && cargo build --release --target x86_64-apple-darwin …
@@ -215,10 +215,14 @@ pub fn bundle(args: &[String]) -> Result<()> {
 /// ShapeCraft.app at `app` (unsigned) from the programs in `release`, with every library they load copied in from
 /// where the loader would find it or from `fallbacks`. Returns how many libraries went in.
 fn assemble(app: &Path, release: &Path, version: &str, fallbacks: &[PathBuf]) -> Result<usize> {
-    let exes = ["shapecraft", "shapecraft-cli"];
+    // shapecraft-update: the update helper (crates/update/src/helper.rs).
+    let exes = ["shapecraft", "shapecraft-cli", "shapecraft-update"];
     for e in exes {
         if !release.join(e).exists() {
-            bail!("no release build at {} (cargo build --release -p shapecraft -p shapecraft-cli)", release.join(e).display());
+            bail!(
+                "no release build at {} (cargo build --release -p shapecraft -p shapecraft-cli -p shapecraft-update)",
+                release.join(e).display()
+            );
         }
     }
     let (macos, frameworks, resources) = (app.join("Contents/MacOS"), app.join("Contents/Frameworks"), app.join("Contents/Resources"));
@@ -307,7 +311,7 @@ fn merge(a: &Path, b: &Path, out: &Path) -> Result<()> {
             copy(if pa.exists() { &pa } else { &pb }, &dst)?;
         }
     }
-    for e in ["shapecraft", "shapecraft-cli"] {
+    for e in ["shapecraft", "shapecraft-cli", "shapecraft-update"] {
         let got = archs(&out.join("Contents/MacOS").join(e)).unwrap_or_default();
         if !(got.contains("arm64") && got.contains("x86_64")) {
             bail!("{e} isn't universal (has: {got})");

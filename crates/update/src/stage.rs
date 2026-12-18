@@ -130,7 +130,7 @@ fn portable_from_msi(msi: &Path, here: &Path) -> Result<PathBuf, String> {
     let to = here.join("unpacked");
     let _ = std::fs::remove_dir_all(&to);
     std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new("msiexec.exe");
+    let mut cmd = Command::new(crate::msi::msiexec_path());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

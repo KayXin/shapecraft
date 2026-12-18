@@ -126,6 +126,8 @@ pub struct Probe<'a> {
     pub exe: Option<PathBuf>,
     pub exists: &'a dyn Fn(&Path) -> bool,
     pub read: &'a dyn Fn(&Path) -> Option<Vec<u8>>,
+    /// Windows: the product code of the installed MSI whose program is this path (msi.rs).
+    pub msi_product: &'a dyn Fn(&Path) -> Option<String>,
 }
 
 pub fn detect(p: &Probe) -> Install {
@@ -229,7 +231,24 @@ fn managed_by(p: &Probe, exe: &Path, found: &Install) -> Option<String> {
     let beside_apps = exe.ancestors().find(|a| a.file_name().is_some_and(|n| n == "apps")).and_then(Path::parent);
     let records = beside_apps.map(|d| d.join("installed.json")).into_iter().chain(launcher_record_path(p));
     let ignore_case = matches!(p.os, "windows" | "macos");
-    records.filter_map(|path| (p.read)(&path)).any(|bytes| record_matches(&bytes, &places, ignore_case)).then(|| LAUNCHER_NAME.to_string())
+    // An MSI the launcher installed is filed by its product code, not a path: a copy installed any other way (or
+    // updated since by ShapeCraft itself, which brings a new product code) never matches.
+    let product = matches!(found, Install::WindowsMsi(_)).then(|| (p.msi_product)(exe)).flatten();
+    records
+        .filter_map(|path| (p.read)(&path))
+        .any(|bytes| record_matches(&bytes, &places, ignore_case) || msi_record_matches(&bytes, product.as_deref()))
+        .then(|| LAUNCHER_NAME.to_string())
+}
+
+/// The record's `releases.shapecraft.package` is this copy's MSI product code.
+fn msi_record_matches(bytes: &[u8], product: Option<&str>) -> bool {
+    let Some(product) = product.filter(|p| !p.is_empty()) else { return false };
+    let Ok(json) = serde_json::from_slice::<Value>(bytes) else { return false };
+    json.get("releases")
+        .and_then(|r| r.get(LAUNCHER_APP_ID))
+        .and_then(|r| r.get("package"))
+        .and_then(Value::as_str)
+        .is_some_and(|code| code.eq_ignore_ascii_case(product))
 }
 
 /// Where the ArtCraft Launcher keeps `installed.json` for this user.
@@ -292,6 +311,7 @@ pub fn this_install() -> Install {
         exe: std::env::current_exe().ok().map(|e| plain(e.canonicalize().unwrap_or(e))),
         exists: &exists,
         read: &read,
+        msi_product: &|exe| crate::msi::product_for(exe).map(|(code, _)| code),
     })
 }
 
@@ -335,7 +355,38 @@ mod tests {
         let env = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let exists = |p: &Path| files.iter().any(|f| f == p);
         let read = |p: &Path| record.filter(|_| p.ends_with("installed.json")).map(|r| r.as_bytes().to_vec());
-        detect(&Probe { os, release_build: true, env: &env, exe: Some(PathBuf::from(exe)), exists: &exists, read: &read })
+        let msi_product = |_: &Path| Some(TEST_PRODUCT.to_string());
+        detect(&Probe {
+            os,
+            release_build: true,
+            env: &env,
+            exe: Some(PathBuf::from(exe)),
+            exists: &exists,
+            read: &read,
+            msi_product: &msi_product,
+        })
+    }
+
+    const TEST_PRODUCT: &str = "{06BFF19D-3FFA-42A3-B5E1-F12E8259909E}";
+
+    /// The launcher files an MSI it installed under `releases.<id>` with the install's product code (its
+    /// installed.json); only this copy's own code hands it over.
+    #[test]
+    fn a_launcher_installed_msi_is_left_to_the_launcher() {
+        let exe = "C:/Users/a/AppData/Local/Programs/ShapeCraft/shapecraft.exe";
+        let marker = ["C:/Users/a/AppData/Local/Programs/ShapeCraft/installed-by-msi.txt"];
+        let ours = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.22-alpha","version":"0.14.22-alpha","package":"{06bff19d-3ffa-42a3-b5e1-f12e8259909e}"}}}"#;
+        let vars = [("LOCALAPPDATA", "C:/Users/a/AppData/Local")];
+        assert_eq!(probe("windows", exe, &vars, &marker, Some(ours)), Install::Managed(LAUNCHER_NAME.into()));
+        let other = r#"{"apps":{},"releases":{"shapecraft":{"tag":"v0.14.20-alpha","version":"0.14.20-alpha","package":"{220EF106-6D3A-4DDA-A724-E7A78461778B}"}}}"#;
+        assert_eq!(
+            probe("windows", exe, &vars, &marker, Some(other)),
+            Install::WindowsMsi("C:/Users/a/AppData/Local/Programs/ShapeCraft".into())
+        );
+        // Another app's record says nothing about ShapeCraft.
+        let photo =
+            r#"{"apps":{},"releases":{"photocraft":{"tag":"v1","version":"1","package":"{06BFF19D-3FFA-42A3-B5E1-F12E8259909E}"}}}"#;
+        assert!(matches!(probe("windows", exe, &vars, &marker, Some(photo)), Install::WindowsMsi(_)));
     }
 
     #[test]

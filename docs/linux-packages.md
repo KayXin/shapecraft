@@ -63,6 +63,10 @@ for the same reason.
 | `SNAPCRAFT_STORE_CREDENTIALS` | `snapcraft export-login`, shapecraft only, beta and edge only | 1 year |
 
 The repository key's public half is `packaging/linux/repo/shapecraft.asc` and is served beside the repositories.
+The same key signs every release's `SHA256SUMS.txt` (`SHA256SUMS.txt.asc` beside it, release.yml `publish`), so any
+download can be checked: `gpg --import shapecraft.asc && gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`, then
+`sha256sum -c --ignore-missing SHA256SUMS.txt`. Key 736CADF40E714D74D9A0088E7CA2D397402FE627 (created 2026-12-18,
+expires 2031-12-17).
 Replacing it means every user re-downloads the key, so extend it instead: `setup-publishing.sh repos` leaves a backup
 of the private key for the owner's password manager; `gpg --import` it, `gpg --quick-set-expire`, and set the secret
 again.

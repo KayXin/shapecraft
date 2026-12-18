@@ -2,7 +2,7 @@
 //! link (so the target needs no OCCT of its own, whatever version its distribution ships), the launcher entry and
 //! icons, and an installer; then, from that folder, an AppImage.
 //!
-//!   cargo build --release -p shapecraft -p shapecraft-cli && cargo xtask bundle-linux
+//!   cargo build --release -p shapecraft -p shapecraft-cli -p shapecraft-update && cargo xtask bundle-linux
 //!   → the bundle folder (target/bundle/…; its path in target/bundle/STAGE) that the next two read
 //!   cargo xtask appimage   (APPIMAGETOOL=path, else appimagetool on PATH)
 //!   → target/shapecraft-<version>-linux-<arch>.AppImage
@@ -76,10 +76,14 @@ pub fn bundle() -> Result<()> {
         bail!("bundle-linux needs patchelf (sudo apt install patchelf)");
     }
     let release = target().join("release");
-    let exes = ["shapecraft", "shapecraft-cli"];
+    // shapecraft-update: the update helper (crates/update/src/helper.rs).
+    let exes = ["shapecraft", "shapecraft-cli", "shapecraft-update"];
     for e in exes {
         if !release.join(e).exists() {
-            bail!("no release build at {} (cargo build --release -p shapecraft -p shapecraft-cli)", release.join(e).display());
+            bail!(
+                "no release build at {} (cargo build --release -p shapecraft -p shapecraft-cli -p shapecraft-update)",
+                release.join(e).display()
+            );
         }
     }
     let version = version()?;

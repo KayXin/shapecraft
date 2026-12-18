@@ -26,8 +26,13 @@ ShapeCraft keeps itself up to date. Nobody has to visit a download page.
    updates from, checked against the release's `SHA256SUMS.txt`. A file that doesn't match is deleted.
 3. **Unpack** there: the `.app` out of the disk image, a portable copy's files out of the MSI (`msiexec /a`, which
    installs nothing), or an unpacked Linux folder's files out of the .deb.
-4. **Install when ShapeCraft closes:** a small helper script waits for ShapeCraft to exit, swaps the new version
-   in, and starts it again if asked. Its log is `<cache>/ShapeCraft/updates/update.log`.
+4. **Install when ShapeCraft closes:** the update helper, `shapecraft-update` (a small Rust program shipped beside
+   ShapeCraft, crates/update/src/helper.rs), is copied into the updates folder and started with a plan file. It waits
+   for ShapeCraft to exit (ShapeCraft holds `running.lock` there until it does), swaps the new version in, and
+   starts it again if asked. Its log is `<cache>/ShapeCraft/updates/update.log`. Up to 0.14.21 this was a shell or
+   PowerShell script: no script host is started any more (antivirus tools flag hidden, encoded PowerShell), and
+   every program the helper runs (`msiexec`, `pkexec` with the package tool, `open`) gets its full path and its
+   arguments as a list. Windows Installer is asked through its own API (msi.dll) which installed copy is this one.
 
 | Installed as | Downloads | Swap |
 |---|---|---|
@@ -60,8 +65,15 @@ published release.
 
 A launcher that installs and updates ShapeCraft itself (the ArtCraft Launcher, if ShapeCraft joins it as a community
 app) sets `SHAPECRAFT_MANAGED_BY=<its name>` when it starts ShapeCraft, or records the installation in its
-`installed.json` (`apps.shapecraft.path`). ShapeCraft then still checks, but says to update in that launcher and
-never downloads or replaces files. Release files already follow the Craft App Suite's naming
+`installed.json` (in its data folder: `%LOCALAPPDATA%\ArtCraft Launcher`, `~/Library/Application Support/ArtCraft
+Launcher`, `~/.local/share/artcraft-launcher`): `apps.shapecraft.path` for a `.app`, AppImage or unpacked folder it put
+somewhere, `releases.shapecraft.package` (the MSI's product code) for an MSI it installed. ShapeCraft then still
+checks, but says to update in that launcher and never downloads or replaces files. A copy installed any other way
+keeps updating itself, launcher or not. (The launcher's portable copy keeps its record beside itself, where
+ShapeCraft can't know to look: such a copy keeps updating itself too, which the launcher shows as a newer version.)
+
+The ArtCraft Launcher's stable channel takes only versions without a pre-release label (`0.15.0`, not `0.15.0-alpha`),
+and on macOS installs only a disk image signed with the Developer ID its catalog names. Release files already follow the Craft App Suite's naming
 (`shapecraft-<version>-<os>-<arch>[-portable].<ext>` and `SHA256SUMS.txt`), so a launcher can pick them as it picks
 the suite's own.
 

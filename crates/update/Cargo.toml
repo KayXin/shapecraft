@@ -12,5 +12,14 @@ sha2 = "0.10"
 # The platform's own certificate store, so a proxy or company certificate the system trusts works here too.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
+# Windows Installer's own API, for the update helper (msi.rs): which installed copy is this one, and for whom.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ApplicationInstallationAndServicing", "Win32_System_Registry"] }
+
+# The update helper: waits for ShapeCraft to close and puts the update in place (helper.rs).
+[[bin]]
+name = "shapecraft-update"
+path = "src/bin/shapecraft-update.rs"
+
 [lints]
 workspace = true
