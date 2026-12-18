@@ -94,7 +94,7 @@ fn resolve(name: &str, origin: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf> 
 }
 
 fn plist(version: &str) -> String {
-    let exts = ["shapr", "step", "stp", "iges", "igs", "x_t", "x_b", "stl", "obj"]
+    let exts = ["shapr", "step", "stp", "iges", "igs", "x_t", "x_b", "stl", "obj", "3mf", "dxf"]
         .iter()
         .map(|e| format!("\t\t\t\t<string>{e}</string>\n"))
         .collect::<String>();

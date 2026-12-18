@@ -779,8 +779,8 @@ fn shapr_sketch_constraints_go_out_and_come_back() {
         C::Coincident { a: E::Point { entity: 0, index: 0 }, b: E::origin_at(glam::DVec2::ZERO).unwrap() },
         C::Distance { a: E::Segment { entity: 0, index: 0 }, value: 30.0, along: shapecraft_doc::Along::Absolute, spot: None },
         C::Radius { a: E::Curve { entity: 2 }, value: 6.0, spot: None },
-        C::Angle { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 90.0 },
-        C::Angle { a: E::Segment { entity: 3, index: 0 }, b: E::Segment { entity: 4, index: 0 }, value: 150.0 },
+        C::Angle { a: E::Segment { entity: 0, index: 0 }, b: E::Segment { entity: 1, index: 0 }, value: 90.0, spot: None },
+        C::Angle { a: E::Segment { entity: 3, index: 0 }, b: E::Segment { entity: 4, index: 0 }, value: 150.0, spot: None },
     ];
     let mut k = k.clone();
     k.constraints = want.clone();

@@ -550,7 +550,7 @@ pub(crate) fn keep_sizes(constraints: &mut [Constraint], entities: &[SketchEntit
                 }
                 _ => {}
             },
-            Constraint::Angle { a, b, value } if edited(a.entity()) || edited(b.entity()) => {
+            Constraint::Angle { a, b, value, .. } if edited(a.entity()) || edited(b.entity()) => {
                 if let (Some(SketchEntity::Line { a: p, b: q }), Some(SketchEntity::Line { a: r, b: t })) =
                     (entities.get(a.entity() as usize), entities.get(b.entity() as usize))
                 {
@@ -912,7 +912,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             };
             // (Typed again, it's the angle that shows that changes.)
             let kept = sketch.constraints.iter().find_map(|c| match c {
-                Constraint::Angle { a, b, value } if [(ea, eb), (eb, ea)].contains(&(a.entity(), b.entity())) => Some(*value),
+                Constraint::Angle { a, b, value, .. } if [(ea, eb), (eb, ea)].contains(&(a.entity(), b.entity())) => Some(*value),
                 _ => None,
             });
             let (corner, d1, d2) = shapecraft_doc::constraints::angle_rays((p0, p1), (q0, q1), kept);
@@ -933,16 +933,17 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
                 a: shapecraft_doc::constraints::Element::Segment { entity: ea, index: 0 },
                 b: shapecraft_doc::constraints::Element::Segment { entity: eb, index: 0 },
                 value,
+                spot: None,
             }
         }
         _ => shapecraft_doc::constraints::constraint_for(kind, &sketch.entities, &ents).map_err(|m| EngineError::NotAvailable(m.into()))?,
     };
+    // A new value for a dimension that's already there replaces it, and shows where the old one did.
+    let c = keep_place(sketch, c);
     // A new angle between the same two lines replaces the old one, a right angle too.
     if let Constraint::Angle { a, b, .. } = c {
         sketch.constraints.retain(|o| !matches!(o, Constraint::Angle { a: x, b: y, .. } | Constraint::Perpendicular { a: x, b: y } if (*x == a && *y == b) || (*x == b && *y == a)));
     }
-    // A new value for a dimension that's already there replaces it, and shows where the old one did.
-    let c = keep_place(sketch, c);
     if let Constraint::Distance { a, .. } | Constraint::Radius { a, .. } = c {
         sketch.constraints.retain(|o| !matches!(o, Constraint::Distance { a: b, .. } | Constraint::Radius { a: b, .. } if *b == a));
     }
@@ -1369,6 +1370,7 @@ fn take_place(c: &mut Constraint, from: &Constraint) {
         (Constraint::Distance { spot, .. }, Constraint::Distance { spot: to, .. })
         | (Constraint::PointDistance { spot, .. }, Constraint::PointDistance { spot: to, .. }) => *spot = *to,
         (Constraint::Radius { spot, .. }, Constraint::Radius { spot: to, .. }) => *spot = *to,
+        (Constraint::Angle { spot, .. }, Constraint::Angle { spot: to, .. }) => *spot = *to,
         _ => {}
     }
 }
@@ -1377,6 +1379,14 @@ fn take_place(c: &mut Constraint, from: &Constraint) {
 fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
     if let Some(old) = sketch.constraints.iter().find(|o| o.same_dimension(&c)) {
         take_place(&mut c, old);
+        return c;
+    }
+    // An angle between the same lines the other way round keeps its place, counted from the other side.
+    if let Constraint::Angle { a, b, spot, .. } = &mut c
+        && let Some(Constraint::Angle { spot: Some(old), .. }) =
+            sketch.constraints.iter().find(|o| matches!(o, Constraint::Angle { a: x, b: y, .. } if (*a, *b) == (*y, *x)))
+    {
+        *spot = Some(shapecraft_doc::constraints::AngleSpot { out: old.out, along: 1.0 - old.along });
         return c;
     }
     let turned = |o: &&Constraint| matches!((&c, *o), (Constraint::PointDistance { a, b, .. }, Constraint::PointDistance { a: x, b: y, .. }) if (a, b) == (y, x));
@@ -1399,11 +1409,14 @@ fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             p.str("type")?;
         }
         let elements: Vec<Element> = p.parse("elements")?;
+        if let ("offset", &[source, copy]) = (kind, &elements[..]) {
+            return delete_offset(s, id, source, copy);
+        }
         Some(match (kind, &elements[..]) {
             ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: None },
             ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: None },
             ("radius", &[a]) => Constraint::Radius { a, value: 0.0, spot: None },
-            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0 },
+            ("angle", &[a, b]) => Constraint::Angle { a, b, value: 0.0, spot: None },
             _ => return Err(EngineError::BadParams("those aren't a dimension's kind and elements".into())),
         })
     } else {
@@ -1429,27 +1442,71 @@ fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({"constraints": sketch.constraints.len()}))
 }
 
-/// Puts a kept dimension's value somewhere else, identified by kind and ordered elements.
+/// Removes the offset that holds `copy` to `source`, whichever of its pairs they are. The copy stays where it is, its
+/// curves' touching ends joined to each other (the offset was what held them).
+fn delete_offset(s: &mut Session, id: ItemId, source: Element, copy: Element) -> Result<Value> {
+    use shapecraft_doc::constraints::points;
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    match sketch.constraints.iter().position(|c| holds_pair(c, source, copy)) {
+        Some(index) => {
+            let removed = sketch.constraints.remove(index);
+            let Constraint::Offset { pairs, .. } = removed else { return Ok(json!({"constraints": sketch.constraints.len()})) };
+            let size = sketch.entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+            let copies: BTreeSet<u32> = pairs.iter().map(|p| p.copy.entity()).collect();
+            // A line's or an arc's two ends.
+            let ends: Vec<(Element, DVec2)> = copies
+                .iter()
+                .filter_map(|&e| Some((e, sketch.entities.get(e as usize)?)))
+                .filter(|(_, c)| matches!(c, SketchEntity::Line { .. } | SketchEntity::Arc { .. }))
+                .flat_map(|(entity, c)| points(c).into_iter().take(2).zip(0..).map(move |(p, index)| (Element::Point { entity, index }, p)))
+                .collect();
+            for (k, &(a, p)) in ends.iter().enumerate() {
+                for &(b, q) in &ends[k + 1..] {
+                    let joined =
+                        |c: &Constraint| matches!(*c, Constraint::Coincident { a: x, b: y } if (x, y) == (a, b) || (x, y) == (b, a));
+                    if a.entity() != b.entity() && p.distance(q) < size * 1e-6 && !sketch.constraints.iter().any(joined) {
+                        sketch.constraints.push(Constraint::Coincident { a, b });
+                    }
+                }
+            }
+            Ok(json!({"constraints": sketch.constraints.len()}))
+        }
+        None if s.replaying => Ok(json!({})),
+        None => Err(EngineError::BadParams("there's no such dimension".into())),
+    }
+}
+
+/// Whether `c` is an offset with `copy` held to `source` in one of its pairs.
+fn holds_pair(c: &Constraint, source: Element, copy: Element) -> bool {
+    matches!(c, Constraint::Offset { pairs, .. } if pairs.iter().any(|p| (p.source, p.copy) == (source, copy)))
+}
+
+/// Puts a kept dimension's value somewhere else, identified by kind and ordered elements (an offset by one of its pairs).
 fn place_dimension(s: &mut Session, p: &Params) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams(m.into());
     let number = |key: &str| p.f64(key).and_then(|v| if v.abs() <= 1e9 { Ok(v) } else { Err(bad("that's too far away")) });
     let id = target_sketch(s, p)?;
     let els: Vec<Element> = p.parse("elements")?;
-    let along = number("along")?;
-    let on_line = || Ok::<_, EngineError>(Some(LineSpot { along, out: number("out")? }));
+    let on_line = || Ok::<_, EngineError>(Some(LineSpot { along: number("along")?, out: number("out")? }));
     let moved = match (p.str("kind")?, &els[..]) {
         ("distance", &[a]) => Constraint::Distance { a, value: 0.0, along: distance_type(p, "type")?, spot: on_line()? },
         ("point_distance", &[a, b]) => Constraint::PointDistance { a, b, value: 0.0, spot: on_line()? },
-        ("radius", &[a]) if along >= 0.0 => {
-            Constraint::Radius { a, value: 0.0, spot: Some(RoundSpot { angle: number("angle")?.to_radians(), along }) }
+        ("radius", &[a]) => {
+            Constraint::Radius { a, value: 0.0, spot: Some(RoundSpot { angle: number("angle")?.to_radians(), along: number("along")? }) }
         }
-        ("radius", &[_]) => return Err(bad("a diameter's value can't be past the center")),
-        ("distance" | "point_distance" | "radius", _) => return Err(bad("those aren't a dimension's elements")),
-        _ => return Err(bad("only a length, a distance or a diameter can be moved")),
+        ("angle", &[a, b]) => {
+            Constraint::Angle { a, b, value: 0.0, spot: Some(shapecraft_doc::AngleSpot { out: number("out")?, along: number("along")? }) }
+        }
+        ("offset", &[source, copy]) => return place_offset(s, id, (source, copy), number("t")?, number("out")?),
+        ("distance" | "point_distance" | "radius" | "angle" | "offset", _) => return Err(bad("those aren't a dimension's elements")),
+        _ => return Err(bad("only a length, a distance, a radius, an angle or an offset can be moved")),
     };
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-    // (An arc's radius and a line without a length have nowhere to go.)
-    let movable = moved.placed(&sketch.entities).is_some();
+    // (A line without a length has nowhere to go, nor a diameter's value past the center.)
+    let movable = moved.placed(&sketch.entities).is_some() || moved.placed_arc(&sketch.entities).is_some();
+    if !movable && !s.replaying && sketch.constraints.iter().any(|c| c.same_dimension(&moved)) {
+        return Err(bad("its value can't go there"));
+    }
     match sketch.constraints.iter_mut().enumerate().find(|(_, c)| movable && c.same_dimension(&moved)) {
         Some((index, c)) => {
             take_place(c, &moved);
@@ -1459,6 +1516,25 @@ fn place_dimension(s: &mut Session, p: &Params) -> Result<Value> {
         None if s.replaying => Ok(json!({})),
         None => Err(bad("there's no such dimension to move")),
     }
+}
+
+/// Puts an offset's value at `t` on the source of the pair it shows, `out` along its line (see `OffsetSpot`).
+fn place_offset(s: &mut Session, id: ItemId, (source, copy): (Element, Element), t: f64, out: f64) -> Result<Value> {
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let found = sketch.constraints.iter().position(|c| holds_pair(c, source, copy));
+    let (Some(index), Some(Constraint::Offset { pairs, value, .. })) = (found, found.and_then(|i| sketch.constraints.get(i))) else {
+        return if s.replaying { Ok(json!({})) } else { Err(EngineError::BadParams("there's no such dimension to move".into())) };
+    };
+    let pair = pairs.iter().position(|p| (p.source, p.copy) == (source, copy)).unwrap_or_default() as u32;
+    let at = shapecraft_doc::OffsetSpot { pair, t: Some(t), out: Some(out) };
+    let moved = Constraint::Offset { pairs: pairs.clone(), value: *value, at };
+    if moved.placed(&sketch.entities).is_none() {
+        return if s.replaying { Ok(json!({})) } else { Err(EngineError::BadParams("its value can't go there".into())) };
+    }
+    if let Some(c) = sketch.constraints.get_mut(index) {
+        *c = moved;
+    }
+    Ok(json!({ "constraint": index }))
 }
 
 fn target_sketch(s: &Session, p: &Params) -> Result<ItemId> {
@@ -1748,11 +1824,38 @@ fn trim(s: &mut Session, p: &Params) -> Result<Value> {
         .map_err(|m| EngineError::NotAvailable(m.into()))?;
     sketch.constraints = trimmed.constraints(&sketch.entities, &sketch.constraints);
     sketch.construction = trimmed.construction(&sketch.construction);
+    let kept = trimmed.kept();
     sketch.entities = trimmed.entities;
+    hold_cut_ends(sketch, kept);
     let count = sketch.entities.len();
     s.renumbered = Some(id);
     s.selection.retain(|pk| !matches!(pk, Pick::SketchEntity { sketch, .. } if *sketch == id));
     Ok(json!({ "sketch": id.0, "entities": count }))
+}
+
+/// Holds each end of what a trim left (`kept`) to the end of another drawn curve it lands on, so the two stay
+/// one corner when the sketch is solved again.
+fn hold_cut_ends(sketch: &mut shapecraft_doc::Sketch, kept: std::ops::Range<usize>) {
+    use shapecraft_doc::constraints::{Element, points};
+    use shapecraft_doc::sketch_ops::JOIN_TOL;
+    let ends = |e: &shapecraft_doc::SketchEntity| points(e).into_iter().take(2).collect::<Vec<_>>();
+    let mut held = Vec::new();
+    for piece in kept.clone() {
+        let Some(own) = sketch.entities.get(piece).map(ends) else { continue };
+        for (k, p) in own.into_iter().enumerate() {
+            let mut other =
+                sketch.entities.iter().enumerate().filter(|(j, _)| !kept.contains(j) && !sketch.construction.contains(&(*j as u32)));
+            let Some((j, i)) = other.find_map(|(j, e)| ends(e).iter().position(|q| q.distance(p) < JOIN_TOL).map(|i| (j, i))) else {
+                continue;
+            };
+            let (a, b) = (Element::Point { entity: piece as u32, index: k as u32 }, Element::Point { entity: j as u32, index: i as u32 });
+            let known = |c: &Constraint| matches!(*c, Constraint::Coincident { a: x, b: y } if (x == a && y == b) || (x == b && y == a));
+            if !sketch.constraints.iter().any(known) {
+                held.push(Constraint::Coincident { a, b });
+            }
+        }
+    }
+    sketch.constraints.extend(held);
 }
 
 /// Whether a corner cut off took the end that `c` links to a body off its edge.
@@ -2062,7 +2165,7 @@ fn hold_offset(sketch: &mut Sketch, sources: &[u32], first: u32, distance: f64, 
         (0..)
             .zip(&pairs)
             .filter_map(|(pair, p)| {
-                let spot = OffsetSpot { pair, t: Some(offset_spot(es, p.source, at)?) };
+                let spot = OffsetSpot { pair, t: Some(offset_spot(es, p.source, at)?), out: None };
                 Some((offset_ends(es, &held(spot))?.0.distance(at), spot))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))

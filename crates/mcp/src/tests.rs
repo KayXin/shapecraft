@@ -116,3 +116,61 @@ fn a_free_plugin_run_answers_at_once() {
     let r = tool(&mut s, "plugin_run", json!({ "plugin": "generative-render", "action": "generate" }));
     assert!(r["content"][0]["text"].as_str().unwrap().starts_with("2 pictures."), "{r}");
 }
+
+/// Several plugin runs at once: each gets a connection of its own, and a quick one is answered while a slow one still
+/// runs.
+#[test]
+fn plugin_runs_go_on_side_by_side() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().unwrap();
+                let mut slow = false;
+                let started = std::time::Instant::now();
+                for line in BufReader::new(stream).lines() {
+                    let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    let result = match req["method"].as_str().unwrap() {
+                        "plugins.run" => {
+                            assert_eq!(req["params"]["poll"], true);
+                            slow = req["params"]["action"] == "slow";
+                            json!({ "started": { "request": n } })
+                        }
+                        _ if slow && started.elapsed().as_millis() < 2500 => json!({ "state": "running", "progress": -1.0 }),
+                        _ => {
+                            json!({ "state": "done", "answer": { "message": if slow { "slow done" } else { "quick done" } }, "results": [] })
+                        }
+                    };
+                    writeln!(out, "{}", json!({ "id": req["id"], "result": result })).unwrap();
+                }
+            });
+        }
+    });
+    #[derive(Clone, Default)]
+    struct Out(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Out {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let call = |id: u32, action: &str| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "plugin_run", "arguments": { "plugin": "generative-render", "action": action } } })
+        .to_string()
+    };
+    let input = format!("{}\n{}\n", call(1, "slow"), call(2, "quick"));
+    let out = Out::default();
+    let mut s = Server::bridge(Arc::new(OcctKernel::new()), addr);
+    s.run(std::io::Cursor::new(input), out.clone()).unwrap();
+    let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    let ids: Vec<i64> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids, [2, 1], "the quick run comes back first: {text}");
+    assert!(text.contains("slow done") && text.contains("quick done"), "{text}");
+}

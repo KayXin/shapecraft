@@ -8,7 +8,7 @@ use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSRunningApplication,
 };
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
 use super::event_handler::EventHandler;
 use super::event_loop::{notify_windows_of_exit, stop_app_immediately, ActiveEventLoop, PanicInfo};
@@ -17,6 +17,9 @@ use super::{menu, WindowId, DEVICE_ID};
 use crate::event::{DeviceEvent, Event, StartCause, WindowEvent};
 use crate::event_loop::{ActiveEventLoop as RootActiveEventLoop, ControlFlow};
 use crate::window::WindowId as RootWindowId;
+
+/// ShapeCraft patch: files asked to be opened, not yet taken by the app.
+pub(crate) static OPENED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 #[derive(Debug)]
 pub(super) struct AppState {
@@ -69,6 +72,23 @@ declare_class!(
         #[method(applicationWillTerminate:)]
         fn app_will_terminate(&self, notification: &NSNotification) {
             self.will_terminate(notification)
+        }
+
+        // ShapeCraft patch: files the system asks the app to open (double-clicked in Finder, dropped on its Dock
+        // icon, "Open With"). They wait in `OPENED` for the app (`platform::macos::take_opened_files`), and the
+        // windows are marked for drawing so the app's next frame comes at once.
+        #[method(application:openURLs:)]
+        fn app_open_urls(&self, application: &NSApplication, urls: &NSArray<NSURL>) {
+            let paths = urls.iter().filter_map(|url| unsafe { url.path() }).map(|p| std::path::PathBuf::from(p.to_string()));
+            if let Ok(mut opened) = OPENED.lock() {
+                opened.extend(paths);
+            }
+            for window in application.windows().iter() {
+                if let Some(view) = window.contentView() {
+                    // SAFETY: on the main thread (a delegate method), on a view the window holds.
+                    unsafe { view.setNeedsDisplay(true) };
+                }
+            }
         }
     }
 );

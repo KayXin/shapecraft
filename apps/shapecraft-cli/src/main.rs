@@ -61,7 +61,7 @@ fn cli() -> Result<()> {
                 None => shapecraft_mcp::Server::headless(kernel),
             };
             let stdin = std::io::stdin();
-            server.run(stdin.lock(), std::io::stdout().lock())?;
+            server.run(stdin.lock(), std::io::stdout())?;
             Ok(())
         }
         Some("bench") => bench(kernel, arg(1).and_then(|n| n.parse().ok()).unwrap_or(600)),

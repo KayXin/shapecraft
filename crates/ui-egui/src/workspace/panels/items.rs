@@ -1242,6 +1242,7 @@ fn with_row(ws: &Workspace, order: &[shapecraft_doc::ItemId], id: shapecraft_doc
 mod rename_tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+    use shapecraft_doc::ItemId;
     use std::sync::Arc;
 
     fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
@@ -1382,6 +1383,112 @@ mod rename_tests {
             type_name(&ctx, &mut ws, "Lid");
             assert!(names(&ws).iter().any(|n| n == "Lid"), "row {i}: renamed, names now {:?}", names(&ws));
         }
+    }
+
+    fn edit_sketch_from_items(ctx: &egui::Context, ws: &mut Workspace, row: Pos2, sketch: ItemId) {
+        click(ctx, ws, row, PointerButton::Secondary);
+        let (id, at) = ws.item_menu.unwrap();
+        assert_eq!(id, sketch);
+        // Edit Sketch follows the first four menu entries.
+        click(ctx, ws, at + vec2(20.0, 24.0 * 4.0 + 12.0), PointerButton::Primary);
+        assert!(ws.item_menu.is_none());
+    }
+
+    #[test]
+    fn items_edit_sketch_rebuilds_the_existing_extrusion() {
+        let (ctx, mut ws, row) = setup();
+        let sketch = ws.session.doc.sketches[0].id;
+        let body = ws.session.doc.bodies[0].id;
+        let volume = |ws: &Workspace| {
+            let body = ws.session.doc.body(body).unwrap();
+            ws.session.kernel.mass_props(&body.shape).unwrap().volume
+        };
+        assert!((volume(&ws) - 500.0).abs() < 1e-6);
+
+        let at = row(&ws, 1);
+        edit_sketch_from_items(&ctx, &mut ws, at, sketch);
+        assert_eq!(ws.session.active_sketch, Some(sketch));
+        assert!(ws.session.doc.body(body).is_some());
+        assert_eq!(
+            ws.session.doc.future.first().map(|step| step.kind.as_str()),
+            Some("extrude"),
+            "the original extrusion should wait for the sketch edit"
+        );
+        ws.run("set_entity", json!({"sketch": sketch.0, "entity": 0, "value": {"type": "rectangle", "min": [0, 0], "max": [20, 10]}}))
+            .unwrap();
+        assert!((volume(&ws) - 1000.0).abs() < 1e-6);
+
+        edit_sketch_from_items(&ctx, &mut ws, at, sketch);
+        assert!(ws.session.editing_past());
+        assert!((volume(&ws) - 1000.0).abs() < 1e-6);
+        ws.run("exit_sketching", json!({})).unwrap();
+        assert!(ws.session.doc.future.is_empty());
+        let kinds: Vec<_> = ws.session.doc.history.iter().filter(|step| !step.quiet).map(|step| step.kind.as_str()).collect();
+        assert_eq!(kinds, ["sketch", "extrude"]);
+        assert!((volume(&ws) - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn items_edit_sketch_finishes_the_previous_sketch() {
+        let (ctx, mut ws, row) = setup();
+        let first = ws.session.doc.sketches[0].id;
+        ws.run("sketch", json!({"plane": "xy"})).unwrap();
+        let second = ws.session.active_sketch.unwrap();
+        ws.run("rectangle", json!({"corner": [40, 0], "opposite": [50, 10]})).unwrap();
+        ws.run("exit_sketching", json!({})).unwrap();
+
+        let second_row = row(&ws, 0);
+        edit_sketch_from_items(&ctx, &mut ws, second_row, second);
+        ws.run("circle", json!({"center": [70, 0], "radius": 2})).unwrap();
+        let first_row = row(&ws, 2);
+        edit_sketch_from_items(&ctx, &mut ws, first_row, first);
+        assert_eq!(ws.session.active_sketch, Some(first));
+        assert_eq!(ws.session.doc.future.first().map(|step| step.kind.as_str()), Some("extrude"));
+        ws.run("exit_sketching", json!({})).unwrap();
+        assert!(ws.session.doc.sketch(second).unwrap().entities.iter().any(|entity| {
+            matches!(entity, shapecraft_doc::SketchEntity::Circle { center, radius } if *center == glam::DVec2::new(70.0, 0.0) && *radius == 2.0)
+        }));
+    }
+
+    #[test]
+    fn items_edit_sketch_opens_a_sketch_kept_after_merging_steps() {
+        let (ctx, mut ws, row) = setup();
+        let sketch = ws.session.doc.sketches[0].id;
+        ws.run("merge_steps", json!({"keep_sketches": true})).unwrap();
+        let at = row(&ws, 1);
+        edit_sketch_from_items(&ctx, &mut ws, at, sketch);
+        assert_eq!(ws.session.active_sketch, Some(sketch));
+        assert!(ws.session.doc.future.is_empty());
+    }
+
+    #[test]
+    fn items_edit_sketch_respects_a_breakpoint() {
+        let (ctx, mut ws, row) = setup();
+        let sketch = ws.session.doc.sketches[0].id;
+        let doc = &mut ws.session.doc;
+        let sketch_step = doc.history.remove(0);
+        doc.future =
+            vec![shapecraft_doc::HistoryStep { kind: shapecraft_engine::history::BREAKPOINT.into(), ..Default::default() }, sketch_step];
+
+        let at = row(&ws, 1);
+        edit_sketch_from_items(&ctx, &mut ws, at, sketch);
+        assert_eq!(ws.session.active_sketch, None);
+        assert!(ws.session.at_breakpoint());
+    }
+
+    #[test]
+    fn items_edit_sketch_opens_the_first_step_for_the_same_sketch() {
+        let (ctx, mut ws, row) = setup();
+        let sketch = ws.session.doc.sketches[0].id;
+        ws.session.active_sketch = Some(sketch);
+        ws.run("circle", json!({"center": [50, 0], "radius": 2})).unwrap();
+        ws.run("exit_sketching", json!({})).unwrap();
+        assert_eq!(ws.session.doc.history.last().unwrap().sketch, Some(sketch));
+
+        let at = row(&ws, 1);
+        edit_sketch_from_items(&ctx, &mut ws, at, sketch);
+        assert_eq!(ws.session.active_sketch, Some(sketch));
+        assert_eq!(ws.session.doc.future.first().map(|step| step.kind.as_str()), Some("extrude"));
     }
 
     fn press(ctx: &egui::Context, ws: &mut Workspace, key: Key, modifiers: Modifiers) {

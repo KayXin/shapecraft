@@ -1273,7 +1273,7 @@ impl Workspace {
                     && sketch == sk.id
                     && let Some(SketchEntity::Arc { a, mid, b }) = sk.entities.get(entity as usize)
                 {
-                    self.paint_arc_dims(&painter, &sk.plane, *a, *mid, *b, false, None, false, None);
+                    self.paint_picked_sweep(&painter, &sk.plane, (*a, *mid, *b), self.sweep_at(sk, entity).as_ref());
                 }
             }
         }

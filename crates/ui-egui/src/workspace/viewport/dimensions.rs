@@ -4,13 +4,13 @@
 use egui::{Color32, Pos2, Stroke};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::constraints::{Element, keeps_gap, residuals};
+use shapecraft_doc::constraints::{Element, PlacedArc, keeps_gap, residuals};
 use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
 use super::paint::{
-    angle_dim, clear_of_rim, hit_linear, hit_span, hit_type, paint_plane_arc, paint_plane_arrow, paint_span, plain_dimension_galley,
-    plane_label, sized_dimension_galley, sketch_dimension, value_field,
+    angle_dim, clear_of_rim, hit_linear, hit_span, hit_type, paint_offset_leads, paint_plane_arc, paint_plane_arrow, paint_span,
+    plain_dimension_galley, plane_label, sized_dimension_galley, sketch_dimension, value_field,
 };
 use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
@@ -32,6 +32,8 @@ pub enum DimKind {
     PointDistance,
     /// A whole offset, from a curve to its copy (`DimEdit::pair`).
     Offset,
+    /// A picked arc's sweep. It only names the value, to move it: a click opens nothing.
+    Sweep,
 }
 
 impl DimKind {
@@ -88,9 +90,39 @@ pub(in crate::workspace) struct PointDim {
 /// An offset's one dimension on screen: the curve and the copy it runs between, its end on each, and its value's spot.
 pub(in crate::workspace) struct OffsetDim {
     pub sketch: ItemId,
+    /// The offset (its value is the one shown).
+    pub dimension: Constraint,
     pub pair: (Element, Element),
     pub value: f64,
     pub(super) span: PlaneSpan,
+    /// Once moved past a curve's end: from that end to the dimension line.
+    pub(super) leads: [Option<OffsetLead>; 2],
+}
+
+/// How a moved offset's dimension line is reached from a curve's end: round an arc's curve carried on, or straight on
+/// from a line's.
+#[derive(Clone, Copy)]
+pub(super) enum OffsetLead {
+    Round(PlaneArc),
+    Straight([DVec2; 2]),
+}
+
+/// A sweep's value: its degrees, without trailing zeros.
+pub(super) fn sweep_text(sweep: f64) -> String {
+    let mut text = format!("{:.4}", sweep.abs().to_degrees());
+    while text.contains('.') && (text.ends_with('0') || text.ends_with('.')) {
+        text.pop();
+    }
+    text.push('°');
+    text
+}
+
+/// The short way round `center` from `from` to `to`, at `from`'s distance: never more than half a turn.
+fn arc_between(center: DVec2, from: DVec2, to: DVec2) -> PlaneArc {
+    use std::f64::consts::{PI, TAU};
+    let start = (from - center).to_angle();
+    let sweep = ((to - center).to_angle() - start + PI).rem_euclid(TAU) - PI;
+    PlaneArc { center, start, sweep, radius: from.distance(center) }
 }
 
 pub(super) const ANGLE_RADIUS: f32 = 50.0;
@@ -109,6 +141,10 @@ pub(in crate::workspace) struct AngleDim {
     pub label: Pos2,
     /// From the end of each side that stops short of the corner, to the corner.
     pub(super) leads: [Option<[Pos2; 2]>; 2],
+    /// Where the arrows sit: the directions of the two sides (carried on past the corner in the opposite angle).
+    pub(super) sides: [f64; 2],
+    /// In the angle opposite: between the sides' continuations past the corner.
+    pub opposite: bool,
 }
 
 fn model_arc(a: DVec2, mid: DVec2, b: DVec2) -> Option<PlaneArc> {
@@ -154,12 +190,7 @@ impl Workspace {
                 value_field(painter, at, t);
             }
         } else {
-            let mut text = format!("{:.4}", geometry.sweep.abs().to_degrees());
-            while text.contains('.') && (text.ends_with('0') || text.ends_with('.')) {
-                text.pop();
-            }
-            text.push('°');
-            plane_label(painter, &projection, label, plain_dimension_galley(painter, &text), live, false);
+            plane_label(painter, &projection, label, plain_dimension_galley(painter, &sweep_text(geometry.sweep)), live, false);
         }
 
         let rtext = format!("R {}", format_length(geometry.radius, self.session.doc.units));
@@ -181,6 +212,59 @@ impl Workspace {
         {
             paint_span(self, painter, span, &rtext, field, false);
         }
+    }
+
+    /// A picked arc's sweep, where its value was moved or else where it shows unmoved.
+    pub(super) fn paint_picked_sweep(
+        &self,
+        painter: &egui::Painter,
+        pl: &SketchPlane,
+        (a, mid, b): (DVec2, DVec2, DVec2),
+        moved: Option<&PlacedArc>,
+    ) {
+        let Some(pa) = moved else {
+            self.paint_arc_dims(painter, pl, a, mid, b, false, None, false, None);
+            return;
+        };
+        let (Some(geometry), Some(projection)) = (model_arc(a, mid, b), PlaneProjection::new(self, *pl, pa.center)) else { return };
+        // The dimension arc runs just inside the value, on past a side to it; extension lines lead out (or in) to it
+        // from the arc's ends, and its arrows stay on them.
+        let mm = projection.mm_per_point;
+        let rr = (pa.radius - 9.0 * mm).max(6.0 * mm);
+        let beyond = if rr >= geometry.radius { rr + 5.0 * mm } else { rr - 5.0 * mm };
+        let white = Stroke::new(1.0, Color32::WHITE);
+        let at = |t: f64, r: f64| pa.center + DVec2::from_angle(t) * r;
+        for side in pa.sides {
+            if let (Some(p), Some(q)) = (projection.project(at(side, geometry.radius)), projection.project(at(side, beyond))) {
+                painter.line_segment([p, q], white);
+            }
+        }
+        if let Some(path) = (PlaneArc { center: pa.center, start: pa.start, sweep: pa.sweep, radius: rr }).project(&projection, 48) {
+            painter.add(egui::Shape::line(path, white));
+        }
+        let turn = (pa.sides[1] - pa.sides[0]).signum();
+        for (side, sign) in [(pa.sides[0], 1.0), (pa.sides[1], -1.0)] {
+            paint_plane_arrow(painter, &projection, at(side, rr), DVec2::from_angle(side).perp() * (turn * sign));
+        }
+        if let Some(label) = self.sweep_label(pl, (a, mid, b), Some(pa)) {
+            plane_label(painter, &projection, label, plain_dimension_galley(painter, &sweep_text(pa.sides[1] - pa.sides[0])), false, false);
+        }
+    }
+
+    /// A picked arc's sweep value as drawn: unmoved, just outside the middle of its dimension arc 45 points out; moved,
+    /// where it was put.
+    pub(super) fn sweep_label(
+        &self,
+        pl: &SketchPlane,
+        (a, mid, b): (DVec2, DVec2, DVec2),
+        moved: Option<&PlacedArc>,
+    ) -> Option<PlaneLabel> {
+        if let Some(pa) = moved {
+            return Some(PlaneLabel { anchor: pa.label, along: (pa.label - pa.center).normalize_or_zero().perp() });
+        }
+        let geometry = model_arc(a, mid, b)?;
+        let mm = PlaneProjection::new(self, *pl, geometry.center)?.mm_per_point;
+        Some(PlaneArc { radius: geometry.radius + mm * 45.0, ..geometry }.label(mm * 9.0))
     }
 
     fn arc_leader(&self, plane: SketchPlane, geometry: PlaneArc, chars: usize) -> Option<PlaneSpan> {
@@ -246,6 +330,19 @@ impl Workspace {
         })
     }
 
+    /// Where a moved angle is drawn: while dragged, as it was moved, or as one shown for picked lines was left.
+    pub(super) fn moved_arc(&self, sk: &Sketch, dimension: &Constraint) -> Option<shapecraft_doc::constraints::PlacedArc> {
+        if let Some(drag) = self.label_drag.as_ref().filter(|d| !d.idle && d.sketch == sk.id && d.dimension.same_dimension(dimension))
+            && let Some(at) = drag.dimension.placed_arc(&sk.entities)
+        {
+            return Some(at);
+        }
+        dimension.placed_arc(&sk.entities).or_else(|| {
+            let spot = self.label_spots.iter().find(|(id, c)| *id == sk.id && c.same_dimension(dimension))?;
+            spot.1.placed_arc(&sk.entities)
+        })
+    }
+
     /// A moved length or distance in its sketch's plane. The text keeps off the extension lines: wholly past one, or
     /// between them (in the middle where it doesn't fit).
     pub(super) fn moved_line(&self, sk: &Sketch, dimension: &Constraint) -> Option<LinearDim> {
@@ -292,8 +389,36 @@ impl Workspace {
         match line {
             DimLine::Linear(l) => *l = self.moved_line(sk, dimension).unwrap_or(*l),
             DimLine::Span(s) if s.style == SpanStyle::Diameter => *s = self.moved_span(sk, dimension).unwrap_or(*s),
+            DimLine::Span(s) if s.style == SpanStyle::Leader || s.style == SpanStyle::ArcLeader => {
+                *s = self.moved_leader(sk, dimension).unwrap_or(*s);
+            }
             DimLine::Span(_) => {}
         }
+    }
+
+    /// An arc's radius where its value was moved (see [`Self::moved`]).
+    pub(super) fn moved_leader(&self, sk: &Sketch, dimension: &Constraint) -> Option<PlaneSpan> {
+        let Constraint::Radius { a, .. } = dimension else { return None };
+        let Some(SketchEntity::Arc { a: p, mid, b }) = sk.entities.get(a.entity() as usize) else { return None };
+        let (center, _) = shapecraft_doc::circle_through(*p, *mid, *b)?;
+        self.leader_span(sk.plane, center, &self.moved(sk, dimension)?)
+    }
+
+    /// A radius on the leader `at` round `center`, with the thin arc from its rim point to the end of the curve.
+    pub(super) fn leader_span(&self, plane: SketchPlane, center: DVec2, at: &PlacedDimension) -> Option<PlaneSpan> {
+        let projection = PlaneProjection::new(self, plane, at.label)?;
+        // A value dropped on or near the rim leaves no line to draw from it: the line then starts at the center.
+        let mut line = at.line;
+        if projection.project(line[0])?.distance(projection.project(line[1])?) < 12.0 {
+            line[0] = center;
+        }
+        let mut span = PlaneSpan::new(self, plane, line, SpanStyle::Moved, 0)?;
+        (span.text.anchor, span.label) = (at.label, projection.project(at.label)?);
+        let [rim, end] = at.ends;
+        if rim.distance(end) > 1e-9 {
+            span.arc = Some(arc_between(center, rim, end));
+        }
+        Some(span)
     }
 
     /// Makes room for a kept dimension's lock while it shows: a length's value steps back along its line, a
@@ -307,6 +432,17 @@ impl Workspace {
                     let at = l.model_label - reading * (10.0 * projection.mm_per_point);
                     if let Some(on_screen) = projection.project(at) {
                         (l.model_label, l.label) = (at, on_screen);
+                    }
+                }
+            }
+            // An offset's value steps back along its line as a length's does.
+            DimLine::Span(s) if s.style == SpanStyle::Offset => {
+                if let Some(projection) = PlaneProjection::new(self, s.plane, s.text.anchor)
+                    && let Some(reading) = projection.reading(s.text)
+                {
+                    let at = s.text.anchor - reading * (10.0 * projection.mm_per_point);
+                    if let Some(on_screen) = projection.project(at) {
+                        (s.text.anchor, s.label) = (at, on_screen);
                     }
                 }
             }
@@ -403,6 +539,7 @@ impl Workspace {
                                 if let Some(geometry) = model_arc(*a, *mid, *b) {
                                     let chars = format!("R {}", format_length(value, self.session.doc.units)).chars().count();
                                     if let Some(span) = PlaneSpan::new(self, sk.plane, [geometry.center, *a], SpanStyle::Leader, chars) {
+                                        let span = self.moved_leader(sk, c).unwrap_or(span);
                                         dims.push(Dim {
                                             sketch: sk.id,
                                             entity,
@@ -488,7 +625,14 @@ impl Workspace {
                 .dim_edit
                 .filter(|e| e.kind == DimKind::Offset && e.sketch == d.sketch && e.pair == Some(d.pair))
                 .map(|_| self.numeric.as_deref().unwrap_or(""));
-            paint_span(self, painter, d.span, &format_length(d.value, units), typed, false);
+            let mut line = DimLine::Span(d.span);
+            if worn(d.sketch, &d.dimension) {
+                self.room_for_lock(&mut line);
+            }
+            if let DimLine::Span(span) = line {
+                paint_offset_leads(self, painter, span.plane, d.leads);
+                paint_span(self, painter, span, &format_length(d.value, units), typed, false);
+            }
         }
         for a in self.angle_dims() {
             let typed = self
@@ -521,7 +665,7 @@ impl Workspace {
                 .constraints
                 .iter()
                 .filter_map(|c| {
-                    if let shapecraft_doc::Constraint::Angle { a, b, value } = c {
+                    if let shapecraft_doc::Constraint::Angle { a, b, value, .. } = c {
                         Some((a.entity(), b.entity(), Some(*value)))
                     } else {
                         None
@@ -548,8 +692,21 @@ impl Workspace {
                     continue;
                 }
                 let degrees = shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees();
-                let arc = PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
-                let text = arc.label(14.0 * projection.mm_per_point);
+                let mut arc =
+                    PlaneArc { center: c, start: u1.to_angle(), sweep, radius: f64::from(ANGLE_RADIUS) * projection.mm_per_point };
+                let mut text = arc.label(14.0 * projection.mm_per_point);
+                let (mut sides, mut opposite) = ([arc.start, arc.start + arc.sweep], false);
+                let side = |entity| Element::Segment { entity, index: 0 };
+                let bare = Constraint::Angle { a: side(a), b: side(b), value: degrees, spot: None };
+                let kept_angle = sk.constraints.iter().find(|c| c.same_dimension(&bare)).unwrap_or(&bare);
+                if let Some(at) = self.moved_arc(sk, kept_angle) {
+                    // The value sits just outside its arc, as it does unmoved.
+                    let radius = (at.radius - 14.0 * projection.mm_per_point).max(6.0 * projection.mm_per_point);
+                    arc = PlaneArc { center: at.center, start: at.start, sweep: at.sweep, radius };
+                    let ray = (at.label - at.center).normalize_or_zero();
+                    text = PlaneLabel { anchor: at.label, along: ray.perp() };
+                    (sides, opposite) = (at.sides, at.opposite);
+                }
                 if let (Some(label), Some(path)) = (projection.project(text.anchor), arc.project(&projection, 32)) {
                     // Thin lines from sides that stop short of the corner to it.
                     let lead = |p: DVec2, q: DVec2, d: DVec2| {
@@ -558,7 +715,20 @@ impl Workspace {
                         short.then(|| Some([projection.project(near)?, projection.project(c)?])).flatten()
                     };
                     let leads = [lead(*p, *q, d1), lead(*r, *t, d2)];
-                    out.push(AngleDim { sketch: sk.id, first: a, second: b, degrees, plane: sk.plane, arc, path, text, label, leads });
+                    out.push(AngleDim {
+                        sketch: sk.id,
+                        first: a,
+                        second: b,
+                        degrees,
+                        plane: sk.plane,
+                        arc,
+                        path,
+                        text,
+                        label,
+                        leads,
+                        sides,
+                        opposite,
+                    });
                 }
             }
         }
@@ -667,10 +837,33 @@ impl Workspace {
                 else {
                     continue;
                 };
-                if let Some(span) = PlaneSpan::new(self, sk.plane, [from, to], SpanStyle::Offset, 0)
-                    && span.ends[0].distance(span.ends[1]) >= 2.0
+                let Some(mut span) = PlaneSpan::new(self, sk.plane, [from, to], SpanStyle::Offset, 0) else { continue };
+                let mut leads = [None, None];
+                if let Some(placed) = self.moved(sk, c)
+                    && let Some(moved) = PlaneSpan::new(self, sk.plane, placed.line, SpanStyle::Offset, 0)
+                    && let Some(projection) = PlaneProjection::new(self, sk.plane, placed.label)
+                    && let Some(text) = projection.lifted_label(PlaneLabel { anchor: placed.label, along: moved.text.along }, 9.0)
+                    && let Some(label) = projection.project(text.anchor)
                 {
-                    out.push(OffsetDim { sketch: sk.id, pair: (pair.source, pair.copy), value: *value, span });
+                    span = PlaneSpan { text, label, ..moved };
+                    // An arc's curves carry on round its center; a line's run straight on.
+                    let center = match sk.entities.get(pair.source.entity() as usize) {
+                        Some(SketchEntity::Arc { a, mid, b }) => shapecraft_doc::circle_through(*a, *mid, *b).map(|(c, _)| c),
+                        _ => None,
+                    };
+                    for (k, lead) in leads.iter_mut().enumerate() {
+                        let (start, end) = (placed.ends[k], placed.line[k]);
+                        if start.distance(end) > 1e-9 {
+                            *lead = Some(match center {
+                                Some(c) => OffsetLead::Round(arc_between(c, start, end)),
+                                None => OffsetLead::Straight([start, end]),
+                            });
+                        }
+                    }
+                }
+                if span.ends[0].distance(span.ends[1]) >= 2.0 {
+                    let pair = (pair.source, pair.copy);
+                    out.push(OffsetDim { sketch: sk.id, dimension: c.clone(), pair, value: *value, span, leads });
                 }
             }
         }
@@ -886,7 +1079,7 @@ impl Workspace {
                                 label: span.label,
                                 line: DimLine::Span(span),
                                 prefix: "R ",
-                                dimension: None,
+                                dimension: Some(Constraint::Radius { a: Element::Curve { entity }, value: 0.0, spot: None }),
                             });
                         }
                     }
@@ -895,6 +1088,13 @@ impl Workspace {
             }
         }
         for d in &mut out {
+            // A circle shown as R and an ellipse's half-axes have no dimension of their own to keep where their value went.
+            if d.dimension.is_none()
+                && matches!(d.kind, DimKind::Radius | DimKind::EllipseX | DimKind::EllipseY)
+                && let Some(span) = self.shape_leader(sk, d.entity, d.kind)
+            {
+                (d.line, d.label) = (DimLine::Span(span), span.label);
+            }
             if let Some(c) = d.dimension.clone() {
                 self.moved_to(sk, &c, &mut d.line);
                 d.label = match d.line {
@@ -2067,7 +2267,10 @@ mod moved_tests {
     #[test]
     fn a_polygon_takes_its_inner_radius() {
         use crate::workspace::badges::Badge;
-        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 4, "angle": 0}])]);
+        // Left of the middle: with History open its radius's "Type" would lie under the constraint column's labels.
+        let (mut ws, ctx) = sketch(&[json!(["polygon", {"center": [-15, 0], "radius": 10, "sides": 4, "angle": 0}])]);
+        // The columns slide in unless the system's Reduce Motion is on: let them settle, as they would before a click.
+        super::super::in_app::pass(&ctx, &mut ws, 2.0);
         let sketch = ws.session.active_sketch.unwrap();
         let badge = Badge::RadiusType { sketch, entity: 0 };
         let radius = |ws: &Workspace| ws.shown_entity_dims().into_iter().chain(ws.driving_dims().0).find(|d| d.kind == DimKind::Radius);
@@ -2076,7 +2279,7 @@ mod moved_tests {
         let DimLine::Span(span) = radius(&ws).unwrap().line else { panic!() };
         let at = PlaneProjection::new(&ws, span.plane, DVec2::ZERO).unwrap().project(span.badge.unwrap().anchor).unwrap();
         tap(&ctx, &mut ws, at);
-        assert_eq!(ws.badge_menu.map(|m| m.0), Some(badge));
+        assert_eq!(ws.badge_menu.map(|m| m.0), Some(badge), "Type at {at:?}");
         assert_eq!(ws.badge_current(badge), Some(0));
         ws.badge_menu = None;
         ws.badge_pick(badge, 1);

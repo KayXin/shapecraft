@@ -29,9 +29,9 @@ permissions are shown before you add it.
   (talking to services), and heavy picture work (decoding, scaling, compositing) is done by the host natively.
 - **Three functions.** A plugin exports `start`, `panel(id, values)` (describe a panel as JSON) and
   `run(action, values)` (do something when a button is pressed or a command runs).
-- **Two instances.** Each plugin runs twice, side by side: one answers panels, one runs actions. A minute-long
-  generation never freezes its settings. Whatever needs to survive goes in settings (`setting`/`set-setting`),
-  which both instances share.
+- **Instances side by side.** One instance answers panels; actions get instances of their own, so a minute-long
+  generation never freezes the settings, and several actions run at once (up to 8 per plugin; more wait their turn).
+  Each instance has its own memory: whatever needs to survive or be shared goes in settings (`setting`/`set-setting`).
 - **Never crash.** A panic, a runaway loop (Cancel or a time limit stops it) or running out of memory (1 GB) ends
   only that call. The plugin restarts fresh and the app carries on.
 - **Versions.** A plugin names the API it was built for (`api = "0.1"`). In 0.x every minor version may change the

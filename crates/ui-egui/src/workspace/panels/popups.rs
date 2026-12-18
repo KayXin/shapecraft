@@ -670,13 +670,23 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 ws.item_menu = None;
             }
             Some("Edit Sketch") => {
-                ws.session.active_sketch = Some(id);
-                if let Some(sk) = ws.session.doc.sketch_mut(id) {
-                    sk.visible = true;
-                    let plane = sk.plane;
-                    ws.focus_plane_public(plane);
-                }
                 ws.item_menu = None;
+                if ws.session.active_sketch == Some(id) {
+                    if let Some(sk) = ws.session.doc.sketch(id) {
+                        ws.focus_plane(sk.plane);
+                    }
+                } else if ws.session.active_sketch.is_none() || ws.run("exit_sketching", json!({})).is_some() {
+                    let doc = &ws.session.doc;
+                    let step = doc.history.iter().chain(&doc.future).position(|step| step.kind == "sketch" && step.sketch == Some(id));
+                    if let Some(step) = step {
+                        ws.edit_sketch_step(step);
+                    } else if let Some(sk) = ws.session.doc.sketch_mut(id) {
+                        sk.visible = true;
+                        let plane = sk.plane;
+                        ws.session.active_sketch = Some(id);
+                        ws.focus_plane(plane);
+                    }
+                }
             }
             Some("New Folder with Item") => {
                 ws.new_folder_with_selection(Some(id));

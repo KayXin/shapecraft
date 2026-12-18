@@ -46,3 +46,7 @@ takes the records as it draws. Touched for it: `state.rs`, `seat/mod.rs`, `types
 Wayland, KDE's global menu (#97): `types/kwin_appmenu.rs` tells the compositor where the app's menus are
 (`org_kde_kwin_appmenu`) for every new window, once the app said so with `platform::wayland::set_app_menu`. Touched for
 it: `state.rs`, `window/mod.rs`, `types/mod.rs`.
+
+macOS (later, #182): `src/platform_impl/macos/app_state.rs` answers `application:openURLs:` (files double-clicked in
+Finder, dropped on the Dock icon, "Open With"): the paths wait in `OPENED` and the windows are marked for drawing;
+the app takes them with `platform::macos::take_opened_files()`. Needs objc2-foundation's `NSURL` feature.

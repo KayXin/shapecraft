@@ -267,8 +267,31 @@ impl Workspace {
                 }
             }
             if let Some((_, p, i)) = on {
+                // On a line, level with or plumb under a key point: where the guide crosses it, so a line ended on
+                // an axis comes out level. ponytail: lines only; arcs and circles keep the plain nearest point.
+                let mut guide: Option<(f64, DVec2, DVec2)> = None;
+                if self.snap_opts.guide_lines
+                    && let Some(&SketchEntity::Line { a, b }) = entities.get(i as usize)
+                {
+                    for k in &keys {
+                        for axis in 0..2 {
+                            let (da, db) = (a[axis] - k[axis], b[axis] - k[axis]);
+                            if da * db > 0.0 || (da - db).abs() < 1e-12 {
+                                continue;
+                            }
+                            let q = a + (b - a) * (da / (da - db));
+                            if let Some(dpx) = screen_dist(q)
+                                && dpx < align_px
+                                && guide.is_none_or(|(g, ..)| dpx < g)
+                            {
+                                guide = Some((dpx, q, *k));
+                            }
+                        }
+                    }
+                }
+                let (p, guides) = guide.map_or((p, Vec::new()), |(_, q, k)| (q, vec![(k, q)]));
                 let i = orig.get(i as usize).map_or(i, |&k| k as u32);
-                return Some(Snap { p, point: true, guides: Vec::new(), name: Some("Edge"), curve: Some(i), body_edge: None });
+                return Some(Snap { p, point: true, guides, name: Some("Edge"), curve: Some(i), body_edge: None });
             }
         }
         if self.snap_opts.guide_points && (self.curve_drag.is_none() || dragged.is_some()) {

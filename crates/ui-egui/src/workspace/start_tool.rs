@@ -679,7 +679,7 @@ impl Workspace {
                     })
                     .collect();
                 if self.variant("Offset Edge") == 1 {
-                    self.select_chains();
+                    self.select_offset_chain(self.last_hit);
                 }
                 match tools::OffsetEdgeTool::from_selection(&self.session, self.last_hit)
                     .or_else(|| tools::OffsetEdgeTool::from_face(&self.session))
@@ -687,6 +687,11 @@ impl Workspace {
                     Some(mut t) => {
                         if !picked.is_empty() {
                             t.picked = picked;
+                        }
+                        // A region it offsets is outlined in orange by the tool, not picked: the sketch's column
+                        // stays, as observed.
+                        if t.region.is_some() {
+                            self.session.selection.retain(|p| !matches!(p, Pick::Region { .. }));
                         }
                         self.remember("offset_edge");
                         self.tool = Tool::OffsetEdge(t);

@@ -721,6 +721,8 @@ impl Workspace {
 
     fn click_at(&mut self, c: Pos2, shift: bool) {
         self.items_focus = false;
+        // A click that starts something new hides the last shape's sizes (one that finishes a shape shows its own).
+        self.just_drawn.clear();
         // A fillet's Edge ▸ Edit...: a click on an edge of its body picks it or lets it go; nothing else is picked.
         if let Some(ed) = self.edge_edit.as_ref() {
             let body = ed.body;
@@ -3163,6 +3165,68 @@ mod offset_edge_tests {
         }
     }
 
+    /// Chain from one curve of a split outline takes the outline of the region on the side clicked (the divider
+    /// with it, only that region's part of a side running past it); from the divider, every connected curve. A
+    /// construction line is left out either way.
+    #[test]
+    fn chain_takes_the_region_beside_the_clicked_part() {
+        let split = || {
+            sketching(&[
+                ("rectangle", json!({"corner": [0, 0], "opposite": [40, 20]})),
+                ("line", json!({"a": [20, 0], "b": [20, 20]})),
+                ("line", json!({"a": [-5, 25], "b": [45, 25]})),
+                ("make_construction", json!({"entities": [5]})),
+            ])
+        };
+        for (x, y) in [(30.0, 0.0), (10.0, 0.0), (40.0, 10.0)] {
+            for tool_first in [true, false] {
+                let mut ws = split();
+                ws.variants.insert("Offset Edge".into(), 1);
+                if tool_first {
+                    ws.start_tool(ToolKind::OffsetEdge);
+                    click(&mut ws, x, y);
+                } else {
+                    click(&mut ws, x, y);
+                    ws.start_tool(ToolKind::OffsetEdge);
+                }
+                let t = running(&ws);
+                let sk = ws.session.active_sketch().unwrap();
+                let region = t.region.unwrap_or_else(|| panic!("({x}, {y}) {tool_first}: a region, got {:?}", t.entities));
+                // Outlined by the tool, not picked: the sketch's column stays.
+                assert!(!ws.session.selection.iter().any(|p| matches!(p, shapecraft_doc::Pick::Region { .. })), "({x}, {y})");
+                let mut curves = sk.region_entities(region);
+                curves.sort_unstable();
+                assert!(curves.contains(&4) && !curves.contains(&5), "({x}, {y}): {curves:?}");
+                // Outwards by 2: a 24 × 24 square around that half.
+                let (command, params) = t.request(&ws.session, 2.0);
+                let lo = if x < 20.0 { -2.0 } else { 18.0 };
+                let out = ws.session.preview(command, &params).unwrap();
+                let ends: Vec<glam::DVec2> = out.sketches.iter().flat_map(|s| s.entities.iter().skip(6)).flat_map(|e| e.ends()).collect();
+                assert!(!ends.is_empty(), "({x}, {y}): something offset");
+                for p in &ends {
+                    assert!((lo - 1e-6..=lo + 24.0 + 1e-6).contains(&p.x) && (-2.0 - 1e-6..=22.0 + 1e-6).contains(&p.y), "({x}, {y}): {p}");
+                }
+            }
+        }
+        // Switching from Single to Chain and back.
+        let mut ws = split();
+        ws.start_tool(ToolKind::OffsetEdge);
+        click(&mut ws, 30.0, 0.0);
+        assert_eq!((running(&ws).region, running(&ws).entities.clone()), (None, vec![0]));
+        ws.badge_pick(Badge::OffsetType, 1);
+        assert!(running(&ws).region.is_some(), "Chain: {:?}", running(&ws).entities);
+        ws.badge_pick(Badge::OffsetType, 0);
+        assert_eq!((running(&ws).region, running(&ws).entities.clone()), (None, vec![0]));
+        let mut ws = split();
+        ws.variants.insert("Offset Edge".into(), 1);
+        ws.start_tool(ToolKind::OffsetEdge);
+        click(&mut ws, 20.0, 10.0);
+        let t = running(&ws);
+        let mut curves = t.entities.clone();
+        curves.sort_unstable();
+        assert_eq!((t.region, curves), (None, vec![0, 1, 2, 3, 4]), "the divider takes everything connected");
+    }
+
     #[test]
     fn changing_the_offset_type_keeps_the_handle() {
         let mut ws = with_outline();
@@ -3628,5 +3692,45 @@ mod open_step_click_tests {
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert_eq!(ws.history.open, Some(step));
         assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod hiding_sizes {
+    use egui::pos2;
+
+    use super::super::in_app::{pass, sketch_with, tap};
+    use crate::workspace::Workspace;
+    use crate::workspace::tools::Tool;
+
+    /// An open sketch with a rectangle just drawn with the Rectangle tool, its sizes up and the tool still waiting. Clicks a
+    /// second apart (two within egui's double-click time are one double-click), left of the constraint column.
+    fn just_drew_a_rectangle() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = sketch_with(&[]);
+        ws.tool = Tool::Rectangle { first: None };
+        tap(&ctx, &mut ws, pos2(520.0, 500.0));
+        pass(&ctx, &mut ws, 1.0);
+        tap(&ctx, &mut ws, pos2(660.0, 400.0));
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!(ws.session.active_sketch().unwrap().entities.len(), 4);
+        assert!(!ws.just_drawn.is_empty() && !ws.entity_dims().is_empty(), "its sizes show");
+        (ws, ctx)
+    }
+
+    #[test]
+    fn the_next_shapes_first_click_hides_the_last_ones_sizes() {
+        let (mut ws, ctx) = just_drew_a_rectangle();
+        tap(&ctx, &mut ws, pos2(560.0, 650.0));
+        assert!(matches!(ws.tool, Tool::Rectangle { first: Some(_) }), "the next one started");
+        assert!(ws.just_drawn.is_empty() && ws.entity_dims().is_empty());
+    }
+
+    #[test]
+    fn a_click_on_empty_canvas_hides_the_last_shapes_sizes() {
+        let (mut ws, ctx) = just_drew_a_rectangle();
+        ws.tool = Tool::Idle;
+        tap(&ctx, &mut ws, pos2(560.0, 650.0));
+        assert!(ws.just_drawn.is_empty() && ws.entity_dims().is_empty());
     }
 }

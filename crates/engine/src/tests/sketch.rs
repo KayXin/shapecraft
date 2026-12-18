@@ -586,6 +586,70 @@ fn an_angle_dimension_turns_the_second_line_about_the_corner() {
     }
 }
 
+#[allow(clippy::panic)]
+fn ends_of(e: &shapecraft_doc::SketchEntity) -> (glam::DVec2, glam::DVec2) {
+    let shapecraft_doc::SketchEntity::Line { a, b } = *e else { panic!("still a line") };
+    (a, b)
+}
+
+fn sketch_error(s: &Session) -> f64 {
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    shapecraft_doc::constraints::error(&sk.entities, &sk.constraints)
+}
+
+fn angle_between(first: &shapecraft_doc::SketchEntity, second: &shapecraft_doc::SketchEntity, value: f64) -> f64 {
+    let (_, d1, d2) = shapecraft_doc::constraints::angle_rays(ends_of(first), ends_of(second), Some(value));
+    shapecraft_doc::constraints::ray_angle(d1, d2).to_degrees()
+}
+
+#[test]
+fn a_wide_angle_between_lines_apart_holds_and_survives_an_edit() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-20, 5], "b": [-5, 0]})).unwrap();
+    s.execute("line", &json!({"a": [-2, 5], "b": [2, -15]})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 150, "entities": [0, 1]})).unwrap();
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    assert!((angle_between(&sk.entities[0], &sk.entities[1], 150.0) - 150.0).abs() < 1e-6);
+    assert!(sketch_error(&s) < 1e-6);
+    let id = s.active_sketch.unwrap();
+    s.execute("set_entity", &json!({"sketch": id.0, "entity": 0, "value": {"type": "line", "a": [-20, 8], "b": [-5, 0]}})).unwrap();
+    // Editing a line re-measures a kept angle; the sketch stays solved.
+    assert!(sketch_error(&s) < 1e-6);
+}
+
+#[test]
+fn a_wide_angle_between_lines_apart_is_kept_or_refused_never_shrinks_them() {
+    for v in [170.0, 175.0, 179.0] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+        s.execute("line", &json!({"a": [20, 5], "b": [20, -5]})).unwrap();
+        if s.execute("constrain", &json!({"kind": "angle", "value": v, "entities": [0, 1]})).is_err() {
+            continue;
+        }
+        let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+        let ((p0, p1), (q0, q1)) = (ends_of(&sk.entities[0]), ends_of(&sk.entities[1]));
+        assert!((p0.distance(p1) - 10.0).abs() < 1e-6 && (q0.distance(q1) - 10.0).abs() < 1e-6, "{v}: lengths kept");
+        assert!((angle_between(&sk.entities[0], &sk.entities[1], v) - v).abs() < 1e-6, "{v}: reads the value");
+    }
+}
+
+#[test]
+fn a_kept_angle_between_lines_apart_holds_when_the_first_line_is_resized() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [0, 0]})).unwrap();
+    s.execute("line", &json!({"a": [-10, 7], "b": [3, 2]})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "value": 30, "entities": [0, 1]})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "value": 14, "entities": [0]})).unwrap();
+    let sk = s.doc.sketch(s.active_sketch.unwrap()).unwrap();
+    let (p0, p1) = ends_of(&sk.entities[0]);
+    assert!((p0.distance(p1) - 14.0).abs() < 1e-6);
+    assert!((angle_between(&sk.entities[0], &sk.entities[1], 30.0) - 30.0).abs() < 1e-6);
+    assert!(sketch_error(&s) < 1e-6);
+}
+
 #[test]
 fn point_distances_between_points_and_to_a_line() {
     use shapecraft_doc::SketchEntity;
@@ -2322,7 +2386,7 @@ fn moving_a_dimension_refuses_bad_input() {
         with(length, "type", json!("horizontal")),
         with(length, "type", json!("sideways")),
         with(&places[4], "elements", json!([side(3), side(2)])),
-        with(round, "elements", json!([rim(5)])),
+        with(round, "elements", json!([rim(1)])),
     ];
     for x in [json!(f64::NAN), json!(f64::INFINITY), json!("1/0"), json!(1e300), json!(null)] {
         bad.extend([
@@ -2635,4 +2699,257 @@ fn polygons_take_any_number_of_sides() {
     s.execute("extrude", &json!({"distance": 5})).unwrap();
     println!("5000 sides: edit {edited:?}, extruded {:?}", t.elapsed());
     assert_eq!(s.doc.bodies.len(), 1);
+}
+
+#[test]
+fn trim_at_tangent_lines_holds_the_arc_ends_to_the_lines() {
+    use shapecraft_doc::constraints::{Constraint, Element, points};
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [13, 4], "b": [13, 27]})).unwrap();
+    s.execute("line", &json!({"a": [-13, 27], "b": [-13, 4]})).unwrap();
+    s.execute("circle", &json!({"center": [0, 27], "radius": 13})).unwrap();
+    s.execute("trim", &json!({"entity": 2, "at": [0, 14]})).unwrap();
+    let sk = &s.doc.sketches[0];
+    let at = |e: Element| match e {
+        Element::Point { entity, index } => points(&sk.entities[entity as usize]).get(index as usize).copied(),
+        _ => None,
+    };
+    let held = |line: u32| {
+        sk.constraints.iter().any(|c| match *c {
+            Constraint::Coincident { a, b } => {
+                let ents = [a, b].map(|e| if let Element::Point { entity, .. } = e { Some(entity) } else { None });
+                let pair = ents == [Some(2), Some(line)] || ents == [Some(line), Some(2)];
+                pair && matches!((at(a), at(b)), (Some(p), Some(q)) if p.distance(q) < 1e-9)
+            }
+            _ => false,
+        })
+    };
+    assert!(held(0) && held(1), "{:?}", sk.constraints);
+}
+
+/// Two lines at a kept 60° corner (0, 1), an arc with a kept radius (2), and a 40 × 20 outline (3..7) offset by 3 (7..11);
+/// and what `place_dimension` calls each of the three dimensions that moves.
+fn angle_arc_and_offset() -> (Session, Vec<serde_json::Value>) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 8]})).unwrap();
+    s.execute("arc", &json!({"a": [80, 0], "mid": [75, 5], "b": [70, 0]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 40], "opposite": [40, 60]})).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "entities": [0, 1], "value": 60})).unwrap();
+    s.execute("constrain", &json!({"kind": "radius", "entities": [2], "value": 5})).unwrap();
+    s.execute("offset_edge", &json!({"entities": [3, 4, 5, 6], "distance": 3, "dimension": true, "at": [20, 38]})).unwrap();
+    let pair = offset_pair(&s);
+    let places = vec![
+        json!({"kind": "angle", "elements": [side(0), side(1)], "out": 7, "along": 1.3}),
+        json!({"kind": "radius", "elements": [rim(2)], "angle": -90, "along": 0.5}),
+        json!({"kind": "offset", "elements": pair, "t": 1.2, "out": 1}),
+    ];
+    (s, places)
+}
+
+/// The pair of curves the open sketch's offset shows its value on.
+fn offset_pair(s: &Session) -> serde_json::Value {
+    let sk = s.active_sketch().unwrap();
+    let Some(shapecraft_doc::Constraint::Offset { pairs, at, .. }) =
+        sk.constraints.iter().find(|c| matches!(c, shapecraft_doc::Constraint::Offset { .. }))
+    else {
+        panic!("no offset")
+    };
+    let p = pairs[at.pair as usize];
+    json!([p.source, p.copy])
+}
+
+/// Where each of the open sketch's angles, arc radii and offsets was moved to, by its place in the constraints.
+fn moved_spots(s: &Session) -> Vec<(usize, serde_json::Value)> {
+    use shapecraft_doc::Constraint as C;
+    let sk = s.active_sketch().unwrap();
+    let spot = |c: &C| match c {
+        C::Angle { spot: Some(spot), .. } => Some(json!([spot.out, spot.along])),
+        C::Radius { a, spot: Some(spot), .. }
+            if matches!(sk.entities.get(a.entity() as usize), Some(shapecraft_doc::SketchEntity::Arc { .. })) =>
+        {
+            Some(json!([spot.angle, spot.along]))
+        }
+        C::Offset { at, .. } if at.out.is_some() => Some(json!([at.t, at.out])),
+        _ => None,
+    };
+    sk.constraints.iter().enumerate().filter_map(|(i, c)| Some((i, spot(c)?))).collect()
+}
+
+#[test]
+fn moving_an_angle_an_arc_radius_and_an_offset_changes_nothing_else() {
+    let (mut s, places) = angle_arc_and_offset();
+    for place in places {
+        let before = s.active_sketch().unwrap().clone();
+        let index = s.execute("place_dimension", &place).unwrap().value["constraint"].as_u64().unwrap() as usize;
+        assert_eq!(moved_spots(&s).iter().map(|m| m.0).collect::<Vec<_>>(), [index], "{place}");
+        let after = s.active_sketch().unwrap().clone();
+        assert_eq!(after.entities, before.entities, "{place}");
+        assert!(after.constraints[index].same_dimension(&before.constraints[index]));
+        let mut others = after.constraints.clone();
+        others.remove(index);
+        let mut was = before.constraints.clone();
+        was.remove(index);
+        assert_eq!(others, was, "{place}");
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.active_sketch().unwrap().constraints, after.constraints);
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
+
+#[test]
+fn moving_an_angle_an_arc_radius_or_an_offset_refuses_bad_input() {
+    let (mut s, places) = angle_arc_and_offset();
+    let with = |place: &serde_json::Value, key: &str, v: serde_json::Value| {
+        let mut p = place.clone();
+        p[key] = v;
+        p
+    };
+    let (angle, arc, offset) = (&places[0], &places[1], &places[2]);
+    let mut bad = vec![
+        with(angle, "elements", json!([side(0)])),
+        with(angle, "elements", json!([side(1), side(0)])),
+        with(angle, "elements", json!([side(3), side(4)])),
+        with(offset, "elements", json!([side(3)])),
+        with(offset, "elements", json!([side(3), side(4)])),
+        with(arc, "elements", json!([rim(3)])),
+    ];
+    for x in [json!(f64::NAN), json!("1/0"), json!(1e300), json!(null)] {
+        bad.extend([
+            with(angle, "out", x.clone()),
+            with(angle, "along", x.clone()),
+            with(arc, "along", x.clone()),
+            with(arc, "angle", x.clone()),
+            with(offset, "t", x.clone()),
+            with(offset, "out", x),
+        ]);
+    }
+    let before = s.active_sketch().unwrap().clone();
+    for p in bad {
+        let err = s.execute("place_dimension", &p).map(|o| o.value);
+        assert!(matches!(err, Err(crate::EngineError::BadParams(_))), "{p}: {err:?}");
+        assert_eq!(s.active_sketch().unwrap().constraints, before.constraints, "{p}");
+    }
+    // A rebuild that lost the dimension skips the step.
+    s.replaying = true;
+    assert!(s.execute("place_dimension", &with(angle, "elements", json!([side(3), side(4)]))).is_ok());
+    s.replaying = false;
+    assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+}
+
+#[test]
+fn a_typed_angle_arc_radius_or_offset_keeps_its_place() {
+    let (mut s, places) = angle_arc_and_offset();
+    let copy = offset_pair(&s)[1]["entity"].clone();
+    for (place, retyped) in [
+        (&places[0], json!({"kind": "angle", "entities": [0, 1], "value": 45})),
+        (&places[1], json!({"kind": "radius", "entities": [2], "value": 7})),
+        (&places[2], json!({"kind": "offset", "entities": [copy], "value": 4})),
+    ] {
+        s.execute("place_dimension", place).unwrap();
+        let before: Vec<_> = moved_spots(&s).into_iter().map(|m| m.1).collect();
+        s.execute("constrain", &retyped).unwrap();
+        assert_eq!(moved_spots(&s).into_iter().map(|m| m.1).collect::<Vec<_>>(), before, "{retyped}");
+        s.execute("undo", &json!({})).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+    }
+}
+
+#[test]
+fn an_angle_typed_with_its_lines_the_other_way_round_keeps_its_place_from_the_other_side() {
+    let (mut s, places) = angle_arc_and_offset();
+    s.execute("place_dimension", &places[0]).unwrap();
+    s.execute("constrain", &json!({"kind": "angle", "entities": [1, 0], "value": 45})).unwrap();
+    let spots = moved_spots(&s);
+    assert_eq!(spots.len(), 1, "{spots:?}");
+    let (out, along) = (spots[0].1[0].as_f64().unwrap(), spots[0].1[1].as_f64().unwrap());
+    assert!((out - 7.0).abs() < 1e-9 && (along - (1.0 - 1.3)).abs() < 1e-9, "{spots:?}");
+}
+
+#[test]
+fn moved_angles_arc_radii_and_offsets_follow_renumbering_and_rebuilds() {
+    let (mut s, places) = angle_arc_and_offset();
+    for place in &places {
+        s.execute("place_dimension", place).unwrap();
+    }
+    let id = s.active_sketch.unwrap();
+    let spots: Vec<_> = moved_spots(&s).into_iter().map(|m| m.1).collect();
+    assert_eq!(spots.len(), 3);
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.rebuild(s.doc.history.clone(), crate::history::Strict::All).unwrap();
+    s.active_sketch = Some(id);
+    assert_eq!(moved_spots(&s).into_iter().map(|m| m.1).collect::<Vec<_>>(), spots, "after a rebuild");
+    // The arc goes: the outline and its copy are numbered one lower, their offset's place goes with them.
+    s.selection = vec![Pick::SketchEntity { sketch: id, entity: 2 }];
+    s.execute("delete", &json!({})).unwrap();
+    let left: Vec<_> = moved_spots(&s).into_iter().map(|m| m.1).collect();
+    assert_eq!(left, [spots[0].clone(), spots[2].clone()]);
+}
+
+#[test]
+fn an_offset_is_deleted_by_one_of_its_pairs() {
+    let (mut s, _) = angle_arc_and_offset();
+    let before = s.active_sketch().unwrap().clone();
+    let pair = offset_pair(&s);
+    s.execute("delete_constraint", &json!({"kind": "offset", "elements": pair})).unwrap();
+    let after = s.active_sketch().unwrap().clone();
+    assert_eq!(after.entities, before.entities, "the copy stays where it is");
+    assert!(!after.constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::Offset { .. })));
+    let mut wanted = before.constraints.clone();
+    wanted.retain(|c| !matches!(c, shapecraft_doc::Constraint::Offset { .. }));
+    assert!(wanted.iter().all(|c| after.constraints.contains(c)), "nothing else goes");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.active_sketch().unwrap().constraints, before.constraints);
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(s.active_sketch().unwrap().constraints, after.constraints);
+    // A rebuild that already lost it deletes nothing.
+    s.replaying = true;
+    assert!(s.execute("delete_constraint", &json!({"kind": "offset", "elements": pair})).is_ok());
+    s.replaying = false;
+    assert_eq!(s.active_sketch().unwrap().constraints, after.constraints);
+    assert!(s.execute("delete_constraint", &json!({"kind": "offset", "elements": pair})).is_err());
+}
+
+#[test]
+fn an_unlocked_offsets_copy_moves_on_its_own_with_its_corners_joined() {
+    let (mut s, _) = angle_arc_and_offset();
+    let pair = offset_pair(&s);
+    s.execute("delete_constraint", &json!({"kind": "offset", "elements": pair})).unwrap();
+    let id = s.active_sketch.unwrap();
+    let source = s.active_sketch().unwrap().entities[3..7].to_vec();
+    // Push one side of the copy 5 further out; the solver keeps its neighbours on its ends.
+    let copy = pair[1]["entity"].as_u64().unwrap() as usize;
+    let shapecraft_doc::SketchEntity::Line { a, b } = s.active_sketch().unwrap().entities[copy] else { panic!() };
+    let n = (b - a).normalize().perp() * 5.0 * if (a + b).y / 2.0 < 50.0 { -1.0 } else { 1.0 };
+    let moved = json!({"type": "line", "a": [a.x + n.x, a.y + n.y], "b": [b.x + n.x, b.y + n.y]});
+    s.execute("set_entity", &json!({"sketch": id.0, "entities": [[copy, moved]]})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    assert_eq!(sk.entities[3..7], source[..], "the source doesn't follow");
+    let ends: Vec<glam::DVec2> = sk.entities[7..11].iter().flat_map(shapecraft_doc::constraints::points).collect();
+    for p in &ends {
+        assert!(ends.iter().filter(|q| q.distance(*p) < 1e-6).count() >= 2, "a corner came apart at {p}: {ends:?}");
+    }
+}
+
+#[test]
+fn deleting_an_offset_after_its_copy_was_moved_by_hand_removes_only_it() {
+    let (mut s, places) = angle_arc_and_offset();
+    s.execute("place_dimension", &places[2]).unwrap();
+    let copy = offset_pair(&s)[1]["entity"].clone();
+    s.execute("constrain", &json!({"kind": "offset", "entities": [copy], "value": 6})).unwrap();
+    let before = s.active_sketch().unwrap().clone();
+    s.execute("delete_constraint", &json!({"kind": "offset", "elements": offset_pair(&s)})).unwrap();
+    let after = s.active_sketch().unwrap();
+    assert_eq!(after.entities, before.entities);
+    let offset = |c: &shapecraft_doc::Constraint| matches!(c, shapecraft_doc::Constraint::Offset { .. });
+    assert!(before.constraints.iter().filter(|c| !offset(c)).all(|c| after.constraints.contains(c)));
+    let added = after.constraints.iter().filter(|c| !before.constraints.contains(c));
+    assert!(added.into_iter().all(|c| matches!(c, shapecraft_doc::Constraint::Coincident { .. })), "only its corners' joins");
+    assert!(!after.constraints.iter().any(offset));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(moved_spots(&s).len(), 1, "it comes back with its place");
 }

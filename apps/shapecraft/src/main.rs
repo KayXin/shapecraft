@@ -12,7 +12,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use shapecraft_ui::settings::Settings;
@@ -64,6 +64,15 @@ fn run() -> anyhow::Result<()> {
         let spec = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
         return serve(&spec, opts, &saved, kernel);
     }
+    // Files to open: Windows and Linux pass a double-clicked file as an argument; macOS sends it as an event.
+    let openable = |a: &&String| {
+        let p = Path::new(a.as_str());
+        p.is_file()
+            && p.extension().and_then(|e| e.to_str()).is_some_and(|e| shapecraft_ui::OPENS.iter().any(|k| k.eq_ignore_ascii_case(e)))
+    };
+    shapecraft_ui::open_files(args.iter().filter(openable).map(PathBuf::from).collect());
+    #[cfg(target_os = "macos")]
+    shapecraft_ui::set_opened_files(winit::platform::macos::take_opened_files);
     let flag = value("--graphics");
     let forced = flag.as_deref().and_then(graphics::parse).map(str::to_string);
     if let (Some(f), None) = (&flag, &forced) {

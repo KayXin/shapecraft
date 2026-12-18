@@ -21,7 +21,7 @@ enum Prim {
 }
 
 /// Center, radius, start angle and signed sweep of the arc a → mid → b.
-pub(crate) fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
+pub fn arc_frame(a: DVec2, mid: DVec2, b: DVec2) -> Option<(DVec2, f64, f64, f64)> {
     let (c, r) = circle_through(a, mid, b)?;
     let ang = |p: DVec2| (p - c).to_angle();
     let (t0, tm, t1) = (ang(a), ang(mid), ang(b));
@@ -64,6 +64,9 @@ fn seg_param(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     if l2 < EPS * EPS { 0.0 } else { (p - a).dot(d) / l2 }
 }
 
+/// Sketch points closer than this (mm) are one point: a cut where a line only grazes a circle, ends that meet.
+pub const JOIN_TOL: f64 = 1e-4;
+
 fn line_circle(a: DVec2, b: DVec2, c: DVec2, r: f64) -> Vec<DVec2> {
     let d = b - a;
     let f = a - c;
@@ -74,6 +77,12 @@ fn line_circle(a: DVec2, b: DVec2, c: DVec2, r: f64) -> Vec<DVec2> {
     let disc = qb * qb - 4.0 * qa * qc;
     if disc < -1e-9 * qa.max(1.0) {
         return Vec::new();
+    }
+    // A line that only grazes the circle (half-chord under JOIN_TOL) touches it once, at the foot of the
+    // perpendicular: the two roots there are noise, and a cut at either misses the touch point.
+    let foot = a + d * (-qb / (2.0 * qa));
+    if (r * r - foot.distance_squared(c)).max(0.0).sqrt() < JOIN_TOL {
+        return vec![foot];
     }
     let s = disc.max(0.0).sqrt();
     let mut out = vec![a + d * ((-qb - s) / (2.0 * qa))];
@@ -257,6 +266,11 @@ pub struct Trimmed {
 }
 
 impl Trimmed {
+    /// Where what is left of the cut curve sits in `entities`.
+    pub fn kept(&self) -> std::ops::Range<usize> {
+        self.cut..self.cut + self.pieces
+    }
+
     /// Where a curve that wasn't cut is now.
     fn moved(&self, whole: usize) -> usize {
         if whole > self.cut { whole + self.pieces - 1 } else { whole }
@@ -378,7 +392,7 @@ impl Trimmed {
                 if i == at.pair && spot.is_none() {
                     let was = at.t.and_then(|_| constraints::offset_ends(old, c));
                     let t = was.and_then(|(p, _)| constraints::offset_spot(&self.entities, pair.source, p));
-                    spot = Some(OffsetSpot { pair: left.len() as u32, t });
+                    spot = Some(OffsetSpot { pair: left.len() as u32, t, out: at.out });
                 }
                 left.push(pair);
             }
@@ -412,7 +426,11 @@ impl Trimmed {
                     | Constraint::Lock { .. }
             );
             for combo in combinations(&options) {
-                let Some(now) = c.with_elements(&combo) else { continue };
+                let Some(mut now) = c.with_elements(&combo) else { continue };
+                // A circle's diameter placed by hand has no place on the arcs it was cut into.
+                if let (true, Constraint::Radius { spot, .. }) = (touched, &mut now) {
+                    *spot = None;
+                }
                 let holds = !touched
                     || constraints::residuals(&self.entities, &now).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-5))
                         && constraints::residuals(old, c).is_some_and(|r| r.iter().all(|v| v.abs() < 1e-4));
@@ -894,6 +912,19 @@ mod tests {
     }
 
     #[test]
+    fn trimming_a_circle_leaves_its_pieces_radius_in_its_own_place() {
+        use crate::constraints::RoundSpot;
+        let es = vec![SketchEntity::Circle { center: v(0.0, 0.0), radius: 5.0 }, SketchEntity::Line { a: v(-6.0, 0.0), b: v(6.0, 0.0) }];
+        let moved = Constraint::Radius { a: Element::Curve { entity: 0 }, value: 5.0, spot: Some(RoundSpot { angle: 0.3, along: 0.5 }) };
+        let cut = trim(&es, 0, v(0.0, 5.0)).unwrap();
+        let carried = cut.constraints(&es, &[moved]);
+        assert!(!carried.is_empty());
+        for c in carried {
+            assert!(matches!(c, Constraint::Radius { spot: None, .. }), "{c:?}");
+        }
+    }
+
+    #[test]
     fn trim_a_circle_across_a_line_leaves_an_arc() {
         let es = vec![SketchEntity::Circle { center: v(0.0, 0.0), radius: 5.0 }, SketchEntity::Line { a: v(-6.0, 0.0), b: v(6.0, 0.0) }];
         let Trimmed { entities: out, removed: gone, .. } = trim(&es, 0, v(0.0, 5.0)).unwrap();
@@ -902,6 +933,33 @@ mod tests {
         let SketchEntity::Arc { a, mid, b } = out[0] else { panic!("{out:?}") };
         assert!(mid.distance(v(0.0, -5.0)) < 1e-9, "the lower half stays: {mid}");
         assert!((a.y.abs() + b.y.abs()) < 1e-9);
+    }
+
+    #[test]
+    fn trim_a_circle_at_a_line_it_only_grazes_cuts_at_the_touch_point() {
+        // The lines sit 1.5e-10 inside the circle, as solver noise leaves them.
+        let es = vec![
+            SketchEntity::Circle { center: v(0.0, 27.0), radius: 13.0 },
+            SketchEntity::Line { a: v(13.0 - 1.5e-10, 4.0), b: v(13.0 - 1.5e-10, 27.0) },
+            SketchEntity::Line { a: v(-13.0 + 1.5e-10, 4.0), b: v(-13.0 + 1.5e-10, 27.0) },
+        ];
+        let Trimmed { entities: out, .. } = trim(&es, 0, v(0.0, 14.0)).unwrap();
+        let SketchEntity::Arc { a, b, .. } = out[0] else { panic!("{out:?}") };
+        for end in [a, b] {
+            assert!(end.distance(v(13.0, 27.0)).min(end.distance(v(-13.0, 27.0))) < 1e-8, "{end}");
+        }
+    }
+
+    #[test]
+    fn trim_a_circle_at_a_shallow_crossing_still_cuts_twice() {
+        // Half-chord sqrt(2·13·1e-3) ≈ 0.16 mm: a real crossing.
+        let es = vec![
+            SketchEntity::Circle { center: v(0.0, 0.0), radius: 13.0 },
+            SketchEntity::Line { a: v(13.0 - 1e-3, -5.0), b: v(13.0 - 1e-3, 5.0) },
+        ];
+        let Trimmed { removed, .. } = trim(&es, 0, v(13.0, 0.0)).unwrap();
+        let SketchEntity::Arc { a, b, .. } = removed else { panic!("{removed:?}") };
+        assert!((a.distance(b) - 2.0 * (2.0f64 * 13.0 * 1e-3 - 1e-6).sqrt()).abs() < 1e-6, "{a} {b}");
     }
 
     #[test]

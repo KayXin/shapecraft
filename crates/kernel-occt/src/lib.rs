@@ -549,6 +549,17 @@ impl Kernel for OcctKernel {
         Ok(Distance { distance: d, a: DVec3::from_array(pa), b: DVec3::from_array(pb) })
     }
 
+    fn merge_faces(&self, faces: &[Shape]) -> Result<Vec<Shape>> {
+        if faces.len() > 10_000 {
+            return Err(KernelError::InvalidInput("too many faces to merge".into()));
+        }
+        let ptrs = faces.iter().map(raw).collect::<Result<Vec<_>>>()?;
+        let (mut arr, mut n) = (ptr::null_mut(), 0usize);
+        // SAFETY: `ptrs` outlives the call and the shapes are borrowed through `faces`; out-pointers valid.
+        check("merge faces", unsafe { ffi::sk_unify_faces(ptrs.as_ptr(), ptrs.len(), &mut arr, &mut n) })?;
+        take_shapes(arr, n)
+    }
+
     fn prism(&self, face: &Shape, dir: DVec3) -> Result<Shape> {
         finite("extrude", &[dir.x, dir.y, dir.z])?;
         let f = raw(face)?;

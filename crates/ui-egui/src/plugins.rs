@@ -102,20 +102,18 @@ struct Approval {
 enum Asked {
     Waiting,
     Denied(String),
-    /// Allowed and started at this time (ms since 1970, to pick out the pictures it made). It runs as the panel's
-    /// own press, so the sheet shows its progress, Cancel, result or error as if the person had pressed Generate.
+    /// Allowed and started as the plugin's run `run` (its pictures are the ones that run made). When the panel was
+    /// free it runs as the panel's own press, so the sheet shows its progress, Cancel, result or error as if the
+    /// person had pressed Generate; when the panel was busy it runs beside it on a ticket of its own (`own`).
     Running {
-        since_ms: u64,
+        run: u64,
+        own: Option<Ticket>,
     },
     Done(Result<Value, String>, Vec<String>),
 }
 
 /// How long a request waits for the person before it lapses (nothing is spent).
 const APPROVAL_WAIT_S: f64 = 600.0;
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 /// The card that follows "Add Plugin": what's happening, then what to do next.
 enum AddCard {
@@ -567,10 +565,16 @@ impl Plugins {
                         a.state = Asked::Denied("Nobody answered in ShapeCraft, so nothing was made or spent.".into());
                     }
                 }
-                Asked::Running { .. } => {
+                Asked::Running { own: Some(t), .. } => {
+                    busy = true;
+                    if let Some(answer) = t.poll() {
+                        finished.push((i, plain_answer(answer)));
+                    }
+                }
+                Asked::Running { own: None, run } => {
                     busy = true;
                     let st = self.panels.get(&(a.plugin.clone(), a.panel.clone()));
-                    if st.is_none_or(|st| st.run.is_none()) {
+                    if st.is_none_or(|st| st.run.as_ref().is_none_or(|r| r.1.run() != *run)) {
                         let answer = match st.and_then(|st| st.message.clone()) {
                             Some((Tone::Error, e)) => Err(e),
                             Some((Tone::Dim, m)) if m.starts_with("Cancelled") => Err("Cancelled in ShapeCraft.".to_string()),
@@ -584,20 +588,21 @@ impl Plugins {
             }
         }
         for (i, answer) in finished {
-            let (plugin, since) = match &self.approvals[i].state {
-                Asked::Running { since_ms, .. } => (self.approvals[i].plugin.clone(), *since_ms),
+            let (plugin, run) = match &self.approvals[i].state {
+                Asked::Running { run, .. } => (self.approvals[i].plugin.clone(), *run),
                 _ => continue,
             };
-            // The panel loop files new pictures under the plugin; these are the ones made since the press.
+            // The panel loop files new pictures under the plugin; these are the ones this run made.
+            let mut made = Vec::new();
             if let Some(l) = self.loaded.get(&plugin) {
                 let new = l.activity.take_results();
+                made = l.activity.take_made(run);
                 let list = self.results_of(&plugin);
                 for r in new.iter().rev() {
                     list.insert(0, r.clone());
                 }
             }
-            let paths: Vec<String> =
-                self.results_of(&plugin).iter().filter(|e| e.time >= since).map(|e| e.path.to_string_lossy().into_owned()).collect();
+            let paths: Vec<String> = made.iter().map(|e| e.path.to_string_lossy().into_owned()).collect();
             self.approvals[i].state = Asked::Done(answer, paths);
         }
         busy
@@ -614,18 +619,21 @@ impl Plugins {
             let a = &mut self.approvals[i];
             (a.plugin.clone(), a.panel.clone(), a.action.clone(), a.values.clone(), a.capture.take())
         };
-        let since_ms = now_ms();
         let ticket = match self.ensure(&plugin) {
-            Some(l) if l.busy() => Err("The plugin is still busy with something else; ask again in a moment."),
             Some(l) => Ok(l.run(&action, &values, capture)),
             None => Err("The plugin isn't added or is switched off."),
         };
         self.approvals[i].state = match ticket {
             Ok(t) => {
+                let run = t.run();
                 let st = self.state(&plugin, &panel);
-                st.message = None;
-                st.run = Some((action, t));
-                Asked::Running { since_ms }
+                if st.run.is_none() {
+                    st.message = None;
+                    st.run = Some((action, t));
+                    Asked::Running { run, own: None }
+                } else {
+                    Asked::Running { run, own: Some(t) }
+                }
             }
             Err(e) => Asked::Denied(e.into()),
         };
@@ -3485,10 +3493,35 @@ pub(crate) fn control_call(method: &str, params: &Value, capture: impl FnOnce() 
                 let values = Value::Object(p.state(&id, &panel).values.clone());
                 let loaded = p.ensure(&id).ok_or("the plugin isn't added or is off")?;
                 let t = loaded.run(&action, &values, cap);
+                // `poll`: answer at once with a request number and run beside anything else (the window and other
+                // requests don't wait); `plugins.approval` tells how it went, as for a paid press.
+                if params.get("poll").and_then(Value::as_bool).unwrap_or(false) {
+                    let plugin_name = p.installed(&id).map(|i| i.manifest.name.clone()).unwrap_or_else(|| id.clone());
+                    let request = p.next_request;
+                    p.next_request += 1;
+                    if p.approvals.len() >= 32 {
+                        p.approvals.retain(|a| matches!(a.state, Asked::Waiting | Asked::Running { .. }));
+                    }
+                    let run = t.run();
+                    p.approvals.push(Approval {
+                        request,
+                        plugin: id.clone(),
+                        plugin_name,
+                        panel: panel.clone(),
+                        action: action.clone(),
+                        values,
+                        capture: None,
+                        spend: Spend::default(),
+                        asked: 0.0,
+                        state: Asked::Running { run, own: Some(t) },
+                    });
+                    return Ok(json!({ "started": { "request": request } }));
+                }
                 if params.get("wait").and_then(Value::as_bool).unwrap_or(true) {
+                    let run = t.run();
                     let out = t.wait().map_err(|e| e.to_string())?;
                     let new = loaded.activity.take_results();
-                    let paths: Vec<String> = new.iter().map(|e| e.path.to_string_lossy().into_owned()).collect();
+                    let paths: Vec<String> = loaded.activity.take_made(run).iter().map(|e| e.path.to_string_lossy().into_owned()).collect();
                     if !new.is_empty() {
                         let list = p.results_of(&id);
                         for r in new.iter().rev() {
@@ -3578,5 +3611,17 @@ pub(crate) fn control_call(method: &str, params: &Value, capture: impl FnOnce() 
             Ok(Value::Null)
         }),
         _ => Err(format!("unknown method {method}")),
+    }
+}
+
+/// A plugin's answer as an assistant gets it: its message, or what went wrong.
+fn plain_answer(answer: shapecraft_plugin_host::Result<String>) -> Result<Value, String> {
+    match answer {
+        Ok(text) => Ok(serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("message").and_then(Value::as_str).map(|m| json!({ "message": m })))
+            .unwrap_or(Value::Null)),
+        Err(shapecraft_plugin_host::Error::Cancelled) => Err("Cancelled in ShapeCraft.".to_string()),
+        Err(e) => Err(e.to_string()),
     }
 }

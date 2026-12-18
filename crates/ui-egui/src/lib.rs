@@ -35,4 +35,4 @@ pub mod whats_new;
 pub mod window_chrome;
 pub mod workspace;
 
-pub use app::{Options, ShapeCraftApp, TabletRequest, set_url_opener, write_color_image, write_rgba};
+pub use app::{OPENS, Options, ShapeCraftApp, TabletRequest, open_files, set_opened_files, set_url_opener, write_color_image, write_rgba};

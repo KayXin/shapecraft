@@ -2327,6 +2327,34 @@ extern "C" {
 
 // The closed areas a set of planar curves encloses, as faces (one per cell, holes included), the way a
 // sketch splits into regions. plane: origin, x axis, y axis (9 doubles). Curves are encoded as in curve_edge.
+// A region without the curves that lie inside it (a line from its outline to a hole, or one that ends inside it): the
+// splitter keeps them as internal edges, which would extrude to a wall of no thickness inside the solid.
+static TopoDS_Face drop_inner_edges(const TopoDS_Face& f) {
+  auto inner = [](const TopoDS_Shape& e) {
+    return e.Orientation() == TopAbs_INTERNAL || e.Orientation() == TopAbs_EXTERNAL;
+  };
+  bool any = false;
+  for (TopExp_Explorer ex(f, TopAbs_EDGE); ex.More() && !any; ex.Next()) any = inner(ex.Current());
+  if (!any) return f;
+  BRep_Builder b;
+  TopoDS_Face r = TopoDS::Face(f.EmptyCopied());
+  for (TopoDS_Iterator w(f, Standard_False); w.More(); w.Next()) {
+    TopoDS_Wire nw;
+    b.MakeWire(nw);
+    bool kept = false;
+    for (TopoDS_Iterator e(w.Value(), Standard_False); e.More(); e.Next()) {
+      if (inner(e.Value())) continue;
+      b.Add(nw, e.Value());
+      kept = true;
+    }
+    if (!kept) continue;
+    nw.Closed(w.Value().Closed());
+    nw.Orientation(w.Value().Orientation());
+    b.Add(r, nw);
+  }
+  return BRepCheck_Analyzer(r).IsValid() ? r : f;
+}
+
 int sk_planar_regions(const double* plane, const int* kinds, const double* data, size_t n, SkShape*** out, size_t* count) {
   return guard([&] {
     *out = nullptr;
@@ -2385,13 +2413,46 @@ int sk_planar_regions(const double* plane, const int* kinds, const double* data,
       double u0, u1, v0, v1;
       BRepTools::UVBounds(f, u0, u1, v0, v1);
       bool outer = u0 <= umin + eps || u1 >= umax - eps || v0 <= vmin + eps || v1 >= vmax - eps;
-      if (!outer) cells.push_back(f);
+      if (!outer) cells.push_back(drop_inner_edges(f));
     }
     if (cells.empty()) return 0;
     auto arr = new SkShape*[cells.size()];
     for (size_t i = 0; i < cells.size(); ++i) arr[i] = new SkShape{cells[i]};
     *out = arr;
     *count = cells.size();
+    return 0;
+  });
+}
+
+// Flat faces with their straight runs joined into one edge each, and faces on one plane that share an edge merged:
+// what extrudes with one side face per run and no wall between touching regions. The faces as given when the merge
+// isn't valid.
+int sk_unify_faces(const SkShape* const* faces, size_t n, SkShape*** out, size_t* count) {
+  return guard([&] {
+    *out = nullptr;
+    *count = 0;
+    if (n == 0) return 0;
+    TopoDS_Compound all;
+    BRep_Builder builder;
+    builder.MakeCompound(all);
+    for (size_t i = 0; i < n; ++i) builder.Add(all, faces[i]->shape);
+    std::vector<TopoDS_Shape> result;
+    ShapeUpgrade_UnifySameDomain unify(all, Standard_True, Standard_True, Standard_False);
+    // Pieces a solved sketch leaves off line by noise (~1e-8 rad) still count as one run; 1e-6 rad bends a 10 mm
+    // edge by 1e-5 mm, under the sketch's join tolerance.
+    unify.SetAngularTolerance(1e-6);
+    unify.Build();
+    const TopoDS_Shape merged = unify.Shape();
+    if (!merged.IsNull() && BRepCheck_Analyzer(merged).IsValid()) {
+      for (TopExp_Explorer ex(merged, TopAbs_FACE); ex.More(); ex.Next()) result.push_back(ex.Current());
+    }
+    if (result.empty()) {
+      for (size_t i = 0; i < n; ++i) result.push_back(faces[i]->shape);
+    }
+    auto arr = new SkShape*[result.size()];
+    for (size_t i = 0; i < result.size(); ++i) arr[i] = new SkShape{result[i]};
+    *out = arr;
+    *count = result.size();
     return 0;
   });
 }

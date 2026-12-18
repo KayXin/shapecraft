@@ -2,6 +2,44 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.17-alpha
+**Plugins do several things at once, and double-clicked CAD files open in ShapeCraft.**
+### New
+- **Double-click a STEP, IGES, Parasolid, STL, OBJ, 3MF, DXF or .shapr file to open it in ShapeCraft** (or drop it on
+  the app's icon, or pick ShapeCraft under "Open with"). It comes in as a project of its own, named after the file. On
+  Windows and Linux, ShapeCraft is offered for these files without taking over the app they already open with.
+  Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#182).
+- **Drag several picked sketch curves together.** With two or more curves picked, pressing on one of them moves them all
+  by the same amount, live, as far as their constraints allow; curves joined to them stretch to follow, the pick stays
+  and one Undo puts it back. **Select All (⌘A) in a sketch picks all its curves.** Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#184).
+- **Drag any sketch dimension out of the way.** Angles, radii and diameters, offsets, an ellipse's radii and an arc's
+  sweep can be moved like lengths: a radius turns around its circle, an angle slides around its corner, and where you
+  put them is saved with the project. Thanks [@jmtscaff](https://github.com/jmtscaff) (#172).
+### Changed
+- **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
+  way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
+  running, and each request gets back the pictures it made.
+- **Edit Sketch in an item's menu opens the sketch where it sits in the History,** as a click on its row does: the
+  steps after it wait and are rebuilt from the edited sketch, and a sketch that's open is finished first. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#179).
+- **Offset Edge's Chain takes the outline you clicked beside.** From one curve it offsets the outline of the area on
+  that side, a divider across a shape included, and only that area's part of a side that runs on past it. From a
+  divider it takes everything connected; construction lines stay out. An area being offset is outlined in orange
+  rather than filled, and the sketch's tools stay up. Thanks [@jmtscaff](https://github.com/jmtscaff) (#180).
+- Angles between lines that don't touch have more tests: wide angles hold without shrinking the lines, and a kept angle
+  survives editing or resizing a line. Thanks [@jmtscaff](https://github.com/jmtscaff) (#183).
+- **Assistants using ShapeCraft's MCP server get plugin runs answered side by side,** and a plugin run they start no
+  longer holds up the window.
+
+### Fixed
+- **Trimmed and mirrored sketches extrude to solids that take fillets and chamfers.** Trimming a circle at a line it
+  only touches cuts right at the touch point and keeps the corner joined. A straight side drawn in pieces (two
+  mirrored halves) extrudes to one face, areas side by side extrude with no wall between them, and a line left inside
+  an area (a center line) no longer becomes a paper-thin wall in the solid. A point snapped onto a line also lines up
+  with the points around it, so a line ended on an axis comes out exactly level. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#181).
+
 ## 0.14.16-alpha
 **History steps you can pull and see change as you go, dimensions that lie in their sketch, holes you can copy, and Offset
 Face that works on imported panels.** Most of this version comes from @jmtscaff: thank you!

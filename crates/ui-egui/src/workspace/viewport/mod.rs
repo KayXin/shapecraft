@@ -33,6 +33,8 @@ mod handles;
 mod in_app;
 mod in_place;
 mod label_drag;
+#[cfg(test)]
+mod moving_more_labels;
 mod navigate;
 pub(in crate::workspace) mod paint;
 mod picking;
@@ -56,7 +58,7 @@ pub(in crate::workspace) use curve_drag::CurveDrag;
 pub(in crate::workspace) use dim_lock::DimLock;
 pub(in crate::workspace) use dimensions::{DimEdit, DimKind, format_degrees};
 pub use gpu::ViewportGpu;
-pub(in crate::workspace) use label_drag::LabelDrag;
+pub(in crate::workspace) use label_drag::{LabelDrag, ShapeSpot};
 /// A key point of what lies on a sketch plane: where (in the plane), its snap name, and whether it's a corner.
 pub(crate) type PlanePoint = (glam::DVec2, &'static str, bool);
 pub(crate) use gpu::unmix;
