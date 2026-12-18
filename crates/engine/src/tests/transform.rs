@@ -286,7 +286,8 @@ fn align_puts_a_picked_point_on_a_picked_point() {
     assert!((max - glam::DVec3::new(45.0, -2.0, 27.0)).length() < 1e-6, "{max}");
     let was_top = s.kernel.face_plane(&s.doc.body(shapecraft_doc::ItemId(a)).unwrap().shape, top as u32).unwrap().unwrap();
     assert!((was_top.normal.normalize() - glam::DVec3::X).length() < 1e-9, "{}", was_top.normal);
-    // Nothing was cut or stretched: A is still 800 mm³ beside B's 1000. assert!((volume(&mut s) - 1800.0).abs() < 1e-6);
+    // Nothing was cut or stretched: A is still 800 mm³ beside B's 1000.
+    assert!((volume(&mut s) - 1800.0).abs() < 1e-6);
 }
 
 /// The anchor also lands when the faces start out facing the same way (a half turn) or already facing each other
