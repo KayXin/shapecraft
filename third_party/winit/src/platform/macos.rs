@@ -529,3 +529,9 @@ pub enum OptionAsAlt {
     #[default]
     None,
 }
+
+/// ShapeCraft patch: the files the system asked this app to open (double-clicked in Finder, dropped on the Dock icon,
+/// "Open With") since the last call, oldest first.
+pub fn take_opened_files() -> Vec<std::path::PathBuf> {
+    crate::platform_impl::take_opened_files()
+}

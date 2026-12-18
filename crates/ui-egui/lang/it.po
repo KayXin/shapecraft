@@ -1728,6 +1728,10 @@ msgid "Couldn't open “{}”: {}"
 msgstr "Impossibile aprire «{}»: {}"
 
 #: crates/ui-egui/src/app.rs
+msgid "ShapeCraft can't open “{}”"
+msgstr "ShapeCraft non può aprire «{}»"
+
+#: crates/ui-egui/src/app.rs
 msgid "Couldn't save preferences: {}"
 msgstr "Impossibile salvare le preferenze: {}"
 

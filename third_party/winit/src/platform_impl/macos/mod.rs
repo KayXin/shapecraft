@@ -24,6 +24,11 @@ pub(crate) use self::event_loop::{
 };
 pub(crate) use self::monitor::{MonitorHandle, VideoModeHandle};
 pub(crate) use self::window::WindowId;
+
+/// ShapeCraft patch: see `platform::macos::take_opened_files`.
+pub(crate) fn take_opened_files() -> Vec<std::path::PathBuf> {
+    app_state::OPENED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
 pub(crate) use self::window_delegate::PlatformSpecificWindowAttributes;
 use crate::event::DeviceId as RootDeviceId;
 

@@ -17,6 +17,35 @@ use crate::theme;
 use crate::workspace::export::{ExportDialog, Format};
 use crate::workspace::{Tool, Workspace};
 
+/// Files the system asked ShapeCraft to open: given at start (`shapecraft FILE…`, as Windows and Linux pass a
+/// double-clicked file) or later, from `set_opened_files` (macOS sends them as events).
+static OPENED_AT_START: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static OPENED_LATER: std::sync::OnceLock<fn() -> Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// The kinds of file ShapeCraft opens when the system hands it one (the same as Import takes).
+pub const OPENS: &[&str] =
+    &["shapr", "step", "stp", "x_t", "x_b", "sldprt", "prt", "par", "psm", "pwd", "jt", "iges", "igs", "stl", "obj", "3mf", "dxf", "svg"];
+
+/// Files to open once the window is up.
+pub fn open_files(paths: Vec<PathBuf>) {
+    if let Ok(mut q) = OPENED_AT_START.lock() {
+        q.extend(paths);
+    }
+}
+
+/// Where files the system asks to open later come from (each frame takes what's new).
+pub fn set_opened_files(source: fn() -> Vec<PathBuf>) {
+    let _ = OPENED_LATER.set(source);
+}
+
+fn take_opened_files() -> Vec<PathBuf> {
+    let mut v = OPENED_AT_START.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if let Some(later) = OPENED_LATER.get() {
+        v.extend(later());
+    }
+    v
+}
+
 #[derive(Clone)]
 pub struct Options {
     pub projects_root: PathBuf,
@@ -1025,6 +1054,25 @@ impl ShapeCraftApp {
                 app.import_picked(path);
             }
         });
+    }
+
+    /// A file the system asked to open (double-clicked, dropped on the app's icon): a project of its own, named after
+    /// it, as Import does from Home.
+    fn open_file(&mut self, path: PathBuf) {
+        let known = path.extension().and_then(|e| e.to_str()).is_some_and(|e| OPENS.iter().any(|k| k.eq_ignore_ascii_case(e)));
+        if !known {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let note = format!("ShapeCraft can't open “{}”", name);
+            match self.ws.as_deref_mut() {
+                Some(ws) => ws.toast(note),
+                None => self.landing.toast = Some((note, f64::MAX)),
+            }
+            return;
+        }
+        if self.ws.is_some() {
+            self.close_project();
+        }
+        self.import_picked(path);
     }
 
     fn import_picked(&mut self, path: PathBuf) {
@@ -3005,6 +3053,9 @@ impl eframe::App for ShapeCraftApp {
         crate::tablet::NativeTouch::set_interface_size(self.settings_now());
         self.sync_tablet();
         self.handle_control(ctx);
+        for path in take_opened_files() {
+            self.open_file(path);
+        }
         self.autosave(ctx);
         self.update_logic(ctx);
         // The project's name, as the reference titles its window ("Untitled Project" in Window ▸).

@@ -59,6 +59,24 @@
         </File>
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\shapecraft.exe" Value="[#ShapeCraftExe]" Type="string" />
       </Component>
+      <!-- Files ShapeCraft opens (#182): offered under "Open with" (and as the app for a type nothing else opens), never
+           made the default over another app. The file comes as the argument. -->
+      <Component Id="FileTypes" Guid="514D77B3-10B1-48F2-ADFE-1F76D65C2503">
+        <RegistryValue Root="HKMU" Key="Software\Classes\ShapeCraft.CADFile" Value="CAD file" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\ShapeCraft.CADFile\DefaultIcon" Value="&quot;[#ShapeCraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\ShapeCraft.CADFile\shell\open\command" Value="&quot;[#ShapeCraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.shapr\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.step\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.stp\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.iges\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.igs\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.x_t\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.x_b\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.stl\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.obj\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.3mf\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.dxf\OpenWithProgids" Name="ShapeCraft.CADFile" Value="" Type="string" />
+      </Component>
       <Component Id="MsiMarker" Guid="C1EF86B6-45D8-455D-B732-2D09148C4F6D">
         <File Id="MsiMarkerFile" Source="$(var.Marker)" Name="installed-by-msi.txt" KeyPath="yes" />
       </Component>

@@ -3,7 +3,12 @@
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
 ## 0.14.17-alpha
-**Plugins do several things at once.**
+**Plugins do several things at once, and double-clicked CAD files open in ShapeCraft.**
+### New
+- **Double-click a STEP, IGES, Parasolid, STL, OBJ, 3MF, DXF or .shapr file to open it in ShapeCraft** (or drop it on
+  the app's icon, or pick ShapeCraft under "Open with"). It comes in as a project of its own, named after the file. On
+  Windows and Linux, ShapeCraft is offered for these files without taking over the app they already open with.
+  Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#182).
 ### Changed
 - **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
   way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
