@@ -2,6 +2,15 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.21-alpha
+**Union never loses parts.**
+### Fixed
+- **A Union with a surface in it no longer makes parts vanish.** Joining an imported part made of open surfaces
+  (a speaker cone, say) with solids kept only the solids and dropped the rest. Union, Subtract and Intersect now stop
+  right away with "Operation failed because the resulting body would be non-manifold." and leave every body as it
+  was. Thanks jgjd691995 on Discord.
+- **Bodies a Union didn't join stay in their folder** instead of moving to the top of Items.
+
 ## 0.14.20-alpha
 **Translate shows what it snaps to, and the grid lock holds.**
 ### Changed
