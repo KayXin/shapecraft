@@ -57,6 +57,7 @@ fn edges_at(distance: f64) -> Option<(u8, u8)> {
         show_hidden_edges: false,
         show_decals: false,
         grid: None,
+        grid_step: None,
         display: Default::default(),
         section: None,
         presentation: false,

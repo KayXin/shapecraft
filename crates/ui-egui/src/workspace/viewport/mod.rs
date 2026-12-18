@@ -283,6 +283,8 @@ impl Workspace {
             show_hidden_edges: self.view_opts.hidden_edges,
             show_decals: self.view_opts.decals || self.printing,
             grid,
+            // Lock Grid Size: the grid keeps the locked spacing at any zoom (as observed).
+            grid_step: self.grid_locked,
             display: if self.printing {
                 if self.settings.print.layers {
                     shapecraft_render::DisplayMode::Print { layer: (self.settings.print.layer * 1000.0).round().clamp(10.0, 2000.0) as u16 }

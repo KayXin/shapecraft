@@ -176,8 +176,15 @@ impl Workspace {
             while num.contains('.') && (num.ends_with('0') || num.ends_with('.')) {
                 num.pop();
             }
-            // Each line centred on its own (as observed).
+            // Each line centred on its own (as observed); a locked grid adds a small padlock above, the two lines
+            // moving down under it.
             let c = cell(1).center();
+            let c = if self.grid_locked.is_some() {
+                icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 11.0), vec2(12.0, 12.0)), Icon::Lock, Tokens::text());
+                c + vec2(0.0, 4.0)
+            } else {
+                c
+            };
             ui.painter().text(c - vec2(0.0, 6.0), Align2::CENTER_CENTER, num, theme::mono(9.5), Tokens::text());
             ui.painter().text(c + vec2(0.0, 6.0), Align2::CENTER_CENTER, units.suffix(), theme::mono(9.5), Tokens::text());
             icons::paint(
