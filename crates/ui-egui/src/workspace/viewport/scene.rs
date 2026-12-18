@@ -524,13 +524,18 @@ impl Workspace {
                 let at = |e: &SketchEntity| e.ends().iter().any(|p| p.distance(q) < 1e-6);
                 sk.entities.iter().filter(|e| at(e)).count() > 1
             };
+            let locked = |q: DVec2| {
+                sk.constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::LockPoint { at, .. } if at.distance(q) < 1e-6))
+            };
             if let Some(q) = self.hover.and_then(|h| self.line_end_of(h))
                 && !picked.iter().any(|p| p.distance(q) < 1e-6)
             {
-                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0x2e68ff), joined: joined(q) });
+                // A locked point stays green under the pointer.
+                let color = if locked(q) { Rgba::hex(0x2ecd05) } else { Rgba::hex(0x2e68ff) };
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color, joined: joined(q), locked: locked(q) });
             }
             for q in picked {
-                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0xfaa84b), joined: joined(q) });
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0xfaa84b), joined: joined(q), locked: locked(q) });
             }
         }
         // A live Fillet or Chamfer: its edges stay drawn picked where they were.
