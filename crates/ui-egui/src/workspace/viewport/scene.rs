@@ -20,7 +20,7 @@ const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
 
 /// Pieces being aligned: see-through teal (as observed).
-const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
+pub(super) const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
 
 impl Workspace {
     pub(super) fn overlays(&self) -> Vec<Overlay> {
@@ -851,14 +851,21 @@ impl Workspace {
         }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
-            // Align: the pieces being lined up see-through teal, from the first pick to Done (as observed, 26.230).
-            Tool::Align { items, from: Some(_), .. } => items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
-            Tool::Move(t) if t.align.is_some() => t.items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
             _ => Vec::new(),
         }
     }
 
+    /// Bodies drawn see-through, their edges showing: a boolean's bodies, and the ones Align is lining up, from the
+    /// moment they are chosen to Done.
     pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
+        let aligning = match &self.tool {
+            Tool::Align { items, chosen: true, .. } => Some(items),
+            Tool::Move(t) if t.align.is_some() => Some(&t.items),
+            _ => None,
+        };
+        if let Some(items) = aligning {
+            return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();
+        }
         let Tool::Boolean(t) = &self.tool else { return Vec::new() };
         if t.op == "subtract" {
             t.targets.iter().map(|b| (*b, Rgba::hex(0x3d7bff))).chain(t.tools.iter().map(|b| (*b, Rgba::hex(0x1fb8e8)))).collect()

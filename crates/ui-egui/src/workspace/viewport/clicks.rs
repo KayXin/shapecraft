@@ -3810,6 +3810,8 @@ mod align_stage_tests {
     use serde_json::{Value, json};
     use shapecraft_doc::{ItemId, Pick};
 
+    use super::super::scene::ALIGN_TINT;
+    use crate::workspace::toolbar::UiAction;
     use crate::workspace::tools::{AlignLive, Tool};
     use crate::workspace::{ToolKind, Workspace};
 
@@ -3952,5 +3954,29 @@ mod align_stage_tests {
         assert!((after.max.z - 10.0).abs() < 1e-6 && on_q(&after), "through to the other side, still on the point: {after:?}");
         let Tool::Move(t) = &ws.tool else { panic!("the gizmo stays, not {:?}", ws.tool.hint()) };
         assert_eq!(t.align.as_ref().and_then(|al| al.from_at), Some(p));
+    }
+
+    #[test]
+    fn align_draws_its_bodies_see_through_until_done() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let teal = (a, ALIGN_TINT.with_alpha(255));
+        ws.start_tool(ToolKind::Align);
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if *items == [a]));
+        assert!(ws.boolean_ghosts().is_empty(), "plain while the bodies are being picked");
+        ws.align_next();
+        assert_eq!(ws.boolean_ghosts(), [teal], "see-through once chosen, and nothing where it was");
+        let (fa, fb) = (face(&ws, a, DVec3::X), face(&ws, b, DVec3::Z));
+        let to = json!({ "body": b.0, "face": fb });
+        let al = AlignLive { items: vec![a], from: (a, fa), from_at: None, to, flip: false, edge: false, slide: DVec3::ZERO, turn: 0.0 };
+        assert!(ws.run_live("align", al.request(DVec3::ZERO, 0.0), false));
+        ws.align_gizmo(al);
+        assert!(matches!(&ws.tool, Tool::Move(t) if t.align.is_some()));
+        assert_eq!(ws.boolean_ghosts(), [teal], "still see-through with the handles up");
+        assert!(ws.split_tints().is_empty(), "drawn once, as the ghost");
+        ws.ui_action(UiAction::ToolDone);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+        assert!(ws.boolean_ghosts().is_empty(), "plain again after Done");
     }
 }
