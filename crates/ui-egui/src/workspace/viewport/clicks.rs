@@ -336,6 +336,13 @@ impl Workspace {
         if let Tool::Move(t) = &self.tool
             && let Some(al) = t.align.as_deref()
         {
+            // A click on nothing finishes it, as Done does; a number being typed is only taken.
+            if self.empty_canvas_at(c) {
+                if !self.take_typed_value() {
+                    self.ui_action(crate::workspace::toolbar::UiAction::ToolDone);
+                }
+                return;
+            }
             let al = al.clone();
             let mine = |b: &shapecraft_doc::ItemId| al.items.contains(b);
             let (face_ok, edge_ok) = match self.pick_at(c).map(|(p, _)| p) {
@@ -4305,6 +4312,39 @@ mod align_stage_tests {
             Tool::Align { drag, .. } => drag.as_ref(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_click_on_empty_space_with_the_handles_up_is_done() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (fa, fb) = (face(&ws, a, DVec3::X), face(&ws, b, DVec3::Z));
+        let to = json!({ "body": b.0, "face": fb });
+        let al = AlignLive { items: vec![a], from: (a, fa), from_at: None, to, flip: false, edge: false, slide: DVec3::ZERO, turn: 0.0 };
+        let before = ws.session.undo_depth();
+        assert!(ws.run_live("align", al.request(DVec3::ZERO, 0.0), false));
+        ws.align_gizmo(al);
+        frame(&ctx, &mut ws, Vec::new());
+
+        let empty = egui::pos2(520.0, 700.0);
+        assert!(ws.empty_canvas_at(empty), "nothing is under the click");
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(empty)]);
+        frame(&ctx, &mut ws, vec![button(empty, true)]);
+        frame(&ctx, &mut ws, vec![button(empty, false)]);
+
+        assert!(matches!(ws.tool, Tool::Idle), "the tool ended, not {:?}", ws.tool.hint());
+        assert_eq!(ws.session.undo_depth(), before + 1, "the align stays, as one step");
+        assert!(ws.boolean_ghosts().is_empty());
+    }
+
+    #[test]
+    fn the_point_under_the_pointer_is_the_one_drawn_bigger() {
+        let (_ctx, mut ws, _ids) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let center = DVec3::new(0.0, 0.0, 10.0);
+        ws.cursor = ws.to_screen(center);
+        assert!(ws.align_hot_dot().is_some_and(|at| at.distance(center) < 1e-6), "{:?}", ws.align_hot_dot());
+        ws.cursor = ws.to_screen(DVec3::new(2.5, 2.5, 10.0));
+        assert_eq!(ws.align_hot_dot(), None, "between the points none is");
     }
 
     #[test]

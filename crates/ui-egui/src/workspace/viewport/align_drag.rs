@@ -138,15 +138,20 @@ pub(in crate::workspace) type DotsKey = (ItemId, u32, usize);
 /// under the cursor are both asked about in every frame.
 pub(in crate::workspace) type KeptDots = [Option<(DotsKey, Option<Arc<FaceDots>>)>; 2];
 
-/// A snap point drawn on screen: a corner white, a middle or a center white in a purple ring.
-fn paint_dot(painter: &egui::Painter, at: Pos2, kind: DotKind) {
+/// How much bigger the snap point under the pointer is drawn.
+const HOT_DOT: f32 = 1.4;
+
+/// A snap point drawn on screen: a corner white, a middle or a center white in a purple ring. The one under the
+/// pointer (`hot`) is a little bigger.
+fn paint_dot(painter: &egui::Painter, at: Pos2, kind: DotKind, hot: bool) {
+    let grow = if hot { HOT_DOT } else { 1.0 };
     match kind {
         DotKind::Corner => {
-            painter.circle_filled(at, 4.0, Color32::WHITE);
+            painter.circle_filled(at, 4.0 * grow, Color32::WHITE);
         }
         DotKind::Mid | DotKind::Center => {
-            painter.circle_filled(at, 3.5, Color32::WHITE);
-            painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::c(0x8b5cf6)));
+            painter.circle_filled(at, 3.5 * grow, Color32::WHITE);
+            painter.circle_stroke(at, 3.5 * grow, Stroke::new(1.5, theme::c(0x8b5cf6)));
         }
     }
 }
@@ -210,6 +215,15 @@ impl Workspace {
         let away = |dot: &AlignDot| self.to_screen(dot.at).map(|p| (p.distance(cursor), dot.at));
         let nearest = dots.iter().filter_map(away).filter(|(px, _)| f64::from(*px) <= SNAP_PX).min_by(|p, q| p.0.total_cmp(&q.0));
         nearest.map(|(_, at)| (on.0, on.1, edge, at))
+    }
+
+    /// The snap point under the pointer, drawn bigger: one that a press would grab, or during a drag the one the
+    /// dragged point has snapped to.
+    pub(in crate::workspace) fn align_hot_dot(&self) -> Option<DVec3> {
+        match &self.tool {
+            Tool::Align { drag: Some(drag), .. } => drag.over.as_ref().filter(|o| o.snapped).map(|o| o.at),
+            _ => self.cursor.and_then(|c| self.align_dot_under(c)).map(|(.., at)| at),
+        }
     }
 
     /// The faces Align fills: the picked one, the one under the pointer whose points can be grabbed, and during a
@@ -283,9 +297,11 @@ impl Workspace {
     /// the distance along the line.
     pub(super) fn paint_align_drag(&self, painter: &egui::Painter) {
         let Some((on, edge)) = self.align_grab(self.align_hover) else { return };
+        let hot = self.align_hot_dot();
+        let is_hot = |at: DVec3| hot.is_some_and(|h| h.distance_squared(at) < 1e-12);
         for dot in self.align_points(on, edge) {
             if let Some(at) = self.to_screen(dot.at) {
-                paint_dot(painter, at, dot.kind);
+                paint_dot(painter, at, dot.kind, is_hot(dot.at));
             }
         }
         let Tool::Align { drag: Some(drag), .. } = &self.tool else { return };
@@ -313,7 +329,7 @@ impl Workspace {
         // The target's own points, and a square lying on it at the drop point (facing the viewer on an edge).
         for dot in self.align_points((over.body, over.index), drag.edge) {
             if let Some(at) = self.to_screen(dot.at) {
-                paint_dot(painter, at, dot.kind);
+                paint_dot(painter, at, dot.kind, is_hot(dot.at));
             }
         }
         let end = self.to_screen(over.at);
