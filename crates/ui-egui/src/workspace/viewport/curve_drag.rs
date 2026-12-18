@@ -1865,6 +1865,59 @@ mod tests {
             assert!(!matches!(middle, Some(Pick::SketchPoint { .. })), "a circle's middle: {middle:?}");
         }
 
+        /// A locked corner under the pointer shows green; a free one keeps the hover blue.
+        #[test]
+        fn a_hovered_locked_point_overlay_is_green() {
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            lock_corner(&mut ws, DVec2::new(16.0, 12.0));
+            let dot_at = |ws: &mut Workspace, p: DVec2| {
+                let at = screen(ws, p);
+                frame(&ctx, ws, vec![Event::PointerMoved(at)]);
+                ws.overlays().into_iter().find_map(|o| match o {
+                    shapecraft_render::Overlay::PickedPoint { color, .. } => Some(color),
+                    _ => None,
+                })
+            };
+            assert_eq!(dot_at(&mut ws, DVec2::new(16.0, 12.0)), Some(shapecraft_render::Rgba::hex(0x2ecd05)));
+            assert_eq!(dot_at(&mut ws, DVec2::new(4.0, 4.0)), Some(shapecraft_render::Rgba::hex(0x2e68ff)));
+        }
+
+        /// A selected locked corner is drawn without the soft disc; a free one keeps it.
+        #[test]
+        fn a_selected_locked_point_overlay_has_no_halo() {
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            lock_corner(&mut ws, DVec2::new(16.0, 12.0));
+            let mut locked_of = |p: DVec2| {
+                let at = screen(&ws, p);
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+                ws.session.selection = vec![ws.hover.unwrap()];
+                ws.overlays().into_iter().find_map(|o| match o {
+                    shapecraft_render::Overlay::PickedPoint { locked, .. } => Some(locked),
+                    _ => None,
+                })
+            };
+            assert_eq!(locked_of(DVec2::new(16.0, 12.0)), Some(true));
+            assert_eq!(locked_of(DVec2::new(4.0, 4.0)), Some(false));
+        }
+
+        /// Locks the rectangle corner at `at`.
+        fn lock_corner(ws: &mut Workspace, at: DVec2) {
+            let sk = ws.session.active_sketch().unwrap();
+            let (entity, index, _) = sk
+                .entities
+                .iter()
+                .enumerate()
+                .find_map(|(i, e)| {
+                    let pts = shapecraft_doc::constraints::points(e);
+                    pts.iter().position(|p| p.distance(at) < 1e-9).map(|k| (i as u32, k as u32, ()))
+                })
+                .unwrap();
+            let id = sk.id;
+            let el = shapecraft_doc::Element::Point { entity, index };
+            let lock = shapecraft_doc::constraints::lock_point(&ws.session.active_sketch().unwrap().entities, el).unwrap();
+            ws.session.doc.sketch_mut(id).unwrap().constraints.push(lock);
+        }
+
         /// The corner's orange disc: hovered, dragged and once let go, and drawn once.
         #[test]
         fn a_corner_shows_the_orange_disc() {

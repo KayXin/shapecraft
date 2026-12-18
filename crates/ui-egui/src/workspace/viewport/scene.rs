@@ -509,13 +509,14 @@ impl Workspace {
         if let (Some(pl), Some(sk)) = (self.sketch_plane(), self.session.active_sketch()) {
             let mut picked = self.picked_points();
             if self.chain_picked.as_ref().is_some_and(|c| *c == self.session.selection) {
-                for e in self.session.selection.iter().filter_map(|p| match *p {
-                    Pick::SketchEntity { sketch, entity } if sketch == sk.id => sk.entities.get(entity as usize),
+                for (entity, e) in self.session.selection.iter().filter_map(|p| match *p {
+                    Pick::SketchEntity { sketch, entity } if sketch == sk.id => Some((entity, sk.entities.get(entity as usize)?)),
                     _ => None,
                 }) {
                     for q in e.ends() {
-                        if !picked.iter().any(|p| p.distance(q) < 1e-6) {
-                            picked.push(q);
+                        if !picked.iter().any(|(p, _)| p.distance(q) < 1e-6) {
+                            let index = shapecraft_doc::constraints::points(e).iter().position(|p| p.distance(q) < 1e-6);
+                            picked.push((q, index.map(|i| shapecraft_doc::Element::Point { entity, index: i as u32 })));
                         }
                     }
                 }
@@ -524,18 +525,20 @@ impl Workspace {
                 let at = |e: &SketchEntity| e.ends().iter().any(|p| p.distance(q) < 1e-6);
                 sk.entities.iter().filter(|e| at(e)).count() > 1
             };
-            let locked = |q: DVec2| {
-                sk.constraints.iter().any(|c| matches!(c, shapecraft_doc::Constraint::LockPoint { at, .. } if at.distance(q) < 1e-6))
+            let locked = |el: Option<shapecraft_doc::Element>| {
+                el.is_some_and(|el| shapecraft_doc::constraints::locked_at(&sk.entities, &sk.constraints, el).is_some())
             };
-            if let Some(q) = self.hover.and_then(|h| self.line_end_of(h))
-                && !picked.iter().any(|p| p.distance(q) < 1e-6)
+            if let Some(h) = self.hover
+                && let Some(q) = self.line_end_of(h)
+                && !picked.iter().any(|(p, _)| p.distance(q) < 1e-6)
             {
                 // A locked point stays green under the pointer.
-                let color = if locked(q) { Rgba::hex(0x2ecd05) } else { Rgba::hex(0x2e68ff) };
-                out.push(Overlay::PickedPoint { p: pl.to_world(q), color, joined: joined(q), locked: locked(q) });
+                let locked = locked(h.point_element(sk));
+                let color = if locked { Rgba::hex(0x2ecd05) } else { Rgba::hex(0x2e68ff) };
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color, joined: joined(q), locked });
             }
-            for q in picked {
-                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0xfaa84b), joined: joined(q), locked: locked(q) });
+            for (q, el) in picked {
+                out.push(Overlay::PickedPoint { p: pl.to_world(q), color: Rgba::hex(0xfaa84b), joined: joined(q), locked: locked(el) });
             }
         }
         // A live Fillet or Chamfer: its edges stay drawn picked where they were.

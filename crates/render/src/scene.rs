@@ -1311,15 +1311,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_locked_point_stays_green() {
-        let (a, b) = (DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0));
-        let (doc, id) = locked_doc(&[(a, b)], &[(0, 0, a)]);
-        let hover = Some(Pick::SketchPoint { sketch: id, entity: 0, index: 0 });
-        let built = built_of(&SceneInput { hover, ..scene_of(&doc, id, &[]) });
-        assert!(dots_at(&built, a).iter().any(|d| d.color == DEFINED));
-    }
-
-    #[test]
     fn a_selected_locked_point_has_no_halo() {
         let (a, b) = (DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0));
         let (doc, id) = locked_doc(&[(a, b)], &[(0, 0, a)]);
