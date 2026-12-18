@@ -3011,3 +3011,66 @@ fn angle_refuses_to_move_a_locked_line_joined_at_the_turning_end() {
     let (SketchEntity::Line { b, .. }, SketchEntity::Line { a, .. }) = (&sk.entities[1], &sk.entities[2]) else { panic!("not lines") };
     assert!(b.distance(*a) < 1e-6, "the join to the locked line opened: {b:?} {a:?}");
 }
+
+fn lock_kinds(s: &Session) -> (usize, usize) {
+    use shapecraft_doc::Constraint;
+    let cs = &s.active_sketch().unwrap().constraints;
+    (
+        cs.iter().filter(|c| matches!(c, Constraint::Lock { .. })).count(),
+        cs.iter().filter(|c| matches!(c, Constraint::LockPoint { .. })).count(),
+    )
+}
+
+#[test]
+fn locking_a_point_and_a_line_together_is_one_step() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1], "elements": [{"kind": "point", "entity": 0, "index": 0}]})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 1));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 0));
+}
+
+#[test]
+fn locking_again_adds_only_what_was_free() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    let a = json!({"kind": "point", "entity": 0, "index": 0});
+    let b = json!({"kind": "point", "entity": 0, "index": 1});
+    s.execute("constrain", &json!({"kind": "lock", "elements": [a]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [a, b]})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 2));
+    let err = s.execute("constrain", &json!({"kind": "lock", "elements": [a, b]})).unwrap_err();
+    assert!(err.to_string().contains("already locked"), "{err}");
+}
+
+#[test]
+fn unlock_frees_points_and_curves_in_one_step() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let a = json!({"kind": "point", "entity": 0, "index": 0});
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1], "elements": [a]})).unwrap();
+    s.execute("unlock", &json!({"entities": [1], "elements": [a]})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 0));
+    let err = s.execute("unlock", &json!({"entities": [1], "elements": [a]})).unwrap_err();
+    assert!(err.to_string().contains("not locked"), "{err}");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 1));
+}
+
+#[test]
+fn a_length_that_would_move_a_locked_point_is_refused() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+    let ends = [json!({"kind": "point", "entity": 0, "index": 0}), json!({"kind": "point", "entity": 0, "index": 1})];
+    s.execute("constrain", &json!({"kind": "lock", "elements": ends})).unwrap();
+    let before = s.active_sketch().unwrap().entities.clone();
+    assert!(s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 20})).is_err());
+    assert_eq!(s.active_sketch().unwrap().entities, before);
+}

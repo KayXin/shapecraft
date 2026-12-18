@@ -13,10 +13,11 @@ use crate::{
     SketchPlane, Units,
 };
 
-/// The newest version, which only a project whose history moves an angle, an offset or a radius past its center, or
-/// deletes an offset, is saved as. Each project gets the lowest version that can hold it, so earlier versions keep
+/// The newest version, which only a project with a point lock (or a history that locks or unlocks points) is saved as. Each project gets the lowest version that can hold it, so earlier versions keep
 /// opening it, and one they would misread says it was made by a newer ShapeCraft instead.
-pub const FILE_VERSION: u32 = 7;
+pub const FILE_VERSION: u32 = 8;
+/// Projects whose history moves an angle, an offset or a radius past its center, or deletes an offset.
+const FILE_VERSION_MOVED: u32 = 7;
 /// Projects with a polygon of more than 64 sides.
 const FILE_VERSION_POLYGONS: u32 = 6;
 /// Projects too large for one bodies file ([`PARTS_DIR`]).
@@ -239,8 +240,16 @@ fn version_of(doc: &Document) -> u32 {
         ("place_dimension", Some("radius")) => e.params["along"].as_f64().is_some_and(|a| a < 0.0),
         _ => false,
     };
-    if doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(newer) {
+    // A point lock, or the steps that make or remove one (a replay needs them).
+    let locks_points = |e: &crate::LogEntry| {
+        e.command == "unlock" || (e.command == "constrain" && e.params["kind"] == "lock" && e.params.get("elements").is_some())
+    };
+    if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::LockPoint { .. }))
+        || doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(locks_points)
+    {
         FILE_VERSION
+    } else if doc.history.iter().chain(&doc.future).flat_map(|h| &h.entries).any(newer) {
+        FILE_VERSION_MOVED
     } else if doc.sketches.iter().flat_map(|s| &s.entities).any(|e| matches!(e, SketchEntity::Polygon { sides: 65.., .. })) {
         FILE_VERSION_POLYGONS
     } else if doc.sketches.iter().flat_map(|s| &s.constraints).any(|c| matches!(c, crate::Constraint::Offset { .. }))
@@ -1694,6 +1703,54 @@ mod file_ops_tests {
         assert_eq!(with("place_dimension", serde_json::json!({"kind": "offset", "elements": [side(0), side(1)], "t": 0.5, "out": 1})), 7);
         assert_eq!(with("delete_constraint", serde_json::json!({"kind": "offset", "elements": [side(0), side(1)]})), 7);
         assert_eq!(with("delete_constraint", serde_json::json!({"kind": "angle", "elements": [side(0), side(1)]})), 2);
+    }
+
+    fn point_locked_doc() -> Document {
+        let mut doc = Document::new("Part");
+        let id = doc.alloc_id();
+        let mut sketch = Sketch::new(id, "Sketch 01".into(), SketchPlane::XY, None);
+        sketch.entities.push(SketchEntity::Line { a: glam::DVec2::new(1.0, 2.0), b: glam::DVec2::new(5.0, 2.0) });
+        let at = glam::DVec2::new(1.0, 2.0);
+        sketch.constraints.push(crate::Constraint::LockPoint { a: crate::Element::Point { entity: 0, index: 0 }, at });
+        doc.sketches.push(sketch);
+        doc
+    }
+
+    #[test]
+    fn a_project_with_a_point_lock_needs_version_8() {
+        let mut doc = point_locked_doc();
+        assert_eq!(file_of(&doc).version, 8);
+        doc.sketches[0].constraints.clear();
+        assert_eq!(file_of(&doc).version, 2);
+        let mut with = |command: &str, params| {
+            doc.history = vec![HistoryStep {
+                entries: vec![crate::LogEntry {
+                    command: command.into(),
+                    params,
+                    selection: Vec::new(),
+                    active_sketch: None,
+                    refs: Vec::new(),
+                }],
+                ..Default::default()
+            }];
+            file_of(&doc).version
+        };
+        let point = serde_json::json!({"kind": "point", "entity": 0, "index": 0});
+        assert_eq!(with("unlock", serde_json::json!({"entities": [0]})), 8);
+        assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "elements": [point]})), 8);
+        assert_eq!(with("constrain", serde_json::json!({"kind": "lock", "entities": [0]})), 2, "an older version replays it");
+    }
+
+    #[test]
+    fn a_point_lock_survives_save_and_open() {
+        let root = std::env::temp_dir().join(format!("shapecraft-pointlock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let doc = point_locked_doc();
+        let k = shapecraft_kernel_rs::RustKernel;
+        save(&doc, &k, &root).unwrap();
+        let back = load(&k, &root).unwrap();
+        assert_eq!(back.sketches[0].constraints, doc.sketches[0].constraints);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
