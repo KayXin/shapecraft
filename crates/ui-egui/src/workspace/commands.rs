@@ -197,6 +197,15 @@ impl Workspace {
     /// Recomputes the live result of the running tool when its value changed (at most every 30 ms).
     pub(super) fn update_preview(&mut self) {
         self.step_preview_due = false;
+        // Translate between its start and end points: the items follow the pointer's snap point.
+        if let Tool::Translate { from: Some(_), to: None, dots, .. } = &self.tool {
+            let aim = self.cursor.and_then(|c| self.translate_snap(c, dots));
+            if let Tool::Translate { aim: a, .. } = &mut self.tool
+                && aim.is_some()
+            {
+                *a = aim;
+            }
+        }
         match &self.tool {
             // A History step opened on the canvas shows the model as it is: each pull rebuilds it (#115), so a
             // picture of the part from when the tool started would go stale.
@@ -239,7 +248,8 @@ impl Workspace {
             }
             Tool::Fillet(t) => {
                 let r = t.radius;
-                (r > 1e-9).then(|| tools::fillet_request(t, r))
+                let extras = t.step.is_none() && self.settings.extras;
+                (r > 1e-9).then(|| tools::fillet_request(&tools::FilletTool { replace_rounds: t.replace_rounds || extras, ..t.clone() }, r))
             }
             Tool::Shell(t) => {
                 let th = t.thickness;
@@ -279,6 +289,11 @@ impl Workspace {
             }
             Tool::BodyEdgeOffset(_) => None,
             Tool::EdgePlane(t) => Some(t.request(t.value)),
+            Tool::Translate { items, from: Some(f), to, aim, copy, .. } => to.or(*aim).filter(|t| t.distance(*f) > 1e-9).map(|t| {
+                let by = t - *f;
+                let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
+                ("translate", serde_json::json!({ "by": [by.x, by.y, by.z], "items": ids, "copy": copy }))
+            }),
             _ => None,
         };
         // An opened step's pull rebuilds the History from that step.
@@ -377,6 +392,8 @@ impl Workspace {
         }
         let at_unmodified_edge = self.is_live() && matches!(&self.tool, Tool::Fillet(t) if t.is_single_at_zero());
         let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
+        // Translate's points snap to the model as it is, never to the items following the pointer.
+        let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. }));
         let base = preview.unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
         let base: std::borrow::Cow<'_, shapecraft_doc::Document> = match &self.cut_base {
@@ -395,6 +412,21 @@ impl Workspace {
                 std::borrow::Cow::Owned(d)
             }
             _ => std::borrow::Cow::Borrowed(base),
+        };
+        // The items Translate moves stay where they were too, see-through (as observed, 26.230).
+        let base = match &self.tool {
+            Tool::Translate { items, copy: false, .. } if show_uncut && preview.is_some() => {
+                let mut d = base.into_owned();
+                for id in items {
+                    if let Some(old) = self.session.doc.body(*id) {
+                        let mut was = old.clone();
+                        was.id = Self::before_id(*id);
+                        d.bodies.push(was);
+                    }
+                }
+                std::borrow::Cow::Owned(d)
+            }
+            _ => base,
         };
         // A face growing out: the part as it was goes in under the grown body (drawn see-through, see split_tints).
         let base = match (show_uncut, self.growing_face(), &self.cut_base) {

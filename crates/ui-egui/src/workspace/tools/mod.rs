@@ -187,13 +187,17 @@ pub enum Tool {
         perp: bool,
         base: Option<Pick>,
     },
-    /// Translate (N), as observed (335–339): click a start point, then an end point (clicking again moves it);
-    /// Done moves (or copies) the items by the difference.
+    /// Translate (N), as observed (335–339, 26.230): the items' corners, edge middles and face centers show as
+    /// snap dots; click a start point, then an end point (clicking again moves it). From the start the items follow
+    /// the pointer (`aim`), the originals see-through; Done moves (or copies) the items by the difference.
     Translate {
         items: Vec<ItemId>,
         from: Option<DVec3>,
         to: Option<DVec3>,
         copy: bool,
+        aim: Option<DVec3>,
+        /// Snap points with the normals of the flat faces they lie on (shown only when one faces the viewer).
+        dots: Vec<(DVec3, Vec<DVec3>)>,
     },
     /// Sketch Fillet (26.200, s11-095): the corners that can be rounded, those picked, and the radius.
     SketchFillet {
@@ -1034,6 +1038,39 @@ pub struct MoveTool {
     /// The live amount on the active handle (mm or degrees).
     pub value: f64,
     pub handle: Handle,
+    /// Align's gizmo: once a target is picked, the aligned piece slides and turns on it in the Align step itself
+    /// (its arrows re-run that step), as observed; the column, Flip badge and Done/Cancel stay Align's.
+    pub align: Option<Box<AlignLive>>,
+}
+
+/// An applied Align being adjusted with the gizmo: what it lines up and what the earlier drags added.
+#[derive(Clone, Debug)]
+pub struct AlignLive {
+    pub items: Vec<ItemId>,
+    pub from: (ItemId, u32),
+    pub to: serde_json::Value,
+    pub flip: bool,
+    pub edge: bool,
+    /// World mm and degrees (about the target's normal or edge) from the drags before the current one.
+    pub slide: DVec3,
+    pub turn: f64,
+}
+
+impl AlignLive {
+    /// The `align` request with `slide`/`turn` on top of what's kept.
+    pub fn request(&self, slide: DVec3, turn: f64) -> serde_json::Value {
+        let (fb, ff) = self.from;
+        let from = if self.edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
+        let ids: Vec<u64> = self.items.iter().map(|i| i.0).collect();
+        let s = self.slide + slide;
+        json!({ "from": from, "to": self.to, "items": ids, "flip": self.flip,
+                "slide": [s.x, s.y, s.z], "turn": self.turn + turn })
+    }
+
+    /// Back to the Align tool with its target picked (another target click, or the Flip badge, starts from there).
+    pub fn tool(&self) -> Tool {
+        Tool::Align { items: self.items.clone(), from: Some(self.from), to: Some(self.to.clone()), flip: self.flip, edge: self.edge }
+    }
 }
 
 pub const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
@@ -1122,18 +1159,23 @@ pub struct GizmoFrame {
     /// Which way each arrow points (+1 or −1), kept from before a live turn so the arrows go round with it; `None`:
     /// toward the viewer.
     pub flips: Option<[f64; 3]>,
+    /// Along one line only (an Align on edges): the arrow along `axes[0]` and the turn about it.
+    pub line: bool,
 }
 
 impl GizmoFrame {
-    pub const WORLD: GizmoFrame = GizmoFrame { axes: AXES, planar: false, turns: true, flips: None };
+    pub const WORLD: GizmoFrame = GizmoFrame { axes: AXES, planar: false, turns: true, flips: None, line: false };
 
     /// Sketch curves get the whole gizmo on the sketch's axes: the normal arrow and the turns about the in-plane axes
     /// carry them off the plane.
     pub fn sketch(plane: &shapecraft_doc::SketchPlane) -> Self {
-        Self { axes: [plane.x, plane.y, plane.normal()], planar: false, turns: true, flips: None }
+        Self { axes: [plane.x, plane.y, plane.normal()], planar: false, turns: true, flips: None, line: false }
     }
 
     pub fn has(&self, h: Handle) -> bool {
+        if self.line {
+            return matches!(h, Handle::Arrow(0) | Handle::Ring(0));
+        }
         match h {
             Handle::Arrow(a) => !self.planar || a < 2,
             Handle::Ring(a) => self.turns && (!self.planar || a == 2),
@@ -1718,6 +1760,8 @@ pub struct FilletTool {
     pub lines: Vec<Vec<DVec3>>,
     /// A History step opened on the canvas: its place and the undo depth when it opened (see ExtrudeTool::step).
     pub step: Option<(usize, usize)>,
+    /// ShapeCraft Extras: a picked side edge of an existing round replaces that round (refused when off).
+    pub replace_rounds: bool,
 }
 
 /// The second side of a Two-Distance chamfer: each distance has its own arrow lying on its face.
@@ -1732,6 +1776,14 @@ pub struct TwoDistance {
 }
 
 impl Tool {
+    /// An applied Align on its gizmo (the Move gizmo working the Align step).
+    pub fn align_live(&self) -> Option<&AlignLive> {
+        match self {
+            Tool::Move(t) => t.align.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Tools that finish on a click on empty canvas themselves, or take empty space as a target (Translate's end
     /// point, Align's world planes): the shared empty-click Done leaves them alone.
     pub fn keeps_own_empty_click(&self) -> bool {
@@ -1961,6 +2013,12 @@ impl Tool {
                 "Pull an arrow to repeat around the dot. Drag the dot, or click an edge, to go around something else",
             ),
             Tool::CircularPattern(_) => ("Pattern - Circular", "Type an angle, then Tab (or click Quantity) for how many. Done applies"),
+            Tool::Move(t) if t.align.as_ref().is_some_and(|a| a.edge) => {
+                ("Align", "Slide it along the edge or turn it with the arrows, or flip it with the badge, then Done")
+            }
+            Tool::Move(t) if t.align.is_some() => {
+                ("Align", "Slide or turn it on the target with the arrows, or flip it with the badge, then Done")
+            }
             Tool::Move(_) => ("Move/Rotate (M)", "Pick what to move or turn, then use the gizmo."),
             Tool::Mirror(t) if t.split => ("Split Body", "Select a body to split, then a face, plane or sketch line to split it with."),
             Tool::Mirror(_) => ("Mirror", "Pick what to mirror, then a line, plane or flat face to mirror it across."),
@@ -2122,6 +2180,9 @@ pub fn fillet_request(t: &FilletTool, size: f64) -> (&'static str, serde_json::V
     }
     if !t.tangent {
         p.insert("tangent_edges".into(), json!(false));
+    }
+    if t.replace_rounds {
+        p.insert("replace_rounds".into(), json!(true));
     }
     (if t.chamfer { "chamfer" } else { "fillet" }, serde_json::Value::Object(p))
 }

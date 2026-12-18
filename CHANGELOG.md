@@ -2,6 +2,49 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.20-alpha
+**Translate shows what it snaps to, and the grid lock holds.**
+### Changed
+- **Translate shows its snap points.** The part's corners, edge middles and face centers show as purple dots, and
+  once the start point is picked the part follows the pointer from point to point, with the original see-through
+  where it was and a Copy switch on the arrow. Dragging the Move gizmo's center also lands on corners and edge
+  middles. Thanks DavidB63 on Discord.
+### Fixed
+- **Lock Grid Size locks the grid you see.** The drawn grid keeps the locked spacing at any zoom, and the grid button
+  shows a padlock. Thanks Damonte on Discord.
+- **Zooming in no longer flies into the model.** The wheel and pinch close in on the surface under the pointer and
+  slow down there. Thanks Speak3D on Discord.
+
+## 0.14.19-alpha
+**Align shows its arrows right away.**
+### Changed
+- **Align shows the move arrows as soon as you pick the target.** The piece lands on the target face with two arrows,
+  a tab and a turning handle in that face's plane (on an edge: an arrow along it and a turn around it), plus the Flip
+  badge. Slide and turn it there, flip it, then Done keeps it all as one "Align" step; Cancel takes it all back. The
+  pieces being aligned show see-through, and an edge picked before Align is the one it lines up. Thanks
+  [@jgjd691995](https://github.com/jgjd691995).
+
+## 0.14.18-alpha
+**Big projects open without freezing and stay drawn up close.**
+### Changed
+- **Fillet and Chamfer can replace an existing round (ShapeCraft Extras).** With ShapeCraft Extras on, picking a side
+  edge of a rounded edge takes that round off and puts the new fillet or chamfer in its place, one edge or many, sharp
+  and rounded edges together; the ends of a round leave it on. Edges that won't round in one pass now go one after the
+  other, as doing them by hand does. Thanks [@jmtscaff](https://github.com/jmtscaff) (#189).
+
+### Fixed
+- **Opening a large project no longer freezes the window.** The project is read in the background behind an "Opening"
+  card with a Cancel button, so the system doesn't call ShapeCraft "not responding" while it loads. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#187).
+- **Zooming in close no longer makes the rest of a big project disappear.** The view now always reaches the farthest
+  shown body, however close you zoom in or whichever side you look from. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#186, #185).
+- **Extruding a sketch on a hidden body makes a new body** and leaves the hidden one as it was, instead of joining the
+  two. Thanks [@jgjd691995](https://github.com/jgjd691995) (#185).
+- **Typing an angle between chained lines keeps the shape closed.** The lines joined to the turned one come along, and
+  a locked line in the way refuses the angle instead of being pulled apart. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#188).
+
 ## 0.14.17-alpha
 **Plugins do several things at once, and double-clicked CAD files open in ShapeCraft.**
 ### New

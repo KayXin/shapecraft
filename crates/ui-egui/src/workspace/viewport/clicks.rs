@@ -11,7 +11,7 @@ use super::handles::SECTION_FLIP;
 use super::snap::{ellipse_minor, slot_end, slot_radius};
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, OffsetPlaneTool, Tool};
+use crate::workspace::tools::{AXES, AlignLive, OffsetPlaneTool, Tool};
 
 impl Workspace {
     pub(super) fn handle_clicks(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -260,6 +260,20 @@ impl Workspace {
             self.press_move_copy();
             return;
         }
+        // Flip on Align's gizmo: the same step goes through to the other side, keeping the slide and turn.
+        if let Tool::Move(t) = &self.tool
+            && let Some(al) = t.align.as_deref()
+            && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("align-flip")))
+            && pr.expand(3.0).contains(c)
+        {
+            let mut al = AlignLive { flip: !al.flip, ..al.clone() };
+            let (slide, turn) = t.align_extra();
+            if self.run_live("align", al.request(slide, turn), false) {
+                (al.slide, al.turn) = (al.slide + slide, al.turn + turn);
+                self.align_gizmo(al);
+            }
+            return;
+        }
         if let Tool::Align { items, from: Some((fb, ff)), to: Some(to), flip, edge } = &self.tool
             && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("align-flip")))
             && pr.expand(3.0).contains(c)
@@ -322,6 +336,29 @@ impl Workspace {
         // A running tool's handle takes a plain click itself: it picks that handle for typing (#18).
         if self.handle_click(ui, c) {
             return;
+        }
+        // Off Align's gizmo: another target replaces this one (in the same step); other clicks do nothing.
+        if let Tool::Move(t) = &self.tool
+            && let Some(al) = t.align.as_deref()
+        {
+            let al = al.clone();
+            let mine = |b: &shapecraft_doc::ItemId| al.items.contains(b);
+            let (face_ok, edge_ok) = match self.pick_at(c).map(|(p, _)| p) {
+                None => (self.tile_under(c).is_some(), self.world_axis_under(c).is_some()),
+                Some(Pick::Face { body, .. }) if !mine(&body) => (true, false),
+                Some(Pick::Plane { .. }) => (true, false),
+                Some(Pick::Edge { body, .. }) if !mine(&body) => (false, true),
+                _ => return,
+            };
+            match (al.edge, face_ok, edge_ok) {
+                (true, true, _) => self.toast("Edges can only be aligned with other edges or axes."),
+                (false, _, true) => self.toast("Faces can only be aligned with other faces or planes."),
+                (true, _, true) | (false, true, _) => self.tool = al.tool(),
+                _ => {}
+            }
+            if matches!(self.tool, Tool::Move(_)) {
+                return;
+            }
         }
         if let Some((r, sketch, entity, index)) = self.link_button()
             && r.contains(c)
@@ -1034,8 +1071,7 @@ impl Workspace {
                             let from_json = if edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
                             let params = json!({ "from": from_json, "to": t, "items": ids, "flip": flip });
                             if self.run_live("align", params, false) {
-                                self.session.selection = items.iter().map(|&body| Pick::Body { body }).collect();
-                                self.tool = Tool::Align { items, from: Some((fb, ff)), to: Some(t), flip, edge };
+                                self.align_gizmo(AlignLive { items, from: (fb, ff), to: t, flip, edge, slide: DVec3::ZERO, turn: 0.0 });
                             }
                         }
                         None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge },
@@ -1046,6 +1082,15 @@ impl Workspace {
                         Pick::Face { body, face } if !items.contains(&body) && !edge => Some(json!({ "body": body.0, "face": face })),
                         Pick::Plane { plane } if !edge => Some(json!({ "plane": plane.0 })),
                         Pick::Edge { body, edge: e } if !items.contains(&body) && edge => Some(json!({ "body": body.0, "edge": e })),
+                        // The wrong kind says so (as observed for an edge onto a face).
+                        Pick::Face { body, .. } | Pick::Plane { plane: body } if edge && !items.contains(&body) => {
+                            self.toast("Edges can only be aligned with other edges or axes.");
+                            None
+                        }
+                        Pick::Edge { body, .. } if !edge && !items.contains(&body) => {
+                            self.toast("Faces can only be aligned with other faces or planes.");
+                            None
+                        }
                         _ => None,
                     };
                     match target {
@@ -1055,8 +1100,7 @@ impl Workspace {
                             let from_json = if edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
                             let params = json!({ "from": from_json, "to": t, "items": ids, "flip": flip });
                             if self.run_live("align", params, false) {
-                                self.session.selection = items.iter().map(|&body| Pick::Body { body }).collect();
-                                self.tool = Tool::Align { items, from: Some((fb, ff)), to: Some(t), flip, edge };
+                                self.align_gizmo(AlignLive { items, from: (fb, ff), to: t, flip, edge, slide: DVec3::ZERO, turn: 0.0 });
                             }
                         }
                         None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge },
@@ -1156,18 +1200,14 @@ impl Workspace {
                 }
                 self.tool = Tool::Boolean(t);
             }
-            Tool::Translate { items, from, copy, .. } => {
+            Tool::Translate { items, from, to, copy, dots, .. } => {
                 // Off the model, the end point lands on the ground grid.
-                let at = self.snap_point(c).or_else(|| {
-                    let (o, d) = self.camera.ray(self.local(c), self.size());
-                    SketchPlane::XY.intersect_ray(o, d)
-                });
-                if let Some(at) = at {
-                    self.tool = match from {
-                        None => Tool::Translate { items, from: Some(at), to: None, copy },
-                        Some(f) => Tool::Translate { items, from: Some(f), to: Some(at), copy },
-                    };
-                }
+                let at = self.translate_snap(c, &dots);
+                self.tool = match (at, from) {
+                    (Some(at), None) => Tool::Translate { items, from: Some(at), to: None, copy, aim: Some(at), dots },
+                    (Some(at), Some(f)) => Tool::Translate { items, from: Some(f), to: Some(at), copy, aim: Some(at), dots },
+                    (None, from) => Tool::Translate { items, from, to, copy, aim: None, dots },
+                };
             }
             Tool::PointPlane { perp, base } => {
                 let hit = self.pick_at(c);

@@ -6,6 +6,7 @@ use shapecraft_doc::{ItemId, Pick};
 use shapecraft_kernel::{BoolOp, Shape};
 
 use super::sweep::{Profile, profile_face};
+use super::unround::rework;
 use super::{face_frame, set_body_shape};
 use crate::{EngineError, Params, Result, Session};
 
@@ -67,9 +68,12 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         let mut list = if edges.is_empty() { b.mesh.edge_ids.clone() } else { edges.clone() };
         list.sort_unstable();
         list.dedup();
-        // Shapr3D's setback distance isn't on its card; twice the radius reads like its pictures.
-        let shape = s.kernel.fillet_edges_ex(&b.shape, &list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
-        let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius)? };
+        // The setback distance isn't on the card; twice the radius reads like the pictures.
+        let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+            let shape = s.kernel.fillet_edges_ex(start, list, radius, chordal, if setback { 2.0 * radius } else { 0.0 })?;
+            if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius) }
+        };
+        let shape = rework(s, b, &list, "fillet", p.bool_or("replace_rounds", false), &run)?;
         set_body_shape(s, body, shape)?;
         s.selection.clear();
         return Ok(json!({ "body": body.0 }));
@@ -78,14 +82,26 @@ pub(super) fn fillet(s: &mut Session, p: &Params) -> Result<Value> {
         (_, Some(_)) if shaped => return Err(EngineError::NotAvailable("a variable fillet keeps the curvature at 0".into())),
         (c @ ("g1" | "g2"), None) if shaped => fillet_profile(s, body, &edges, radius, c == "g2", curvature)?,
         ("g1", Some(_)) if edges.is_empty() => return Err(EngineError::NotAvailable("pick the edges for a variable fillet".into())),
-        ("g1", Some(r2)) => s.kernel.fillet_edges_variable(&b.shape, &edges, radius, r2)?,
         ("g1", None) if edges.is_empty() => s.kernel.fillet_all_edges(&b.shape, radius)?,
-        ("g1", None) => s.kernel.fillet_edges(&b.shape, &edges, radius)?,
+        ("g1", r2) => {
+            // Picked edges of an existing round: the round comes off and the corner under it is rounded instead.
+            // ponytail: shaped and G2 rounds build on the body in the document, so they keep its rounds and edges.
+            let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+                let shape = match r2 {
+                    Some(r2) => s.kernel.fillet_edges_variable(start, list, radius, r2)?,
+                    None => s.kernel.fillet_edges(start, list, radius)?,
+                };
+                if tangent { Ok(shape) } else { picked_only(s, start, list, shape, radius.max(r2.unwrap_or(0.0))) }
+            };
+            let shape = rework(s, b, &edges, "fillet", p.bool_or("replace_rounds", false), &run)?;
+            set_body_shape(s, body, shape)?;
+            s.selection.clear();
+            return Ok(json!({ "body": body.0 }));
+        }
         ("g2", None) => fillet_profile(s, body, &edges, radius, true, 0.0)?,
         ("g2", Some(_)) => return Err(EngineError::NotAvailable("G2 fillets have one radius".into())),
         (other, _) => return Err(EngineError::BadParams(format!("continuity is g1 or g2, not {other:?}"))),
     };
-    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
     let shape = if tangent { shape } else { picked_only(s, &b.shape, &edges, shape, radius.max(radius2.unwrap_or(0.0)))? };
     set_body_shape(s, body, shape)?;
     s.selection.clear();
@@ -225,29 +241,29 @@ pub(super) fn edge_target(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>)>
 
 pub(super) fn chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     let distance = p.f64("distance")?;
-    let (body, mut edges) = edge_target(s, p)?;
+    let (body, edges) = edge_target(s, p)?;
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let mut edges = edges;
     if edges.is_empty() {
         edges = b.mesh.edge_ids.clone();
     }
-    let shape = if p.has("distance2") {
-        let d2 = p.f64("distance2")?;
-        if !(d2.is_finite() && d2 > 0.0) {
-            return Err(EngineError::BadParams("the second distance must be positive".into()));
-        }
-        // `face`: the face the first distance runs along (Two-Distance's first handle).
-        let face = if p.has("face") { Some(p.parse::<u32>("face")?) } else { None };
-        s.kernel.chamfer_edges_two(&b.shape, &edges, distance, d2, face)?
-    } else {
-        s.kernel.chamfer_edges(&b.shape, &edges, distance)?
-    };
+    let d2 = if p.has("distance2") { Some(p.f64("distance2")?) } else { None };
+    if d2.is_some_and(|d2| !(d2.is_finite() && d2 > 0.0)) {
+        return Err(EngineError::BadParams("the second distance must be positive".into()));
+    }
+    // `face`: the face the first distance runs along (Two-Distance's first handle).
+    let face = if p.has("face") { Some(p.parse::<u32>("face")?) } else { None };
     // Include Tangent Edges (on by default): off bevels the picked edges only.
-    let shape = if p.bool_or("tangent_edges", true) {
-        shape
-    } else {
-        let size = if p.has("distance2") { distance.max(p.f64("distance2")?) } else { distance };
-        picked_only(s, &b.shape, &edges, shape, size)?
+    let tangent = p.bool_or("tangent_edges", true);
+    let run = |start: &Shape, list: &[u32]| -> Result<Shape> {
+        let shape = match d2 {
+            Some(d2) => s.kernel.chamfer_edges_two(start, list, distance, d2, face)?,
+            None => s.kernel.chamfer_edges(start, list, distance)?,
+        };
+        if tangent { Ok(shape) } else { picked_only(s, start, list, shape, distance.max(d2.unwrap_or(0.0))) }
     };
+    // Picked edges of an existing round: the round comes off and the corner under it is bevelled instead.
+    let shape = rework(s, b, &edges, "chamfer", p.bool_or("replace_rounds", false), &run)?;
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))

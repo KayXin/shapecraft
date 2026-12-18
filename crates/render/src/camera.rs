@@ -18,6 +18,9 @@ pub struct Camera {
     /// Turn about the view direction, radians (the orientation cube's 90° buttons). Positive turns the picture
     /// counter-clockwise.
     pub roll: f64,
+    /// How far from `target` the farthest thing drawn lies (0 = not known). The clipping range reaches it, so
+    /// zooming in close to a small detail doesn't cut away the rest of a large project (#186).
+    pub reach: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +60,7 @@ impl Camera {
             StandardView::Bottom => (std::f64::consts::PI, -HALF_PI),
         };
         let ortho = if view == StandardView::Default { 0.0 } else { 1.0 };
-        Self { target, yaw, pitch, distance, fov_y: 30f64.to_radians(), ortho, always_ortho: false, roll: 0.0 }
+        Self { target, yaw, pitch, distance, fov_y: 30f64.to_radians(), ortho, always_ortho: false, roll: 0.0, reach: 0.0 }
     }
 
     /// How orthographic the projection is right now (0..1).
@@ -114,13 +117,32 @@ impl Camera {
     pub fn proj(&self, aspect: f64) -> DMat4 {
         let aspect = aspect.max(1e-6);
         if self.is_ortho() {
-            let (h, depth) = (self.half_height(), self.distance * 100.0);
+            let (h, depth) = (self.half_height(), (self.distance * 100.0).max(self.distance + self.reach_beyond()));
             return DMat4::orthographic_rh(-h * aspect, h * aspect, -h, h, -depth, depth);
         }
         let (fov, d) = self.effective();
         let near = (d - self.distance * 50.0).max(d * 0.01).max(1e-4);
-        let far = d + self.distance * 100.0;
+        let far = (d + self.distance * 100.0).max(d + self.reach_beyond());
         DMat4::perspective_rh(fov, aspect, near, far)
+    }
+
+    /// `reach` with a little room, and nothing for a value that isn't a sane length.
+    fn reach_beyond(&self) -> f64 {
+        if self.reach.is_finite() && self.reach > 0.0 { self.reach.min(1e9) * 1.02 } else { 0.0 }
+    }
+
+    /// This camera with `reach` set to the farthest of `boxes` (corners low, high) from the target.
+    pub fn reaching(&self, boxes: impl IntoIterator<Item = ([f32; 3], [f32; 3])>) -> Camera {
+        let t = self.target;
+        let reach = boxes
+            .into_iter()
+            .map(|(lo, hi)| {
+                let far = |axis: usize| (f64::from(lo[axis]) - t[axis]).abs().max((f64::from(hi[axis]) - t[axis]).abs());
+                DVec3::new(far(0), far(1), far(2)).length()
+            })
+            .filter(|r| r.is_finite())
+            .fold(0.0, f64::max);
+        Camera { reach, ..*self }
     }
 
     pub fn view_proj(&self, size: DVec2) -> Mat4 {
@@ -202,6 +224,25 @@ impl Camera {
     }
 
     /// Zooms by `factor` (<1 moves in), keeping the world point under the cursor fixed.
+    /// Slides the target along the line of sight to the depth of `p` (a point of the model under the pointer), the eye
+    /// and the picture staying put, so the next zoom closes in on that surface and slows down as it nears it, rather
+    /// than flying through it towards a target behind (as observed). Not for orthographic views, where the distance
+    /// is the scale.
+    pub fn aim_at_depth(&mut self, p: DVec3) {
+        if self.is_ortho() || !p.is_finite() {
+            return;
+        }
+        let eye = self.eye();
+        let forward = -self.back();
+        let depth = (p - eye).dot(forward);
+        let k = self.effective().1 / self.distance.max(1e-12);
+        if depth.is_nan() || depth <= 1e-6 || !k.is_finite() || k <= 0.0 {
+            return;
+        }
+        self.distance = (depth / k).clamp(1e-3, 1e7);
+        self.target = eye + forward * (self.distance * k);
+    }
+
     pub fn zoom_at(&mut self, factor: f64, cursor: DVec2, size: DVec2) {
         let factor = factor.clamp(0.2, 5.0);
         let (o, d) = self.ray(cursor, size);
@@ -243,6 +284,7 @@ impl Camera {
             ortho: (a.ortho_amount() + (b.ortho_amount() - a.ortho_amount()) * s).clamp(0.0, 1.0),
             always_ortho: b.always_ortho,
             roll: 0.0,
+            reach: a.reach.max(b.reach),
         };
         // A turned picture has no yaw and pitch worth following: the short way between the two frames.
         if a.roll != 0.0 || b.roll != 0.0 {
@@ -261,7 +303,7 @@ impl Camera {
         } else {
             (-n.x).atan2(-n.y)
         };
-        Camera { target, yaw, pitch, distance, fov_y: 30f64.to_radians(), ortho: 1.0, always_ortho: false, roll: 0.0 }
+        Camera { target, yaw, pitch, distance, fov_y: 30f64.to_radians(), ortho: 1.0, always_ortho: false, roll: 0.0, reach: 0.0 }
     }
 }
 
@@ -279,6 +321,27 @@ fn short_turn(d: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Zooming in over a surface nearer than the target slows down on it instead of flying through it.
+    #[test]
+    fn zooming_at_a_surface_never_passes_it() {
+        let size = DVec2::new(800.0, 600.0);
+        let mut c = Camera::default();
+        let cursor = DVec2::new(500.0, 250.0);
+        let (o, d) = c.ray(cursor, size);
+        // A surface point halfway to the target's depth, under the pointer.
+        let depth = (c.target - o).dot(-c.back()) / 2.0;
+        let p = o + d * (depth / d.dot(-c.back()));
+        let seen = c.project(p, size).unwrap();
+        c.aim_at_depth(p);
+        let again = c.project(p, size).unwrap();
+        assert!(seen.0.distance(again.0) < 1e-6, "the picture stays put");
+        for _ in 0..200 {
+            c.aim_at_depth(p);
+            c.zoom_at(0.88, cursor, size);
+            assert!((p - c.eye()).dot(-c.back()) > 0.0, "still in front of the surface");
+        }
+    }
 
     #[test]
     fn ray_hits_the_target_through_the_centre() {
@@ -410,5 +473,29 @@ mod tests {
         let t = Camera::facing(DVec3::Z, DVec3::Y, DVec3::ZERO, 10.0);
         let s = Camera::standard(StandardView::Top, DVec3::ZERO, 10.0);
         assert!((t.yaw - s.yaw).abs() < 1e-9);
+    }
+
+    /// Zoomed in to a few millimetres on one corner of a 3 m project, the far end stays inside the clipping range (#186).
+    #[test]
+    fn a_close_zoom_keeps_the_far_end_of_a_big_project() {
+        let size = DVec2::new(800.0, 600.0);
+        let far_end = DVec3::new(3000.0, 0.0, 0.0);
+        for ortho in [0.0, 1.0] {
+            let close = Camera { ortho, distance: 2.0, ..Camera::standard(StandardView::Front, DVec3::ZERO, 2.0) };
+            let depth = |c: &Camera| {
+                let clip = c.proj(size.x / size.y) * c.view() * DVec3::new(0.0, 2500.0, 0.0).extend(1.0);
+                clip.z / clip.w
+            };
+            // Without knowing the project, 2500 mm behind the target is past the far plane...
+            assert!(depth(&close) > 1.0, "ortho {ortho}");
+            // ...knowing it, it's drawn.
+            let known = close.reaching([([-10.0, -10.0, -10.0], [far_end.x as f32, 2500.0, 10.0])]);
+            assert!(known.reach > 3000.0);
+            let z = depth(&known);
+            assert!((0.0..1.0).contains(&z), "ortho {ortho}: {z}");
+            // The picture itself doesn't change.
+            let p = DVec3::new(1.0, 0.0, 0.5);
+            assert_eq!(close.project(p, size).map(|(s, _)| s), known.project(p, size).map(|(s, _)| s));
+        }
     }
 }

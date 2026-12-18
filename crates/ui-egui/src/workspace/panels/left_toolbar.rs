@@ -202,7 +202,7 @@ pub(super) fn tool_options(ws: &Workspace) -> Vec<(ToolDef, bool)> {
         }
         Tool::Translate { copy, .. } => vec![(toolbar::COPY_OPTION, *copy)],
         // Bodies only: sketch curves keep their sketch's frame.
-        Tool::Move(t) if !t.items.is_empty() => vec![(toolbar::AUTO_ORIENT_OPTION, ws.auto_orient())],
+        Tool::Move(t) if !t.items.is_empty() && t.align.is_none() => vec![(toolbar::AUTO_ORIENT_OPTION, ws.auto_orient())],
         Tool::CircularPattern(t) if !t.items.is_empty() => vec![(toolbar::UNIFORM_OPTION, t.uniform)],
         Tool::Pattern(_) => vec![(toolbar::PATTERN_TYPE, false)],
         Tool::BodyEdgeOffset(_) => vec![(toolbar::OFFSET_EDGE_TYPE, false)],
@@ -312,7 +312,7 @@ pub(in crate::workspace) fn is_active(ws: &Workspace, def: &ToolDef) -> bool {
         | (Action::Tool(K::Shell), Tool::Shell(_))
         | (Action::Tool(K::Fillet), Tool::Fillet(crate::workspace::tools::FilletTool { chamfer: false, .. }))
         | (Action::Tool(K::Chamfer), Tool::Fillet(crate::workspace::tools::FilletTool { chamfer: true, .. }))
-        | (Action::Tool(K::Move), Tool::Move(_))
+        | (Action::Tool(K::Move), Tool::Move(crate::workspace::tools::MoveTool { align: None, .. }))
         | (Action::Tool(K::Pattern), Tool::Pattern(_))
         | (Action::Tool(K::OffsetFace), Tool::OffsetFace(_))
         | (Action::Tool(K::Thread), Tool::Thread(_))
@@ -334,6 +334,7 @@ pub(in crate::workspace) fn is_active(ws: &Workspace, def: &ToolDef) -> bool {
         | (Action::Tool(K::PlanePerpEdge), Tool::PointPlane { perp: true, .. })
         | (Action::Tool(K::PlaneParFace), Tool::PointPlane { perp: false, .. })
         | (Action::Tool(K::Align), Tool::Align { .. })
+        | (Action::Tool(K::Align), Tool::Move(crate::workspace::tools::MoveTool { align: Some(_), .. }))
         | (Action::Tool(K::ReplaceFace), Tool::Onto(crate::workspace::tools::OntoTool { project: false, .. }))
         | (Action::Tool(K::ProjectEdge), Tool::Onto(crate::workspace::tools::OntoTool { project: true, sketch: false, .. }))
         | (Action::Tool(K::Project), Tool::Onto(crate::workspace::tools::OntoTool { sketch: true, .. }))
@@ -645,7 +646,11 @@ impl Workspace {
             toolbar::def_for(ToolKind::Shell).into_iter().collect()
         } else if idle_column && matches!(self.tool, Tool::OffsetFace(_) | Tool::Move(_)) {
             // A live Offset Face or Move: the same, with the tool lit.
-            let kind = if matches!(self.tool, Tool::Move(_)) { ToolKind::Move } else { ToolKind::OffsetFace };
+            let kind = match &self.tool {
+                t if t.align_live().is_some() => ToolKind::Align,
+                Tool::Move(_) => ToolKind::Move,
+                _ => ToolKind::OffsetFace,
+            };
             toolbar::def_for(kind).into_iter().collect()
         } else if let Tool::Onto(t) = &self.tool {
             // Applied, nothing is picked: the idle set, then the running tool in its own group (s11-130, s11-135).

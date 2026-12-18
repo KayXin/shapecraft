@@ -442,6 +442,17 @@ impl Workspace {
                 painter.circle_filled(h, 5.0, Color32::WHITE);
             }
         }
+        // On Align's gizmo the Flip badge sits just under its handles (26.230).
+        if let Tool::Move(t) = &self.tool
+            && t.align.is_some()
+            && let Some(c) = self.to_screen(t.shown_pivot())
+        {
+            let low =
+                self.gizmo_shapes(t.shown_pivot(), self.move_frame(t)).iter().flat_map(|(_, p)| p.iter().map(|q| q.y)).fold(c.y, f32::max);
+            let c = pos2(c.x, low + 26.0);
+            flip_badge(&painter, c);
+            ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("align-flip"), Rect::from_center_size(c, vec2(22.0, 22.0))));
+        }
         if let Tool::Align { to: Some(to), .. } = &self.tool {
             // The Flip badge at the target face's middle (387).
             let p = shapecraft_engine::Params::new(to);
@@ -462,14 +473,7 @@ impl Workspace {
             };
             if let Some(c) = at.and_then(|a| self.to_screen(a)) {
                 let c = c + vec2(0.0, 40.0);
-                painter.circle_filled(c, 11.0, Color32::WHITE);
-                crate::icons::paint_on(
-                    &painter,
-                    Rect::from_center_size(c, vec2(14.0, 14.0)),
-                    crate::icons::Icon::Mirror,
-                    PILL_INK,
-                    Color32::WHITE,
-                );
+                flip_badge(&painter, c);
                 ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("align-flip"), Rect::from_center_size(c, vec2(22.0, 22.0))));
             }
         }
@@ -554,16 +558,28 @@ impl Workspace {
             let icon = if t.split { crate::icons::Icon::SplitBody } else { crate::icons::Icon::Mirror };
             crate::icons::paint_on(&painter, Rect::from_center_size(c, vec2(16.0, 16.0)), icon, PILL_INK, Color32::WHITE);
         }
-        if let Tool::Translate { from, to, .. } = &self.tool {
-            // As observed: a white dot in a dark ring with a soft halo on each picked point, and once both are in,
-            // a dashed arrow between them with the distance in a capsule halfway.
+        if let Tool::Translate { from, to, aim, dots, .. } = &self.tool {
+            // As observed (26.230): the items' snap points purple; the point under the pointer a bigger one; a
+            // white dot in a dark ring with a soft halo on the start and on where the items now go, a dashed arrow
+            // between them (its Copy capsule is drawn with the canvas widgets).
+            for p in self.dots_in_view(dots).filter_map(|p| self.to_screen(p)) {
+                painter.circle_filled(p, 3.5, theme::c(0x8b5cf6));
+                painter.circle_stroke(p, 3.5, Stroke::new(1.0, Color32::WHITE));
+            }
+            if from.is_none()
+                && let Some(p) = self.cursor.and_then(|c| self.translate_snap(c, dots)).and_then(|p| self.to_screen(p))
+            {
+                painter.circle_filled(p, 5.5, theme::c(0x8b5cf6));
+                painter.circle_stroke(p, 5.5, Stroke::new(1.4, Color32::WHITE));
+            }
             let marker = |p: Pos2| {
                 painter.circle_filled(p, 13.0, Color32::from_white_alpha(28));
                 painter.circle_filled(p, 7.5, theme::c(0x2a2a2c));
                 painter.circle_filled(p, 5.0, Color32::WHITE);
             };
-            let (a, b) = (from.and_then(|p| self.to_screen(p)), to.and_then(|p| self.to_screen(p)));
-            if let (Some(a), Some(b), Some(f), Some(t)) = (a, b, from, to)
+            let end = to.or(*aim).filter(|e| from.is_some_and(|f| f.distance(*e) > 1e-9));
+            let (a, b) = (from.and_then(|p| self.to_screen(p)), end.and_then(|p| self.to_screen(p)));
+            if let (Some(a), Some(b)) = (a, b)
                 && (b - a).length() > 20.0
             {
                 let dir = (b - a).normalized();
@@ -576,7 +592,6 @@ impl Workspace {
                     ink,
                     Stroke::NONE,
                 ));
-                axis_pill(&painter, a + (b - a) * 0.5, dir, &format_length(f.distance(*t), units), true);
             }
             for p in [a, b].into_iter().flatten() {
                 marker(p);
@@ -1636,4 +1651,17 @@ mod row_tests {
         assert!(!row_inward(100.0, 75.0, 110.0), "a short pull: between the arrow and the handle");
         assert!(row_inward(100.0, 100.0, 110.0), "outward it would reach the handle");
     }
+}
+
+/// Align's Flip badge: a white disc holding two leaning halves, the filled one blue (our drawing of what's observed).
+fn flip_badge(painter: &egui::Painter, c: Pos2) {
+    painter.circle_filled(c, 11.0, Color32::WHITE);
+    painter.circle_stroke(c, 11.0, egui::Stroke::new(1.0, Color32::from_black_alpha(40)));
+    let q = |pts: [(f32, f32); 4]| pts.map(|(x, y)| c + vec2(x, y)).to_vec();
+    painter.add(egui::Shape::convex_polygon(
+        q([(-5.5, 4.5), (-2.5, -4.5), (-0.9, -4.5), (-0.9, 4.5)]),
+        theme::c(0x4a8af6),
+        egui::Stroke::NONE,
+    ));
+    painter.add(egui::Shape::closed_line(q([(5.5, 4.5), (2.5, -4.5), (0.9, -4.5), (0.9, 4.5)]), egui::Stroke::new(1.4, PILL_INK)));
 }

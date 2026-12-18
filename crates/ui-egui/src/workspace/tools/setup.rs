@@ -424,6 +424,7 @@ impl FilletTool {
             slider: None,
             lines: Vec::new(),
             step: None,
+            replace_rounds: false,
         };
         t.lines = t.edge_lines(s);
         // Worked out now: once a live chamfer is applied the body's edges are numbered anew.
@@ -534,7 +535,13 @@ impl MoveTool {
                     constraints: sk.constraints.clone(),
                     picked,
                 })),
-                frame: GizmoFrame { axes: [sk.plane.x, sk.plane.y, sk.plane.normal()], planar: true, turns: false, flips: None },
+                frame: GizmoFrame {
+                    axes: [sk.plane.x, sk.plane.y, sk.plane.normal()],
+                    planar: true,
+                    turns: false,
+                    flips: None,
+                    line: false,
+                },
                 pivot: sk.plane.to_world(at),
                 dragging: None,
                 value: 0.0,
@@ -546,6 +553,7 @@ impl MoveTool {
                 copy: false,
                 unlinked: false,
                 kept: false,
+                align: None,
             });
         }
         // One straight edge (nothing else picked): it moves or turns on its own, the gizmo at its middle.
@@ -573,6 +581,7 @@ impl MoveTool {
                 copy: false,
                 unlinked: false,
                 kept: false,
+                align: None,
                 point: None,
             });
         }
@@ -594,6 +603,7 @@ impl MoveTool {
                 copy: false,
                 unlinked: false,
                 kept: false,
+                align: None,
                 point: None,
             });
         }
@@ -626,6 +636,7 @@ impl MoveTool {
                 copy: false,
                 unlinked: false,
                 kept: false,
+                align: None,
                 point: None,
             });
         }
@@ -647,6 +658,7 @@ impl MoveTool {
                 copy: false,
                 unlinked: false,
                 kept: false,
+                align: None,
                 point: None,
             });
         }
@@ -685,12 +697,31 @@ impl MoveTool {
             copy: false,
             unlinked: false,
             kept: false,
+            align: None,
             point: None,
         })
     }
 
+    /// On Align's gizmo: what the active handle adds to the kept slide (world mm) and turn (degrees about the
+    /// target's normal or edge, the frame's ring axis).
+    pub fn align_extra(&self) -> (DVec3, f64) {
+        match self.handle {
+            Handle::Arrow(a) => (self.frame.axes[a.min(2)] * self.value, 0.0),
+            Handle::Plane(_) => (self.planar, 0.0),
+            Handle::Ring(_) => (DVec3::ZERO, self.value),
+        }
+    }
+
     /// The command for the active handle and amount.
     pub fn request(&self, value: f64) -> (&'static str, serde_json::Value) {
+        if let Some(al) = &self.align {
+            let (slide, turn) = match self.handle {
+                Handle::Arrow(a) => (self.frame.axes[a.min(2)] * value, 0.0),
+                Handle::Plane(_) => (self.planar, 0.0),
+                Handle::Ring(_) => (DVec3::ZERO, value),
+            };
+            return ("align", al.request(slide, turn));
+        }
         let mut v = match self.handle {
             Handle::Arrow(a) => {
                 let by = self.frame.axes[a.min(2)] * value;
@@ -735,7 +766,7 @@ impl MoveTool {
 
     /// Whether the gizmo offers Copy: bodies, and faces (copied into the same body).
     pub fn copies(&self) -> bool {
-        !self.items.is_empty() || self.faces.is_some()
+        self.align.is_none() && (!self.items.is_empty() || self.faces.is_some())
     }
 
     /// Where the gizmo sits: it moves with the items while the step is live (`pivot` is where it started).
@@ -754,8 +785,14 @@ impl MoveTool {
         GizmoFrame { axes: self.frame.axes.map(|x| turn * x), ..self.frame }
     }
 
-    /// Starts over from where the items are now (the live step is done).
+    /// Starts over from where the items are now (the live step is done; on Align's gizmo, what the handle did is
+    /// kept in the Align step's slide and turn).
     pub fn settle(&mut self) {
+        let (slide, turn) = self.align_extra();
+        if let Some(al) = self.align.as_deref_mut() {
+            al.slide += slide;
+            al.turn += turn;
+        }
         self.pivot = self.shown_pivot();
         self.frame = self.shown_frame();
         self.value = 0.0;

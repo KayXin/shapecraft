@@ -22,6 +22,10 @@ impl Workspace {
                         let lines = if self.settings.reverse_scroll { lines } else { -lines };
                         if let Some(c) = self.cursor {
                             self.anim = None;
+                            // Zoom towards the surface under the pointer, not past it (Speak3D, Discord).
+                            if let Some((_, p)) = self.pick_at(c) {
+                                self.camera.aim_at_depth(p);
+                            }
                             self.camera.zoom_at(0.88f64.powf(lines), self.local(c), size);
                         }
                     } else if modifiers.shift {
@@ -40,6 +44,11 @@ impl Workspace {
                 && let Some(c) = self.cursor
             {
                 self.anim = None;
+                if zoom > 1.0
+                    && let Some((_, p)) = self.pick_at(c)
+                {
+                    self.camera.aim_at_depth(p);
+                }
                 self.camera.zoom_at(1.0 / zoom as f64, self.local(c), size);
             }
         }

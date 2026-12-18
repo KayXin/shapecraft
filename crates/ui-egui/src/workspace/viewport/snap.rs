@@ -503,11 +503,113 @@ impl Workspace {
         best.map(|(_, _, p)| p)
     }
 
+    /// The snap points Translate shows on the items it moves (as observed, 26.230): each body's corners, edge middles
+    /// and flat faces' centers, and each sketch's curve points; each with the normals of the flat faces it lies on
+    /// (none: always in view).
+    pub(in crate::workspace) fn key_points_of(&self, items: &[shapecraft_doc::ItemId]) -> Vec<(DVec3, Vec<DVec3>)> {
+        let mut out: Vec<(DVec3, Vec<DVec3>)> = Vec::new();
+        let mut add = |p: DVec3, normals: &[Option<DVec3>]| {
+            let i = match out.iter().position(|(q, _)| q.distance(p) < 1e-6) {
+                Some(i) => i,
+                None => {
+                    out.push((p, Vec::new()));
+                    out.len() - 1
+                }
+            };
+            for n in normals.iter().flatten() {
+                if !out[i].1.iter().any(|m| m.dot(*n) > 0.9999) {
+                    out[i].1.push(*n);
+                }
+            }
+        };
+        for id in items {
+            if let Some(body) = self.session.doc.body(*id) {
+                let mut faces: Vec<u32> = body.mesh.triangle_faces.clone();
+                faces.sort_unstable();
+                faces.dedup();
+                let many = faces.len() > 200;
+                // Flat faces' outward normals (a part with very many faces: its points always show).
+                let normal = |f: u32| -> Option<DVec3> {
+                    if many || f == u32::MAX {
+                        return None;
+                    }
+                    self.session.kernel.face_plane(&body.shape, f).ok().flatten().map(|fp| fp.normal)
+                };
+                for (k, line) in body.mesh.edges.iter().enumerate() {
+                    let (Some(a), Some(b)) = (line.first(), line.last()) else { continue };
+                    let (a, b) = (DVec3::from(a.map(f64::from)), DVec3::from(b.map(f64::from)));
+                    let ns: Vec<Option<DVec3>> =
+                        body.mesh.edge_faces.get(k).map_or(Vec::new(), |fs| fs.iter().map(|f| normal(*f)).collect());
+                    if line.len() > 3 && a.distance(b) < 1e-6 {
+                        // A closed edge (a circle's rim): its center.
+                        let pts = &line[..line.len() - 1];
+                        add(pts.iter().map(|p| DVec3::from(p.map(f64::from))).sum::<DVec3>() / pts.len() as f64, &ns);
+                        continue;
+                    }
+                    add(a, &ns);
+                    add(b, &ns);
+                    add(line.get(line.len() / 2).filter(|_| line.len() > 2).map_or((a + b) / 2.0, |m| DVec3::from(m.map(f64::from))), &ns);
+                }
+                if !many {
+                    for f in faces {
+                        if let Some(n) = normal(f)
+                            && let Ok((_, c)) = self.session.kernel.measure(&body.shape, shapecraft_kernel::SubShape::Face(f))
+                        {
+                            add(c, &[Some(n)]);
+                        }
+                    }
+                }
+            } else if let Some(sk) = self.session.doc.sketch(*id) {
+                for e in &sk.entities {
+                    for q in shapecraft_doc::constraints::points(e) {
+                        add(sk.plane.to_world(q), &[]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Translate's dots in view: those on a flat face turned towards the viewer (or on no flat face at all).
+    pub(in crate::workspace) fn dots_in_view<'a>(&self, dots: &'a [(DVec3, Vec<DVec3>)]) -> impl Iterator<Item = DVec3> + 'a {
+        let (eye, back, ortho) = (self.camera.eye(), self.camera.back(), self.camera.is_ortho());
+        dots.iter()
+            .filter(move |(p, ns)| ns.is_empty() || ns.iter().any(|n| n.dot(if ortho { back } else { eye - *p }) > 1e-9))
+            .map(|(p, _)| *p)
+    }
+
+    /// Where a Translate point lands: on the nearest snap point within 12 px (the items' own dots, or any corner or
+    /// edge middle), else on the model under the pointer, else on the ground grid in front of the camera.
+    pub(in crate::workspace) fn translate_snap(&self, c: Pos2, dots: &[(DVec3, Vec<DVec3>)]) -> Option<DVec3> {
+        let own = self
+            .dots_in_view(dots)
+            .filter_map(|p| self.to_screen(p).map(|s| ((s - c).length(), p)))
+            .filter(|(d, _)| *d < 12.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let key = self.snap_key_point(c).and_then(|p| self.to_screen(p).map(|s| ((s - c).length(), p)));
+        match (own, key) {
+            (Some((d, p)), Some((k, q))) => return Some(if k + 0.5 < d { q } else { p }),
+            (Some((_, p)), None) => return Some(p),
+            (None, Some((_, q))) => return Some(q),
+            (None, None) => {}
+        }
+        if let Some((_, hit)) = self.pick_at(c) {
+            return Some(hit);
+        }
+        let (o, d) = self.camera.ray(self.local(c), self.size());
+        let t = -o.z / d.z;
+        (t.is_finite() && t > 0.0).then(|| o + d * t)
+    }
+
     /// Where a dragged gizmo center lands: on the world origin when near it (`true`, to turn or copy around it), on
-    /// the model under the pointer, snapping to a face's center when near it (`true`), else on the ground.
+    /// a corner or an edge's middle near it (`true`, as observed), on the model under the pointer, snapping to a
+    /// face's center when near it (`true`), else on the ground.
     pub(super) fn relocation_target(&self, p: Pos2) -> Option<(DVec3, bool)> {
         if self.to_screen(DVec3::ZERO).is_some_and(|s| (s - p).length() < 12.0) {
             return Some((DVec3::ZERO, true));
+        }
+        if let Some(k) = self.snap_key_point(p) {
+            return Some((k, true));
         }
         let Some((pick, hit)) = self.pick_at(p) else {
             // Off the model: where the pointer's ray meets the ground, in front of the camera only.
@@ -545,6 +647,7 @@ impl Workspace {
             planar: false,
             turns: true,
             flips: None,
+            line: false,
         })
     }
 }

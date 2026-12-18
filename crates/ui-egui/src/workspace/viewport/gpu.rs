@@ -246,6 +246,8 @@ impl Workspace {
             show_hidden_edges: self.view_opts.hidden_edges && (self.visualizing || self.settings.shot_edges),
             show_decals: self.view_opts.decals,
             grid,
+            // Lock Grid Size: the grid keeps the locked spacing at any zoom (as observed).
+            grid_step: self.grid_locked,
             display: self.display,
             section: self.section.map(|s| (s.origin(), s.normal)),
             presentation: self.visualizing,

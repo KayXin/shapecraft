@@ -407,6 +407,7 @@ impl Server {
                     show_hidden_edges: false,
                     show_decals: true,
                     grid: session.active_sketch().map(|s| s.plane),
+                    grid_step: None,
                     display: Default::default(),
                     section: None,
                     presentation: false,

@@ -69,7 +69,7 @@ pub const FEATURES: &[Feature] = &[
     Feature { command: "move_faces", name: "Movement/Rotation", fields: &[] },
     Feature { command: "mirror", name: "Mirror", fields: &[] },
     Feature { command: "unlinked_copy", name: "Unlinked Copy", fields: &[] },
-    Feature { command: "align", name: "Alignment", fields: &[] },
+    Feature { command: "align", name: "Align", fields: &[] },
     Feature {
         command: "pattern",
         name: "Linear Pattern",

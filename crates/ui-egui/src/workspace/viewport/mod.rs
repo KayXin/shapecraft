@@ -283,6 +283,8 @@ impl Workspace {
             show_hidden_edges: self.view_opts.hidden_edges,
             show_decals: self.view_opts.decals || self.printing,
             grid,
+            // Lock Grid Size: the grid keeps the locked spacing at any zoom (as observed).
+            grid_step: self.grid_locked,
             display: if self.printing {
                 if self.settings.print.layers {
                     shapecraft_render::DisplayMode::Print { layer: (self.settings.print.layer * 1000.0).round().clamp(10.0, 2000.0) as u16 }
@@ -352,6 +354,31 @@ impl Workspace {
             {
                 t.copy = !t.copy;
                 let on = t.copy;
+                self.copy_note(on);
+            }
+        }
+        // Translate: a "Copy" capsule halfway along the arrow from the start point (as observed, 26.230).
+        if let Tool::Translate { from: Some(f), to, aim, copy, .. } = &self.tool
+            && let Some(e) = to.or(*aim)
+            && let (Some(a), Some(b)) = (self.to_screen(*f), self.to_screen(e))
+            && (b - a).length() > 60.0
+        {
+            let copy = *copy;
+            let r = Rect::from_center_size(a + (b - a) * 0.5, vec2(36.0, 17.0));
+            let p = ui.painter();
+            p.rect_filled(r, radius(8), if copy { Tokens::accent() } else { Color32::WHITE });
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                crate::i18n::tr("Copy"),
+                theme::strong(10.0),
+                if copy { Color32::WHITE } else { paint::PILL_INK },
+            );
+            if ui.interact(r, ui.scope_id().with("translate-copy"), Sense::click()).clicked()
+                && let Tool::Translate { copy, .. } = &mut self.tool
+            {
+                *copy = !*copy;
+                let on = *copy;
                 self.copy_note(on);
             }
         }
@@ -438,6 +465,7 @@ impl Workspace {
             Tool::Pattern(t) => t.spacing.abs() > 1e-9,
             Tool::Translate { to, .. } => to.is_some(),
             Tool::Align { to, .. } => to.is_some(),
+            Tool::Move(t) => t.align.is_some(),
             Tool::Onto(_) => self.is_live(),
             Tool::CircularPattern(t) => t.ready(),
             Tool::RotateAxis(t) => t.angle.abs() > 1e-9,

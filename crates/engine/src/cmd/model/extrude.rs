@@ -377,19 +377,33 @@ pub(crate) fn resting_body(s: &Session, faces: &[Shape], normal: DVec3) -> Resul
     Ok(best.map(|(id, side, _)| (id, side)))
 }
 
+/// Whether the body an auto extrude would join or cut is hidden: the sketch's own body, or else the one the
+/// profile rests on.
+fn hides_its_body(s: &Session, on_body: Option<ItemId>, faces: &[Shape], normal: DVec3) -> Result<bool> {
+    if s.doc.bodies.iter().all(|b| s.doc.item_shown(b.id)) {
+        return Ok(false);
+    }
+    let body = match on_body {
+        Some(b) => Some(b),
+        None => resting_body(s, faces, normal)?.map(|(b, _)| b),
+    };
+    Ok(body.is_some_and(|b| !s.doc.item_shown(b)))
+}
+
 /// The body an extrude of these regions works on when its Result is left on auto, and which side of the sketch
 /// plane that body is on: the body the sketch was drawn on (behind its plane), or else the one a free-plane
 /// profile rests on ([`resting_body`]). The UI asks this to show the same Result the engine will use.
 pub fn extrude_auto_body(s: &Session, sketch: ItemId, regions: &[u32]) -> Option<(ItemId, f64)> {
     let sk = s.doc.sketch(sketch)?;
     if let Some(b) = sk.on_body.filter(|b| s.doc.body(*b).is_some()) {
-        return Some((b, -1.0));
+        // A hidden body isn't worked on (#185).
+        return s.doc.item_shown(b).then_some((b, -1.0));
     }
     let faces: Vec<Shape> = regions.iter().filter_map(|r| sk.region(*r).map(|g| g.face.clone())).collect();
     if faces.is_empty() {
         return None;
     }
-    resting_body(s, &faces, sk.plane.normal()).ok().flatten()
+    resting_body(s, &faces, sk.plane.normal()).ok().flatten().filter(|(b, _)| s.doc.item_shown(*b))
 }
 
 /// Puts a feature's solid in the model: a new body, or combined with the body it was made on (`auto` there) or
@@ -536,6 +550,17 @@ pub(super) fn extrude(s: &mut Session, p: &Params) -> Result<Value> {
             used = faces.iter().map(|(r, _)| *r).collect();
             (faces.into_iter().map(|(_, f)| f).collect(), plane.origin, plane.normal(), on_body, Some(sketch))
         }
+    };
+    // A sketch on a hidden body (or resting on one) makes a body of its own and leaves the hidden one alone, as
+    // observed (#185). The step keeps "new" as its Result, so showing the body again doesn't change it.
+    let (opts, on_body) = if opts.result == "auto" && sketch.is_some() && !s.replaying && hides_its_body(s, on_body, &faces, plane_normal)?
+    {
+        let mut logged = p.all().clone();
+        logged["result"] = json!("new");
+        s.log_params = Some(logged);
+        (ExtrudeOptions { result: "new".into(), ..opts }, None)
+    } else {
+        (opts, on_body)
     };
     // Start ▸ From Plane: the profile starts where a parallel face or plane is (its offset along the normal).
     let start_offset = if p.has("start_plane") {

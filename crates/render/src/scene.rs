@@ -190,6 +190,8 @@ pub struct SceneInput<'a> {
     pub show_decals: bool,
     /// Draw the grid on this plane (the active sketch's, or the floor while picking a plane).
     pub grid: Option<SketchPlane>,
+    /// The grid's spacing in mm when it's locked (View ▸ Lock Grid Size); `None`: it follows the zoom.
+    pub grid_step: Option<f64>,
     pub display: DisplayMode,
     /// Section View: keep what's behind the plane through `.0` with normal `.1` (the normal points at the
     /// part that is cut away).
@@ -452,7 +454,7 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     if let Some(plane) = scene.grid.filter(|_| !scene.presentation) {
         let first = out.segments.len();
-        grid(&mut out, plane, camera, wpp, c, scene.doc.units.scale());
+        grid(&mut out, plane, camera, wpp, c, scene.doc.units.scale(), scene.grid_step);
         if let Some(through) = sketch_through(scene, camera) {
             let lines = out.segments.split_off(first);
             let lit = c.background.linear()[0] < 0.5;
@@ -828,17 +830,25 @@ pub fn grid_step_in(wpp: f64, per_unit: f64) -> f64 {
     step * per_unit
 }
 
-fn grid(out: &mut Built, plane: SketchPlane, camera: &Camera, wpp: f64, c: &SceneColors, per_unit: f64) {
-    let step = grid_step_in(wpp, per_unit);
+fn grid(out: &mut Built, plane: SketchPlane, camera: &Camera, wpp: f64, c: &SceneColors, per_unit: f64, locked: Option<f64>) {
+    let step = locked.filter(|s| s.is_finite() && *s > 1e-9).unwrap_or_else(|| grid_step_in(wpp, per_unit));
+    // A locked grid zoomed far out: minor lines closer than 2 px go, then major ones too (they'd be a grey wash).
+    let minor = step / wpp.max(1e-12) >= 2.0;
+    if !minor && step * 10.0 / wpp.max(1e-12) < 2.0 {
+        return;
+    }
     let center = plane.to_local(camera.target);
     let half = (camera.distance * 1.5).max(step * 10.0);
-    let n = ((half / step).ceil() as i64).min(400);
+    let n = ((half / step).ceil() as i64).min(if minor { 400 } else { 4000 });
     let cx = (center.x / step).round() as i64;
     let cy = (center.y / step).round() as i64;
     for i in -n..=n {
         for (axis, k) in [(0, cx + i), (1, cy + i)] {
             let v = k as f64 * step;
             let major = k.rem_euclid(10) == 0;
+            if !major && !minor {
+                continue;
+            }
             let (a, b) = if axis == 0 {
                 (DVec2::new(v, (cy - n) as f64 * step), DVec2::new(v, (cy + n) as f64 * step))
             } else {
@@ -1194,6 +1204,7 @@ mod tests {
             show_hidden_edges: false,
             show_decals: false,
             grid: None,
+            grid_step: None,
             display: Default::default(),
             section: None,
             presentation: false,
@@ -1206,6 +1217,32 @@ mod tests {
             boxing: false,
             bare: false,
         }
+    }
+
+    /// Lock Grid Size: the grid keeps the locked spacing whatever the zoom; zoomed so far out that its lines would
+    /// be under 2 px apart, the minor ones go (Damonte, Discord).
+    #[test]
+    fn a_locked_grid_keeps_its_spacing() {
+        let mut doc = shapecraft_doc::Document::new("t");
+        let id = doc.alloc_id();
+        doc.sketches.push(Sketch::new(id, "S".into(), SketchPlane::XY, None));
+        let size = DVec2::new(800.0, 600.0);
+        let spacing = |distance: f64, locked: Option<f64>| {
+            let camera = Camera::standard(crate::StandardView::Top, DVec3::ZERO, distance);
+            let scene = SceneInput { grid: Some(SketchPlane::XY), grid_step: locked, ..scene_of(&doc, id, &[]) };
+            let mut xs: Vec<f64> =
+                build(&scene, &camera, size).segments.iter().filter(|s| (s.a.x - s.b.x).abs() < 1e-9).map(|s| s.a.x).collect();
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            xs.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min)
+        };
+        // The distance at which a pixel is `w` mm.
+        let at = |w: f64| w / Camera::standard(crate::StandardView::Top, DVec3::ZERO, 1.0).world_per_pixel(size.y);
+        assert!(spacing(at(1.0), None) > 5.0, "unlocked, zoomed out: a coarser grid");
+        assert!((spacing(at(1.0), Some(5.0)) - 5.0).abs() < 1e-9, "locked at 5 mm: 5 mm apart");
+        assert!((spacing(at(0.02), Some(5.0)) - 5.0).abs() < 1e-9, "zoomed in, still 5 mm");
+        assert!((spacing(at(1.0), Some(1.0)) - 10.0).abs() < 1e-9, "1 mm under 2 px: only the major lines");
+        assert!(spacing(at(10.0), Some(1.0)).is_infinite(), "even those under 2 px: no grid");
     }
 
     /// A circle is many short pieces: each takes the pattern up where the one before it stopped.

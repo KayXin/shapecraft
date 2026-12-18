@@ -320,6 +320,7 @@ mod tests {
             show_hidden_edges: false,
             show_decals: true,
             grid: None,
+            grid_step: None,
             display: Default::default(),
             section: None,
             presentation: true,

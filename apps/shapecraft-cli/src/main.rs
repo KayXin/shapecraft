@@ -155,6 +155,7 @@ fn plain_scene(s: &Session) -> SceneInput<'_> {
         show_hidden_edges: false,
         show_decals: true,
         grid: s.active_sketch().map(|sk| sk.plane),
+        grid_step: None,
         display: Default::default(),
         section: None,
         presentation: false,

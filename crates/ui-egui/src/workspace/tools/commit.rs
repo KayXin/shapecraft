@@ -212,7 +212,8 @@ impl Workspace {
                 // As observed, the move stays live: the gizmo and its value stay where the drag left them, and
                 // another drag of the same handle (or a typed value) changes the same step.
                 let (id, params) = t.request(v);
-                if self.run_live(id, params, !t.moves(v)) {
+                // Align's gizmo re-runs the Align step: back at nothing added, the alignment itself stays.
+                if self.run_live(id, params, t.align.is_none() && !t.moves(v)) {
                     t.value = v;
                     self.tool = Tool::Move(t);
                 }
@@ -309,7 +310,7 @@ impl Workspace {
                     self.tool = Tool::EdgePlane(t);
                 }
             }
-            Tool::Translate { items, from: Some(f), to: Some(t), copy } => {
+            Tool::Translate { items, from: Some(f), to: Some(t), copy, .. } => {
                 let by = t - f;
                 let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
                 if self.run("translate", json!({ "by": [by.x, by.y, by.z], "items": ids, "copy": copy })).is_some() {
@@ -678,7 +679,7 @@ impl Workspace {
             self.tool = Tool::Fillet(FilletTool { dragging: None, ..t.clone() });
             return;
         }
-        let (id, params) = fillet_request(t, t.radius);
+        let (id, params) = fillet_request(&FilletTool { replace_rounds: self.settings.extras, ..t.clone() }, t.radius);
         if self.run_live(id, params, false) {
             // Pulled, the tool is the one in use: Cancel and Done show, and clicks add edges to it.
             self.predicted = false;

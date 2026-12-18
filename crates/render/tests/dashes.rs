@@ -46,6 +46,7 @@ fn lit(
         show_hidden_edges: false,
         show_decals: false,
         grid: None,
+        grid_step: None,
         display: Default::default(),
         section: None,
         presentation: false,

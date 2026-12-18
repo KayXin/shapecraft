@@ -1089,6 +1089,8 @@ impl Renderer {
 
     /// Draws the scene into the offscreen viewport texture.
     pub fn render(&mut self, scene: &SceneInput, camera: &Camera, size: (u32, u32)) -> Result<Frame<'_>, RenderError> {
+        // Clip no nearer than the farthest body, however close the view has zoomed in (#186).
+        let camera = &camera.reaching(scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)).filter_map(|b| b.mesh.bounds()));
         self.ensure_target(size);
         let size = self.target.as_ref().map(|t| t.size).unwrap_or((1, 1));
         let px = DVec2::new(size.0 as f64, size.1 as f64);
@@ -2102,6 +2104,7 @@ mod cull_tests {
             show_hidden_edges: false,
             show_decals: false,
             grid: None,
+            grid_step: None,
             display: Default::default(),
             section: None,
             presentation: false,
@@ -2174,6 +2177,7 @@ mod cull_tests {
             show_hidden_edges: false,
             show_decals: false,
             grid: None,
+            grid_step: None,
             display: Default::default(),
             section: None,
             presentation: false,
@@ -2221,6 +2225,7 @@ mod empty_scene_tests {
                 show_hidden_edges: false,
                 show_decals: true,
                 grid: None,
+                grid_step: None,
                 display: crate::DisplayMode::Visualized,
                 section: None,
                 presentation,
@@ -2330,6 +2335,7 @@ mod picked_face_tests {
                     show_hidden_edges: false,
                     show_decals: false,
                     grid: None,
+                    grid_step: None,
                     display: Default::default(),
                     section: None,
                     presentation: false,
