@@ -359,34 +359,14 @@ impl Workspace {
                 {
                     paint_arrow(&painter, pts, Tokens::accent(), theme::c(0x6e6e73));
                 }
-                // At rest the angle sits along the axis, above the handle; once turned, outward past it (340–341).
-                let along = match (self.to_screen(t.center), self.to_screen(t.center + dir)) {
-                    (Some(a), Some(b)) if (b - a).length() > 1e-3 => {
-                        let v = (b - a).normalized();
-                        if v.y > 0.0 { -v } else { v }
-                    }
-                    _ => vec2(0.0, -1.0),
-                };
-                let cap = if shown.abs() > 1e-9 {
-                    axis_pill(&painter, handle + out * 34.0, out, &format!("{shown}°"), true)
-                } else {
-                    axis_pill(&painter, handle + along * 34.0, along, &format!("{shown}°"), true)
-                };
+                // The angle capsule and Copy run outward from the axis through the handle, at rest as once turned.
+                let cap = axis_pill(&painter, handle + out * 34.0, out, &format!("{shown}°"), true);
                 let step = cap.width().max(cap.height()) / 2.0 + 30.0;
-                let pr = if shown.abs() > 1e-9 {
-                    axis_copy_pill(&painter, handle + out * (34.0 + step), out, t.copy)
-                } else {
-                    // Before turning, Copy waits beside the handle (340).
-                    copy_pill(&painter, handle + vec2(-38.0, 0.0), t.copy)
-                };
+                let pr = axis_copy_pill(&painter, handle + out * (34.0 + step), out, t.copy);
                 ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("rotaxis-copy-pill"), pr));
                 // The Link badge after a lit Copy, as on Move's gizmo (s29-019).
                 if t.copy {
-                    let at = if shown.abs() > 1e-9 {
-                        pr.center() + out * (pr.width().max(pr.height()) / 2.0 + 14.0)
-                    } else {
-                        pr.center() + vec2(pr.width() / 2.0 + 14.0, 0.0)
-                    };
+                    let at = pr.center() + out * (pr.width().max(pr.height()) / 2.0 + 14.0);
                     let lr = link_pill(&painter, at, !t.unlinked);
                     ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("rotaxis-link-pill"), lr));
                 }
