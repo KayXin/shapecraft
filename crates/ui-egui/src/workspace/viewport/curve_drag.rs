@@ -949,11 +949,118 @@ mod tests {
             assert_eq!(ws.constraint_badges().len(), 1);
             ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 1 }];
             assert!(ws.constraint_applies("disconnect"));
-            let button_at = screen(&ws, b) + vec2(0.0, 34.0);
+            let button_at = screen(&ws, b) + vec2(-13.0, 34.0);
             assert_eq!(ws.link_button().unwrap().0.center(), button_at);
             tap(&ctx, &mut ws, button_at);
             assert_eq!(link_count(&ws), 1);
             assert!(!ws.constraint_applies("disconnect"));
+        }
+
+        fn pad_center(ws: &Workspace, p: DVec2, dx: f32) -> egui::Pos2 {
+            screen(ws, p) + vec2(dx, 34.0)
+        }
+
+        #[test]
+        fn a_selected_point_shows_an_open_padlock_below_it() {
+            let (mut ws, _ctx) = on_board();
+            let b = uv(&ws, -50.0, -20.0);
+            assert!(ws.add_line(uv(&ws, 50.0, 20.0), b));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let (rect, _, _, locked) = ws.lock_button().unwrap();
+            assert_eq!(rect.center(), pad_center(&ws, b, 0.0));
+            assert!(!locked);
+        }
+
+        #[test]
+        fn a_held_point_shows_link_left_and_padlock_right() {
+            let (mut ws, sketch) = two_line_ends();
+            let b = uv(&ws, -200.0, -100.0);
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let link = ws.link_button().unwrap().0.center();
+            let pad = ws.lock_button().unwrap().0.center();
+            assert_eq!(link, pad_center(&ws, b, -13.0));
+            assert_eq!(pad, pad_center(&ws, b, 13.0));
+        }
+
+        #[test]
+        fn a_rectangle_center_shows_the_padlock() {
+            let (mut ws, _ctx) = on_board();
+            let (a, b) = (uv(&ws, -150.0, 20.0), uv(&ws, -110.0, 60.0));
+            ws.session.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchCenter { sketch, entity: 0 }];
+            assert!(ws.lock_button().is_some());
+        }
+
+        #[test]
+        fn the_padlock_locks_and_clears_the_selection() {
+            let (mut ws, ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let at = ws.lock_button().unwrap().0.center();
+            tap(&ctx, &mut ws, at);
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.session.selection.is_empty());
+        }
+
+        #[test]
+        fn the_padlock_unlocks_and_keeps_the_point_selected() {
+            let (mut ws, ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            let picks = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.session.selection = picks.clone();
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            let (rect, _, _, locked) = ws.lock_button().unwrap();
+            assert!(locked);
+            tap(&ctx, &mut ws, rect.center());
+            assert_eq!(lock_points(&ws), 0);
+            assert_eq!(ws.session.selection, picks);
+            assert!(!ws.lock_button().unwrap().3);
+        }
+
+        #[test]
+        fn hovering_the_padlock_shows_the_click_s_result() {
+            use crate::icons::Icon;
+            let icon = crate::workspace::constraints::padlock_icon;
+            assert_eq!(icon(false, false), Icon::Unlock);
+            assert_eq!(icon(false, true), Icon::Lock);
+            assert_eq!(icon(true, false), Icon::Lock);
+            assert_eq!(icon(true, true), Icon::Unlock);
+        }
+
+        #[test]
+        fn two_selected_points_show_no_padlock() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection =
+                vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            assert!(ws.lock_button().is_none());
+        }
+
+        #[test]
+        fn the_origin_gets_no_padlock_and_no_lock() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchOrigin { sketch }];
+            assert!(ws.lock_button().is_none());
+            assert!(!ws.constraint_applies("lock"));
+        }
+
+        #[test]
+        fn a_corner_locked_through_one_line_reads_locked_through_the_other() {
+            let (mut ws, _ctx) = on_board();
+            let (a, m, c) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, 0.0), uv(&ws, -200.0, 100.0));
+            assert!(ws.add_line(a, m));
+            assert!(ws.add_line(m, c));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.apply_constraint("lock");
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 1, index: 0 }];
+            assert_eq!(ws.lock_button().map(|b| b.3), Some(true));
         }
 
         fn two_line_ends() -> (Workspace, shapecraft_doc::ItemId) {

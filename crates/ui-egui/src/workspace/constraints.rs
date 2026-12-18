@@ -58,7 +58,9 @@ impl Workspace {
     pub(super) fn picked_lock_items(&self) -> (Vec<u32>, Vec<Element>) {
         let curves = self.picked_elements().into_iter().map(|(e, _)| e).collect();
         let Some(sk) = self.session.active_sketch() else { return (Vec::new(), Vec::new()) };
-        let points = self.session.selection.iter().filter_map(|p| p.point_element(sk)).collect();
+        // The origin is fixed already, so it is never locked.
+        let points =
+            self.session.selection.iter().filter_map(|p| p.point_element(sk)).filter(|el| !matches!(el, Element::Origin { .. })).collect();
         (curves, points)
     }
 
@@ -91,7 +93,25 @@ impl Workspace {
         let sk = self.session.active_sketch()?;
         let point = constraints::point_of(&sk.entities, Element::Point { entity: *entity, index: *index })?;
         let at = self.to_screen(sk.plane.to_world(point))?;
-        Some((Rect::from_center_size(at + vec2(0.0, 34.0), vec2(22.0, 22.0)), *sketch, *entity, *index))
+        // Beside the padlock, which is shown for every point.
+        Some((Rect::from_center_size(at + vec2(-13.0, 34.0), vec2(22.0, 22.0)), *sketch, *entity, *index))
+    }
+
+    /// The padlock button under the one picked point or rectangle center: its rect, the sketch, the point, and
+    /// whether the point is locked. Shown under the same conditions as the link button.
+    pub(super) fn lock_button(&self) -> Option<(Rect, ItemId, Element, bool)> {
+        if !matches!(self.tool, super::tools::Tool::Idle) || self.dragging_handle() || self.sketch_drag.is_some() || self.area.is_some() {
+            return None;
+        }
+        let [pick @ (Pick::SketchPoint { sketch, .. } | Pick::SketchCenter { sketch, .. })] = self.session.selection.as_slice() else {
+            return None;
+        };
+        let sk = self.session.active_sketch()?;
+        let el = pick.point_element(sk)?;
+        let at = self.to_screen(sk.plane.to_world(constraints::point_of(&sk.entities, el)?))?;
+        let dx = if self.link_button().is_some() { 13.0 } else { 0.0 };
+        let locked = constraints::locked_at(&sk.entities, &sk.constraints, el).is_some();
+        Some((Rect::from_center_size(at + vec2(dx, 34.0), vec2(22.0, 22.0)), *sketch, el, locked))
     }
 
     /// Whether a chip applies to what's selected (the reference greys the rest out).
@@ -281,7 +301,21 @@ impl Workspace {
             painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
             crate::icons::paint(painter, r.shrink(3.0), crate::icons::Icon::Disconnect, Color32::WHITE);
         }
+        if let Some((r, _, _, locked)) = self.lock_button()
+            && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
+        {
+            let hot = hover.is_some_and(|p| r.contains(p));
+            painter.rect_filled(r, radius(4), if hot { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) });
+            painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
+            crate::icons::paint(painter, r.shrink(3.0), padlock_icon(locked, hot), Color32::WHITE);
+        }
     }
+}
+
+/// The padlock's glyph: its state, or while the pointer is over it what a click will make it.
+pub(super) fn padlock_icon(locked: bool, hovered: bool) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    if locked != hovered { Icon::Lock } else { Icon::Unlock }
 }
 
 /// A small drawing of the constraint's kind.
