@@ -1,9 +1,18 @@
-//! Align by dragging: the snap points of a face or a straight edge.
+//! Align by dragging: the snap points of a face or a straight edge, where a dragged one would land, and the drop.
 
 #![cfg_attr(not(test), expect(dead_code, reason = "the viewport draws and hit-tests the dots once the drag is in"))]
 
+use std::sync::Arc;
+
+use egui::Pos2;
 use glam::DVec3;
+use serde_json::json;
+use shapecraft_doc::{ItemId, Pick};
 use shapecraft_kernel::{EdgeCurve, Kernel, KernelError, Shape};
+
+use super::snap::SNAP_PX;
+use crate::workspace::Workspace;
+use crate::workspace::tools::{AlignDrag, AlignDrop, AlignLive, Tool, align_from};
 
 /// Points closer than this are one dot.
 const SAME_POINT: f64 = 1e-6;
@@ -94,10 +103,110 @@ pub(crate) fn edge_dots(k: &dyn Kernel, shape: &Shape, edge: u32) -> Result<Opti
     ]))
 }
 
+/// Where a drag lands on a face or edge with these snap points: a round face's center wherever the cursor is on it,
+/// else the nearest snap point within reach of the cursor on screen (`true`), else `hit` (`false`).
+pub(crate) fn snap_drop(
+    dots: &[AlignDot],
+    round: bool,
+    hit: DVec3,
+    cursor: Pos2,
+    to_screen: impl Fn(DVec3) -> Option<Pos2>,
+) -> (DVec3, bool) {
+    if round && let Some(center) = dots.first() {
+        return (center.at, true);
+    }
+    let away = |dot: &AlignDot| to_screen(dot.at).map(|p| (p.distance(cursor), dot.at));
+    let nearest = dots.iter().filter_map(away).filter(|(px, _)| f64::from(*px) <= SNAP_PX).min_by(|p, q| p.0.total_cmp(&q.0));
+    nearest.map_or((hit, false), |(_, at)| (at, true))
+}
+
+/// The point of the segment from `a` to `b` nearest the ray from `o` along `d`.
+fn nearest_on_segment(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
+    let (u, w) = (b - a, a - o);
+    let (uu, ud, dd) = (u.length_squared(), u.dot(d), d.length_squared());
+    let across = uu * dd - ud * ud;
+    // Seen end on, every point of it is as near: its start.
+    let t = if across > 1e-12 * uu * dd { (ud * d.dot(w) - dd * u.dot(w)) / across } else { 0.0 };
+    a + u * t.clamp(0.0, 1.0)
+}
+
+/// What [`Workspace::align_face_dots`] keeps its answer for: the body, the face, and the body's mesh.
+pub(in crate::workspace) type DotsKey = (ItemId, u32, usize);
+
+impl Workspace {
+    /// The snap points of a flat face of a body (`None` for any other face).
+    ///
+    /// Asked every frame while a point is dragged over the face, so the answer is kept while the face and the body's
+    /// mesh stay the same.
+    pub(in crate::workspace) fn align_face_dots(&self, body: ItemId, face: u32) -> Option<Arc<FaceDots>> {
+        let b = self.session.doc.body(body)?;
+        let key = (body, face, Arc::as_ptr(&b.mesh) as usize);
+        if let Some((was, dots)) = self.align_dots.borrow().as_ref()
+            && *was == key
+        {
+            return dots.clone();
+        }
+        // A face the kernel can't read is no target, like a curved one.
+        let dots = face_dots(self.session.kernel.as_ref(), &b.shape, face).ok().flatten().map(Arc::new);
+        *self.align_dots.borrow_mut() = Some((key, dots.clone()));
+        dots
+    }
+
+    /// Where the dragged point would land with the cursor here. The bodies being aligned are looked through. A face's
+    /// point lands on a flat face of another body, an edge's on a straight edge of one; anything else is no target.
+    pub(in crate::workspace) fn align_drop_under(&self, drag: &AlignDrag, cursor: Pos2) -> Option<AlignDrop> {
+        let Tool::Align { items, .. } = &self.tool else { return None };
+        let (o, d) = self.camera.ray(self.local(cursor), self.size());
+        let hits: Vec<(Pick, f64)> =
+            self.hits_through(cursor).into_iter().filter(|(p, _)| p.body().is_none_or(|b| !items.contains(&b))).collect();
+        let to_screen = |p| self.to_screen(p);
+        if drag.edge {
+            let (body, index, depth) = hits.iter().find_map(|&(p, depth)| match p {
+                Pick::Edge { body, edge } => Some((body, edge, depth)),
+                _ => None,
+            })?;
+            // Behind something else it isn't under the cursor. The faces it bounds are about as far away as it is.
+            let slack = self.camera.world_per_pixel(self.size().y) * 12.0;
+            if hits.iter().any(|(p, at)| !matches!(p, Pick::Edge { .. }) && *at < depth - slack) {
+                return None;
+            }
+            let shape = &self.session.doc.body(body)?.shape;
+            // An edge the kernel can't read is no target, like a curved one.
+            let dots = edge_dots(self.session.kernel.as_ref(), shape, index).ok().flatten()?;
+            let hit = nearest_on_segment(dots[0].at, dots[2].at, o, d);
+            let (at, snapped) = snap_drop(&dots, false, hit, cursor, to_screen);
+            return Some(AlignDrop { body, index, at, snapped });
+        }
+        // The nearest face, through its own edges and what is drawn on it.
+        let &(nearest, depth) = hits.iter().find(|(p, _)| !matches!(p, Pick::Edge { .. } | Pick::Region { .. }))?;
+        let Pick::Face { body, face } = nearest else { return None };
+        let dots = self.align_face_dots(body, face)?;
+        // On the face itself rather than on its mesh.
+        let facing = d.dot(dots.normal);
+        let along = if facing.abs() > 1e-9 { (dots.origin - o).dot(dots.normal) / facing } else { depth };
+        let (at, snapped) = snap_drop(&dots.dots, dots.round, o + d * along, cursor, to_screen);
+        Some(AlignDrop { body, index: face, at, snapped })
+    }
+
+    /// The dragged point is let go. Over a target the bodies are aligned, the grabbed point on the drop point, and the
+    /// handles come up; over nothing the drag just ends. Returns whether it aligned.
+    pub(in crate::workspace) fn release_align_drag(&mut self) -> bool {
+        let Tool::Align { items, flip, drag, .. } = &mut self.tool else { return false };
+        let Some(AlignDrag { from, edge, at, over: Some(over) }) = drag.take() else { return false };
+        let (items, flip) = (items.clone(), *flip);
+        let to = align_from((over.body, over.index), edge, Some(over.at));
+        let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
+        let params = json!({ "from": align_from(from, edge, Some(at)), "to": to, "items": ids, "flip": flip });
+        if !self.run_live("align", params, false) {
+            return false;
+        }
+        self.align_gizmo(AlignLive { items, from, to, flip, edge, from_at: Some(at), slide: DVec3::ZERO, turn: 0.0 });
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
     use shapecraft_engine::Session;
     use shapecraft_kernel_occt::OcctKernel;
@@ -197,5 +306,26 @@ mod tests {
         let (top, _) = top_and_curved(&s, &shape);
         let rim = s.kernel.face_edges(&shape, top).unwrap()[0];
         assert!(edge_dots(s.kernel.as_ref(), &shape, rim).unwrap().is_none(), "a rim isn't straight");
+    }
+
+    #[test]
+    fn snap_drop_prefers_a_nearby_dot_then_the_hit_and_a_round_face_its_center() {
+        // One world unit is one pixel.
+        let to_screen = |p: DVec3| Some(Pos2::new(p.x as f32, p.y as f32));
+        let dot = |x: f64, kind| AlignDot { at: DVec3::new(x, 0.0, 0.0), kind };
+        let dots = [dot(0.0, DotKind::Corner), dot(50.0, DotKind::Mid), dot(100.0, DotKind::Corner)];
+        let cursor = |x: f32| Pos2::new(x, 0.0);
+
+        let hit = DVec3::new(54.0, 0.0, 3.0);
+        assert_eq!(snap_drop(&dots, false, hit, cursor(54.0), to_screen), (dots[1].at, true), "4 px from a dot");
+        let hit = DVec3::new(65.0, 0.0, 3.0);
+        assert_eq!(snap_drop(&dots, false, hit, cursor(65.0), to_screen), (hit, false), "15 px from the nearest");
+        let hit = DVec3::new(94.0, 0.0, 0.0);
+        assert_eq!(snap_drop(&dots, false, hit, cursor(94.0), to_screen), (dots[2].at, true), "the nearest one, not the first");
+        assert_eq!(snap_drop(&dots, false, hit, cursor(94.0), |_| None), (hit, false), "dots off screen don't snap");
+
+        let center = [dot(7.0, DotKind::Center)];
+        let hit = DVec3::new(400.0, 0.0, 0.0);
+        assert_eq!(snap_drop(&center, true, hit, cursor(400.0), to_screen), (center[0].at, true), "anywhere on a round face");
     }
 }

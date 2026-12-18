@@ -12,7 +12,7 @@ use crate::workspace::Workspace;
 use crate::workspace::tools::Tool;
 use crate::workspace::viewport::PlanePoint;
 
-const SNAP_PX: f64 = 10.0;
+pub(super) const SNAP_PX: f64 = 10.0;
 const ALIGN_PX: f64 = 7.0;
 
 pub(super) struct Snap {

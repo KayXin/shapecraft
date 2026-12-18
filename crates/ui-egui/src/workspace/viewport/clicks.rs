@@ -3810,9 +3810,10 @@ mod align_stage_tests {
     use serde_json::{Value, json};
     use shapecraft_doc::{ItemId, Pick};
 
+    use super::super::align_drag::{DotKind, face_dots};
     use super::super::scene::ALIGN_TINT;
     use crate::workspace::toolbar::UiAction;
-    use crate::workspace::tools::{AlignLive, Tool};
+    use crate::workspace::tools::{AlignDrag, AlignDrop, AlignLive, Tool};
     use crate::workspace::{ToolKind, Workspace};
 
     /// A workspace with 10 mm cubes standing on these points, drawn once so model points have a place on screen.
@@ -3999,5 +4000,185 @@ mod align_stage_tests {
         assert!(matches!(&ws.tool, Tool::Move(t) if t.align.is_some() && t.dragging.is_none()));
         assert!(ws.scene_selection().is_empty(), "nor with the handles up: {:?}", ws.scene_selection());
         assert_eq!(ws.session.selection, [picked]);
+    }
+
+    /// Align with these bodies chosen and a point of theirs being dragged.
+    fn dragging(ws: &mut Workspace, items: &[ItemId], drag: AlignDrag) {
+        ws.tool = Tool::Align {
+            items: items.to_vec(),
+            from: None,
+            to: None,
+            flip: false,
+            edge: false,
+            chosen: true,
+            from_at: None,
+            drag: Some(drag),
+        };
+    }
+
+    /// Where a drag of a point of `from` would land with the cursor over the model point `p`.
+    fn drop_at(ws: &Workspace, from: (ItemId, u32), edge: bool, p: DVec3) -> Option<AlignDrop> {
+        let drag = AlignDrag { from, edge, at: DVec3::ZERO, over: None };
+        ws.align_drop_under(&drag, ws.to_screen(p).unwrap())
+    }
+
+    fn bounds(ws: &Workspace, body: ItemId) -> shapecraft_kernel::Aabb {
+        shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(body).unwrap()).unwrap()
+    }
+
+    /// A straight edge of this body between these two points, with its ends as the kernel orders them.
+    fn edge(ws: &Workspace, body: ItemId, p: DVec3, q: DVec3) -> (u32, DVec3, DVec3) {
+        let s = &ws.session;
+        let shape = &s.doc.body(body).unwrap().shape;
+        let ends = |e| match s.kernel.edge_curve(shape, e).unwrap().recognized() {
+            shapecraft_kernel::EdgeCurve::Line { a, b } => Some((a, b)),
+            _ => None,
+        };
+        let same = |(a, b): (DVec3, DVec3)| a.distance(p) + b.distance(q) < 1e-6 || a.distance(q) + b.distance(p) < 1e-6;
+        let count = s.kernel.edge_count(shape).unwrap();
+        (0..count).find_map(|e| ends(e).filter(|&l| same(l)).map(|(a, b)| (e, a, b))).unwrap()
+    }
+
+    #[test]
+    fn dragging_a_face_point_onto_another_body_aligns_point_to_point() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (top, side) = (face(&ws, a, DVec3::Z), face(&ws, b, DVec3::X));
+        let (corner, drop) = (DVec3::new(5.0, 5.0, 10.0), DVec3::new(45.0, -2.0, 7.0));
+        let undo = ws.session.undo_depth();
+        let over = Some(AlignDrop { body: b, index: side, at: drop, snapped: false });
+        dragging(&mut ws, &[a], AlignDrag { from: (a, top), edge: false, at: corner, over });
+
+        assert!(ws.release_align_drag());
+
+        let shape = &ws.session.doc.body(a).unwrap().shape;
+        let moved = face_dots(ws.session.kernel.as_ref(), shape, top).unwrap().unwrap();
+        assert!(moved.dots.iter().any(|d| d.kind == DotKind::Corner && d.at.distance(drop) < 1e-6), "{:?}", moved.dots);
+        assert!(moved.normal.distance(DVec3::NEG_X) < 1e-6, "face to face: {}", moved.normal);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step");
+        let Tool::Move(t) = &ws.tool else { panic!("the handles after the drop, not {:?}", ws.tool.hint()) };
+        let al = t.align.as_deref().unwrap();
+        assert_eq!(al.from_at, Some(corner));
+        assert_eq!((al.from, al.edge, &al.items[..]), ((a, top), false, &[a][..]));
+        assert_eq!(al.to, json!({ "body": b.0, "face": side, "at": [45.0, -2.0, 7.0] }));
+    }
+
+    #[test]
+    fn dropping_on_a_cylinder_end_lands_on_its_center() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.session.execute("primitive", &json!({"kind": "cylinder", "at": [40, 0, 0], "diameter": 10, "height": 10})).unwrap();
+        draw(&mut ws);
+        let (a, round) = (ids[0], ws.session.doc.bodies[1].id);
+        let from = (a, face(&ws, a, DVec3::Z));
+        dragging(&mut ws, &[a], AlignDrag { from, edge: false, at: DVec3::ZERO, over: None });
+
+        let end = drop_at(&ws, from, false, DVec3::new(42.0, 1.0, 10.0)).unwrap();
+
+        assert_eq!((end.body, end.index, end.snapped), (round, face(&ws, round, DVec3::Z), true));
+        assert!(end.at.distance(DVec3::new(40.0, 0.0, 10.0)) < 1e-6, "{}", end.at);
+        // The side, where it faces the viewer.
+        let (_, d) = ws.camera.ray(ws.local(ws.to_screen(DVec3::new(40.0, 0.0, 5.0)).unwrap()), ws.size());
+        let out = DVec3::new(-d.x, -d.y, 0.0).normalize();
+        assert_eq!(drop_at(&ws, from, false, DVec3::new(40.0, 0.0, 5.0) + out * 5.0), None, "the side isn't flat");
+    }
+
+    #[test]
+    fn an_edge_drag_lands_only_on_edges() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        // An upright edge of the first cube, and an edge of the second one's top, along x.
+        let (ea, start, _) = edge(&ws, a, DVec3::new(5.0, 5.0, 0.0), DVec3::new(5.0, 5.0, 10.0));
+        let (eb, ..) = edge(&ws, b, DVec3::new(35.0, -5.0, 10.0), DVec3::new(45.0, -5.0, 10.0));
+        dragging(&mut ws, &[a], AlignDrag { from: (a, ea), edge: true, at: start, over: None });
+
+        assert_eq!(drop_at(&ws, (a, ea), true, DVec3::new(40.0, 0.0, 10.0)), None, "a face takes no edge");
+        let on = DVec3::new(43.0, -5.0, 10.0);
+        let over = drop_at(&ws, (a, ea), true, on).unwrap();
+        assert_eq!((over.body, over.index, over.snapped), (b, eb, false));
+        assert!(over.at.distance(on) < 0.05, "on the edge under the cursor: {}", over.at);
+        let mid = drop_at(&ws, (a, ea), true, DVec3::new(40.02, -5.0, 10.0)).unwrap();
+        assert!(mid.snapped && mid.at.distance(DVec3::new(40.0, -5.0, 10.0)) < 1e-6, "its middle, from nearby: {mid:?}");
+        let beside = drop_at(&ws, (a, face(&ws, a, DVec3::Z)), false, DVec3::new(43.0, -4.9, 10.0));
+        assert_eq!(beside.map(|d| d.index), Some(face(&ws, b, DVec3::Z)), "a face drag takes the face, through its edge");
+
+        let at = over.at;
+        dragging(&mut ws, &[a], AlignDrag { from: (a, ea), edge: true, at: start, over: Some(over) });
+        assert!(ws.release_align_drag());
+
+        let shape = &ws.session.doc.body(a).unwrap().shape;
+        let shapecraft_kernel::EdgeCurve::Line { a: p, b: q } = ws.session.kernel.edge_curve(shape, ea).unwrap().recognized() else {
+            panic!("still a line")
+        };
+        assert!((q - p).normalize().cross(DVec3::X).length() < 1e-6, "parallel to the target: {p} → {q}");
+        assert!(p.distance(at).min(q.distance(at)) < 1e-6, "its end on the drop point: {p} → {q}");
+        assert!(matches!(&ws.tool, Tool::Move(t) if t.align.as_deref().is_some_and(|al| al.edge && al.from_at == Some(start))));
+    }
+
+    #[test]
+    fn a_drop_on_nothing_or_on_an_item_changes_nothing() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]]);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let from = (a, face(&ws, a, DVec3::Z));
+        let undo = ws.session.undo_depth();
+        dragging(&mut ws, &[a, c], AlignDrag { from, edge: false, at: DVec3::new(5.0, 5.0, 10.0), over: None });
+
+        assert_eq!(drop_at(&ws, from, false, DVec3::new(1.0, 41.0, 10.0)), None, "the other body being aligned");
+        assert_eq!(drop_at(&ws, from, false, DVec3::new(1.0, 1.0, 10.0)), None, "the dragged body itself");
+        assert_eq!(drop_at(&ws, from, false, DVec3::new(20.0, 20.0, 0.0)), None, "nothing there");
+        assert_eq!(drop_at(&ws, from, false, DVec3::new(41.0, 1.0, 10.0)).map(|d| d.body), Some(b));
+        assert!(!ws.release_align_drag());
+
+        assert_eq!(ws.session.undo_depth(), undo, "no step");
+        assert!(
+            matches!(&ws.tool, Tool::Align { items, chosen: true, to: None, drag: None, .. } if *items == [a, c]),
+            "{:?}",
+            ws.tool.hint()
+        );
+    }
+
+    #[test]
+    fn a_body_being_aligned_does_not_hide_the_target_behind_it() {
+        // The second cube stands just above the first one's top, in front of it.
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [0.0, 0.0, 10.5]]);
+        let (low, high) = (ids[0], ids[1]);
+        let from = (high, face(&ws, high, DVec3::Z));
+        let behind = DVec3::new(1.0, 1.0, 10.0);
+        let hidden = ws.pick_at(ws.to_screen(behind).unwrap()).and_then(|(p, _)| p.body());
+        assert_eq!(hidden, Some(high), "the upper cube is what shows there");
+        dragging(&mut ws, &[high], AlignDrag { from, edge: false, at: DVec3::ZERO, over: None });
+
+        let over = drop_at(&ws, from, false, behind).unwrap();
+
+        assert_eq!((over.body, over.index, over.snapped), (low, face(&ws, low, DVec3::Z), false));
+        assert!(over.at.distance(behind) < 0.05, "{}", over.at);
+    }
+
+    #[test]
+    fn cancel_after_a_drop_puts_the_bodies_back() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (top, side) = (face(&ws, a, DVec3::Z), face(&ws, b, DVec3::X));
+        let drag = || {
+            let over = Some(AlignDrop { body: b, index: side, at: DVec3::new(45.0, -2.0, 7.0), snapped: false });
+            AlignDrag { from: (a, top), edge: false, at: DVec3::new(5.0, 5.0, 10.0), over }
+        };
+        let (undo, before) = (ws.session.undo_depth(), bounds(&ws, a));
+        dragging(&mut ws, &[a], drag());
+        assert!(ws.release_align_drag());
+        assert!(bounds(&ws, a).min.distance(before.min) > 1.0, "moved by the drop");
+
+        ws.ui_action(UiAction::ToolCancel);
+
+        let back = bounds(&ws, a);
+        assert!(back.min.distance(before.min) < 1e-9 && back.max.distance(before.max) < 1e-9, "back where it was: {back:?}");
+        assert_eq!(ws.session.undo_depth(), undo, "no step left");
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+
+        dragging(&mut ws, &[a], drag());
+        assert!(ws.release_align_drag());
+        ws.ui_action(UiAction::ToolDone);
+
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step after Done");
     }
 }
