@@ -417,6 +417,15 @@ fn saved_view_menus(ws: &mut Workspace, ui: &mut Ui) -> Option<Rect> {
     Some(shown.response.rect)
 }
 
+/// The line under the visibility switches, by Always Show Dimensions.
+fn dimensions_caption(always: bool) -> &'static str {
+    if always {
+        "Both logical constraints and locked dimensions are always shown."
+    } else {
+        "Locked dimensions are shown based on your current selection."
+    }
+}
+
 /// Constraint Settings, as observed (L19): auto-constraining, what shows, and which element stays put.
 pub(super) fn constraint_settings(ws: &mut Workspace, ui: &mut Ui, at: Pos2, opened: f64) {
     use crate::workspace::popover::Row;
@@ -427,7 +436,7 @@ pub(super) fn constraint_settings(ws: &mut Workspace, ui: &mut Ui, at: Pos2, ope
         Row::Header("Constraint & Locked Dimension Visibility"),
         Row::Switch { label: "Always Show Constraints", on: st.always_show_constraints },
         Row::Switch { label: "Always Show Dimensions", on: st.always_show_dimensions },
-        Row::Paragraph("Otherwise the constraints of what's selected show.", 1),
+        Row::Paragraph(dimensions_caption(st.always_show_dimensions), 2),
         Row::Separator,
         Row::Header("Anchored Sketch Entity"),
         Row::Choice { label: "First Selected", checked: !st.anchor_last, enabled: true },
@@ -473,6 +482,48 @@ mod tests {
             Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn dimensions_caption_follows_the_switch() {
+        assert_eq!(dimensions_caption(true), "Both logical constraints and locked dimensions are always shown.");
+        assert_eq!(dimensions_caption(false), "Locked dimensions are shown based on your current selection.");
+    }
+
+    /// Clicking Always Show Dimensions changes the setting, and the change is what the saved preferences hold.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn always_show_dimensions_switch_is_saved() {
+        use crate::settings::Settings;
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "View"), Settings::default());
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.constraint_pop = Some((pos2(1300.0, 100.0), 0.0));
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("shapecraft-always-show-dimensions-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let mut time = 0.0;
+        for want in [false, true] {
+            let mut shapes = Vec::new();
+            for _ in 0..60 {
+                time += 1.0 / 60.0;
+                shapes = frame(&ctx, &mut ws, time, Vec::new());
+            }
+            let at = shapes.iter().find_map(|s| find(&s.shape, "Always Show Dimensions")).expect("the Always Show Dimensions row");
+            let button =
+                |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], Vec::new()] {
+                time += 1.0 / 60.0;
+                frame(&ctx, &mut ws, time, events);
+            }
+            assert_eq!(ws.settings.always_show_dimensions, want);
+            ws.settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).always_show_dimensions, want);
+            let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+            let next = Workspace::new(shapecraft_engine::Session::new(kernel, "Next"), Settings::load(&path));
+            assert_eq!(next.settings.always_show_dimensions, want);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A Grid Position picked with the grid off only shows it briefly: Show Grid stays off and the popover open, as observed.
