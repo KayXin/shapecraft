@@ -8,8 +8,8 @@ use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
 use super::handle_look;
 use super::handles::{DraftRing, FILLET_ARROW_HALF, FILLET_ARROW_REACH, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
-    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, copy_pill, double_arrow, face_arrow, lead_cone, lead_drop, link_pill, padlock,
-    paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box, value_field,
+    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, body_badge, copy_pill, double_arrow, face_arrow, lead_cone, lead_drop, link_pill,
+    padlock, paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box, value_field,
 };
 use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
@@ -390,6 +390,20 @@ impl Workspace {
                     let lr = link_pill(&painter, at, !t.unlinked);
                     ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("rotaxis-link-pill"), lr));
                 }
+            }
+        }
+        // Rotate Around Axis's badges, once both halves have been picked: each stays put while its half is picked.
+        if let Tool::RotateAxis(t) = &self.tool
+            && t.badged
+            && !t.curves
+        {
+            if let Some(c) = self.rotate_badge_screen() {
+                body_badge(&painter, c);
+            }
+            if t.axis.is_some()
+                && let Some(c) = t.axis_at.and_then(|p| self.to_screen(p))
+            {
+                target_badge(&painter, c);
             }
         }
         if let Tool::BodyEdgeOffset(t) = &self.tool {

@@ -289,8 +289,9 @@ impl Workspace {
             }
             return;
         }
+        // Only while the pills are drawn: their last rects linger once the handle is gone.
         if let Tool::RotateAxis(t) = &self.tool
-            && t.axis.is_some()
+            && t.foot().is_some()
             && t.copy
             && let Some(lr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("rotaxis-link-pill")))
             && lr.expand(2.0).contains(c)
@@ -304,7 +305,7 @@ impl Workspace {
             return;
         }
         if let Tool::RotateAxis(t) = &self.tool
-            && t.axis.is_some()
+            && t.foot().is_some()
             && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("rotaxis-copy-pill")))
             && pr.expand(3.0).contains(c)
         {
@@ -756,7 +757,61 @@ impl Workspace {
         true
     }
 
+    /// Where Rotate Around Axis's cube badge is drawn: where the body was clicked (or the middle of its top), staying put
+    /// while it turns. Over the handle's starting spot it moves 48 px from it toward the axis, clear of the handle's
+    /// arrows and of the angle and Copy pills on its far side.
+    pub(super) fn rotate_badge_screen(&self) -> Option<Pos2> {
+        let Tool::RotateAxis(t) = &self.tool else { return None };
+        if t.items.is_empty() {
+            return None;
+        }
+        let at = self.to_screen(t.body_at?)?;
+        let (Some(handle), Some(foot)) = (t.handle_at(0.0).and_then(|h| self.to_screen(h)), t.foot().and_then(|f| self.to_screen(f)))
+        else {
+            return Some(at);
+        };
+        const CLEAR: f32 = 48.0;
+        if at.distance(handle) >= CLEAR {
+            return Some(at);
+        }
+        let inward = (foot - handle).normalized();
+        let inward = if inward.is_finite() { inward } else { egui::vec2(-1.0, 0.0) };
+        Some(handle + inward * CLEAR)
+    }
+
+    /// Rotate Around Axis's badge under `c`, once both halves have been picked: `Some(true)` on the cube badge (what
+    /// turns), `Some(false)` on the target badge (the axis).
+    pub(super) fn rotate_badge_at(&self, c: Pos2) -> Option<bool> {
+        let Tool::RotateAxis(t) = &self.tool else { return None };
+        if t.curves || !t.badged {
+            return None;
+        }
+        let near = |at: Option<DVec3>| at.and_then(|p| self.to_screen(p)).is_some_and(|b| b.distance(c) <= 18.0);
+        if self.rotate_badge_screen().is_some_and(|b| b.distance(c) <= 18.0) {
+            return Some(true);
+        }
+        (t.axis.is_some() && near(t.axis_at)).then_some(false)
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
+        // A Rotate Around Axis badge lets go of its half before anything under it is picked; a turn already applied
+        // stays as its own step.
+        if let Some(bodies) = self.rotate_badge_at(c)
+            && let Tool::RotateAxis(t) = &mut self.tool
+        {
+            if bodies {
+                t.let_go_bodies();
+                self.session.selection.clear();
+            } else {
+                t.let_go_axis();
+                // A turn already applied moved the bodies: measure them where they are now.
+                t.take_bodies(&self.session);
+            }
+            self.live_step = None;
+            self.predicted = false;
+            self.preview = None;
+            return;
+        }
         self.items_focus = false;
         // A click that starts something new hides the last shape's sizes (one that finishes a shape shows its own).
         self.just_drawn.clear();
@@ -1573,12 +1628,15 @@ impl Workspace {
             Tool::RotateAxis(mut t) => {
                 // Turning bodies with none picked yet: a face or edge picks its whole body (only bodies turn), and
                 // anything else is a try for the axis.
+                let hit = self.pick_at(c);
                 if !t.curves
                     && t.items.is_empty()
-                    && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = self.pick_at(c)
+                    && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = hit
                 {
                     self.session.selection = vec![Pick::Body { body }];
-                    t.take_bodies(&self.session);
+                    if t.take_bodies(&self.session) {
+                        t.body_at = hit.map(|(_, at)| at);
+                    }
                     self.tool = Tool::RotateAxis(t);
                     self.preview = None;
                     return;
@@ -1605,9 +1663,13 @@ impl Workspace {
                     t.set_world_axis(&self.session, i);
                     self.tool = Tool::RotateAxis(t);
                     self.preview = None;
-                } else if let Some(p) = point.or_else(|| self.pick_at(c).map(|(p, _)| p))
+                } else if let Some(p) = point.or_else(|| hit.map(|(p, _)| p))
                     && t.set_axis(&self.session, p)
                 {
+                    // The target badge goes where the line or edge was clicked.
+                    if let Some((_, at)) = hit.filter(|_| point.is_none()) {
+                        t.axis_at = Some(at);
+                    }
                     self.tool = Tool::RotateAxis(t);
                     self.preview = None;
                 }
@@ -2474,18 +2536,6 @@ mod world_axis_tests {
         assert!(turned.iter().any(|w| (mid - *w).length() < 1e-3), "{b:?}");
     }
 
-    /// A face clicked, then an edge of its body shift-clicked: the body turns around the edge, and both stay picked.
-    #[test]
-    fn a_face_then_an_edge_of_its_body_turn_it_around_the_edge() {
-        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
-        let body = ws.session.doc.bodies[0].id;
-        ws.click_at(ws.to_screen(DVec3::new(15.0, 5.0, 10.0)).unwrap(), false);
-        ws.click_at(ws.to_screen(DVec3::new(20.0, 0.0, 5.0)).unwrap(), true);
-        assert!(matches!(ws.session.selection.as_slice(), [Pick::Body { .. }, Pick::Edge { .. }]), "{:?}", ws.session.selection);
-        let t = turning(&mut ws);
-        assert!(t.items == [body] && t.axis.is_some(), "{t:?}");
-    }
-
     /// A face, or an edge, picked before the tool: the whole body is what turns.
     #[test]
     fn a_picked_face_or_edge_starts_the_tool_on_its_body() {
@@ -2690,6 +2740,220 @@ mod world_axis_tests {
         let t = turning(&mut ws);
         assert_eq!(t.items, vec![a]);
         assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { body, .. })) if body == b), "{t:?}");
+    }
+
+    fn on_screen(ws: &Workspace, p: DVec3) -> egui::Pos2 {
+        ws.to_screen(p).unwrap()
+    }
+
+    /// The axis alone has no handle, radius or Copy to show: they come with the body.
+    #[test]
+    fn the_axis_alone_has_no_handle() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let t = turning(&mut ws);
+        assert!(t.axis.is_some());
+        assert_eq!(t.foot(), None);
+        assert_eq!(t.handle_at(0.0), None);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(turning(&mut ws).handle_at(0.0).is_some());
+    }
+
+    /// No badge until both halves are picked; then a cube badge on the body and a target badge at the origin.
+    #[test]
+    fn badges_come_once_both_are_picked() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let top = DVec3::new(15.0, 5.0, 10.0);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), None);
+        click(&mut ws, top);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, top)), Some(true));
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(false));
+    }
+
+    /// The cube badge lets go of the body and keeps the axis; the next body is taken.
+    #[test]
+    fn the_cube_badge_lets_go_of_what_turns() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let b = ws.session.doc.bodies[1].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let a_top = DVec3::new(15.0, 5.0, 10.0);
+        click(&mut ws, a_top);
+        click(&mut ws, a_top);
+        let t = turning(&mut ws);
+        assert!(t.items.is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(ws.session.selection.is_empty());
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, a_top)), None);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(false));
+        click(&mut ws, DVec3::new(35.0, 5.0, 10.0));
+        assert_eq!(turning(&mut ws).items, vec![b]);
+    }
+
+    /// The target badge lets go of the axis and keeps the body; an edge of another body becomes the new axis.
+    #[test]
+    fn the_target_badge_lets_go_of_the_axis() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let b_top = DVec3::new(35.0, 5.0, 10.0);
+        click(&mut ws, b_top);
+        click(&mut ws, DVec3::ZERO);
+        let t = turning(&mut ws);
+        assert!(t.about.is_none() && t.axis.is_none() && t.items == [b], "{t:?}");
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, b_top)), Some(true));
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), None);
+        let edge = DVec3::new(20.0, 0.0, 5.0);
+        click(&mut ws, edge);
+        let t = turning(&mut ws);
+        assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { body, .. })) if body == a), "{t:?}");
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, edge)), Some(false));
+    }
+
+    /// A turn applied before a badge click stays as its own step.
+    #[test]
+    fn an_applied_turn_stays_when_a_badge_is_clicked() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let top = DVec3::new(15.0, 5.0, 10.0);
+        click(&mut ws, top);
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        let first = middle(&ws, 0);
+        assert!((first - DVec3::new(15.0, 5.0, 5.0)).length() > 1.0, "turned: {first}");
+        let steps = ws.session.doc.history.len();
+        let badge = ws.rotate_badge_screen().unwrap();
+        ws.click_at(badge, false);
+        assert!(turning(&mut ws).items.is_empty());
+        assert!((middle(&ws, 0) - first).length() < 1e-6, "still turned");
+        click(&mut ws, first + DVec3::Z * 5.0);
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.history.len(), steps + 1, "a step of its own");
+        let _ = ws.run("undo", json!({}));
+        assert!((middle(&ws, 0) - first).length() < 1e-6, "undo takes back only the second turn: {}", middle(&ws, 0));
+    }
+
+    /// Two bodies picked before the tool: one cube badge on top of their middle, which lets both go.
+    #[test]
+    fn two_bodies_share_one_cube_badge() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        ws.session.selection = ws.session.doc.bodies.iter().map(|b| Pick::Body { body: b.id }).collect();
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let badge = turning(&mut ws).body_at.unwrap();
+        assert!((badge - DVec3::new(25.0, 5.0, 10.0)).length() < 1e-6, "on top of their middle: {badge}");
+        let at = on_screen(&ws, badge);
+        assert_eq!(ws.rotate_badge_at(at), Some(true));
+        ws.click_at(at, false);
+        assert!(turning(&mut ws).items.is_empty());
+        assert!(ws.session.selection.is_empty());
+    }
+
+    /// A body picked before the tool: its cube badge sits on top of it, clear of the handle at its middle.
+    #[test]
+    fn a_body_picked_first_has_its_badge_clear_of_the_handle() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Body { body }];
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let t = turning(&mut ws).clone();
+        let (Some(badge), Some(handle)) = (t.body_at, t.handle_at(0.0)) else { panic!("{t:?}") };
+        assert!((badge - DVec3::new(15.0, 5.0, 10.0)).length() < 1e-6, "{badge}");
+        assert!(on_screen(&ws, badge).distance(on_screen(&ws, handle)) > 18.0 + 14.0);
+    }
+
+    /// A face clicked, then an edge of its body shift-clicked: the body turns around the edge, and both stay picked.
+    #[test]
+    fn a_face_then_an_edge_of_its_body_turn_it_around_the_edge() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.click_at(on_screen(&ws, DVec3::new(15.0, 5.0, 10.0)), false);
+        ws.click_at(on_screen(&ws, DVec3::new(20.0, 0.0, 5.0)), true);
+        assert!(matches!(ws.session.selection.as_slice(), [Pick::Body { .. }, Pick::Edge { .. }]), "{:?}", ws.session.selection);
+        let t = turning(&mut ws);
+        assert!(t.items == [body] && t.axis.is_some(), "{t:?}");
+    }
+
+    /// The cube badge stays where the body was while it turns, and is clicked where it is drawn.
+    #[test]
+    fn the_cube_badge_stays_where_the_body_was() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(17.0, 7.0, 10.0));
+        let before = ws.rotate_badge_screen();
+        turning(&mut ws).angle = 90.0;
+        assert_eq!(ws.rotate_badge_screen(), before);
+        let Some(at) = before else { panic!("no badge") };
+        assert_eq!(ws.rotate_badge_at(at), Some(true));
+    }
+
+    /// A body clicked right over its handle: the cube badge moves off the handle and its arrows, toward the axis.
+    #[test]
+    fn the_cube_badge_keeps_off_the_handle() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let middle = on_screen(&ws, DVec3::new(15.0, 5.0, 5.0));
+        ws.click_at(middle, false);
+        let t = turning(&mut ws).clone();
+        let (Some(handle), Some(foot)) = (t.handle_at(0.0), t.foot()) else { panic!("{t:?}") };
+        let (handle, foot) = (on_screen(&ws, handle), on_screen(&ws, foot));
+        let Some(badge) = ws.rotate_badge_screen() else { panic!("no badge") };
+        assert!(badge.distance(handle) >= 47.0, "{badge:?} vs {handle:?}");
+        assert!(badge.distance(foot) < handle.distance(foot), "toward the axis");
+    }
+
+    /// The target badge clicked after a turn: what turns is measured where it went, not where it was.
+    #[test]
+    fn letting_go_of_the_axis_after_a_turn_measures_the_body_again() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        turning(&mut ws).angle = 90.0;
+        ws.commit_tool();
+        let moved = middle(&ws, 0);
+        ws.click_at(on_screen(&ws, DVec3::ZERO), false);
+        let t = turning(&mut ws);
+        assert!(t.axis.is_none() && !t.items.is_empty());
+        assert!((t.center - moved).length() < 1e-6, "{} vs {moved}", t.center);
+        assert!(t.body_at.is_some_and(|b| (b - moved).truncate().length() < 1e-6), "{:?}", t.body_at);
+    }
+
+    /// Rotate Sketch Around Axis with its sketch point picked still says to drag or type.
+    #[test]
+    fn turning_curves_around_a_point_asks_for_an_angle() {
+        let t = crate::workspace::tools::RotateAxisTool {
+            curves: true,
+            about: Some(crate::workspace::tools::AxisPick::World(2)),
+            ..crate::workspace::tools::RotateAxisTool::waiting()
+        };
+        assert_eq!(Tool::RotateAxis(t).hint().map(|h| h.1), Some("Drag the handle around the axis, or type an angle"));
+    }
+
+    /// A body and an edge picked bring the tool up with both badges; a badge click keeps the tool running.
+    #[test]
+    fn the_predicted_tool_shows_badges() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        let edge = ws.pick_at(on_screen(&ws, DVec3::new(20.0, 0.0, 5.0))).unwrap().0;
+        assert!(matches!(edge, Pick::Edge { .. }), "{edge:?}");
+        ws.session.selection = vec![Pick::Body { body }, edge];
+        ws.predict_tool();
+        assert!(ws.predicted);
+        let foot = on_screen(&ws, DVec3::new(20.0, 0.0, 5.0));
+        assert_eq!(ws.rotate_badge_at(foot), Some(false));
+        ws.click_at(foot, false);
+        assert!(!ws.predicted);
+        let t = turning(&mut ws);
+        assert!(t.about.is_none() && t.items == [body], "{t:?}");
     }
 
     /// A spot near the window's corner where nothing is: no model, origin square, world axis or plane square.

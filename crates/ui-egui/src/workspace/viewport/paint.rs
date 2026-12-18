@@ -931,6 +931,32 @@ pub(super) fn target_badge(painter: &egui::Painter, c: Pos2) {
     }
 }
 
+/// Rotate Around Axis's badge on what turns: white, a blue ring, a blue block with an arrow turning under it.
+pub(super) fn body_badge(painter: &egui::Painter, c: Pos2) {
+    painter.circle_filled(c, 18.0, Color32::WHITE);
+    painter.circle_stroke(c, 15.0, Stroke::new(1.6, theme::c(0x1f9bff)));
+    // The arrow: most of a flat ring under the block, its head on the left.
+    let ring = |deg: f32| {
+        let a = deg.to_radians();
+        c + vec2(8.5 * a.cos(), 3.5 + 4.5 * a.sin())
+    };
+    let path: Vec<Pos2> = (0..=16).map(|i| ring(-10.0 + 200.0 * i as f32 / 16.0)).collect();
+    painter.add(egui::Shape::line(path, Stroke::new(1.5, PILL_INK)));
+    let (tip, back) = (ring(195.0), ring(175.0));
+    let dir = (tip - back).normalized();
+    let side = dir.rot90() * 2.6;
+    painter.add(egui::Shape::convex_polygon(vec![tip + dir * 3.0, tip + side, tip - side], PILL_INK, Stroke::NONE));
+    // The block, seen from above at an angle.
+    let (b, r) = (c + vec2(0.0, -3.0), 5.5);
+    let (w, h) = (r * 0.87, r * 0.5);
+    let face = |pts: [Vec2; 4], color: u32| {
+        painter.add(egui::Shape::convex_polygon(pts.iter().map(|v| b + *v).collect(), theme::c(color), Stroke::NONE));
+    };
+    face([vec2(0.0, -r), vec2(w, -h), vec2(0.0, 0.0), vec2(-w, -h)], 0x6cc8ff);
+    face([vec2(-w, -h), vec2(0.0, 0.0), vec2(0.0, r), vec2(-w, h)], 0x1f9bff);
+    face([vec2(0.0, 0.0), vec2(w, -h), vec2(w, h), vec2(0.0, r)], 0x1572c8);
+}
+
 pub(super) fn paint_plane_arc(painter: &egui::Painter, projection: &PlaneProjection<'_>, arc: PlaneArc, path: Vec<Pos2>) {
     painter.add(egui::Shape::line(path, Stroke::new(1.0, Color32::WHITE)));
     for (t, sign) in [(0.0, 1.0), (1.0, -1.0)] {

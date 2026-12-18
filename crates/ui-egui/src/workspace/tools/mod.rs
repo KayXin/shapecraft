@@ -1502,6 +1502,19 @@ pub struct RotateAxisTool {
     pub unlinked: bool,
     /// Sketch curves turning in their plane around a sketch point (Rotate Sketch Around Axis), not bodies.
     pub curves: bool,
+    /// Where the cube badge on what turns sits: the click that picked it, or the bodies' middle.
+    pub body_at: Option<DVec3>,
+    /// Where the target badge on the axis sits: the click on it, or the origin for a world axis.
+    pub axis_at: Option<DVec3>,
+    /// Both halves have been picked once: from then on each badge shows while its half is picked.
+    pub badged: bool,
+}
+
+/// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
+/// middle.
+fn top_middle(min: DVec3, max: DVec3) -> DVec3 {
+    let c = (min + max) / 2.0;
+    DVec3::new(c.x, c.y, max.z)
 }
 
 impl RotateAxisTool {
@@ -1517,6 +1530,9 @@ impl RotateAxisTool {
             copy: false,
             unlinked: false,
             curves: false,
+            body_at: None,
+            axis_at: None,
+            badged: false,
         }
     }
 
@@ -1525,9 +1541,28 @@ impl RotateAxisTool {
         let Some((items, min, max)) = selected_items_bounds(s) else { return false };
         self.items = items;
         self.center = (min + max) / 2.0;
+        self.body_at = Some(top_middle(min, max));
         self.angle = 0.0;
         self.arm_off_axis(s);
+        self.badged |= self.axis.is_some();
         true
+    }
+
+    /// The cube badge clicked: what turns lets go, the axis stays.
+    pub fn let_go_bodies(&mut self) {
+        self.items.clear();
+        self.body_at = None;
+        self.angle = 0.0;
+        self.dragging = None;
+    }
+
+    /// The target badge clicked: the axis lets go, what turns stays.
+    pub fn let_go_axis(&mut self) {
+        self.about = None;
+        self.axis = None;
+        self.axis_at = None;
+        self.angle = 0.0;
+        self.dragging = None;
     }
 
     /// Bodies, or faces or edges of them, picked together with one straight or round edge: the bodies turn whole
@@ -1561,17 +1596,39 @@ impl RotateAxisTool {
             copy: false,
             unlinked: false,
             curves: false,
+            body_at: None,
+            axis_at: None,
+            badged: false,
         };
-        t.set_axis(s, *edge).then_some(t)
+        t.body_at = Some(top_middle(min, max));
+        if !t.set_axis(s, *edge) {
+            return None;
+        }
+        t.axis_at = t.foot();
+        Some(t)
     }
 
     /// Picked bodies, or (with none) picked sketch curves, which then turn in their sketch's plane.
     pub fn from_selection(s: &Session) -> Option<Self> {
-        let (items, center, curves) = match selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)) {
-            Some((items, min, max)) => (items, (min + max) / 2.0, false),
-            None => (Vec::new(), selected_curves_center(s)?.1, true),
+        let (items, center, body_at) = match selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)) {
+            Some((items, min, max)) => (items, (min + max) / 2.0, Some(top_middle(min, max))),
+            None => (Vec::new(), selected_curves_center(s)?.1, None),
         };
-        Some(Self { items, about: None, angle: 0.0, center, axis: None, dragging: None, copy: false, unlinked: false, curves })
+        let curves = body_at.is_none();
+        Some(Self {
+            items,
+            about: None,
+            angle: 0.0,
+            center,
+            axis: None,
+            dragging: None,
+            copy: false,
+            unlinked: false,
+            curves,
+            body_at,
+            axis_at: None,
+            badged: false,
+        })
     }
 
     /// Takes a straight or round edge (or a round face) as the axis. Sketch curves turn in their plane, so for them
@@ -1628,9 +1685,11 @@ impl RotateAxisTool {
         let d = dir.normalize_or(DVec3::Z);
         self.about = Some(about);
         self.axis = Some((origin, d));
+        self.axis_at = Some(origin);
         self.angle = 0.0;
         if !self.items.is_empty() {
             self.arm_off_axis(s);
+            self.badged = true;
         }
     }
 
@@ -1644,8 +1703,12 @@ impl RotateAxisTool {
         }
     }
 
-    /// The point on the axis nearest the handle (where the dashed radius starts).
+    /// The point on the axis nearest the handle (where the dashed radius starts). None until something turns: the
+    /// axis alone has no handle, radius or Copy.
     pub fn foot(&self) -> Option<DVec3> {
+        if !self.curves && self.items.is_empty() {
+            return None;
+        }
         let (o, d) = self.axis?;
         Some(o + d * (self.center - o).dot(d))
     }
@@ -2007,10 +2070,10 @@ impl Tool {
             Tool::RotateAxis(t) if t.curves && t.about.is_none() => {
                 ("Rotate Around Axis", "Click more curves to turn, then a sketch point to turn them around")
             }
-            Tool::RotateAxis(t) if t.items.is_empty() && t.about.is_none() => {
+            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() && t.about.is_none() => {
                 ("Rotate Around Axis", "Click a body to turn, or an axis to turn it around")
             }
-            Tool::RotateAxis(t) if t.items.is_empty() => ("Rotate Around Axis", "Click a body to turn around the axis"),
+            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() => ("Rotate Around Axis", "Click a body to turn around the axis"),
             Tool::RotateAxis(t) if t.about.is_none() => {
                 ("Rotate Around Axis", "Click a straight or round edge, a round face or an axis to turn around")
             }
