@@ -145,7 +145,27 @@ impl Workspace {
         if let Some(items) = self.align_bodies() {
             picks.retain(|p| !matches!(p, Pick::Body { body } if items.contains(body)));
         }
+        // The edge a dragged edge point would land on shows picked, as the edge it comes from does.
+        picks.extend(self.align_drop_edge());
         picks
+    }
+
+    /// What the scene lights up under the pointer.
+    pub(super) fn scene_hover(&self) -> Option<Pick> {
+        // (While a Section View is being placed the model under the pointer doesn't light up.)
+        // Nor while a primitive is being placed: its face fills purple instead.
+        if self.has_live_preview()
+            || self.offsetting_region()
+            || self.growing_face().is_some()
+            || self.section.as_ref().is_some_and(|s| s.editing)
+            || matches!(&self.tool, Tool::Primitive(t) if t.at.is_none())
+        {
+            None
+        } else {
+            // Nor what Align fills purple or is dragging a point over.
+            let hover = self.menu_hover.or(self.hover).or(self.items_hover);
+            hover.filter(|p| !p.body().is_some_and(super::print::is_plate) && !self.align_shows(p))
+        }
     }
 
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
@@ -205,6 +225,7 @@ impl Workspace {
             // handles (the pen does those). A double tap zooms to the face under it.
             self.hover = None;
             self.hover_axis = None;
+            self.align_hover = None;
             if resp.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
                 self.pen_nudged = Some(self.now);
             }
@@ -216,6 +237,7 @@ impl Workspace {
             self.navigate(ui, &resp);
         } else {
             self.track_hover(ui, &resp);
+            self.align_hover = self.cursor.and_then(|c| self.align_face_under(c));
             self.handle_clicks(ui, &resp);
             // A placed measure point picked up and moved takes the whole drag.
             if !self.measure_point_drag(ui, &resp) {
@@ -253,7 +275,6 @@ impl Workspace {
             // A picked Grid Position shows at once and goes at once, as observed.
             None => ((self.grid_flashing() && ground_shows).then_some(ground), 1.0),
         };
-        let live = self.has_live_preview();
         let shown = self.shown_doc().into_owned();
         let selection = self.scene_selection();
         let ghosts = self.boolean_ghosts();
@@ -262,18 +283,7 @@ impl Workspace {
         let scene = SceneInput {
             doc: &shown,
             selection: &selection,
-            // (While a Section View is being placed the model under the pointer doesn't light up, as observed.)
-            // Nor while a primitive is being placed: its face fills purple instead.
-            hover: if live
-                || self.offsetting_region()
-                || self.growing_face().is_some()
-                || self.section.as_ref().is_some_and(|s| s.editing)
-                || matches!(&self.tool, Tool::Primitive(t) if t.at.is_none())
-            {
-                None
-            } else {
-                self.menu_hover.or(self.hover).or(self.items_hover).filter(|p| !p.body().is_some_and(super::print::is_plate))
-            },
+            hover: self.scene_hover(),
             active_sketch: self.session.active_sketch,
             plane_tiles: &tiles,
             overlays: &overlays,

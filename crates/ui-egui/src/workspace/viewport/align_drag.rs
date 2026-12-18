@@ -1,16 +1,17 @@
-//! Align by dragging: the snap points of a face or a straight edge, where a dragged one would land, and the drop.
-
-#![cfg_attr(not(test), expect(dead_code, reason = "the viewport draws and hit-tests the dots once the drag is in"))]
+//! Align by dragging: the snap points of a face or a straight edge, where a dragged one would land, the drop, and
+//! what the pointer does to them and what is drawn.
 
 use std::sync::Arc;
 
-use egui::Pos2;
+use egui::{Color32, Pos2, Stroke, vec2};
 use glam::DVec3;
 use serde_json::json;
 use shapecraft_doc::{ItemId, Pick};
 use shapecraft_kernel::{EdgeCurve, Kernel, KernelError, Shape};
 
+use super::paint::axis_pill;
 use super::snap::SNAP_PX;
+use crate::theme;
 use crate::workspace::Workspace;
 use crate::workspace::tools::{AlignDrag, AlignDrop, AlignLive, Tool, align_from};
 
@@ -130,26 +131,208 @@ fn nearest_on_segment(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
     a + u * t.clamp(0.0, 1.0)
 }
 
-/// What [`Workspace::align_face_dots`] keeps its answer for: the body, the face, and the body's mesh.
+/// What [`Workspace::align_face_dots`] keeps an answer for: the body, the face, and the body's mesh.
 pub(in crate::workspace) type DotsKey = (ItemId, u32, usize);
+
+/// The answers [`Workspace::align_face_dots`] keeps, the latest first: during a drag the grabbed face and the one
+/// under the cursor are both asked about in every frame.
+pub(in crate::workspace) type KeptDots = [Option<(DotsKey, Option<Arc<FaceDots>>)>; 2];
+
+/// A snap point drawn on screen: a corner white, a middle or a center white in a purple ring.
+fn paint_dot(painter: &egui::Painter, at: Pos2, kind: DotKind) {
+    match kind {
+        DotKind::Corner => {
+            painter.circle_filled(at, 4.0, Color32::WHITE);
+        }
+        DotKind::Mid | DotKind::Center => {
+            painter.circle_filled(at, 3.5, Color32::WHITE);
+            painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::c(0x8b5cf6)));
+        }
+    }
+}
 
 impl Workspace {
     /// The snap points of a flat face of a body (`None` for any other face).
     ///
-    /// Asked every frame while a point is dragged over the face, so the answer is kept while the face and the body's
-    /// mesh stay the same.
+    /// Asked every frame while the pointer is over the face, so the answers for the last two faces are kept while the
+    /// face and the body's mesh stay the same.
     pub(in crate::workspace) fn align_face_dots(&self, body: ItemId, face: u32) -> Option<Arc<FaceDots>> {
         let b = self.session.doc.body(body)?;
         let key = (body, face, Arc::as_ptr(&b.mesh) as usize);
-        if let Some((was, dots)) = self.align_dots.borrow().as_ref()
-            && *was == key
-        {
-            return dots.clone();
+        let mut kept = self.align_dots.borrow_mut();
+        if let Some(at) = kept.iter().position(|k| k.as_ref().is_some_and(|(was, _)| *was == key)) {
+            kept.swap(0, at);
+            return kept[0].as_ref().and_then(|(_, dots)| dots.clone());
         }
         // A face the kernel can't read is no target, like a curved one.
         let dots = face_dots(self.session.kernel.as_ref(), &b.shape, face).ok().flatten().map(Arc::new);
-        *self.align_dots.borrow_mut() = Some((key, dots.clone()));
+        kept.swap(0, 1);
+        kept[0] = Some((key, dots.clone()));
         dots
+    }
+
+    /// The flat face of a body being aligned that shows under the cursor, through its own edges. None with an edge
+    /// picked (its points are the ones to grab) or a point being dragged.
+    pub(super) fn align_face_under(&self, cursor: Pos2) -> Option<(ItemId, u32)> {
+        let Tool::Align { items, to: None, edge: false, chosen: true, drag: None, .. } = &self.tool else { return None };
+        let hits = self.hits_through(cursor);
+        let (nearest, _) = hits.iter().find(|(p, _)| !matches!(p, Pick::Edge { .. } | Pick::Region { .. }))?;
+        let &Pick::Face { body, face } = nearest else { return None };
+        (items.contains(&body) && self.align_face_dots(body, face).is_some()).then_some((body, face))
+    }
+
+    /// The face or edge whose points show and can be grabbed, and whether it is an edge: the picked edge; else the
+    /// face being dragged from, the one under the pointer (`hovered`), or the picked one.
+    fn align_grab(&self, hovered: Option<(ItemId, u32)>) -> Option<((ItemId, u32), bool)> {
+        let Tool::Align { from, to: None, edge, chosen: true, drag, .. } = &self.tool else { return None };
+        match (drag, from) {
+            (Some(drag), _) => Some((drag.from, drag.edge)),
+            (None, Some(from)) if *edge => Some((*from, true)),
+            (None, from) => hovered.or(*from).map(|face| (face, false)),
+        }
+    }
+
+    /// The snap points of a face or a straight edge of a body. None for a curved one.
+    fn align_points(&self, (body, index): (ItemId, u32), edge: bool) -> Vec<AlignDot> {
+        if !edge {
+            return self.align_face_dots(body, index).map(|f| f.dots.clone()).unwrap_or_default();
+        }
+        let dots = self.session.doc.body(body).and_then(|b| edge_dots(self.session.kernel.as_ref(), &b.shape, index).ok().flatten());
+        dots.map(Vec::from).unwrap_or_default()
+    }
+
+    /// The point a press here grabs: the body, its face or edge, whether that is an edge, and the point. It is one
+    /// of the points of the flat face of a body being aligned under the cursor (or of the face already picked), or
+    /// of the picked edge, the nearest within reach.
+    pub(in crate::workspace) fn align_dot_under(&self, cursor: Pos2) -> Option<(ItemId, u32, bool, DVec3)> {
+        let (on, edge) = self.align_grab(self.align_face_under(cursor))?;
+        let dots = self.align_points(on, edge);
+        let away = |dot: &AlignDot| self.to_screen(dot.at).map(|p| (p.distance(cursor), dot.at));
+        let nearest = dots.iter().filter_map(away).filter(|(px, _)| f64::from(*px) <= SNAP_PX).min_by(|p, q| p.0.total_cmp(&q.0));
+        nearest.map(|(_, at)| (on.0, on.1, edge, at))
+    }
+
+    /// The faces Align fills: the picked one, the one under the pointer whose points can be grabbed, and during a
+    /// drag the one the point would land on.
+    pub(super) fn align_lit_faces(&self) -> Vec<(ItemId, u32)> {
+        let mut lit = Vec::new();
+        match &self.tool {
+            Tool::Align { from, to: None, edge: false, drag, .. } => {
+                lit.extend(*from);
+                let grab = self.align_grab(self.align_hover).filter(|(face, edge)| !edge && Some(*face) != *from);
+                lit.extend(grab.map(|(face, _)| face));
+                lit.extend(drag.as_ref().filter(|d| !d.edge).and_then(|d| d.over.as_ref()).map(|over| (over.body, over.index)));
+            }
+            Tool::Move(t) => lit.extend(t.align.as_deref().filter(|a| !a.edge).map(|a| a.from)),
+            _ => {}
+        }
+        lit
+    }
+
+    /// Whether Align shows this in its own way, so it doesn't also light up as what a click would select: the face
+    /// whose points can be grabbed, and everything while a point is dragged.
+    pub(super) fn align_shows(&self, pick: &Pick) -> bool {
+        match &self.tool {
+            Tool::Align { drag: Some(_), .. } => true,
+            Tool::Align { .. } => matches!(pick, Pick::Face { body, face } if self.align_hover == Some((*body, *face))),
+            _ => false,
+        }
+    }
+
+    /// The straight edge a dragged edge point would land on.
+    pub(super) fn align_drop_edge(&self) -> Option<Pick> {
+        let Tool::Align { drag: Some(AlignDrag { edge: true, over: Some(over), .. }), .. } = &self.tool else { return None };
+        Some(Pick::Edge { body: over.body, edge: over.index })
+    }
+
+    /// The pointer on Align's points: a press on one that moves off starts dragging it, the drag follows the cursor,
+    /// and letting go aligns onto what is under it. Returns whether a point is (or was just) being dragged.
+    pub(super) fn align_drags(&mut self, pressed: bool, released: bool, pointer: Option<Pos2>) -> bool {
+        if pressed
+            && let Some((body, index, edge, at)) = pointer.and_then(|p| self.align_dot_under(p))
+            && let Tool::Align { from, edge: by_edge, from_at, drag, .. } = &mut self.tool
+        {
+            (*from, *by_edge, *from_at) = (Some((body, index)), edge, None);
+            *drag = Some(AlignDrag { from: (body, index), edge, at, over: None });
+            self.session.selection = vec![if edge { Pick::Edge { body, edge: index } } else { Pick::Face { body, face: index } }];
+        }
+        let Tool::Align { drag: Some(held), .. } = &self.tool else { return false };
+        if let Some(p) = pointer {
+            let over = self.align_drop_under(held, p);
+            if let Tool::Align { drag: Some(held), .. } = &mut self.tool {
+                held.over = over;
+            }
+        }
+        if released {
+            self.release_align_drag();
+        }
+        true
+    }
+
+    /// Escape while a point is dragged: the drag ends, the tool stays. Returns whether there was one.
+    pub(in crate::workspace) fn cancel_align_drag(&mut self) -> bool {
+        let Tool::Align { drag, .. } = &mut self.tool else { return false };
+        drag.take().is_some()
+    }
+
+    /// Align's points, and the drag of one: a dashed line from the grabbed point (a diamond) to the cursor, where a
+    /// red disc says nothing is there to land on, or to the drop point, with a square lying on the target there and
+    /// the distance along the line.
+    pub(super) fn paint_align_drag(&self, painter: &egui::Painter) {
+        let Some((on, edge)) = self.align_grab(self.align_hover) else { return };
+        for dot in self.align_points(on, edge) {
+            if let Some(at) = self.to_screen(dot.at) {
+                paint_dot(painter, at, dot.kind);
+            }
+        }
+        let Tool::Align { drag: Some(drag), .. } = &self.tool else { return };
+        let Some(grabbed) = self.to_screen(drag.at) else { return };
+        let white = Color32::from_white_alpha(235);
+        let diamond = [vec2(0.0, -5.5), vec2(5.5, 0.0), vec2(0.0, 5.5), vec2(-5.5, 0.0)].map(|d| grabbed + d);
+        let mark = |end: Option<Pos2>| {
+            if let Some(end) = end {
+                painter.add(egui::Shape::dashed_line(&[grabbed, end], Stroke::new(1.3, white), 5.0, 4.0));
+            }
+            painter.add(egui::Shape::convex_polygon(diamond.to_vec(), Color32::WHITE, Stroke::new(1.0, theme::c(0x2a2a2c))));
+        };
+        let Some(over) = &drag.over else {
+            // Nothing to land on: an arrowhead into a red disc at the cursor.
+            let cursor = self.cursor.filter(|c| c.distance(grabbed) > 1.0);
+            mark(cursor.map(|c| c - (c - grabbed).normalized() * 6.0));
+            if let Some(c) = cursor {
+                let dir = (c - grabbed).normalized();
+                let (tip, side) = (c - dir * 5.0, dir.rot90() * 4.5);
+                painter.add(egui::Shape::convex_polygon(vec![tip, tip - dir * 11.0 + side, tip - dir * 11.0 - side], white, Stroke::NONE));
+                painter.circle_filled(c, 6.0, theme::c(0xf0453a));
+            }
+            return;
+        };
+        // The target's own points, and a square lying on it at the drop point (facing the viewer on an edge).
+        for dot in self.align_points((over.body, over.index), drag.edge) {
+            if let Some(at) = self.to_screen(dot.at) {
+                paint_dot(painter, at, dot.kind);
+            }
+        }
+        let end = self.to_screen(over.at);
+        mark(end);
+        let (_, toward) = self.camera.ray(self.local(end.unwrap_or(grabbed)), self.size());
+        let normal = self.align_face_dots(over.body, over.index).filter(|_| !drag.edge).map_or(toward, |f| f.normal);
+        let (x, y) = normal.normalize_or(DVec3::Z).any_orthonormal_pair();
+        let half = self.camera.world_per_pixel(self.size().y) * 9.0;
+        let corners: Vec<Pos2> = [x + y, y - x, -x - y, x - y].into_iter().filter_map(|d| self.to_screen(over.at + d * half)).collect();
+        if corners.len() == 4 {
+            painter.add(egui::Shape::convex_polygon(
+                corners,
+                Color32::from_white_alpha(120),
+                Stroke::new(1.0, Color32::from_white_alpha(200)),
+            ));
+        }
+        if let Some(end) = end
+            && end.distance(grabbed) > 40.0
+        {
+            let text = format!("{:.4} mm", drag.at.distance(over.at));
+            axis_pill(painter, grabbed + (end - grabbed) / 2.0, (end - grabbed).normalized(), &text, false);
+        }
     }
 
     /// Where the dragged point would land with the cursor here. The bodies being aligned are looked through. A face's

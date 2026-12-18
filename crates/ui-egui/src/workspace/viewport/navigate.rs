@@ -160,6 +160,7 @@ impl Workspace {
             || matches!(&self.tool, Tool::Text { at: Some(_), .. })
                 && self.text_handle_points().zip(self.cursor).is_some_and(|(h, c)| h[1..].iter().any(|q| q.distance(c) < 14.0))
             || matches!(&self.tool, Tool::Move(t) if t.dragging.is_some() || t.relocating)
+            || matches!(&self.tool, Tool::Align { drag: Some(_), .. })
             || self.section.is_some_and(|s| s.dragging.is_some() || s.turning.is_some())
             || matches!(&self.tool, Tool::Pattern(t) if t.dragging.is_some())
             || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_some() || t.relocating)

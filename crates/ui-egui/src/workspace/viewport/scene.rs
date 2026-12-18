@@ -105,16 +105,12 @@ impl Workspace {
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(200) });
         }
-        // Align: the face picked to align fills purple (386), and stays filled while it sits on the target.
-        let aligning = match &self.tool {
-            Tool::Align { from: Some((body, face)), to: None, edge: false, .. } => Some((*body, *face)),
-            Tool::Move(t) => t.align.as_deref().filter(|a| !a.edge).map(|a| a.from),
-            _ => None,
-        };
-        let shown = aligning.map(|_| self.shown_doc());
-        if let Some((body, face)) = aligning
-            && let Some(b) = shown.as_ref().and_then(|d| d.body(body))
-        {
+        // Align: the face picked to align fills purple (386), and stays filled while it sits on the target. So do the
+        // face under the pointer whose points can be grabbed, and the one a dragged point would land on.
+        let aligning = self.align_lit_faces();
+        let shown = (!aligning.is_empty()).then(|| self.shown_doc());
+        for (body, face) in aligning {
+            let Some(b) = shown.as_ref().and_then(|d| d.body(body)) else { continue };
             let m = &b.mesh;
             let v = |i: u32| m.positions.get(i as usize).map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
             let tris: Vec<[DVec3; 3]> = m

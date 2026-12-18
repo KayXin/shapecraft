@@ -3806,6 +3806,7 @@ mod hiding_sizes {
 mod align_stage_tests {
     use std::sync::Arc;
 
+    use egui::{Event, Modifiers, PointerButton, Pos2};
     use glam::DVec3;
     use serde_json::{Value, json};
     use shapecraft_doc::{ItemId, Pick};
@@ -4227,5 +4228,223 @@ mod align_stage_tests {
 
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
         assert_eq!(ws.session.undo_depth(), undo + 1, "one step after Done");
+    }
+
+    /// One frame of the whole window with these pointer events.
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Cubes as [`cubes`], Align started with the first one chosen, and the window the pointer events go to.
+    fn aligning(at: &[[f64; 3]]) -> (egui::Context, Workspace, Vec<ItemId>) {
+        let (mut ws, ids) = cubes(at);
+        ws.session.selection = vec![Pick::Body { body: ids[0] }];
+        ws.start_tool(ToolKind::Align);
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        (ctx, ws, ids)
+    }
+
+    /// Presses on the model point `p` and moves to `q` in steps, the button still down.
+    fn hold(ctx: &egui::Context, ws: &mut Workspace, p: DVec3, q: DVec3) -> Pos2 {
+        let (a, b) = (ws.to_screen(p).unwrap(), ws.to_screen(q).unwrap());
+        frame(ctx, ws, vec![Event::PointerMoved(a)]);
+        frame(ctx, ws, vec![button(a, true)]);
+        for i in 1..=10 {
+            frame(ctx, ws, vec![Event::PointerMoved(a + (b - a) * (i as f32 / 10.0))]);
+        }
+        b
+    }
+
+    /// The point a press on the model point `p` (or `off` pixels beside it) grabs, to a whole number of microns.
+    fn grabs(ws: &Workspace, p: DVec3, off: f32) -> Option<(ItemId, u32, bool, [i64; 3])> {
+        let dot = ws.align_dot_under(ws.to_screen(p).unwrap() + egui::vec2(off, 0.0))?;
+        Some((dot.0, dot.1, dot.2, (dot.3 * 1e3).round().to_array().map(|v| v as i64)))
+    }
+
+    fn drag_of(ws: &Workspace) -> Option<&AlignDrag> {
+        match &ws.tool {
+            Tool::Align { drag, .. } => drag.as_ref(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_dot_that_does_not_move_is_a_click() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let a = ids[0];
+        let top = face(&ws, a, DVec3::Z);
+        let center = DVec3::new(0.0, 0.0, 10.0);
+        let at = ws.to_screen(center).unwrap();
+        assert_eq!(grabs(&ws, center, 0.0), Some((a, top, false, [0, 0, 10_000])), "the press is on the face's middle point");
+        let undo = ws.session.undo_depth();
+
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+        frame(&ctx, &mut ws, vec![button(at, true)]);
+        frame(&ctx, &mut ws, vec![button(at, false)]);
+
+        assert_eq!(ws.session.undo_depth(), undo, "nothing was aligned");
+        let Tool::Align { from, drag, to, .. } = &ws.tool else { panic!("still Align, not {:?}", ws.tool.hint()) };
+        assert_eq!((*from, drag, to), (Some((a, top)), &None, &None), "the face is picked, as a click picks it");
+    }
+
+    #[test]
+    fn only_the_points_of_a_chosen_body_can_be_grabbed() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let a = ids[0];
+        let top = face(&ws, a, DVec3::Z);
+        let (center, corner) = (DVec3::new(0.0, 0.0, 10.0), DVec3::new(5.0, -5.0, 10.0));
+        let on = |ws: &Workspace, p: DVec3| grabs(ws, p, 0.0);
+        ws.start_tool(ToolKind::Align);
+        click(&mut ws, center);
+        assert_eq!(on(&ws, center), None, "not while the bodies are being picked");
+        ws.align_next();
+
+        assert_eq!(on(&ws, center), Some((a, top, false, [0, 0, 10_000])));
+        assert_eq!(grabs(&ws, center, -6.0), Some((a, top, false, [0, 0, 10_000])), "from 6 px away");
+        assert_eq!(grabs(&ws, center, -14.0), None, "not from 14 px away");
+        assert_eq!(on(&ws, DVec3::new(2.5, 2.5, 10.0)), None, "between its points");
+        assert_eq!(on(&ws, DVec3::new(40.0, 0.0, 10.0)), None, "a body that isn't being aligned");
+        let grabbed = on(&ws, corner).unwrap();
+        assert_eq!((grabbed.0, grabbed.2, grabbed.3), (a, false, [5_000, -5_000, 10_000]), "a corner, from whichever face");
+
+        // With an edge picked only its points are offered.
+        let (e, start, end) = edge(&ws, a, DVec3::new(5.0, -5.0, 10.0), DVec3::new(5.0, 5.0, 10.0));
+        let Tool::Align { from, edge: by_edge, .. } = &mut ws.tool else { panic!("Align") };
+        (*from, *by_edge) = (Some((a, e)), true);
+        assert_eq!(on(&ws, (start + end) / 2.0), Some((a, e, true, [5_000, 0, 10_000])));
+        assert_eq!(on(&ws, start).map(|dot| (dot.1, dot.2)), Some((e, true)), "an end of it");
+        assert_eq!(on(&ws, center), None, "no face points with an edge picked");
+    }
+
+    #[test]
+    fn dragging_a_dot_onto_another_body_aligns_it_there() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (top, target) = (face(&ws, a, DVec3::Z), face(&ws, b, DVec3::Z));
+        let (center, drop) = (DVec3::new(0.0, 0.0, 10.0), DVec3::new(42.5, 2.5, 10.0));
+        let undo = ws.session.undo_depth();
+
+        let end = hold(&ctx, &mut ws, center, drop);
+
+        let drag = drag_of(&ws).expect("a point is being dragged");
+        assert!(drag.from == (a, top) && !drag.edge && drag.at.distance(center) < 1e-9, "{drag:?}");
+        let over = drag.over.clone().expect("over the other cube's top");
+        assert_eq!((over.body, over.index, over.snapped), (b, target, false));
+        assert!(over.at.distance(drop) < 0.05, "{}", over.at);
+        assert!(
+            matches!(&ws.tool, Tool::Align { from: Some(f), edge: false, .. } if *f == (a, top)),
+            "the grabbed face is the one to align"
+        );
+        assert_eq!(ws.session.undo_depth(), undo, "nothing moves before the release");
+
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step");
+        let Tool::Move(t) = &ws.tool else { panic!("the handles after the drop, not {:?}", ws.tool.hint()) };
+        assert!(t.align.as_deref().and_then(|al| al.from_at).is_some_and(|at| at.distance(center) < 1e-9));
+        let shape = &ws.session.doc.body(a).unwrap().shape;
+        let moved = face_dots(ws.session.kernel.as_ref(), shape, top).unwrap().unwrap();
+        assert!(moved.origin.distance(over.at) < 1e-6, "the grabbed point on the drop point: {}", moved.origin);
+        assert!(moved.normal.distance(DVec3::NEG_Z) < 1e-6, "face to face: {}", moved.normal);
+    }
+
+    #[test]
+    fn a_drag_let_go_over_nothing_neither_aligns_nor_turns_the_view() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (corner, away) = (DVec3::new(-5.0, -5.0, 10.0), DVec3::new(20.0, -30.0, 0.0));
+        let (undo, seen) = (ws.session.undo_depth(), ws.to_screen(away).unwrap());
+
+        let end = hold(&ctx, &mut ws, corner, away);
+
+        let drag = drag_of(&ws).expect("a point is being dragged");
+        assert!(drag.at.distance(corner) < 1e-9 && drag.over.is_none(), "{drag:?}");
+        assert!(ws.to_screen(away).unwrap().distance(seen) < 1e-3, "the view stays as it was");
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+        assert_eq!(ws.session.undo_depth(), undo, "no step");
+        assert!(
+            matches!(&ws.tool, Tool::Align { items, chosen: true, to: None, drag: None, .. } if *items == [ids[0]]),
+            "{:?}",
+            ws.tool.hint()
+        );
+    }
+
+    #[test]
+    fn escape_during_a_drag_ends_the_drag_and_the_next_one_the_tool() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let undo = ws.session.undo_depth();
+        let end = hold(&ctx, &mut ws, DVec3::new(0.0, 0.0, 10.0), DVec3::new(42.5, 2.5, 10.0));
+        assert!(drag_of(&ws).is_some_and(|d| d.over.is_some()));
+
+        ws.escape();
+
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, drag: None, .. } if *items == [ids[0]]), "{:?}", ws.tool.hint());
+        // The button is still down: letting go over the target does nothing now.
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(end + egui::vec2(1.0, 0.0))]);
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+        assert_eq!(ws.session.undo_depth(), undo, "no step");
+        assert!(matches!(&ws.tool, Tool::Align { drag: None, .. }), "{:?}", ws.tool.hint());
+        ws.escape();
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool.hint());
+    }
+
+    #[test]
+    fn the_face_under_the_pointer_and_the_drop_target_are_lit() {
+        let (ctx, mut ws, ids) = aligning(&[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (top, target) = (face(&ws, a, DVec3::Z), face(&ws, b, DVec3::Z));
+        let over = |ws: &Workspace, p: DVec3| vec![Event::PointerMoved(ws.to_screen(p).unwrap())];
+        assert!(ws.align_lit_faces().is_empty());
+
+        // (The first move after the tool starts only says where the pointer is.)
+        for p in [DVec3::new(-2.5, -2.5, 10.0), DVec3::new(2.5, 2.5, 10.0)] {
+            let events = over(&ws, p);
+            frame(&ctx, &mut ws, events);
+        }
+        assert_eq!(ws.align_lit_faces(), [(a, top)], "a flat face of the chosen body, before it is picked");
+        assert_eq!(ws.scene_hover(), None, "lit as Align's face, not as what a click would select");
+        let events = over(&ws, DVec3::new(22.5, 2.5, 10.0));
+        frame(&ctx, &mut ws, events);
+        assert!(ws.align_lit_faces().is_empty(), "not a body that isn't being aligned");
+        assert_eq!(ws.scene_hover(), Some(Pick::Face { body: b, face: target }));
+
+        hold(&ctx, &mut ws, DVec3::new(0.0, 0.0, 10.0), DVec3::new(22.5, 2.5, 10.0));
+        assert_eq!(ws.align_lit_faces(), [(a, top), (b, target)], "the grabbed face and the one the point would land on");
+        assert_eq!(ws.scene_hover(), None, "nothing else lights up during the drag");
+    }
+
+    #[test]
+    fn the_edge_a_dragged_edge_point_would_land_on_shows_picked() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        let (ea, start, _) = edge(&ws, a, DVec3::new(5.0, 5.0, 0.0), DVec3::new(5.0, 5.0, 10.0));
+        let (eb, ..) = edge(&ws, b, DVec3::new(35.0, -5.0, 10.0), DVec3::new(45.0, -5.0, 10.0));
+        let over = Some(AlignDrop { body: b, index: eb, at: DVec3::new(43.0, -5.0, 10.0), snapped: false });
+        dragging(&mut ws, &[a], AlignDrag { from: (a, ea), edge: true, at: start, over });
+
+        assert!(ws.scene_selection().contains(&Pick::Edge { body: b, edge: eb }), "{:?}", ws.scene_selection());
+        assert!(ws.align_lit_faces().is_empty(), "an edge drag lights no face");
+    }
+
+    #[test]
+    fn the_points_of_two_faces_are_kept_at_once() {
+        let (ws, ids) = cubes(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
+        let (grabbed, target) = ((ids[0], face(&ws, ids[0], DVec3::Z)), (ids[1], face(&ws, ids[1], DVec3::Z)));
+        let ask = |f: (ItemId, u32)| ws.align_face_dots(f.0, f.1).unwrap();
+        let (first, second) = (ask(grabbed), ask(target));
+
+        // As in every frame of a drag: the grabbed face, then the one under the cursor.
+        for _ in 0..3 {
+            assert!(Arc::ptr_eq(&ask(grabbed), &first) && Arc::ptr_eq(&ask(target), &second), "found again, not worked out again");
+        }
     }
 }

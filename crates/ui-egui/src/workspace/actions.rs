@@ -577,6 +577,10 @@ impl Workspace {
             self.history.editing = None;
             return;
         }
+        // A point Align is dragging is let go of first; the tool stays.
+        if self.cancel_align_drag() {
+            return;
+        }
         // In a sketch, Escape peels one layer at a time (reference 26.202, s36): an armed tool, then the
         // selection, then the sketch itself. A tool armed in a sketch with nothing drawn yet leaves it at once.
         let sketch_empty = self.session.active_sketch.and_then(|id| self.session.doc.sketch(id)).map(|sk| sk.entities.is_empty());

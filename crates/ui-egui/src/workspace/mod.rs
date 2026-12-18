@@ -323,9 +323,12 @@ pub struct Workspace {
     /// The key points of what lies on a sketch plane, with what they were found for ([`Workspace::body_points_on`]).
     pub(crate) plane_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
     plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
-    /// The snap points of the face Align last asked about, with what they were found for
+    /// The snap points of the faces Align last asked about, with what they were found for
     /// ([`Workspace::align_face_dots`]).
-    align_dots: std::cell::RefCell<Option<(viewport::align_drag::DotsKey, Option<std::sync::Arc<viewport::align_drag::FaceDots>>)>>,
+    align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
+    /// The flat face of a body being aligned under the pointer: its points can be grabbed
+    /// ([`Workspace::align_face_under`]).
+    align_hover: Option<(ItemId, u32)>,
     pub(crate) anim: Option<Anim>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
@@ -991,6 +994,7 @@ impl Workspace {
             plane_points: Default::default(),
             plane_edges: Default::default(),
             align_dots: Default::default(),
+            align_hover: None,
             tool: Tool::Idle,
             pending_tool: None,
             items_focus: false,

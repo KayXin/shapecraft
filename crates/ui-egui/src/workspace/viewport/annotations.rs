@@ -2,7 +2,7 @@
 
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{DVec2, DVec3};
-use shapecraft_doc::{Pick, SketchEntity, SketchPlane, format_length};
+use shapecraft_doc::{Pick, SketchEntity, format_length};
 
 use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
 use super::handle_look;
@@ -506,21 +506,7 @@ impl Workspace {
                 }
             }
         }
-        if let Tool::Align { from: Some((fb, ff)), to: None, edge: false, .. } = &self.tool
-            && let Some(b) = self.session.doc.body(*fb)
-            && let Some(fp) = self.session.kernel.face_plane(&b.shape, *ff).ok().flatten()
-        {
-            // The picked face's snap points, purple (386): its corners and edge middles and its middle.
-            let plane = SketchPlane::from_normal(fp.origin, fp.normal);
-            if let Some(plane) = plane {
-                for &(q, ..) in self.body_points_on(&plane).iter() {
-                    if let Some(s) = self.to_screen(plane.to_world(q)) {
-                        painter.circle_filled(s, 3.5, theme::c(0x8b5cf6));
-                        painter.circle_stroke(s, 3.5, Stroke::new(1.0, Color32::WHITE));
-                    }
-                }
-            }
-        }
+        self.paint_align_drag(&painter);
         if let Tool::Boolean(t) = &self.tool
             && t.op == "subtract"
         {
