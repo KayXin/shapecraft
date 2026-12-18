@@ -346,7 +346,7 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
                 Stroke::NONE,
             ));
         }
-        Constraint::Lock { .. } => {
+        Constraint::Lock { .. } | Constraint::LockPoint { .. } => {
             let body = Rect::from_min_max(pos2(l + 1.0, cy - 0.5), pos2(rt - 1.0, b));
             p.rect_filled(body, radius(1), Color32::WHITE);
             p.add(Shape::line(

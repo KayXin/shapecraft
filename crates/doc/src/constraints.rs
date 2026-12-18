@@ -332,6 +332,11 @@ pub enum Constraint {
     Lock {
         entity: u32,
     },
+    /// A point (a line's end, a corner, a center) stays where it was put; the rest of its curve may still move.
+    LockPoint {
+        a: Element,
+        at: DVec2,
+    },
     /// A driving dimension: a segment's length (a typed line length, a rectangle's width or height, s11-037/056).
     Distance {
         a: Element,
@@ -396,6 +401,7 @@ impl Constraint {
             | Constraint::PointDistance { a, b, .. } => vec![a, b],
             Constraint::Symmetric { a, b, axis } => vec![a, b, axis],
             Constraint::Lock { entity } => vec![Element::Curve { entity }],
+            Constraint::LockPoint { a, .. } => vec![a],
             Constraint::Distance { a, .. } | Constraint::Radius { a, .. } => vec![a],
             Constraint::Offset { ref pairs, .. } => pairs.iter().flat_map(|p| [p.source, p.copy]).collect(),
         }
@@ -427,6 +433,7 @@ impl Constraint {
             Constraint::Tangent { inside, .. } => Constraint::Tangent { a: el(0)?, b: el(1)?, inside },
             Constraint::Symmetric { .. } => Constraint::Symmetric { a: el(0)?, b: el(1)?, axis: el(2)? },
             Constraint::Lock { .. } => Constraint::Lock { entity: el(0)?.entity() },
+            Constraint::LockPoint { at, .. } => Constraint::LockPoint { a: el(0)?, at },
             Constraint::Distance { value, along, spot, .. } => Constraint::Distance { a: el(0)?, value, along, spot },
             Constraint::Radius { value, spot, .. } => Constraint::Radius { a: el(0)?, value, spot },
             Constraint::Angle { value, spot, .. } => Constraint::Angle { a: el(0)?, b: el(1)?, value, spot },
@@ -456,6 +463,7 @@ impl Constraint {
             Constraint::Tangent { a, b, inside } => Constraint::Tangent { a: m(a)?, b: m(b)?, inside },
             Constraint::Symmetric { a, b, axis } => Constraint::Symmetric { a: m(a)?, b: m(b)?, axis: m(axis)? },
             Constraint::Lock { entity } => Constraint::Lock { entity: map(entity)? },
+            Constraint::LockPoint { a, at } => Constraint::LockPoint { a: m(a)?, at },
             Constraint::Distance { a, value, along, spot } => Constraint::Distance { a: m(a)?, value, along, spot },
             Constraint::Radius { a, value, spot } => Constraint::Radius { a: m(a)?, value, spot },
             Constraint::Angle { a, b, value, spot } => Constraint::Angle { a: m(a)?, b: m(b)?, value, spot },
@@ -491,7 +499,7 @@ impl Constraint {
             Constraint::Concentric { .. } => "Concentric",
             Constraint::Tangent { .. } => "Tangent",
             Constraint::Symmetric { .. } => "Symmetry",
-            Constraint::Lock { .. } => "Lock",
+            Constraint::Lock { .. } | Constraint::LockPoint { .. } => "Lock",
             Constraint::Distance { .. } => "Distance",
             Constraint::Radius { .. } => "Radius",
             Constraint::Angle { .. } => "Angle",
@@ -1307,6 +1315,10 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
             es.get(entity as usize)?;
             Vec::new()
         }
+        Constraint::LockPoint { a, at } => {
+            let p = point_of(es, a)?;
+            vec![p.x - at.x, p.y - at.y]
+        }
         Constraint::Distance { a, value, along, .. } => {
             let s = segment_of(es, a)?;
             vec![along.measure(s.0, s.1) - value]
@@ -1579,6 +1591,23 @@ pub fn error(es: &[SketchEntity], cs: &[Constraint]) -> f64 {
     cs.iter().filter_map(|c| residuals(es, c)).flatten().map(|r| r * r).sum::<f64>().sqrt()
 }
 
+/// The index of the point lock that holds the point `el` is at (so either end of a joined corner reads locked).
+pub fn locked_at(es: &[SketchEntity], cs: &[Constraint], el: Element) -> Option<usize> {
+    let p = point_of(es, el)?;
+    let size = es.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
+    cs.iter().position(|c| matches!(c, Constraint::LockPoint { at, .. } if at.distance(p) <= size * 1e-7))
+}
+
+/// A lock that holds the point `el` where it is now; `None` for anything but a point or a center, or one that can't
+/// be placed.
+pub fn lock_point(es: &[SketchEntity], el: Element) -> Option<Constraint> {
+    if !matches!(el, Element::Point { .. } | Element::Center { .. }) {
+        return None;
+    }
+    let at = point_of(es, el).filter(|p| p.is_finite())?;
+    Some(Constraint::LockPoint { a: el, at })
+}
+
 /// The circles and arcs that points are held on. An edit leaves them as they are for as long as there's a solution
 /// that way: what ends on them slides along.
 pub fn hosts(cs: &[Constraint]) -> BTreeSet<u32> {
@@ -1604,7 +1633,15 @@ pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u3
     if !want.is_finite() {
         return None;
     }
-    let locked: BTreeSet<u32> = cs.iter().filter_map(|c| if let Constraint::Lock { entity } = c { Some(*entity) } else { None }).collect();
+    // A curve with a locked point doesn't move as a whole either.
+    let locked: BTreeSet<u32> = cs
+        .iter()
+        .flat_map(|c| match c {
+            Constraint::Lock { entity } => vec![*entity],
+            Constraint::LockPoint { a, .. } => a.curves(),
+            _ => Vec::new(),
+        })
+        .collect();
     if !locked.is_disjoint(selected) {
         return None;
     }
@@ -3236,5 +3273,139 @@ mod angle_tests {
         assert!(before > 170.0 && (ray_angle(d1, d2).to_degrees() - before).abs() < 1e-9, "{before}");
         let (_, d1, d2) = angle_rays(s, t, None);
         assert!(ray_angle(d1, d2).to_degrees() < 10.0);
+    }
+}
+
+#[cfg(test)]
+mod lock_point_tests {
+    use super::*;
+
+    fn line(a: (f64, f64), b: (f64, f64)) -> SketchEntity {
+        SketchEntity::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1) }
+    }
+
+    fn end(entity: u32, index: u32) -> Element {
+        Element::Point { entity, index }
+    }
+
+    fn side(entity: u32) -> Element {
+        Element::Segment { entity, index: 0 }
+    }
+
+    fn length(a: f64) -> Constraint {
+        Constraint::Distance { a: side(0), value: a, along: Along::default(), spot: None }
+    }
+
+    /// Four lines of a 10 × 6 rectangle with their corners joined and their sides level or plumb.
+    fn rectangle() -> (Vec<SketchEntity>, Vec<Constraint>) {
+        let es = SketchEntity::rectangle_lines(DVec2::ZERO, DVec2::new(10.0, 6.0)).to_vec();
+        let mut cs: Vec<Constraint> = (0..4).map(|i| Constraint::Coincident { a: end(i, 1), b: end((i + 1) % 4, 0) }).collect();
+        cs.extend((0..4).map(|i| if i % 2 == 0 { Constraint::Horizontal { a: side(i) } } else { Constraint::Vertical { a: side(i) } }));
+        (es, cs)
+    }
+
+    #[test]
+    fn a_locked_line_end_stays_while_the_other_end_moves() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0))];
+        let cs = vec![lock_point(&es, end(0, 0)).unwrap(), length(20.0)];
+        let out = solve(&es, &cs, &BTreeSet::new()).unwrap();
+        assert!(point_of(&out, end(0, 0)).unwrap().length() < 1e-6);
+        assert!((point_of(&out, end(0, 1)).unwrap().distance(DVec2::ZERO) - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_locked_polygon_vertex_holds_as_the_polygon_turns() {
+        let es = vec![SketchEntity::Polygon { center: DVec2::new(1.0, 2.0), radius: 5.0, sides: 6, angle: 0.3, inner: false }];
+        let corner = end(0, 3);
+        let before = point_of(&es, corner).unwrap();
+        let cs = vec![lock_point(&es, corner).unwrap(), Constraint::Radius { a: Element::Curve { entity: 0 }, value: 8.0, spot: None }];
+        let out = solve(&es, &cs, &BTreeSet::new()).unwrap();
+        assert!(point_of(&out, corner).unwrap().distance(before) < 1e-6);
+        assert!(matches!(out[0], SketchEntity::Polygon { radius, .. } if (radius - 8.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_locked_rectangle_center_holds_as_it_resizes() {
+        let (es, mut cs) = rectangle();
+        let center = Element::Center { lines: [0, 1, 2, 3] };
+        let before = point_of(&es, center).unwrap();
+        cs.push(lock_point(&es, center).unwrap());
+        cs.push(length(14.0));
+        let out = solve(&es, &cs, &BTreeSet::new()).unwrap();
+        assert!(point_of(&out, center).unwrap().distance(before) < 1e-6);
+        assert!((segments(&out[0])[0].0.distance(segments(&out[0])[0].1) - 14.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_locked_corner_with_width_and_height_is_fully_defined() {
+        let (es, mut cs) = rectangle();
+        cs.push(lock_point(&es, end(0, 0)).unwrap());
+        cs.push(length(10.0));
+        cs.push(Constraint::Distance { a: side(1), value: 6.0, along: Along::default(), spot: None });
+        assert_eq!(fully_defined(&es, &cs), vec![true; 4]);
+    }
+
+    #[test]
+    fn a_locked_line_end_and_length_still_turn() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0))];
+        let mut cs = vec![lock_point(&es, end(0, 0)).unwrap(), length(10.0)];
+        assert_eq!(fully_defined(&es, &cs), vec![false]);
+        cs.push(Constraint::Horizontal { a: side(0) });
+        assert_eq!(fully_defined(&es, &cs), vec![true]);
+    }
+
+    #[test]
+    fn either_end_of_a_joined_corner_reads_locked() {
+        let (es, mut cs) = rectangle();
+        cs.push(lock_point(&es, end(0, 1)).unwrap());
+        let at = cs.len() - 1;
+        assert_eq!(locked_at(&es, &cs, end(1, 0)), Some(at));
+        assert_eq!(locked_at(&es, &cs, end(0, 1)), Some(at));
+        assert_eq!(locked_at(&es, &cs, end(0, 0)), None);
+    }
+
+    #[test]
+    fn only_points_and_centers_can_be_locked() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0))];
+        assert!(lock_point(&es, side(0)).is_none());
+        assert!(lock_point(&es, end(5, 0)).is_none());
+        assert!(lock_point(&es, end(0, 9)).is_none());
+        let lock = lock_point(&es, end(0, 1)).unwrap();
+        assert_eq!(lock, Constraint::LockPoint { a: end(0, 1), at: DVec2::new(10.0, 0.0) });
+        assert_eq!(lock.label(), "Lock");
+    }
+
+    #[test]
+    fn a_non_finite_point_cannot_be_locked() {
+        let es = vec![line((0.0, 0.0), (f64::NAN, 0.0))];
+        assert!(lock_point(&es, end(0, 1)).is_none());
+    }
+
+    #[test]
+    fn a_point_lock_is_saved_as_lock_point() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0))];
+        let lock = lock_point(&es, end(0, 1)).unwrap();
+        let json = serde_json::to_value(&lock).unwrap();
+        assert_eq!(json["kind"], "lock_point");
+        assert_eq!(serde_json::from_value::<Constraint>(json).unwrap(), lock);
+    }
+
+    #[test]
+    fn deleting_the_curve_drops_its_point_lock() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 5.0), (10.0, 5.0))];
+        let lock = lock_point(&es, end(1, 0)).unwrap();
+        // Entity 0 is deleted, so entity 1 becomes 0; a lock on the deleted one has nowhere to go.
+        let after_delete = |e: u32| e.checked_sub(1);
+        assert_eq!(lock.remapped(&after_delete), Some(Constraint::LockPoint { a: end(0, 0), at: DVec2::new(0.0, 5.0) }));
+        let on_deleted = lock_point(&es, end(0, 0)).unwrap();
+        assert!(on_deleted.remapped(&after_delete).is_none());
+    }
+
+    #[test]
+    fn a_curve_with_a_locked_point_does_not_group_move() {
+        let es = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 5.0), (10.0, 5.0))];
+        let cs = vec![lock_point(&es, end(0, 0)).unwrap()];
+        assert!(group_move(&es, &cs, &[0].into(), DVec2::new(1.0, 1.0)).is_none());
+        assert!(group_move(&es, &cs, &[1].into(), DVec2::new(1.0, 1.0)).is_some());
     }
 }
