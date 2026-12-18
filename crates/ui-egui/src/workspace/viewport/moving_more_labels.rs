@@ -309,20 +309,21 @@ fn an_arcs_radius_dragged_past_the_center_runs_through_it() {
 #[test]
 fn a_picked_arcs_radius_is_painted_where_it_takes_clicks() {
     // Picked, and just drawn (nothing picked); moved, and not. From the top round to the right: its value shows above,
-    // clear of the chips on either side.
-    let arc = json!(["arc", {"a": [0, 10], "mid": [7.071068, 7.071068], "b": [10, 0]}]);
+    // clear of the chips on either side. Left of the middle: moved, its value would lie under History's label where the
+    // shortcut reads Ctrl Alt P.
+    let arc = json!(["arc", {"a": [-15, 10], "mid": [-7.928932, 7.071068], "b": [-5, 0]}]);
     for (just_drawn, moved) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut ws, ctx) = picked(arc.clone());
         if just_drawn {
             ws.just_drawn = std::mem::take(&mut ws.session.selection);
         }
         if moved {
-            // Clear of the right column's labels, whose key chips are wider off a Mac ("Ctrl" for ⌘).
-            drag_radius(&ctx, &mut ws, DVec2::new(7.0, 15.0));
+            drag_radius(&ctx, &mut ws, DVec2::new(-1.0, 12.0));
         }
         let at = movable(&ws, DimKind::Radius).center;
         assert!(painted_at(&ctx, &mut ws, at), "{just_drawn} {moved}: not painted at {at:?}");
-        pass(&ctx, &mut ws, 1.0);
+        // The columns slide in unless the system's Reduce Motion is on: let them settle, as they would before a click.
+        pass(&ctx, &mut ws, 2.0);
         tap(&ctx, &mut ws, at);
         assert_eq!(ws.dim_edit.map(|e| e.kind), Some(DimKind::Radius), "{just_drawn} {moved}");
     }
