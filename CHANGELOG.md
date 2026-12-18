@@ -2,6 +2,19 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.20-alpha
+**Translate shows what it snaps to, and the grid lock holds.**
+### Changed
+- **Translate shows its snap points.** The part's corners, edge middles and face centers show as purple dots, and
+  once the start point is picked the part follows the pointer from point to point, with the original see-through
+  where it was and a Copy switch on the arrow. Dragging the Move gizmo's center also lands on corners and edge
+  middles. Thanks DavidB63 on Discord.
+### Fixed
+- **Lock Grid Size locks the grid you see.** The drawn grid keeps the locked spacing at any zoom, and the grid button
+  shows a padlock. Thanks Damonte on Discord.
+- **Zooming in no longer flies into the model.** The wheel and pinch close in on the surface under the pointer and
+  slow down there. Thanks Speak3D on Discord.
+
 ## 0.14.19-alpha
 **Align shows its arrows right away.**
 ### Changed
