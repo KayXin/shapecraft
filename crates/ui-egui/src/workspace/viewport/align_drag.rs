@@ -31,12 +31,10 @@ pub(crate) struct FaceDots {
     pub normal: DVec3,
 }
 
-/// Adds a dot unless one is already there. A center landing on another dot makes that dot a center.
+/// Adds a dot unless one is already there: the first dot at a point keeps its kind.
 fn push(dots: &mut Vec<AlignDot>, at: DVec3, kind: DotKind) {
-    match dots.iter_mut().find(|d| d.at.distance(at) < SAME_POINT) {
-        Some(d) if kind == DotKind::Center => d.kind = kind,
-        Some(_) => {}
-        None => dots.push(AlignDot { at, kind }),
+    if !dots.iter().any(|d| d.at.distance(at) < SAME_POINT) {
+        dots.push(AlignDot { at, kind });
     }
 }
 
@@ -124,6 +122,21 @@ mod tests {
 
     fn count(dots: &[AlignDot], kind: DotKind) -> usize {
         dots.iter().filter(|d| d.kind == kind).count()
+    }
+
+    #[test]
+    fn the_first_dot_at_a_point_keeps_its_kind() {
+        let mut dots = Vec::new();
+
+        push(&mut dots, DVec3::new(1.0, 2.0, 3.0), DotKind::Corner);
+        push(&mut dots, DVec3::new(1.0, 2.0, 3.0 + 1e-7), DotKind::Center);
+        push(&mut dots, DVec3::new(1.0, 2.0, 3.1), DotKind::Mid);
+
+        let kept = [
+            AlignDot { at: DVec3::new(1.0, 2.0, 3.0), kind: DotKind::Corner },
+            AlignDot { at: DVec3::new(1.0, 2.0, 3.1), kind: DotKind::Mid },
+        ];
+        assert_eq!(dots, kept);
     }
 
     #[test]
