@@ -236,7 +236,7 @@ impl Camera {
         let forward = -self.back();
         let depth = (p - eye).dot(forward);
         let k = self.effective().1 / self.distance.max(1e-12);
-        if !(depth > 1e-6) || !k.is_finite() || k <= 0.0 {
+        if depth.is_nan() || depth <= 1e-6 || !k.is_finite() || k <= 0.0 {
             return;
         }
         self.distance = (depth / k).clamp(1e-3, 1e7);
