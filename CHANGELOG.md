@@ -32,6 +32,7 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
   an area (a center line) no longer becomes a paper-thin wall in the solid. A point snapped onto a line also lines up
   with the points around it, so a line ended on an axis comes out exactly level. Thanks
   [@jmtscaff](https://github.com/jmtscaff) (#181).
+
 ## 0.14.16-alpha
 **History steps you can pull and see change as you go, dimensions that lie in their sketch, holes you can copy, and Offset
 Face that works on imported panels.** Most of this version comes from @jmtscaff: thank you!
