@@ -57,10 +57,10 @@ pub struct DimEdit {
     pub pair: Option<(Element, Element)>,
 }
 
-/// Whether the value being typed shows in `d`'s field. An angle's edit names its first line too, but its field is
-/// drawn on the angle.
+/// Whether the value being typed shows in `d`'s field. An angle's edit names its first line, and a polygon's sides
+/// edit the polygon, but their fields are drawn on the angle and on the sides label.
 fn takes_typed_value(edit: &DimEdit, d: &Dim) -> bool {
-    edit.kind != DimKind::Angle && edit.sketch == d.sketch && edit.entity == d.entity
+    !matches!(edit.kind, DimKind::Angle | DimKind::Sides) && edit.sketch == d.sketch && edit.entity == d.entity
 }
 
 pub struct Dim {
@@ -2348,6 +2348,21 @@ mod moved_tests {
         let own = DimEdit { sketch, entity: 0, kind: DimKind::Length, other: None, pair: None };
         assert!(!takes_typed_value(&angle, length), "an angle edit opens no field on the length");
         assert!(takes_typed_value(&own, length), "a length edit still opens its own field");
+    }
+
+    #[test]
+    fn a_polygons_sides_being_typed_leave_its_kept_radius_without_a_field() {
+        let (ws, _) = sketch(&[
+            json!(["polygon", {"center": [0, 0], "radius": 10, "sides": 5, "angle": 0}]),
+            keep(json!({"kind": "radius", "entities": [0], "value": 10})),
+        ]);
+        let sketch = ws.session.active_sketch.unwrap();
+        let (dims, _) = ws.driving_dims();
+        let radius = dims.iter().find(|d| d.entity == 0).expect("the kept radius");
+        let sides = DimEdit { sketch, entity: 0, kind: DimKind::Sides, other: None, pair: None };
+        let own = DimEdit { sketch, entity: 0, kind: radius.kind, other: None, pair: None };
+        assert!(!takes_typed_value(&sides, radius), "a sides edit opens no field on the radius");
+        assert!(takes_typed_value(&own, radius), "a radius edit still opens its own field");
     }
 
     #[test]
