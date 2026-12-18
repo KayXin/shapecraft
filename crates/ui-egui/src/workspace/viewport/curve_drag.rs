@@ -833,6 +833,7 @@ mod tests {
 
         use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
+        use crate::workspace::constraints::{POINT_BUTTON_BELOW, POINT_BUTTON_PAIR};
 
         fn on_body(primitive: serde_json::Value, distance: f64) -> (Workspace, egui::Context) {
             use glam::DVec3;
@@ -970,9 +971,9 @@ mod tests {
             let sketch = ws.session.active_sketch.unwrap();
             ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
             assert_eq!(ws.constraint_badges().len(), 1);
-            ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 0 }];
             assert!(ws.constraint_applies("disconnect"));
-            let button_at = screen(&ws, b) + vec2(-13.0, 34.0);
+            let button_at = pad_center(&ws, a, -POINT_BUTTON_PAIR);
             assert_eq!(ws.link_button().unwrap().0.center(), button_at);
             tap(&ctx, &mut ws, button_at);
             assert_eq!(link_count(&ws), 1);
@@ -980,7 +981,7 @@ mod tests {
         }
 
         fn pad_center(ws: &Workspace, p: DVec2, dx: f32) -> egui::Pos2 {
-            screen(ws, p) + vec2(dx, 34.0)
+            screen(ws, p) + vec2(dx, POINT_BUTTON_BELOW)
         }
 
         #[test]
@@ -998,12 +999,12 @@ mod tests {
         #[test]
         fn a_held_point_shows_link_left_and_padlock_right() {
             let (mut ws, sketch) = two_line_ends();
-            let b = uv(&ws, -200.0, -100.0);
+            let b = uv(&ws, -100.0, -100.0);
             ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
             let link = ws.link_button().unwrap().0.center();
             let pad = ws.lock_button().unwrap().0.center();
-            assert_eq!(link, pad_center(&ws, b, -13.0));
-            assert_eq!(pad, pad_center(&ws, b, 13.0));
+            assert_eq!(link, pad_center(&ws, b, -POINT_BUTTON_PAIR));
+            assert_eq!(pad, pad_center(&ws, b, POINT_BUTTON_PAIR));
         }
 
         #[test]
@@ -1019,7 +1020,7 @@ mod tests {
         #[test]
         fn the_padlock_locks_and_clears_the_selection() {
             let (mut ws, ctx) = on_board();
-            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
             assert!(ws.add_line(a, b));
             let sketch = ws.session.active_sketch.unwrap();
             ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
@@ -1032,7 +1033,7 @@ mod tests {
         #[test]
         fn the_padlock_unlocks_and_keeps_the_point_selected() {
             let (mut ws, ctx) = on_board();
-            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
             assert!(ws.add_line(a, b));
             let sketch = ws.session.active_sketch.unwrap();
             let picks = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
@@ -1088,7 +1089,7 @@ mod tests {
 
         fn two_line_ends() -> (Workspace, shapecraft_doc::ItemId) {
             let (mut ws, _ctx) = on_board();
-            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -200.0, -100.0));
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
             assert!(ws.add_line(a, b));
             let sketch = ws.session.active_sketch.unwrap();
             (ws, sketch)

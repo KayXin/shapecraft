@@ -12,6 +12,12 @@ use shapecraft_doc::{EdgeShape, ItemId, Pick, SketchEntity};
 use super::Workspace;
 use crate::theme::{self, Tokens, radius};
 
+/// The buttons under a picked point (link, padlock): their size, how far below the point their centers sit, and how
+/// far to either side each of a pair sits, so the two almost touch.
+pub(super) const POINT_BUTTON: f32 = 18.0;
+pub(super) const POINT_BUTTON_BELOW: f32 = 42.0;
+pub(super) const POINT_BUTTON_PAIR: f32 = 9.5;
+
 /// The column's constraint chips: label, shortcut, and the `constrain` kind (or another command).
 pub const CHIPS: [(&str, &str, &str); 12] = [
     ("Parallel", "⇧A", "parallel"),
@@ -94,7 +100,7 @@ impl Workspace {
         let point = constraints::point_of(&sk.entities, Element::Point { entity: *entity, index: *index })?;
         let at = self.to_screen(sk.plane.to_world(point))?;
         // Beside the padlock, which is shown for every point.
-        Some((Rect::from_center_size(at + vec2(-13.0, 34.0), vec2(22.0, 22.0)), *sketch, *entity, *index))
+        Some((point_button(at + vec2(-POINT_BUTTON_PAIR, POINT_BUTTON_BELOW)), *sketch, *entity, *index))
     }
 
     /// The padlock button under the one picked point or rectangle center: its rect, the sketch, the point, and
@@ -109,9 +115,9 @@ impl Workspace {
         let sk = self.session.active_sketch()?;
         let el = pick.point_element(sk)?;
         let at = self.to_screen(sk.plane.to_world(constraints::point_of(&sk.entities, el)?))?;
-        let dx = if self.link_button().is_some() { 13.0 } else { 0.0 };
+        let dx = if self.link_button().is_some() { POINT_BUTTON_PAIR } else { 0.0 };
         let locked = constraints::locked_at(&sk.entities, &sk.constraints, el).is_some();
-        Some((Rect::from_center_size(at + vec2(dx, 34.0), vec2(22.0, 22.0)), *sketch, el, locked))
+        Some((point_button(at + vec2(dx, POINT_BUTTON_BELOW)), *sketch, el, locked))
     }
 
     /// Whether a chip applies to what's selected (the reference greys the rest out).
@@ -298,18 +304,21 @@ impl Workspace {
         {
             let fill = if hover.is_some_and(|p| r.contains(p)) { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) };
             painter.rect_filled(r, radius(4), fill);
-            painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
-            crate::icons::paint(painter, r.shrink(3.0), crate::icons::Icon::Disconnect, Color32::WHITE);
+            crate::icons::paint(painter, r.shrink(2.0), crate::icons::Icon::Disconnect, Color32::WHITE);
         }
         if let Some((r, _, _, locked)) = self.lock_button()
             && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
         {
             let hot = hover.is_some_and(|p| r.contains(p));
             painter.rect_filled(r, radius(4), if hot { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) });
-            painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
-            crate::icons::paint(painter, r.shrink(3.0), padlock_icon(locked, hot), Color32::WHITE);
+            crate::icons::paint(painter, r.shrink(2.0), padlock_icon(locked, hot), Color32::WHITE);
         }
     }
+}
+
+/// A button under a picked point, centered at `c`: a small borderless dark square.
+fn point_button(c: Pos2) -> Rect {
+    Rect::from_center_size(c, vec2(POINT_BUTTON, POINT_BUTTON))
 }
 
 /// The padlock's glyph: its state, or while the pointer is over it what a click will make it.
