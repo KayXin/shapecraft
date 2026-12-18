@@ -468,13 +468,11 @@ impl Workspace {
                     Pick::Edge { body, edge } => Some(((body, edge), true)),
                     _ => None,
                 });
-                if items.is_empty() {
-                    self.toast("Select a body or face to align");
-                } else {
-                    self.remember("align");
-                    let edge = from.is_some_and(|f| f.1);
-                    self.tool = Tool::Align { items, from: from.map(|f| f.0), to: None, flip: false, edge };
-                }
+                // Nothing picked: the bodies are picked in the tool, then Next.
+                self.remember("align");
+                let edge = from.is_some_and(|f| f.1);
+                let chosen = !items.is_empty();
+                self.tool = Tool::Align { items, from: from.map(|f| f.0), to: None, flip: false, edge, chosen, from_at: None, drag: None };
             }
             // Project from outside a sketch is Project as Sketch: items, then the face or plane to project onto (s24 matrix).
             ToolKind::Project if self.session.active_sketch.is_some() => {

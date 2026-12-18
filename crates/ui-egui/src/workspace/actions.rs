@@ -945,8 +945,16 @@ mod align_then_slide {
         let to = json!({ "world": "xy" });
         let params = json!({ "from": { "body": body.0, "face": face }, "to": to, "items": [body.0], "flip": false });
         assert!(ws.run_live("align", params, false));
-        let al =
-            tools::AlignLive { items: vec![body], from: (body, face), to, flip: false, edge: false, slide: glam::DVec3::ZERO, turn: 0.0 };
+        let al = tools::AlignLive {
+            items: vec![body],
+            from: (body, face),
+            from_at: None,
+            to,
+            flip: false,
+            edge: false,
+            slide: glam::DVec3::ZERO,
+            turn: 0.0,
+        };
         ws.align_gizmo(al);
         let Tool::Move(t) = &ws.tool else { panic!("the gizmo after the target, not {:?}", ws.tool.hint()) };
         assert!(t.align.is_some() && !t.copies(), "Align's gizmo, without Copy");

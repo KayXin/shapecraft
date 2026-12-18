@@ -170,12 +170,18 @@ pub enum Tool {
     },
     /// Align: the bodies to move and the face of theirs that should meet the next face clicked.
     /// `edge`: `from` is a straight edge (it turns parallel to the target edge), not a face.
+    /// `chosen`: the bodies are settled (false while they are still being picked, before Next).
+    /// `from_at`: the point of `from` that meets the target, when it isn't its middle.
+    /// `drag`: a snap point of `from` being dragged to its target.
     Align {
         items: Vec<ItemId>,
         from: Option<(ItemId, u32)>,
         to: Option<serde_json::Value>,
         flip: bool,
         edge: bool,
+        chosen: bool,
+        from_at: Option<DVec3>,
+        drag: Option<AlignDrag>,
     },
     /// Axis Through 2 Points: the points clicked so far.
     Axis2 {
@@ -1051,6 +1057,8 @@ pub struct AlignLive {
     pub to: serde_json::Value,
     pub flip: bool,
     pub edge: bool,
+    /// The point of `from` that meets the target, when it isn't its middle.
+    pub from_at: Option<DVec3>,
     /// World mm and degrees (about the target's normal or edge) from the drags before the current one.
     pub slide: DVec3,
     pub turn: f64,
@@ -1059,8 +1067,7 @@ pub struct AlignLive {
 impl AlignLive {
     /// The `align` request with `slide`/`turn` on top of what's kept.
     pub fn request(&self, slide: DVec3, turn: f64) -> serde_json::Value {
-        let (fb, ff) = self.from;
-        let from = if self.edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
+        let from = align_from(self.from, self.edge, self.from_at);
         let ids: Vec<u64> = self.items.iter().map(|i| i.0).collect();
         let s = self.slide + slide;
         json!({ "from": from, "to": self.to, "items": ids, "flip": self.flip,
@@ -1069,8 +1076,46 @@ impl AlignLive {
 
     /// Back to the Align tool with its target picked (another target click, or the Flip badge, starts from there).
     pub fn tool(&self) -> Tool {
-        Tool::Align { items: self.items.clone(), from: Some(self.from), to: Some(self.to.clone()), flip: self.flip, edge: self.edge }
+        Tool::Align {
+            items: self.items.clone(),
+            from: Some(self.from),
+            to: Some(self.to.clone()),
+            flip: self.flip,
+            edge: self.edge,
+            chosen: true,
+            from_at: self.from_at,
+            drag: None,
+        }
     }
+}
+
+/// The `from` of an `align` request: a face or a straight edge of a body, with the point of it that meets the target
+/// when that isn't its middle.
+pub(crate) fn align_from((body, index): (ItemId, u32), edge: bool, at: Option<DVec3>) -> serde_json::Value {
+    let mut from = if edge { json!({ "body": body.0, "edge": index }) } else { json!({ "body": body.0, "face": index }) };
+    if let Some(at) = at {
+        from["at"] = json!([at.x, at.y, at.z]);
+    }
+    from
+}
+
+/// A snap point of Align's `from` being dragged: the face or edge it is on, where it was grabbed, and what is under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignDrag {
+    pub from: (ItemId, u32),
+    pub edge: bool,
+    pub at: DVec3,
+    pub over: Option<AlignDrop>,
+}
+
+/// Where a dragged snap point would land: a face or an edge (as the drag's `edge` says) of another body, and the
+/// point on it. `snapped`: that point is one of its snap points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignDrop {
+    pub body: ItemId,
+    pub index: u32,
+    pub at: DVec3,
+    pub snapped: bool,
 }
 
 pub const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
@@ -2049,6 +2094,7 @@ impl Tool {
             Tool::PointPlane { perp: true, base: Some(_) } => ("Plane Perpendicular to Edge", "Click the point the plane goes through"),
             Tool::PointPlane { perp: false, base: None } => ("Plane Parallel to Face", "Select a flat face or plane"),
             Tool::PointPlane { perp: false, base: Some(_) } => ("Plane Parallel to Face", "Click the point the plane goes through"),
+            Tool::Align { chosen: false, .. } => ("Align", "Select the bodies to align, then press Next"),
             Tool::Align { from: None, .. } => ("Align", "Select a face or an edge to align, then its target"),
             Tool::Align { to: None, edge: true, .. } => ("Align", "Select the edge or world axis to align it with"),
             Tool::Align { to: None, .. } => ("Align", "Select a target face, plane or world plane to align to"),

@@ -11,7 +11,7 @@ use super::handles::SECTION_FLIP;
 use super::snap::{ellipse_minor, slot_end, slot_radius};
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, AlignLive, OffsetPlaneTool, Tool};
+use crate::workspace::tools::{AXES, AlignLive, OffsetPlaneTool, Tool, align_from};
 
 impl Workspace {
     pub(super) fn handle_clicks(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -260,32 +260,27 @@ impl Workspace {
             self.press_move_copy();
             return;
         }
-        // Flip on Align's gizmo: the same step goes through to the other side, keeping the slide and turn.
+        // Flip on Align's gizmo.
         if let Tool::Move(t) = &self.tool
-            && let Some(al) = t.align.as_deref()
+            && t.align.is_some()
             && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("align-flip")))
             && pr.expand(3.0).contains(c)
         {
-            let mut al = AlignLive { flip: !al.flip, ..al.clone() };
-            let (slide, turn) = t.align_extra();
-            if self.run_live("align", al.request(slide, turn), false) {
-                (al.slide, al.turn) = (al.slide + slide, al.turn + turn);
-                self.align_gizmo(al);
-            }
+            self.flip_align_gizmo();
             return;
         }
-        if let Tool::Align { items, from: Some((fb, ff)), to: Some(to), flip, edge } = &self.tool
+        if let Tool::Align { items, from: Some((fb, ff)), to: Some(to), flip, edge, from_at, .. } = &self.tool
             && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("align-flip")))
             && pr.expand(3.0).contains(c)
         {
             let flip = !*flip;
             let edge = *edge;
+            let from_at = *from_at;
             let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
-            let from_json = if edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
-            let params = json!({ "from": from_json, "to": to, "items": ids, "flip": flip });
+            let params = json!({ "from": align_from((*fb, *ff), edge, from_at), "to": to, "items": ids, "flip": flip });
             let (items, from, to) = (items.clone(), Some((*fb, *ff)), Some(to.clone()));
             if self.run_live("align", params, false) {
-                self.tool = Tool::Align { items, from, to, flip, edge };
+                self.tool = Tool::Align { items, from, to, flip, edge, chosen: true, from_at, drag: None };
             }
             return;
         }
@@ -1042,15 +1037,28 @@ impl Workspace {
                 }
                 _ => {}
             },
-            Tool::Align { items, from, to, flip, edge } => match (from, self.pick_at(c)) {
+            // Still picking the bodies: a click on a body, or on a face or edge of it, takes it or lets it go.
+            Tool::Align { mut items, from, to, flip, edge, chosen: false, from_at, drag } => {
+                if let Some(body) = self.pick_at(c).and_then(|(p, _)| p.body()) {
+                    match items.iter().position(|b| *b == body) {
+                        Some(k) => {
+                            items.remove(k);
+                        }
+                        None => items.push(body),
+                    }
+                    self.session.selection = items.iter().map(|&body| Pick::Body { body }).collect();
+                }
+                self.tool = Tool::Align { items, from, to, flip, edge, chosen: false, from_at, drag };
+            }
+            Tool::Align { items, from, to, flip, edge, chosen, from_at, drag } => match (from, self.pick_at(c)) {
                 (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => {
                     self.session.selection = vec![Pick::Face { body, face }];
-                    self.tool = Tool::Align { items, from: Some((body, face)), to, flip, edge: false };
+                    self.tool = Tool::Align { items, from: Some((body, face)), to, flip, edge: false, chosen, from_at: None, drag };
                 }
                 // A straight edge of the items: it'll turn parallel to the edge picked next.
                 (None, Some((Pick::Edge { body, edge: e }, _))) if items.contains(&body) => {
                     self.session.selection = vec![Pick::Edge { body, edge: e }];
-                    self.tool = Tool::Align { items, from: Some((body, e)), to, flip, edge: true };
+                    self.tool = Tool::Align { items, from: Some((body, e)), to, flip, edge: true, chosen, from_at: None, drag };
                 }
                 (Some((fb, ff)), hit) if hit.is_none() || self.world_axis_under(c).is_some() || self.tile_under(c).is_some() => {
                     // A world axis (for an edge) or a world plane (for a face) where nothing of the model is.
@@ -1071,10 +1079,19 @@ impl Workspace {
                             let from_json = if edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
                             let params = json!({ "from": from_json, "to": t, "items": ids, "flip": flip });
                             if self.run_live("align", params, false) {
-                                self.align_gizmo(AlignLive { items, from: (fb, ff), to: t, flip, edge, slide: DVec3::ZERO, turn: 0.0 });
+                                self.align_gizmo(AlignLive {
+                                    items,
+                                    from: (fb, ff),
+                                    to: t,
+                                    flip,
+                                    edge,
+                                    from_at: None,
+                                    slide: DVec3::ZERO,
+                                    turn: 0.0,
+                                });
                             }
                         }
-                        None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge },
+                        None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge, chosen, from_at, drag },
                     }
                 }
                 (Some((fb, ff)), Some((target, _))) => {
@@ -1100,10 +1117,19 @@ impl Workspace {
                             let from_json = if edge { json!({ "body": fb.0, "edge": ff }) } else { json!({ "body": fb.0, "face": ff }) };
                             let params = json!({ "from": from_json, "to": t, "items": ids, "flip": flip });
                             if self.run_live("align", params, false) {
-                                self.align_gizmo(AlignLive { items, from: (fb, ff), to: t, flip, edge, slide: DVec3::ZERO, turn: 0.0 });
+                                self.align_gizmo(AlignLive {
+                                    items,
+                                    from: (fb, ff),
+                                    to: t,
+                                    flip,
+                                    edge,
+                                    from_at: None,
+                                    slide: DVec3::ZERO,
+                                    turn: 0.0,
+                                });
                             }
                         }
-                        None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge },
+                        None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge, chosen, from_at, drag },
                     }
                 }
                 _ => {}
@@ -3772,5 +3798,132 @@ mod hiding_sizes {
         ws.tool = Tool::Idle;
         tap(&ctx, &mut ws, pos2(560.0, 650.0));
         assert!(ws.just_drawn.is_empty() && ws.entity_dims().is_empty());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod align_stage_tests {
+    use std::sync::Arc;
+
+    use glam::DVec3;
+    use serde_json::{Value, json};
+    use shapecraft_doc::{ItemId, Pick};
+
+    use crate::workspace::tools::{AlignLive, Tool};
+    use crate::workspace::{ToolKind, Workspace};
+
+    /// A workspace with 10 mm cubes standing on these points, drawn once so model points have a place on screen.
+    fn cubes(at: &[[f64; 3]]) -> (Workspace, Vec<ItemId>) {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Align");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for at in at {
+            ws.session.execute("primitive", &json!({"kind": "box", "at": at, "length": 10, "width": 10, "height": 10})).unwrap();
+        }
+        ws.session.selection.clear();
+        draw(&mut ws);
+        let ids = ws.session.doc.bodies.iter().map(|b| b.id).collect();
+        (ws, ids)
+    }
+
+    fn draw(ws: &mut Workspace) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn click(ws: &mut Workspace, p: DVec3) {
+        ws.click_at(ws.to_screen(p).unwrap(), false);
+    }
+
+    /// The flat face of this body whose outward normal is `n`.
+    fn face(ws: &Workspace, body: ItemId, n: DVec3) -> u32 {
+        let s = &ws.session;
+        let shape = &s.doc.body(body).unwrap().shape;
+        let count = s.kernel.face_count(shape).unwrap();
+        (0..count).find(|&f| s.kernel.face_plane(shape, f).ok().flatten().is_some_and(|p| p.normal.dot(n) > 0.99)).unwrap()
+    }
+
+    #[test]
+    fn align_with_nothing_selected_picks_bodies_then_next() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        let body = ids[0];
+        ws.start_tool(ToolKind::Align);
+        let Tool::Align { items, chosen, from, .. } = &ws.tool else { panic!("Align opens, not {:?}", ws.tool.hint()) };
+        assert!(items.is_empty() && !*chosen && from.is_none());
+        assert_eq!(ws.tool.hint(), Some(("Align", "Select the bodies to align, then press Next")));
+        draw(&mut ws);
+        assert_eq!(ws.seen_bottom, ["Cancel"]);
+        ws.align_next();
+        assert!(matches!(&ws.tool, Tool::Align { chosen: false, .. }), "Next waits for a body");
+        // Empty space picks nothing.
+        click(&mut ws, DVec3::new(40.0, 40.0, 0.0));
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.is_empty()));
+        let top = DVec3::new(0.0, 0.0, 10.0);
+        click(&mut ws, top);
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, from: None, .. } if *items == [body]), "a click takes the body");
+        assert_eq!(ws.session.selection, [Pick::Body { body }]);
+        click(&mut ws, top);
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: false, .. } if items.is_empty()), "another click lets it go");
+        assert!(ws.session.selection.is_empty());
+        click(&mut ws, top);
+        draw(&mut ws);
+        assert_eq!(ws.seen_bottom, ["Cancel", "Next"]);
+        ws.align_next();
+        draw(&mut ws);
+        assert_eq!(ws.seen_bottom, ["Cancel"]);
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, from: None, to: None, .. } if *items == [body]));
+        assert_eq!(ws.session.selection, [Pick::Body { body }]);
+        assert_eq!(ws.tool.hint(), Some(("Align", "Select a face or an edge to align, then its target")));
+    }
+
+    #[test]
+    fn return_is_next_while_picking_bodies() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.start_tool(ToolKind::Align);
+        click(&mut ws, DVec3::new(0.0, 0.0, 10.0));
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, .. } if *items == [ids[0]]), "{:?}", ws.tool.hint());
+    }
+
+    #[test]
+    fn align_with_a_body_selected_skips_the_bodies_stage() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.session.selection = vec![Pick::Body { body: ids[0] }];
+        ws.start_tool(ToolKind::Align);
+        assert!(matches!(&ws.tool, Tool::Align { items, chosen: true, from: None, .. } if *items == [ids[0]]), "{:?}", ws.tool.hint());
+    }
+
+    #[test]
+    fn flip_after_a_drag_keeps_both_points() {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
+        let (a, b) = (ids[0], ids[1]);
+        // A corner of the first cube's +X face goes onto a point of the second one's top.
+        let (p, q) = (DVec3::new(5.0, -5.0, 0.0), DVec3::new(27.0, 1.0, 10.0));
+        let (fa, fb) = (face(&ws, a, DVec3::X), face(&ws, b, DVec3::Z));
+        let to = json!({ "body": b.0, "face": fb, "at": [q.x, q.y, q.z] });
+        let al = AlignLive { items: vec![a], from: (a, fa), from_at: Some(p), to, flip: false, edge: false, slide: DVec3::ZERO, turn: 0.0 };
+        assert!(ws.run_live("align", al.request(DVec3::ZERO, 0.0), false));
+        ws.align_gizmo(al);
+        let bounds = |ws: &Workspace| shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(a).unwrap()).unwrap();
+        // The grabbed corner is a corner of the cube's footprint on the target face.
+        let on_q = |bb: &shapecraft_kernel::Aabb| {
+            [bb.min.x, bb.max.x].iter().any(|x| (x - q.x).abs() < 1e-6) && [bb.min.y, bb.max.y].iter().any(|y| (y - q.y).abs() < 1e-6)
+        };
+        let before = bounds(&ws);
+        assert!((before.min.z - 10.0).abs() < 1e-6 && on_q(&before), "on top, the corner on the point: {before:?}");
+        let steps = ws.session.all_steps().len();
+        ws.flip_align_gizmo();
+        let all = ws.session.all_steps();
+        assert_eq!(all.len(), steps, "the same step");
+        let sent: &Value = &all[steps - 1].entries[0].params;
+        assert_eq!(sent["flip"], json!(true));
+        assert_eq!(sent["from"]["at"], json!([p.x, p.y, p.z]));
+        assert_eq!(sent["to"]["at"], json!([q.x, q.y, q.z]));
+        let after = bounds(&ws);
+        assert!((after.max.z - 10.0).abs() < 1e-6 && on_q(&after), "through to the other side, still on the point: {after:?}");
+        let Tool::Move(t) = &ws.tool else { panic!("the gizmo stays, not {:?}", ws.tool.hint()) };
+        assert_eq!(t.align.as_ref().and_then(|al| al.from_at), Some(p));
     }
 }

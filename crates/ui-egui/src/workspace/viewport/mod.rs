@@ -392,6 +392,7 @@ impl Workspace {
         if (live || self.picked_modify_tool()) && self.sketch_transform().is_none() && !self.offsetting_region() {
             match self.bottom_actions(ui, live || boolean) {
                 Some("Cancel") => self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel),
+                Some("Next") => self.align_next(),
                 Some(_) => self.press_done(),
                 None => {}
             }

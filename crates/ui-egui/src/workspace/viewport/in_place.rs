@@ -341,7 +341,8 @@ impl Workspace {
     }
 
     /// "Cancel Esc" (and "Done ↩" when `done`) at the bottom middle of the view, as tools that apply in place show
-    /// them in 26.200 (Text, Offset Edge). Returns the label clicked.
+    /// them in 26.200 (Text, Offset Edge). Returns the label clicked. Align picking its bodies has a blue "Next ↩"
+    /// where Done would be, once it has a body.
     pub(in crate::workspace) fn bottom_actions(&mut self, ui: &mut Ui, done: bool) -> Option<&'static str> {
         self.confirm = Some(done || self.confirm == Some(true));
         // A click on the toolbar's ✓ / ✕ (Preferences ▸ Done / Cancel Buttons) lands here, for the same handling.
@@ -353,8 +354,13 @@ impl Workspace {
         let p = ui.painter().clone();
         let vp = self.viewport_rect;
         let y = crate::tablet::above_home_strip(ui.ctx(), vp.bottom()) - 26.0;
-        let items: &[(&'static str, &str, f32)] =
-            if done { &[("Cancel", "Esc", 80.0), ("Done", "↩", 68.0)] } else { &[("Cancel", "Esc", 80.0)] };
+        let items: &[(&'static str, &str, f32)] = if self.align_next_ready() {
+            &[("Cancel", "Esc", 80.0), ("Next", "↩", 68.0)]
+        } else if done {
+            &[("Cancel", "Esc", 80.0), ("Done", "↩", 68.0)]
+        } else {
+            &[("Cancel", "Esc", 80.0)]
+        };
         self.seen_bottom = items.iter().map(|i| i.0.to_string()).collect();
         let total: f32 = items.iter().map(|i| i.2).sum::<f32>() + 8.0 * (items.len() as f32 - 1.0);
         let mut x = vp.center().x - total / 2.0;
@@ -368,17 +374,19 @@ impl Workspace {
             let w = if caps { w } else { w - 22.0 };
             let r = Rect::from_min_size(pos2(x, y + 12.0 - h), vec2(w, h));
             let over = self.cursor.is_some_and(|c| r.contains(c));
-            p.rect_filled(r, radius(6), if over { Tokens::chip_hover() } else { Tokens::chip() });
+            // Next is the way on: accent fill, white text.
+            let primary = label == "Next";
+            let ink = if primary { Color32::WHITE } else { Tokens::text_strong() };
+            let fill = match (primary, over) {
+                (true, _) => Tokens::accent(),
+                (false, true) => Tokens::chip_hover(),
+                (false, false) => Tokens::chip(),
+            };
+            p.rect_filled(r, radius(6), fill);
             if caps {
-                p.text(
-                    pos2(r.left() + 8.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    crate::i18n::tr_s(label),
-                    theme::body(13.0),
-                    Tokens::text_strong(),
-                );
+                p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr_s(label), theme::body(13.0), ink);
             } else {
-                p.text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(label), theme::body(14.0), Tokens::text_strong());
+                p.text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(label), theme::body(14.0), ink);
             }
             let cap = Rect::from_min_size(pos2(r.right() - 24.0, r.top() + 4.0), vec2(18.0, 16.0));
             if !caps {

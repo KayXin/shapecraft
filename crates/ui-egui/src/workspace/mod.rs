@@ -819,6 +819,33 @@ impl Workspace {
         }
     }
 
+    /// Next while Align is picking its bodies: they are settled, and stay picked. Nothing without a body.
+    pub(crate) fn align_next(&mut self) {
+        if let tools::Tool::Align { items, chosen: chosen @ false, .. } = &mut self.tool
+            && !items.is_empty()
+        {
+            *chosen = true;
+            self.session.selection = items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
+        }
+    }
+
+    /// Whether Next shows: Align is picking its bodies and has one.
+    pub(crate) fn align_next_ready(&self) -> bool {
+        matches!(&self.tool, tools::Tool::Align { items, chosen: false, .. } if !items.is_empty())
+    }
+
+    /// Flip on Align's gizmo: the same step goes through to the other side, keeping the slide and turn.
+    pub(crate) fn flip_align_gizmo(&mut self) {
+        let tools::Tool::Move(t) = &self.tool else { return };
+        let Some(al) = t.align.as_deref() else { return };
+        let mut al = tools::AlignLive { flip: !al.flip, ..al.clone() };
+        let (slide, turn) = t.align_extra();
+        if self.run_live("align", al.request(slide, turn), false) {
+            (al.slide, al.turn) = (al.slide + slide, al.turn + turn);
+            self.align_gizmo(al);
+        }
+    }
+
     /// An applied Align shows the Move gizmo at once, as observed (26.230): on a face target two arrows, a tab and a
     /// turn in its plane; on an edge an arrow along it and a turn about it. Dragging them changes the Align step
     /// itself; Flip, Done and Cancel stay. A point target keeps the plain Align tool.
