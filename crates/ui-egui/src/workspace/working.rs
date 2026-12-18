@@ -23,9 +23,11 @@ pub(crate) const HEAVY: &[&str] = &["offset_face", "shell", "fillet", "chamfer",
 /// tool starts its own).
 pub(crate) const HISTORY_EDITS: &[&str] = &["edit_step", "suppress_step", "delete_step", "set_breakpoint", "set_variable"];
 /// How long the window waits for a step before it shows the card and lets it finish in the background.
-pub(super) const WAIT_INLINE: Duration = Duration::from_millis(150);
-/// The same for a live preview: the drag keeps its feel when previews are quick.
-const PREVIEW_INLINE: Duration = Duration::from_millis(60);
+// In tests a step is always done inline unless a test asks for the background (`heavy_wait` zero): on a slow test
+// machine 150 ms isn't always enough, and a step gone to the background fails tests that expect its result.
+pub(super) const WAIT_INLINE: Duration = if cfg!(test) { Duration::from_secs(20) } else { Duration::from_millis(150) };
+/// The same for a live preview: the drag keeps its feel when previews are quick (in tests, inline as above).
+const PREVIEW_INLINE: Duration = if cfg!(test) { Duration::from_secs(20) } else { Duration::from_millis(60) };
 /// A preview that takes longer than this is given up (the value can still be applied, with Cancel at hand).
 const PREVIEW_LIMIT_S: f64 = 20.0;
 /// The least time between two rebuilds of a History step while its handle is pulled.
