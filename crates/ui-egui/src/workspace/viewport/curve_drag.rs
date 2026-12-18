@@ -456,6 +456,10 @@ impl Workspace {
     /// A press and drag on a curve of the sketch being edited reshapes it (see the module notes). Returns whether
     /// the drag was this one's.
     pub(super) fn curve_drags(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
+        if self.refused_drag {
+            self.refused_drag = resp.dragged() && !resp.drag_stopped();
+            return true;
+        }
         if self.curve_drag.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
             && matches!(self.tool, Tool::Idle)
@@ -466,7 +470,9 @@ impl Workspace {
             && let Some(mut drag) = self.grab_curve(origin)
         {
             if self.session.active_sketch().is_some_and(|sk| drag.grabs_locked_point(sk)) {
-                self.toast("Locked point can't be moved.");
+                // Said in the banner's place, as other refusals are.
+                self.notice = Some(("Locked point can't be moved.".into(), self.now + 3.0));
+                self.refused_drag = true;
                 return true;
             }
             if drag.grab != Grab::Point {
@@ -2608,10 +2614,11 @@ mod tests {
             ws.session.selection.clear();
         }
 
-        const LOCKED_POINT_TOAST: &str = "Locked point can't be moved.";
+        const LOCKED_POINT_NOTE: &str = "Locked point can't be moved.";
 
-        fn locked_toasts(ws: &Workspace) -> usize {
-            ws.toasts.iter().filter(|t| t.text == LOCKED_POINT_TOAST).count()
+        /// Whether the banner says the point can't move (1) or not (0).
+        fn locked_notes(ws: &Workspace) -> usize {
+            usize::from(ws.notice.as_ref().is_some_and(|(t, _)| t == LOCKED_POINT_NOTE))
         }
 
         #[test]
@@ -2622,7 +2629,24 @@ mod tests {
             let (from, to) = (screen(&ws, DVec2::new(-12.0, 12.0)), screen(&ws, DVec2::new(-12.0, 20.0)));
             drag(&ctx, &mut ws, from, to);
             assert!(ends(&ws, 4).iter().zip(before).all(|(a, b)| a.distance(b) < 1e-6), "{:?}", ends(&ws, 4));
-            assert_eq!(locked_toasts(&ws), 1, "said once");
+            assert_eq!(locked_notes(&ws), 1, "said once");
+        }
+
+        #[test]
+        fn a_drag_from_a_locked_point_draws_no_box_and_keeps_the_selection() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 12.0)), screen(&ws, DVec2::new(-20.0, 20.0)));
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from)]);
+            frame(&ctx, &mut ws, vec![button(from, true)]);
+            for k in 1..=8 {
+                frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+                assert!(ws.area.is_none(), "no area selection while held");
+            }
+            frame(&ctx, &mut ws, vec![button(to, false)]);
+            frame(&ctx, &mut ws, Vec::new());
+            assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+            assert_eq!(locked_notes(&ws), 1);
         }
 
         #[test]
@@ -2635,7 +2659,7 @@ mod tests {
             let after = ends(&ws, 4);
             assert!(after[0].distance(before[0]) < 1e-6, "the locked end stays");
             assert!(after[1].distance(before[1]) > 1.0, "the other end follows: {:?}", after[1]);
-            assert_eq!(locked_toasts(&ws), 0);
+            assert_eq!(locked_notes(&ws), 0);
         }
 
         #[test]
@@ -2661,7 +2685,7 @@ mod tests {
             assert!(moved != es, "the corner drifted");
             let (from, to) = (screen(&ws, corner), screen(&ws, corner + DVec2::new(-6.0, 6.0)));
             drag(&ctx, &mut ws, from, to);
-            assert_eq!(locked_toasts(&ws), 1, "said once");
+            assert_eq!(locked_notes(&ws), 1, "said once");
         }
 
         #[test]
@@ -2675,7 +2699,7 @@ mod tests {
             drag(&ctx, &mut ws, from, to);
             let now = rect_of(&ws);
             assert!((now.0 - before.0).abs() < 1e-6 && (now.1 - before.1).abs() < 1e-6 && now.2.distance(before.2) < 1e-6, "{now:?}");
-            assert_eq!(locked_toasts(&ws), 1, "said once");
+            assert_eq!(locked_notes(&ws), 1, "said once");
         }
 
         /// The rectangle 8 from a locked line and 20 wide: its right side can't move, and the banner says why.
