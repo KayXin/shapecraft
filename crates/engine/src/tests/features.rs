@@ -45,6 +45,32 @@ fn sketch_on_face_merges_and_cuts() {
     assert!((volume(&mut s) - expected).abs() < 1e-3);
 }
 
+/// #185: a sketch on a body that's hidden makes a body of its own when extruded; the hidden one stays as it was, and
+/// showing it again doesn't change the step on the next rebuild (observed in the reference 26.230).
+#[test]
+fn a_sketch_on_a_hidden_body_extrudes_a_new_body() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    let out = s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let body = out.value["body"].as_u64().unwrap();
+    let top = out.value["face"].as_u64().unwrap();
+    s.execute("sketch", &json!({"body": body, "face": top})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 2})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    s.execute("show_hide", &json!({"items": [body], "visible": false})).unwrap();
+    assert_eq!(crate::cmd::extrude_auto_body(&s, sk, &[0]), None, "the card shows New Body");
+    s.execute("extrude", &json!({"sketch": sk.0, "region": 0, "distance": 3})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2, "a body of its own");
+    let expected = 1000.0 + std::f64::consts::PI * 4.0 * 3.0;
+    assert!((volume(&mut s) - expected).abs() < 1e-3, "{}", volume(&mut s));
+    assert!(!s.doc.item_shown(shapecraft_doc::ItemId(body)), "the old body stays hidden");
+    s.execute("show_hide", &json!({"items": [body], "visible": true})).unwrap();
+    s.rebuild_bodies().unwrap();
+    assert_eq!(s.doc.bodies.len(), 2, "still a body of its own after a rebuild");
+    assert!((volume(&mut s) - expected).abs() < 1e-3);
+}
+
 /// #107: on a face, curves closed by the face's edges make regions (after the sketch's own, so saved region numbers
 /// keep their meaning); the face on its own isn't one. A line from edge to edge splits the top, and one half pulls
 /// up into a step; a circle inside the face keeps region 0 and the ring around it comes after.

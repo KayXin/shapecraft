@@ -158,6 +158,9 @@ pub struct ShapeCraftApp {
     saved_generation: u64,
     /// An autosave being written on another thread (a project of thousands of bodies takes seconds to write).
     saving: Option<Saving>,
+    /// A project being read on another thread: one of thousands of bodies takes a while, and the window keeps
+    /// answering meanwhile (#187).
+    opening: Option<Opening>,
     /// The bar that shows it.
     save_bar: crate::saving::SaveBar,
     /// Leaving the project once it's saved.
@@ -348,6 +351,7 @@ impl ShapeCraftApp {
             last_change: None,
             saved_generation: 0,
             saving: None,
+            opening: None,
             save_bar: Default::default(),
             after_save: None,
             unsaved_at: None,
@@ -456,9 +460,50 @@ impl ShapeCraftApp {
         self.saved_generation = 0;
     }
 
+    /// Opens a project: read on another thread, so a big one doesn't stop the window (#187); [`Self::finish_opening`]
+    /// takes it in. One that reads in a moment is open before this returns.
     fn open(&mut self, dir: PathBuf) {
         self.close_project();
-        match project::load(self.kernel.as_ref(), &dir) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (kernel, from) = (self.kernel.clone(), dir.clone());
+        let spawned = std::thread::Builder::new().name("open project".into()).spawn(move || {
+            let _ = tx.send(project::load(kernel.as_ref(), &from));
+        });
+        if spawned.is_err() {
+            return self.open_now(dir);
+        }
+        let name = self.landing.project_name(&dir).unwrap_or_else(|| project_name(&dir));
+        self.opening = Some(Opening { dir, name, rx, started: std::time::Instant::now() });
+        self.finish_opening(Some(std::time::Duration::from_millis(150)));
+    }
+
+    /// Takes a project read on another thread in, once it's read (`wait`: at most this long for it).
+    fn finish_opening(&mut self, wait: Option<std::time::Duration>) {
+        let Some(opening) = &self.opening else { return };
+        let result = match wait {
+            Some(w) => opening.rx.recv_timeout(w).map_err(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Disconnected)),
+            None => opening.rx.try_recv().map_err(|e| matches!(e, std::sync::mpsc::TryRecvError::Disconnected)),
+        };
+        let result = match result {
+            Ok(r) => r,
+            Err(false) => return,
+            Err(true) => Err(project::ProjectError::Io(std::io::Error::other("the project stopped loading"))),
+        };
+        let Some(opening) = self.opening.take() else { return };
+        self.opened(opening.dir, result);
+    }
+
+    /// Opens a project at once, on this thread (the control channel's `project.open`, which answers when it's open).
+    fn open_now(&mut self, dir: PathBuf) {
+        self.close_project();
+        self.opening = None;
+        let result = project::load(self.kernel.as_ref(), &dir);
+        self.opened(dir, result);
+    }
+
+    /// A project read from `dir` becomes the open one, or says why it can't.
+    fn opened(&mut self, dir: PathBuf, result: Result<shapecraft_doc::Document, project::ProjectError>) {
+        match result {
             Ok(doc) => {
                 let session = Session::with_document(self.kernel.clone(), doc, Some(dir));
                 self.ws = Some(Box::new(Workspace::new(session, self.settings.clone())));
@@ -691,6 +736,39 @@ impl ShapeCraftApp {
         match project::open_elsewhere(&dir, &me, std::time::Duration::from_secs(180)) {
             Some((who, ago)) => self.ask_open = Some((dir, who, ago)),
             None => self.open(dir),
+        }
+    }
+
+    /// Over the projects screen while a project is read: its name, how long it's been, and Cancel.
+    fn opening_card(&mut self, ui: &mut egui::Ui) {
+        use crate::workspace::drawings::{button, dialog};
+        let Some(opening) = &self.opening else { return };
+        // Most projects open before the card would show.
+        let secs = opening.started.elapsed().as_secs_f32();
+        if secs < 0.4 {
+            return;
+        }
+        let full = ui.ctx().content_rect();
+        let mut cancel = false;
+        egui::Area::new(ui.scope_id().with("opening")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+            let _ = ui.allocate_rect(full, egui::Sense::click());
+            let r = dialog(ui, full, egui::vec2(380.0, 130.0), &format!("Opening “{}”", opening.name));
+            let spin = egui::Rect::from_center_size(egui::pos2(r.left() + 26.0, r.top() + 60.0), egui::vec2(16.0, 16.0));
+            ui.put(spin, egui::Spinner::new().size(16.0));
+            let line = if secs < 3.0 { "Reading its bodies…".to_string() } else { format!("Reading its bodies… {secs:.0} s") };
+            ui.painter().text(
+                egui::pos2(r.left() + 44.0, r.top() + 60.0),
+                egui::Align2::LEFT_CENTER,
+                line,
+                crate::theme::body(12.0),
+                crate::theme::Tokens::text(),
+            );
+            let b = egui::Rect::from_min_size(egui::pos2(r.right() - 124.0, r.bottom() - 42.0), egui::vec2(110.0, 28.0));
+            cancel = button(ui, b, "Cancel", false, "opening-cancel");
+        });
+        // The thread finishes on its own; what it read is dropped.
+        if cancel {
+            self.opening = None;
         }
     }
 
@@ -1586,7 +1664,7 @@ impl ShapeCraftApp {
             }
             "project.open" => {
                 let p = params.get("path").and_then(Value::as_str).ok_or("'path' is required")?;
-                self.open(PathBuf::from(p));
+                self.open_now(PathBuf::from(p));
                 Ok(json!({ "open": self.ws.is_some() }))
             }
             "project.save" => {
@@ -2270,6 +2348,7 @@ impl ShapeCraftApp {
                 }
                 self.home_preferences(ui);
                 self.ask_open_dialog(ui);
+                self.opening_card(ui);
             }
         }
         if let Some(f) = report_failure {
@@ -2871,6 +2950,10 @@ impl ShapeCraftApp {
 
     /// Every frame, shown or not: automatic checks, and the question when closing with an update downloaded.
     fn update_logic(&mut self, ctx: &egui::Context) {
+        if self.opening.is_some() {
+            self.finish_opening(None);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // Answers that arrived while the window drew other things carry on here, once a frame.
         let mut pending = std::mem::take(&mut self.pending);
         pending.poll(self);
@@ -2975,6 +3058,14 @@ fn picture(
 
 /// A save on its way to disk: the folder, the project's folder when it began (none for a first save), the revision
 /// that was saved, and the result when it came at once.
+/// A project being read on another thread (see [`ShapeCraftApp::open`]).
+struct Opening {
+    dir: PathBuf,
+    name: String,
+    rx: std::sync::mpsc::Receiver<Result<shapecraft_doc::Document, project::ProjectError>>,
+    started: std::time::Instant,
+}
+
 struct Saving {
     rx: std::sync::mpsc::Receiver<Result<(), (String, Option<&'static str>)>>,
     early: Option<Result<(), (String, Option<&'static str>)>>,
