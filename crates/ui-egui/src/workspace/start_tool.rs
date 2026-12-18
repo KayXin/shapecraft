@@ -359,7 +359,8 @@ impl Workspace {
                     self.await_selection(ToolKind::Translate, "Select items to translate");
                 } else {
                     self.remember("translate");
-                    self.tool = Tool::Translate { items, from: None, to: None, copy: false };
+                    let dots = self.key_points_of(&items);
+                    self.tool = Tool::Translate { items, from: None, to: None, copy: false, aim: None, dots };
                 }
             }
             ToolKind::Mirror => match tools::MirrorTool::from_selection(&self.session) {

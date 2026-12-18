@@ -835,6 +835,20 @@ impl Workspace {
             let shown = self.shown_doc();
             return shown.bodies.iter().filter(|b| base.body(b.id).is_none()).map(|b| (b.id, Rgba(grey.0, grey.1, grey.2, 205))).collect();
         }
+        // Translate once its start is picked: the items where they were see-through teal, the ones following the
+        // pointer (or the copies) plain (as observed, 26.230).
+        if let Tool::Translate { items, from: Some(_), copy, .. } = &self.tool
+            && self.has_live_preview()
+        {
+            let plain = Rgba(grey.0, grey.1, grey.2, 255);
+            return if *copy {
+                let shown = self.shown_doc();
+                let copies = shown.bodies.iter().filter(|b| self.session.doc.body(b.id).is_none()).map(|b| (b.id, plain));
+                items.iter().map(|b| (*b, ALIGN_TINT)).chain(copies).collect()
+            } else {
+                items.iter().flat_map(|b| [(Self::before_id(*b), ALIGN_TINT), (*b, plain)]).collect()
+            };
+        }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
             // Align: the pieces being lined up see-through teal, from the first pick to Done (as observed, 26.230).

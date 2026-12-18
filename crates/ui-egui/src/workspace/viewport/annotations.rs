@@ -558,16 +558,28 @@ impl Workspace {
             let icon = if t.split { crate::icons::Icon::SplitBody } else { crate::icons::Icon::Mirror };
             crate::icons::paint_on(&painter, Rect::from_center_size(c, vec2(16.0, 16.0)), icon, PILL_INK, Color32::WHITE);
         }
-        if let Tool::Translate { from, to, .. } = &self.tool {
-            // As observed: a white dot in a dark ring with a soft halo on each picked point, and once both are in,
-            // a dashed arrow between them with the distance in a capsule halfway.
+        if let Tool::Translate { from, to, aim, dots, .. } = &self.tool {
+            // As observed (26.230): the items' snap points purple; the point under the pointer a bigger one; a
+            // white dot in a dark ring with a soft halo on the start and on where the items now go, a dashed arrow
+            // between them (its Copy capsule is drawn with the canvas widgets).
+            for p in self.dots_in_view(dots).filter_map(|p| self.to_screen(p)) {
+                painter.circle_filled(p, 3.5, theme::c(0x8b5cf6));
+                painter.circle_stroke(p, 3.5, Stroke::new(1.0, Color32::WHITE));
+            }
+            if from.is_none()
+                && let Some(p) = self.cursor.and_then(|c| self.translate_snap(c, dots)).and_then(|p| self.to_screen(p))
+            {
+                painter.circle_filled(p, 5.5, theme::c(0x8b5cf6));
+                painter.circle_stroke(p, 5.5, Stroke::new(1.4, Color32::WHITE));
+            }
             let marker = |p: Pos2| {
                 painter.circle_filled(p, 13.0, Color32::from_white_alpha(28));
                 painter.circle_filled(p, 7.5, theme::c(0x2a2a2c));
                 painter.circle_filled(p, 5.0, Color32::WHITE);
             };
-            let (a, b) = (from.and_then(|p| self.to_screen(p)), to.and_then(|p| self.to_screen(p)));
-            if let (Some(a), Some(b), Some(f), Some(t)) = (a, b, from, to)
+            let end = to.or(*aim).filter(|e| from.is_some_and(|f| f.distance(*e) > 1e-9));
+            let (a, b) = (from.and_then(|p| self.to_screen(p)), end.and_then(|p| self.to_screen(p)));
+            if let (Some(a), Some(b)) = (a, b)
                 && (b - a).length() > 20.0
             {
                 let dir = (b - a).normalized();
@@ -580,7 +592,6 @@ impl Workspace {
                     ink,
                     Stroke::NONE,
                 ));
-                axis_pill(&painter, a + (b - a) * 0.5, dir, &format_length(f.distance(*t), units), true);
             }
             for p in [a, b].into_iter().flatten() {
                 marker(p);

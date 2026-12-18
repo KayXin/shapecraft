@@ -310,7 +310,7 @@ impl Workspace {
                     self.tool = Tool::EdgePlane(t);
                 }
             }
-            Tool::Translate { items, from: Some(f), to: Some(t), copy } => {
+            Tool::Translate { items, from: Some(f), to: Some(t), copy, .. } => {
                 let by = t - f;
                 let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
                 if self.run("translate", json!({ "by": [by.x, by.y, by.z], "items": ids, "copy": copy })).is_some() {

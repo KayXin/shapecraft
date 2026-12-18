@@ -880,6 +880,54 @@ mod align_then_slide {
     /// K23 (as observed in 26.230): once the target is picked, Align shows the Move gizmo in the target's plane at
     /// once; its arrows and turn change the Align step itself, and Done ends with that one step and nothing picked.
     #[test]
+    /// Translate (DavidB63, Discord): the part's corners, edge middles and the centers of its faces in view are its
+    /// snap points; from the start point the part follows the aim (a preview, no step), see-through where it was;
+    /// Done moves it in one step.
+    fn translate_shows_its_snap_points_and_follows_the_aim() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Translate"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 20]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        let body = s.doc.bodies.last().unwrap().id;
+        let undo = s.undo_depth();
+        s.selection = vec![Pick::Body { body }];
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Translate);
+        let Tool::Translate { dots, .. } = &ws.tool else { panic!("Translate, not {:?}", ws.tool.hint()) };
+        // 8 corners, 12 edge middles, 6 face centers.
+        assert_eq!(dots.len(), 26, "{dots:?}");
+        assert!(dots.iter().any(|(p, ns)| p.distance(glam::DVec3::new(5.0, 10.0, 5.0)) < 1e-6 && ns.len() == 1), "the top's center");
+        let shown = ws.dots_in_view(dots).count();
+        assert!(shown > 0 && shown < 26, "only the points on faces in view: {shown}");
+        if let Tool::Translate { from, aim, .. } = &mut ws.tool {
+            *from = Some(glam::DVec3::ZERO);
+            *aim = Some(glam::DVec3::new(30.0, 0.0, 0.0));
+        }
+        ws.cursor = None;
+        ws.update_preview();
+        assert!(ws.has_live_preview(), "the part follows the aim");
+        assert_eq!(ws.session.undo_depth(), undo, "a preview, not a step");
+        let shown = ws.shown_doc();
+        let ghost = shown.body(Workspace::before_id(body)).expect("the part where it was, see-through");
+        assert!(ghost.mesh.positions.iter().all(|p| p[0] <= 10.0 + 1e-4), "the ghost stays put");
+        let moved = shown.body(body).unwrap();
+        assert!(moved.mesh.positions.iter().all(|p| p[0] >= 30.0 - 1e-4), "the part 30 mm along");
+        drop(shown);
+        assert!(ws.pick_doc().body(body).unwrap().mesh.positions.iter().all(|p| p[0] <= 10.0 + 1e-4), "picking sees the part where it is");
+        if let Tool::Translate { to, .. } = &mut ws.tool {
+            *to = Some(glam::DVec3::new(30.0, 0.0, 0.0));
+        }
+        assert!(ws.done_ready(), "Done shows once the end is in");
+        ws.ui_action(UiAction::ToolDone);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step");
+        let b = ws.session.doc.body(body).unwrap();
+        let bb = shapecraft_engine::cmd::body_box(&ws.session, b).unwrap();
+        assert!((bb.min.x - 30.0).abs() < 1e-6, "moved 30 mm: {}", bb.min.x);
+    }
+
+    #[test]
     fn align_shows_its_gizmo_and_slides_in_one_step() {
         let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
         let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Align"), crate::settings::Settings::default());

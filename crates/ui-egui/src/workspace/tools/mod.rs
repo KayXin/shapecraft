@@ -187,13 +187,17 @@ pub enum Tool {
         perp: bool,
         base: Option<Pick>,
     },
-    /// Translate (N), as observed (335–339): click a start point, then an end point (clicking again moves it);
-    /// Done moves (or copies) the items by the difference.
+    /// Translate (N), as observed (335–339, 26.230): the items' corners, edge middles and face centers show as
+    /// snap dots; click a start point, then an end point (clicking again moves it). From the start the items follow
+    /// the pointer (`aim`), the originals see-through; Done moves (or copies) the items by the difference.
     Translate {
         items: Vec<ItemId>,
         from: Option<DVec3>,
         to: Option<DVec3>,
         copy: bool,
+        aim: Option<DVec3>,
+        /// Snap points with the normals of the flat faces they lie on (shown only when one faces the viewer).
+        dots: Vec<(DVec3, Vec<DVec3>)>,
     },
     /// Sketch Fillet (26.200, s11-095): the corners that can be rounded, those picked, and the radius.
     SketchFillet {

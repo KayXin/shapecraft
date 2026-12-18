@@ -1200,18 +1200,14 @@ impl Workspace {
                 }
                 self.tool = Tool::Boolean(t);
             }
-            Tool::Translate { items, from, copy, .. } => {
+            Tool::Translate { items, from, to, copy, dots, .. } => {
                 // Off the model, the end point lands on the ground grid.
-                let at = self.snap_point(c).or_else(|| {
-                    let (o, d) = self.camera.ray(self.local(c), self.size());
-                    SketchPlane::XY.intersect_ray(o, d)
-                });
-                if let Some(at) = at {
-                    self.tool = match from {
-                        None => Tool::Translate { items, from: Some(at), to: None, copy },
-                        Some(f) => Tool::Translate { items, from: Some(f), to: Some(at), copy },
-                    };
-                }
+                let at = self.translate_snap(c, &dots);
+                self.tool = match (at, from) {
+                    (Some(at), None) => Tool::Translate { items, from: Some(at), to: None, copy, aim: Some(at), dots },
+                    (Some(at), Some(f)) => Tool::Translate { items, from: Some(f), to: Some(at), copy, aim: Some(at), dots },
+                    (None, from) => Tool::Translate { items, from, to, copy, aim: None, dots },
+                };
             }
             Tool::PointPlane { perp, base } => {
                 let hit = self.pick_at(c);

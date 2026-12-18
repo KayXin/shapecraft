@@ -2563,7 +2563,7 @@ mod cut_tests {
         std::thread::spawn(move || {
             let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
             let ctx = egui::Context::default();
-            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let run = |ws: &mut Workspace, events: Vec<egui::Event>| {
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
                     events,
@@ -2613,7 +2613,7 @@ mod cut_tests {
             assert!(ws.apply_extrude(&t));
             ws.options_menu = Some(egui::pos2(400.0, 300.0));
             let ctx = egui::Context::default();
-            let mut run = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let run = |ws: &mut Workspace, events: Vec<egui::Event>| {
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
                     events,

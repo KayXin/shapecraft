@@ -357,6 +357,31 @@ impl Workspace {
                 self.copy_note(on);
             }
         }
+        // Translate: a "Copy" capsule halfway along the arrow from the start point (as observed, 26.230).
+        if let Tool::Translate { from: Some(f), to, aim, copy, .. } = &self.tool
+            && let Some(e) = to.or(*aim)
+            && let (Some(a), Some(b)) = (self.to_screen(*f), self.to_screen(e))
+            && (b - a).length() > 60.0
+        {
+            let copy = *copy;
+            let r = Rect::from_center_size(a + (b - a) * 0.5, vec2(36.0, 17.0));
+            let p = ui.painter();
+            p.rect_filled(r, radius(8), if copy { Tokens::accent() } else { Color32::WHITE });
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                crate::i18n::tr("Copy"),
+                theme::strong(10.0),
+                if copy { Color32::WHITE } else { paint::PILL_INK },
+            );
+            if ui.interact(r, ui.scope_id().with("translate-copy"), Sense::click()).clicked()
+                && let Tool::Translate { copy, .. } = &mut self.tool
+            {
+                *copy = !*copy;
+                let on = *copy;
+                self.copy_note(on);
+            }
+        }
         self.sketch_fillet_handle(ui);
         // A tool whose pull applied live (Extrude, Chamfer/Fillet, Shell, Offset Face…): Cancel takes the step back,
         // Done keeps it.
