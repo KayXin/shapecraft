@@ -2,6 +2,27 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.18-alpha
+**Big projects open without freezing and stay drawn up close.**
+### Changed
+- **Fillet and Chamfer can replace an existing round (ShapeCraft Extras).** With ShapeCraft Extras on, picking a side
+  edge of a rounded edge takes that round off and puts the new fillet or chamfer in its place, one edge or many, sharp
+  and rounded edges together; the ends of a round leave it on. Edges that won't round in one pass now go one after the
+  other, as doing them by hand does. Thanks [@jmtscaff](https://github.com/jmtscaff) (#189).
+
+### Fixed
+- **Opening a large project no longer freezes the window.** The project is read in the background behind an "Opening"
+  card with a Cancel button, so the system doesn't call ShapeCraft "not responding" while it loads. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#187).
+- **Zooming in close no longer makes the rest of a big project disappear.** The view now always reaches the farthest
+  shown body, however close you zoom in or whichever side you look from. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#186, #185).
+- **Extruding a sketch on a hidden body makes a new body** and leaves the hidden one as it was, instead of joining the
+  two. Thanks [@jgjd691995](https://github.com/jgjd691995) (#185).
+- **Typing an angle between chained lines keeps the shape closed.** The lines joined to the turned one come along, and
+  a locked line in the way refuses the angle instead of being pulled apart. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#188).
+
 ## 0.14.17-alpha
 **Plugins do several things at once, and double-clicked CAD files open in ShapeCraft.**
 ### New
