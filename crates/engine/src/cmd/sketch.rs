@@ -112,7 +112,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     }
                     let corners = [a, b, b + n * w, a + n * w];
                     let out = add_lines(s, p, [0, 1, 2, 3].map(|i| SketchEntity::Line { a: corners[i], b: corners[(i + 1) % 4] }))?;
-                    let out = hold_rectangle(s, out, false)?;
+                    let out = hold_rectangle(s, out)?;
                     return mark_start(s, p, out, Some(a));
                 }
                 let (a, b, start) = if p.has("center") {
@@ -128,7 +128,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 }
                 // Four lines, as the reference draws it: each side can be picked on its own.
                 let out = add_lines(s, p, SketchEntity::rectangle_lines(a, b))?;
-                let out = hold_rectangle(s, out, true)?;
+                let out = hold_rectangle(s, out)?;
                 mark_start(s, p, out, start)
             },
         },
@@ -1719,9 +1719,9 @@ fn hold_direction(s: &mut Session, out: Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Keeps four new lines a rectangle when one of them is dimensioned or dragged: corners joined, sides level and
-/// upright (`level`), or square to each other for a turned one.
-fn hold_rectangle(s: &mut Session, out: Value, level: bool) -> Result<Value> {
+/// Keeps four new lines a rectangle when one of them is dimensioned or dragged: corners joined and every corner
+/// square, so the rectangle can still turn.
+fn hold_rectangle(s: &mut Session, out: Value) -> Result<Value> {
     use shapecraft_doc::{Constraint as C, Element as El};
     let (Some(id), Some(ents)) = (out["sketch"].as_u64(), out["entities"].as_array()) else { return Ok(out) };
     let e: Vec<u32> = ents.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect();
@@ -1731,19 +1731,8 @@ fn hold_rectangle(s: &mut Session, out: Value, level: bool) -> Result<Value> {
     for (x, y) in [(e0, e1), (e1, e2), (e2, e3), (e3, e0)] {
         sketch.constraints.push(C::Coincident { a: El::Point { entity: x, index: 1 }, b: El::Point { entity: y, index: 0 } });
     }
-    if level {
-        sketch.constraints.extend([
-            C::Horizontal { a: side(e0) },
-            C::Vertical { a: side(e1) },
-            C::Horizontal { a: side(e2) },
-            C::Vertical { a: side(e3) },
-        ]);
-    } else {
-        sketch.constraints.extend([
-            C::Perpendicular { a: side(e0), b: side(e1) },
-            C::Parallel { a: side(e0), b: side(e2) },
-            C::Parallel { a: side(e1), b: side(e3) },
-        ]);
+    for (x, y) in [(e0, e1), (e1, e2), (e2, e3), (e3, e0)] {
+        sketch.constraints.push(C::Perpendicular { a: side(x), b: side(y) });
     }
     Ok(out)
 }
