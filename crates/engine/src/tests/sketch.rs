@@ -2674,3 +2674,23 @@ fn angle_on_a_chained_profile_keeps_its_corners() {
         }
     }
 }
+
+#[test]
+fn angle_refuses_to_move_a_locked_line_joined_at_the_turning_end() {
+    use shapecraft_doc::SketchEntity;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    let pts = [[0.0, 0.0], [10.0, 0.0], [13.0, 11.0], [30.0, 17.0]];
+    for i in 0..3 {
+        s.execute("line", &json!({"a": pts[i], "b": pts[i + 1], "hold": true})).unwrap();
+    }
+    let id = s.active_sketch.unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "entities": [2]})).unwrap();
+    let locked = s.doc.sketch(id).unwrap().entities[2].clone();
+    let r = s.execute("constrain", &json!({"kind": "angle", "value": 120, "entities": [0, 1]}));
+    assert!(r.is_err(), "the turn would pull the locked line along: {r:?}");
+    let sk = s.doc.sketch(id).unwrap();
+    assert_eq!(sk.entities[2], locked);
+    let (SketchEntity::Line { b, .. }, SketchEntity::Line { a, .. }) = (&sk.entities[1], &sk.entities[2]) else { panic!("not lines") };
+    assert!(b.distance(*a) < 1e-6, "the join to the locked line opened: {b:?} {a:?}");
+}

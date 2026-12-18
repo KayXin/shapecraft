@@ -946,6 +946,14 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
                     } else {
                         continue;
                     };
+                    // A locked element can't come along, and the join can't break.
+                    if p.distance(to) > eps
+                        && sketch.constraints.iter().any(|c| matches!(c, Constraint::Lock { entity } if *entity as usize == i))
+                    {
+                        return Err(EngineError::NotAvailable(
+                            "Angle can't be added: it conflicts with the sketch's other constraints".into(),
+                        ));
+                    }
                     if let Some(moved) = with_point(e, k, to) {
                         *e = moved;
                     }
