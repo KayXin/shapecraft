@@ -9,6 +9,10 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
   the app's icon, or pick ShapeCraft under "Open with"). It comes in as a project of its own, named after the file. On
   Windows and Linux, ShapeCraft is offered for these files without taking over the app they already open with.
   Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#182).
+- **Drag several picked sketch curves together.** With two or more curves picked, pressing on one of them moves them all
+  by the same amount, live, as far as their constraints allow; curves joined to them stretch to follow, the pick stays
+  and one Undo puts it back. **Select All (⌘A) in a sketch picks all its curves.** Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#184).
 ### Changed
 - **A plugin runs several actions at the same time.** Asking Generative Render for another picture while one is on its
   way no longer answers "still busy": up to eight run side by side, and more wait their turn. Cancel stops the ones
