@@ -677,3 +677,16 @@ fn a_large_projects_bodies_are_saved_in_parts() {
     assert!(project::load(kernel.as_ref(), &dir).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn select_all_in_a_sketch_picks_every_curve() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    assert_eq!(s.execute("select_all", &json!({})).unwrap().value["selected"], 0);
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("circle", &json!({"center": [30, 0], "radius": 5})).unwrap();
+    let n = s.active_sketch().unwrap().entities.len();
+    assert!(n >= 2);
+    assert_eq!(s.execute("select_all", &json!({})).unwrap().value["selected"], n as u64);
+    assert!(s.selection.iter().all(|p| matches!(p, Pick::SketchEntity { .. })));
+}

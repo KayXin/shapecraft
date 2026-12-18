@@ -78,6 +78,8 @@ pub enum When {
     Home,
     InProject,
     Bodies,
+    /// [`When::Bodies`], or a sketch is being edited.
+    BodiesOrSketching,
     TwoBodies,
     Selection,
     Sketching,
@@ -164,6 +166,7 @@ impl When {
             When::Home => !s.in_project,
             When::InProject => s.in_project,
             When::Bodies => s.in_project && s.bodies > 0,
+            When::BodiesOrSketching => s.in_project && (s.bodies > 0 || s.sketching),
             When::TwoBodies => s.in_project && s.bodies > 1,
             When::Selection => s.in_project && s.selection,
             When::Sketching => s.in_project && s.sketching,
@@ -271,7 +274,7 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 item("Paste", None, Ui(UiAction::Paste), InProject),
                 item("Delete", None, Command("delete"), Selection),
                 item("Rename", Some("CmdOrCtrl+R"), Ui(UiAction::Rename), Selection),
-                item("Select All", Some("CmdOrCtrl+A"), Command("select_all"), Bodies),
+                item("Select All", Some("CmdOrCtrl+A"), Command("select_all"), BodiesOrSketching),
                 item("Select Through...", Some("CmdOrCtrl+Shift+S"), Ui(UiAction::SelectThrough), Bodies),
                 item("Deselect All", Some("CmdOrCtrl+Shift+A"), Ui(UiAction::DeselectAll), Selection),
             ],
@@ -1167,6 +1170,13 @@ fn shortcut_text(accel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_all_is_enabled_while_sketching_with_no_bodies() {
+        let s = MenuState { in_project: true, bodies: 0, sketching: true, ..Default::default() };
+        assert!(When::BodiesOrSketching.holds(&s));
+        assert!(!When::BodiesOrSketching.holds(&MenuState { in_project: true, ..Default::default() }));
+    }
 
     #[test]
     fn the_window_menu_draws_and_takes_its_shortcuts() {

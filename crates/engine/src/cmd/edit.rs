@@ -298,12 +298,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             label: "Select All",
             menu: "Edit/Select All",
             shortcut: Some("⌘A"),
-            help: "Select every visible body",
+            help: "Select every curve of the open sketch, or every visible body",
             params: "{}",
             modifies: false,
             enabled: always,
             run: |s, _| {
-                s.selection = s.doc.bodies.iter().filter(|b| s.doc.item_shown(b.id)).map(|b| Pick::Body { body: b.id }).collect();
+                s.selection = match s.active_sketch.and_then(|id| s.doc.sketch(id)) {
+                    Some(sk) => (0..sk.entities.len() as u32).map(|entity| Pick::SketchEntity { sketch: sk.id, entity }).collect(),
+                    None => s.doc.bodies.iter().filter(|b| s.doc.item_shown(b.id)).map(|b| Pick::Body { body: b.id }).collect(),
+                };
                 Ok(json!({ "selected": s.selection.len() }))
             },
         },

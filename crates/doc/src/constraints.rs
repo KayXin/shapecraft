@@ -1353,6 +1353,103 @@ pub fn solve(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> 
     source_first(es, cs, pinned).or_else(|| solve_together(es, cs, pinned))
 }
 
+/// The sketch with the `selected` curves moved together by the offset nearest `want` that their constraints allow,
+/// and the curves joined to them settled. `None` when they can't move that way at all.
+///
+/// Only constraints between the selection and what can't move (the origin, a body's edges, locked curves) limit
+/// the offset; curves joined to the selection follow it through the solver.
+pub fn group_move(es: &[SketchEntity], cs: &[Constraint], selected: &BTreeSet<u32>, want: DVec2) -> Option<Vec<SketchEntity>> {
+    if !want.is_finite() {
+        return None;
+    }
+    let locked: BTreeSet<u32> = cs.iter().filter_map(|c| if let Constraint::Lock { entity } = c { Some(*entity) } else { None }).collect();
+    if !locked.is_disjoint(selected) {
+        return None;
+    }
+    let on_selection = |e: Element| match e {
+        Element::Center { lines } => lines.iter().all(|k| selected.contains(k)),
+        e => !e.is_fixed() && selected.contains(&e.entity()),
+    };
+    let anchors: Vec<&Constraint> = cs
+        .iter()
+        .filter(|c| {
+            let els = c.elements();
+            let fixed = |e: &Element| e.is_fixed() || locked.contains(&e.entity());
+            // Ties within the selection move with it and can't hold it back.
+            els.iter().any(|e| on_selection(*e)) && els.iter().any(fixed) && els.iter().all(|e| on_selection(*e) || fixed(e))
+        })
+        .collect();
+    let moved = |d: DVec2| -> Option<Vec<SketchEntity>> {
+        let m = glam::DAffine2::from_translation(d);
+        es.iter()
+            .enumerate()
+            .map(|(k, e)| {
+                if !selected.contains(&(k as u32)) {
+                    return Some(e.clone());
+                }
+                match crate::sketch_ops::transform(e, m).as_slice() {
+                    [one] => Some(one.clone()),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let misfit = |d: DVec2| -> Option<Vec<f64>> {
+        let at = moved(d)?;
+        Some(anchors.iter().filter_map(|c| residuals(&at, c)).flatten().collect())
+    };
+    let size = es.iter().flat_map(points).fold(1.0f64, |m, q| m.max(q.length())).max(want.length());
+    // ponytail: Gauss-Newton on the two offset numbers, ≤ 20 steps; enough for the axis, origin and edge ties a
+    // drag meets. Damped so a direction nothing holds stays as wanted.
+    let norm = |r: Vec<f64>| r.iter().map(|x| x * x).sum::<f64>().sqrt();
+    // What the ties already miss by before the move (a solved or loaded sketch is rarely exact).
+    let leftover = norm(misfit(DVec2::ZERO)?);
+    let mut d = want;
+    for _ in 0..20 {
+        let r = misfit(d)?;
+        if r.is_empty() {
+            break;
+        }
+        let h = 1e-6 * size;
+        let (rx, ry) = (misfit(d + DVec2::X * h)?, misfit(d + DVec2::Y * h)?);
+        let (mut a, mut b, mut c, mut gx, mut gy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for ((r0, x), y) in r.iter().zip(&rx).zip(&ry) {
+            let (jx, jy) = ((x - r0) / h, (y - r0) / h);
+            a += jx * jx;
+            b += jx * jy;
+            c += jy * jy;
+            gx += jx * r0;
+            gy += jy * r0;
+        }
+        let damp = 1e-12 * (a + c).max(1e-300);
+        let (a, c) = (a + damp, c + damp);
+        let det = a * c - b * b;
+        if !det.is_finite() || det.abs() < 1e-300 {
+            return None;
+        }
+        let step = DVec2::new(c * gx - b * gy, a * gy - b * gx) / det;
+        d -= step;
+        if !d.is_finite() {
+            return None;
+        }
+        if step.length() <= 1e-12 * size {
+            break;
+        }
+    }
+    if norm(misfit(d)?) > leftover.max(1e-6 * size) {
+        return None;
+    }
+    // Held where it is: exactly as it was, so the drag adds no step.
+    if d.length() <= 1e-9 * size {
+        return Some(es.to_vec());
+    }
+    let out = moved(d)?;
+    if error(&out, cs) <= error(es, cs) + 1e-7 * size {
+        return Some(out);
+    }
+    solve(&out, cs, selected)
+}
+
 /// Solves with each offset's source leading: the sketch settles as if the offsets weren't there, then the copies
 /// follow. `None` without offsets, or when a source has to give way too.
 fn source_first(es: &[SketchEntity], cs: &[Constraint], pinned: &BTreeSet<u32>) -> Option<Vec<SketchEntity>> {
@@ -1815,6 +1912,98 @@ mod tests {
     fn edge(a: [f64; 2], b: [f64; 2]) -> Element {
         let e = SketchEntity::Line { a: a.into(), b: b.into() };
         Element::BodyEdge { body: ItemId(1), edge: 3, shape: EdgeShape::of(&e).unwrap() }
+    }
+
+    /// A 10 × 6 rectangle of four lines from the origin, its corners joined, and an ellipse at (30, 3) as entity 4.
+    fn rect_and_ellipse() -> (Vec<SketchEntity>, Vec<Constraint>) {
+        let mut es = SketchEntity::rectangle_lines(DVec2::ZERO, DVec2::new(10.0, 6.0)).to_vec();
+        es.push(SketchEntity::Ellipse { center: DVec2::new(30.0, 3.0), rx: 4.0, ry: 2.0, angle: 0.5 });
+        let cs = (0..4)
+            .map(|i| Constraint::Coincident {
+                a: Element::Point { entity: i, index: 1 },
+                b: Element::Point { entity: (i + 1) % 4, index: 0 },
+            })
+            .collect();
+        (es, cs)
+    }
+
+    fn moved_by(before: &SketchEntity, after: &SketchEntity) -> Vec<DVec2> {
+        points(before).iter().zip(points(after)).map(|(a, b)| b - *a).collect()
+    }
+
+    fn all(n: u32) -> BTreeSet<u32> {
+        (0..n).collect()
+    }
+
+    #[test]
+    fn a_free_group_moves_the_whole_way() {
+        let (es, cs) = rect_and_ellipse();
+        let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0)).unwrap();
+        for (a, b) in es.iter().zip(&out) {
+            assert!(moved_by(a, b).iter().all(|d| d.distance(DVec2::new(5.0, 7.0)) < 1e-9), "{a:?} → {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_held_on_the_vertical_axis_only_slides_up_and_down() {
+        let (es, mut cs) = rect_and_ellipse();
+        cs.push(Constraint::VerticalPoints { a: Element::Point { entity: 0, index: 0 }, b: Element::Origin { u: 0, v: 0 } });
+        let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0)).unwrap();
+        for (a, b) in es.iter().zip(&out) {
+            assert!(moved_by(a, b).iter().all(|d| d.distance(DVec2::new(0.0, 7.0)) < 1e-9), "{a:?} → {b:?}");
+        }
+        assert!(matches!(out[4], SketchEntity::Ellipse { center, .. } if center.distance(DVec2::new(30.0, 10.0)) < 1e-9));
+    }
+
+    #[test]
+    fn unselected_sides_stretch_to_follow() {
+        let (mut es, cs) = rect_and_ellipse();
+        es.truncate(4);
+        let selected: BTreeSet<u32> = [2, 3].into();
+        let out = group_move(&es, &cs, &selected, DVec2::new(-2.0, 3.0)).unwrap();
+        for k in [2, 3] {
+            assert!(moved_by(&es[k], &out[k]).iter().all(|d| d.distance(DVec2::new(-2.0, 3.0)) < 1e-9), "{:?}", out[k]);
+        }
+        assert!(error(&out, &cs) < 1e-6, "the corners still meet");
+        assert_ne!(out[0], es[0]);
+        assert_ne!(out[1], es[1]);
+    }
+
+    #[test]
+    fn a_locked_member_or_one_held_on_the_origin_keeps_the_group_still() {
+        let (es, mut cs) = rect_and_ellipse();
+        cs.push(Constraint::Lock { entity: 4 });
+        assert!(group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0)).is_none());
+        let (es, mut cs) = rect_and_ellipse();
+        cs.push(Constraint::Coincident { a: Element::Point { entity: 0, index: 0 }, b: Element::Origin { u: 0, v: 0 } });
+        let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0));
+        assert!(out.is_none_or(|out| out == es), "exactly as it was, so the drag adds no step");
+    }
+
+    #[test]
+    fn a_group_whose_own_constraints_are_a_hair_off_still_moves() {
+        let (mut es, mut cs) = rect_and_ellipse();
+        // The bottom side a millionth out of level, as a solved or loaded sketch can be.
+        if let SketchEntity::Line { b, .. } = &mut es[0] {
+            b.y += 1e-6;
+        }
+        cs.push(Constraint::Horizontal { a: Element::Segment { entity: 0, index: 0 } });
+        let out = group_move(&es, &cs, &all(5), DVec2::new(5.0, 7.0)).unwrap();
+        for (a, b) in es.iter().zip(&out) {
+            assert!(moved_by(a, b).iter().all(|d| d.distance(DVec2::new(5.0, 7.0)) < 1e-9), "{a:?} → {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_with_text_and_spline_translates() {
+        let es = vec![
+            SketchEntity::Text { origin: DVec2::new(1.0, 1.0), text: "Hi".into(), size: 5.0, angle: 0.0, font: None },
+            SketchEntity::Spline { points: vec![DVec2::ZERO, DVec2::new(3.0, 4.0), DVec2::new(6.0, 0.0)] },
+        ];
+        let out = group_move(&es, &[], &all(2), DVec2::new(1.0, 2.0)).unwrap();
+        for (a, b) in es.iter().zip(&out) {
+            assert!(moved_by(a, b).iter().all(|d| d.distance(DVec2::new(1.0, 2.0)) < 1e-9), "{a:?} → {b:?}");
+        }
     }
 
     #[test]
