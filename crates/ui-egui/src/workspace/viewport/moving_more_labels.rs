@@ -317,7 +317,8 @@ fn a_picked_arcs_radius_is_painted_where_it_takes_clicks() {
             ws.just_drawn = std::mem::take(&mut ws.session.selection);
         }
         if moved {
-            drag_radius(&ctx, &mut ws, DVec2::new(14.0, 12.0));
+            // Clear of the right column's labels, whose key chips are wider off a Mac ("Ctrl" for ⌘).
+            drag_radius(&ctx, &mut ws, DVec2::new(7.0, 15.0));
         }
         let at = movable(&ws, DimKind::Radius).center;
         assert!(painted_at(&ctx, &mut ws, at), "{just_drawn} {moved}: not painted at {at:?}");
