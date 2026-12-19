@@ -116,7 +116,8 @@ fn run(lines: &[Value], out: Option<&Path>, outcome: &mut Outcome) -> Result<()>
         open: None,
         new_project: false,
         native_menu: false,
-        settings_file: None,
+        // Preferences are saved only to a file given in SHAPECRAFT_SETTINGS, never to the installed app's.
+        settings_file: std::env::var_os("SHAPECRAFT_SETTINGS").filter(|v| !v.is_empty()).map(PathBuf::from),
         hosted: false,
     };
     shapecraft_ui::app_log::install_in_memory();
