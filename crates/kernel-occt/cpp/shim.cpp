@@ -3757,7 +3757,7 @@ int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double dista
     const double reach = 2.0 * std::abs(distance) + 1.0;
     Bnd_Box box;
     BRepBndLib::Add(s->shape, box);
-    const double far = 4.0 * std::sqrt(box.SquareExtent()) + 10.0 * reach;
+    const double extent = 4.0 * std::sqrt(box.SquareExtent()) + 10.0 * reach;
     TopoDS_Shape all;
     for (const Patch& p : patches) {
       // A point inside the patch (the first of a grid over its parameter box, from the middle outwards, that lies
@@ -3829,8 +3829,8 @@ int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double dista
         Handle(Geom_OffsetSurface) off = new Geom_OffsetSurface(BRep_Tool::Surface(grown), way * distance);
         BRepBuilderAPI_MakeFace mf(off, g0, g1, h0, h1, 1.0e-6);
         if (!mf.IsDone()) continue;
-        BRepExtrema_DistShapeShape near(BRepBuilderAPI_MakeVertex(level).Vertex(), mf.Face());
-        if (near.IsDone() && near.Value() < std::abs(distance) * 0.5) {
+        BRepExtrema_DistShapeShape gap(BRepBuilderAPI_MakeVertex(level).Vertex(), mf.Face());
+        if (gap.IsDone() && gap.Value() < std::abs(distance) * 0.5) {
           moved = mf.Face();
           break;
         }
@@ -3854,7 +3854,7 @@ int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double dista
         gp_Pnt o;
         gp_Dir nd;
         if (!plane_of(rim.second, o, nd)) continue;
-        BRepBuilderAPI_MakeFace wide(gp_Pln(o, nd), -far, far, -far, far);
+        BRepBuilderAPI_MakeFace wide(gp_Pln(o, nd), -extent, extent, -extent, extent);
         if (!wide.IsDone()) return fail(cant);
         BRepPrimAPI_MakeHalfSpace beyond(wide.Face(), o.Translated(gp_Vec(nd)));
         BRepAlgoAPI_Cut trim(part, beyond.Solid());
