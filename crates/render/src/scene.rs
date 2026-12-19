@@ -101,6 +101,8 @@ pub enum Overlay {
         p: DVec3,
         color: Rgba,
         joined: bool,
+        /// A locked point has no soft disc.
+        locked: bool,
     },
     Fill {
         tris: Vec<[DVec3; 3]>,
@@ -592,8 +594,10 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
             Overlay::Dot { p, color, size } => {
                 out.dots.push(Dot { p: *p, color: *color, size: size.abs(), ring: if *size < 0.0 { 1.6 } else { 0.0 }, flat: false });
             }
-            Overlay::PickedPoint { p, color, joined } => {
-                out.dots.push(Dot { p: *p, color: c.sketch_selected.with_alpha(SOFT), size: 17.5, ring: 0.0, flat: true });
+            Overlay::PickedPoint { p, color, joined, locked } => {
+                if !locked {
+                    out.dots.push(Dot { p: *p, color: c.sketch_selected.with_alpha(SOFT), size: 17.5, ring: 0.0, flat: true });
+                }
                 let (size, ring) = if *joined { JOINED } else { (POINT, 0.0) };
                 out.sketch_dot(*p, *color, size, ring, c);
             }
@@ -693,6 +697,20 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
             c.sketch_line
         };
         let point_color = if active && scene.defined.get(i).copied().unwrap_or(false) { DEFINED } else { c.sketch_point };
+        // A locked point keeps its shape and turns green.
+        let locked_color = |index: usize, color: Rgba| {
+            if shapecraft_doc::constraints::locked_at(
+                &sketch.entities,
+                &sketch.constraints,
+                shapecraft_doc::Element::Point { entity: i as u32, index: index as u32 },
+            )
+            .is_some()
+            {
+                DEFINED
+            } else {
+                color
+            }
+        };
         let width = if color == c.sketch_selected || color == c.sketch_hover { 2.0 } else { 1.5 };
         // Construction geometry is drawn dash and dot.
         let construction = sketch.construction.contains(&(i as u32));
@@ -720,23 +738,25 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
             // 26.200 (s11-030/031): a line's free end is a dot, an end joined to another curve a hollow ring, and
             // its midpoint a small purple dot.
             if let shapecraft_doc::SketchEntity::Line { a, b } = *e {
-                for p in [a, b] {
+                for (index, p) in [a, b].into_iter().enumerate() {
                     let joined = sketch.entities.iter().enumerate().any(|(j, o)| j != i && o.ends().iter().any(|q| q.distance(p) < 1e-7));
                     let (size, ring) = if joined { JOINED } else { (POINT, 0.0) };
-                    out.sketch_dot(plane.to_world(p), point_color, size, ring, c);
+                    out.sketch_dot(plane.to_world(p), locked_color(index, point_color), size, ring, c);
                 }
                 out.sketch_dot(plane.to_world((a + b) / 2.0), Rgba::hex(0xb266ff), MIDDLE, 0.0, c);
             } else if let shapecraft_doc::SketchEntity::Polygon { center, radius, sides, angle, .. } = *e {
                 // Corners join two sides: rings, like joined line ends; the middle a dot.
                 let corners = shapecraft_doc::SketchEntity::polygon_points(center, radius, sides, angle);
-                for (p, q) in corners.iter().zip(corners.iter().cycle().skip(1)) {
-                    out.sketch_dot(plane.to_world(*p), point_color, JOINED.0, JOINED.1, c);
+                for (k, (p, q)) in corners.iter().zip(corners.iter().cycle().skip(1)).enumerate() {
+                    out.sketch_dot(plane.to_world(*p), locked_color(k + 1, point_color), JOINED.0, JOINED.1, c);
                     out.sketch_dot(plane.to_world(p.midpoint(*q)), Rgba::hex(0xb266ff), MIDDLE, 0.0, c);
                 }
-                out.sketch_dot(plane.to_world(center), point_color, POINT, 0.0, c);
+                out.sketch_dot(plane.to_world(center), locked_color(0, point_color), POINT, 0.0, c);
             } else {
+                let own = shapecraft_doc::constraints::points(e);
                 for p in key_points(e) {
-                    out.sketch_dot(plane.to_world(p), point_color, POINT, 0.0, c);
+                    let color = own.iter().position(|q| q.distance(p) < 1e-9).map_or(point_color, |index| locked_color(index, point_color));
+                    out.sketch_dot(plane.to_world(p), color, POINT, 0.0, c);
                 }
             }
             // A rectangle picked whole shows one orange point at its middle, with a soft ring, else a plain
@@ -751,7 +771,9 @@ fn sketch_geometry(out: &mut Built, scene: &SceneInput, sketch: &Sketch, active:
                         out.dots.push(Dot { p: m, color: c.selected_pre.with_alpha(SOFT), size: 17.5, ring: 0.0, flat: true });
                         out.sketch_dot(m, c.selected_pre, POINT, 0.0, c);
                     } else {
-                        out.sketch_dot(m, point_color, POINT, 0.0, c);
+                        let el = shapecraft_doc::Element::Center { lines: lp };
+                        let locked = shapecraft_doc::constraints::locked_at(&sketch.entities, &sketch.constraints, el).is_some();
+                        out.sketch_dot(m, if locked { DEFINED } else { point_color }, POINT, 0.0, c);
                     }
                 }
             } else if selected
@@ -1243,6 +1265,66 @@ mod tests {
         assert!((spacing(at(0.02), Some(5.0)) - 5.0).abs() < 1e-9, "zoomed in, still 5 mm");
         assert!((spacing(at(1.0), Some(1.0)) - 10.0).abs() < 1e-9, "1 mm under 2 px: only the major lines");
         assert!(spacing(at(10.0), Some(1.0)).is_infinite(), "even those under 2 px: no grid");
+    }
+
+    /// A sketch of the given lines, open for editing, with the points in `locks` locked.
+    fn locked_doc(lines: &[(DVec2, DVec2)], locks: &[(u32, u32, DVec2)]) -> (Document, ItemId) {
+        let mut doc = shapecraft_doc::Document::new("t");
+        let id = doc.alloc_id();
+        let mut sk = Sketch::new(id, "S".into(), SketchPlane::XY, None);
+        sk.entities = lines.iter().map(|&(a, b)| SketchEntity::Line { a, b }).collect();
+        sk.constraints = locks
+            .iter()
+            .map(|&(entity, index, at)| shapecraft_doc::Constraint::LockPoint { a: shapecraft_doc::Element::Point { entity, index }, at })
+            .collect();
+        doc.sketches.push(sk);
+        (doc, id)
+    }
+
+    fn dots_at(built: &Built, at: DVec2) -> Vec<Dot> {
+        built.dots.iter().filter(|d| d.p.distance(DVec3::new(at.x, at.y, 0.0)) < 1e-9).copied().collect()
+    }
+
+    fn built_of(scene: &SceneInput) -> Built {
+        build(scene, &Camera::standard(crate::StandardView::Top, DVec3::ZERO, 50.0), DVec2::new(800.0, 600.0))
+    }
+
+    #[test]
+    fn a_locked_free_end_is_a_green_dot() {
+        let (a, b) = (DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0));
+        let (doc, id) = locked_doc(&[(a, b)], &[(0, 0, a)]);
+        let c = SceneColors::default();
+        let built = built_of(&scene_of(&doc, id, &[]));
+        let locked = dots_at(&built, a);
+        assert!(locked.iter().any(|d| d.color == DEFINED && d.size == POINT && d.ring == 0.0), "{locked:?}");
+        let free = dots_at(&built, b);
+        assert!(free.iter().any(|d| d.color == c.sketch_point), "{free:?}");
+    }
+
+    #[test]
+    fn a_locked_joined_corner_is_a_green_ring() {
+        let (a, m, b) = (DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(10.0, 10.0));
+        let (doc, id) = locked_doc(&[(a, m), (m, b)], &[(0, 1, m)]);
+        let built = built_of(&scene_of(&doc, id, &[]));
+        let at = dots_at(&built, m);
+        assert!(at.iter().any(|d| d.color == DEFINED && d.size == JOINED.0 && d.ring == JOINED.1), "{at:?}");
+    }
+
+    #[test]
+    fn a_selected_locked_point_has_no_halo() {
+        let (a, b) = (DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0));
+        let (doc, id) = locked_doc(&[(a, b)], &[(0, 0, a)]);
+        let orange = Rgba::hex(0xfaa84b);
+        let overlays =
+            |p: DVec2, locked: bool| vec![Overlay::PickedPoint { p: DVec3::new(p.x, p.y, 0.0), color: orange, joined: false, locked }];
+        let halo = |built: &Built, p: DVec2| dots_at(built, p).iter().any(|d| d.flat && d.color.3 == SOFT);
+        let o = overlays(a, true);
+        let built = built_of(&SceneInput { overlays: &o, ..scene_of(&doc, id, &[]) });
+        assert!(dots_at(&built, a).iter().any(|d| d.color == orange), "orange dot");
+        assert!(!halo(&built, a), "no halo on a locked point");
+        let o = overlays(b, false);
+        let built = built_of(&SceneInput { overlays: &o, ..scene_of(&doc, id, &[]) });
+        assert!(halo(&built, b), "a free point keeps its halo");
     }
 
     /// A circle is many short pieces: each takes the pattern up where the one before it stopped.

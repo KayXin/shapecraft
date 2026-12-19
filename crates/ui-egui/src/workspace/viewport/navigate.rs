@@ -151,6 +151,7 @@ impl Workspace {
         self.side_drag.is_some()
             || self.print.drag.is_some()
             || self.curve_drag.is_some()
+            || self.refused_drag
             || self.label_drag.is_some()
             // Trim: a drag trims (continuous trimming), it doesn't orbit or box.
             || self.trim_drag.is_some()

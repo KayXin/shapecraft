@@ -366,6 +366,16 @@ impl Workspace {
             let _ = self.run("disconnect", json!({ "sketch": sketch.0, "points": [[entity, index]] }));
             return;
         }
+        if let Some((r, _, el, locked)) = self.lock_button()
+            && r.contains(c)
+        {
+            if locked {
+                let _ = self.run("unlock", json!({ "entities": [], "elements": [el] }));
+            } else if self.run("constrain", json!({ "kind": "lock", "entities": [], "elements": [el] })).is_some() {
+                self.session.selection.clear();
+            }
+            return;
+        }
         // A constraint badge: select it (Delete removes it).
         if let Some((_, sketch, i, _)) = self.constraint_badges().into_iter().find(|b| b.0.contains(c)) {
             self.selected_constraint = Some((sketch, i));

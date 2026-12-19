@@ -12,6 +12,12 @@ use shapecraft_doc::{EdgeShape, ItemId, Pick, SketchEntity};
 use super::Workspace;
 use crate::theme::{self, Tokens, radius};
 
+/// The buttons under a picked point (link, padlock): their size, how far below the point their centers sit, and how
+/// far to either side each of a pair sits, so the two almost touch.
+pub(super) const POINT_BUTTON: f32 = 18.0;
+pub(super) const POINT_BUTTON_BELOW: f32 = 42.0;
+pub(super) const POINT_BUTTON_PAIR: f32 = 9.5;
+
 /// The column's constraint chips: label, shortcut, and the `constrain` kind (or another command).
 pub const CHIPS: [(&str, &str, &str); 12] = [
     ("Parallel", "⇧A", "parallel"),
@@ -54,11 +60,23 @@ impl Workspace {
             .count()
     }
 
-    /// Every picked element is locked (Lock then reads Unlock).
+    /// The picked curves and points of the active sketch that Lock and Unlock act on.
+    pub(super) fn picked_lock_items(&self) -> (Vec<u32>, Vec<Element>) {
+        let curves = self.picked_elements().into_iter().map(|(e, _)| e).collect();
+        let Some(sk) = self.session.active_sketch() else { return (Vec::new(), Vec::new()) };
+        // The origin is fixed already, so it is never locked.
+        let points =
+            self.session.selection.iter().filter_map(|p| p.point_element(sk)).filter(|el| !matches!(el, Element::Origin { .. })).collect();
+        (curves, points)
+    }
+
+    /// Something is picked and every picked curve and point is locked (Lock then reads Unlock).
     pub(super) fn picked_all_locked(&self) -> bool {
-        let picked = self.picked_elements();
+        let (curves, points) = self.picked_lock_items();
         let Some(sk) = self.session.active_sketch() else { return false };
-        !picked.is_empty() && picked.iter().all(|(e, _)| sk.constraints.contains(&Constraint::Lock { entity: *e }))
+        (!curves.is_empty() || !points.is_empty())
+            && curves.iter().all(|e| sk.constraints.contains(&Constraint::Lock { entity: *e }))
+            && points.iter().all(|el| constraints::locked_at(&sk.entities, &sk.constraints, *el).is_some())
     }
 
     fn point_is_held(&self, pick: &Pick) -> bool {
@@ -81,7 +99,25 @@ impl Workspace {
         let sk = self.session.active_sketch()?;
         let point = constraints::point_of(&sk.entities, Element::Point { entity: *entity, index: *index })?;
         let at = self.to_screen(sk.plane.to_world(point))?;
-        Some((Rect::from_center_size(at + vec2(0.0, 34.0), vec2(22.0, 22.0)), *sketch, *entity, *index))
+        // Beside the padlock, which is shown for every point.
+        Some((point_button(at + vec2(-POINT_BUTTON_PAIR, POINT_BUTTON_BELOW)), *sketch, *entity, *index))
+    }
+
+    /// The padlock button under the one picked point or rectangle center: its rect, the sketch, the point, and
+    /// whether the point is locked. Shown under the same conditions as the link button.
+    pub(super) fn lock_button(&self) -> Option<(Rect, ItemId, Element, bool)> {
+        if !matches!(self.tool, super::tools::Tool::Idle) || self.dragging_handle() || self.sketch_drag.is_some() || self.area.is_some() {
+            return None;
+        }
+        let [pick @ (Pick::SketchPoint { sketch, .. } | Pick::SketchCenter { sketch, .. })] = self.session.selection.as_slice() else {
+            return None;
+        };
+        let sk = self.session.active_sketch()?;
+        let el = pick.point_element(sk)?;
+        let at = self.to_screen(sk.plane.to_world(constraints::point_of(&sk.entities, el)?))?;
+        let dx = if self.link_button().is_some() { POINT_BUTTON_PAIR } else { 0.0 };
+        let locked = constraints::locked_at(&sk.entities, &sk.constraints, el).is_some();
+        Some((point_button(at + vec2(dx, POINT_BUTTON_BELOW)), *sketch, el, locked))
     }
 
     /// Whether a chip applies to what's selected (the reference greys the rest out).
@@ -107,7 +143,11 @@ impl Workspace {
         }
         match kind {
             "disconnect" => n >= 1 || self.session.selection.iter().any(|p| self.point_is_held(p)),
-            "lock" | "make_construction" => n >= 1,
+            "lock" => {
+                let (curves, points) = self.picked_lock_items();
+                !curves.is_empty() || !points.is_empty()
+            }
+            "make_construction" => n >= 1,
             "horizontal_vertical" => {
                 (n >= 1 && picked.iter().all(|(_, e)| matches!(e, SketchEntity::Line { .. })))
                     || (n == 0 && self.picked_sketch_points() == 2)
@@ -145,25 +185,15 @@ impl Workspace {
             "make_construction" => {
                 let _ = self.run("make_construction", json!({}));
             }
-            "lock" if self.picked_all_locked() => {
-                // Unlock: drop the picked elements' locks (from the end, so the indices hold).
-                let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
-                let Some(sk) = self.session.active_sketch() else { return };
-                let mut locks: Vec<usize> = sk
-                    .constraints
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| matches!(c, Constraint::Lock { entity } if picked.contains(entity)))
-                    .map(|(i, _)| i)
-                    .collect();
-                locks.reverse();
-                for i in locks {
-                    let _ = self.run("delete_constraint", json!({ "index": i }));
-                }
-            }
             "lock" => {
-                let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
-                let _ = self.run("constrain", json!({ "kind": "lock", "entities": picked }));
+                let (entities, elements) = self.picked_lock_items();
+                let command = if self.picked_all_locked() { "unlock" } else { "constrain" };
+                let params = if command == "unlock" {
+                    json!({ "entities": entities, "elements": elements })
+                } else {
+                    json!({ "kind": "lock", "entities": entities, "elements": elements })
+                };
+                let _ = self.run(command, params);
             }
             // Two points: they line up.
             "horizontal_vertical" if self.picked_elements().is_empty() => {
@@ -202,7 +232,7 @@ impl Workspace {
         // Body edge marks show as soon as a point links. Other marks follow Always Show Constraints.
         let picked: Vec<u32> = self.picked_elements().into_iter().map(|(e, _)| e).collect();
         let all = self.settings.always_show_constraints;
-        // Driving dimensions show as dimensions, not badges.
+        // Driving dimensions show as dimensions, not badges. A locked point shows by its green, and its padlock unlocks it.
         for (i, c) in sk.constraints.iter().enumerate().filter(|(_, c)| {
             !matches!(
                 c,
@@ -210,6 +240,7 @@ impl Workspace {
                     | Constraint::Radius { .. }
                     | Constraint::Angle { .. }
                     | Constraint::PointDistance { .. }
+                    | Constraint::LockPoint { .. }
                     | Constraint::Coincident { b: Element::BodyCorner { .. }, .. }
             )
         }) {
@@ -279,10 +310,28 @@ impl Workspace {
         {
             let fill = if hover.is_some_and(|p| r.contains(p)) { theme::c(0x4a4a4e) } else { theme::c(0x2c2c2f) };
             painter.rect_filled(r, radius(4), fill);
-            painter.rect_stroke(r, radius(4), Stroke::new(1.0, theme::c(0x5a5a5e)), egui::StrokeKind::Inside);
-            crate::icons::paint(painter, r.shrink(3.0), crate::icons::Icon::Disconnect, Color32::WHITE);
+            crate::icons::paint(painter, r.shrink(2.0), crate::icons::Icon::Disconnect, Color32::WHITE);
+        }
+        if let Some((r, _, _, locked)) = self.lock_button()
+            && !painter.ctx().input(|i| i.pointer.any_down() && i.pointer.is_decidedly_dragging())
+        {
+            let hot = hover.is_some_and(|p| r.contains(p));
+            // Under the pointer the padlock darkens, almost to the canvas (the link button lightens instead).
+            painter.rect_filled(r, radius(4), if hot { theme::c(0x1e1e20) } else { theme::c(0x2c2c2f) });
+            crate::icons::paint(painter, r.shrink(2.0), padlock_icon(locked, hot), Color32::WHITE);
         }
     }
+}
+
+/// A button under a picked point, centered at `c`: a small borderless dark square.
+fn point_button(c: Pos2) -> Rect {
+    Rect::from_center_size(c, vec2(POINT_BUTTON, POINT_BUTTON))
+}
+
+/// The padlock's glyph: its state, or while the pointer is over it what a click will make it.
+pub(super) fn padlock_icon(locked: bool, hovered: bool) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    if locked != hovered { Icon::Lock } else { Icon::Unlock }
 }
 
 /// A small drawing of the constraint's kind.
@@ -346,7 +395,7 @@ fn glyph(p: &egui::Painter, r: Rect, c: &Constraint) {
                 Stroke::NONE,
             ));
         }
-        Constraint::Lock { .. } => {
+        Constraint::Lock { .. } | Constraint::LockPoint { .. } => {
             let body = Rect::from_min_max(pos2(l + 1.0, cy - 0.5), pos2(rt - 1.0, b));
             p.rect_filled(body, radius(1), Color32::WHITE);
             p.add(Shape::line(

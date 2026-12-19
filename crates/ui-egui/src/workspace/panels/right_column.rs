@@ -290,8 +290,8 @@ impl Workspace {
             let unlock = self.picked_all_locked();
             let def = |i: usize| -> ToolDef {
                 let (label, keys, kind) = rows[i];
-                let label = if kind == "lock" && unlock { "Unlock" } else { label };
-                ToolDef { icon: icons[i], label, sub: None, keys, action: Action::Soon, flyout: false }
+                let (label, icon) = if kind == "lock" && unlock { ("Unlock", Icon::Unlock) } else { (label, icons[i]) };
+                ToolDef { icon, label, sub: None, keys, action: Action::Soon, flyout: false }
             };
             let settings =
                 ToolDef { icon: Icon::Gear, label: "Constraint Settings", sub: None, keys: "", action: Action::Soon, flyout: false };

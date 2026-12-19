@@ -201,6 +201,8 @@ pub enum Icon {
     DistHorizontal,
     DistVertical,
     Lock,
+    /// The open padlock: the Lock body with its shackle lifted on the right.
+    Unlock,
     MakeConstruction,
     DisplayCurvature,
     Screenshot,
@@ -1794,6 +1796,13 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.arc(12.0, 10.0, 4.0, 180.0, 360.0);
             pen.line(&[(8.0, 10.0), (8.0, 12.0)]);
             pen.line(&[(16.0, 10.0), (16.0, 12.0)]);
+            painter.add(Shape::rect_filled(Rect::from_min_max(pen.at(6.0, 11.5), pen.at(18.0, 20.5)), 2.0 * pen.s, color));
+        }
+        // The shackle raised: its left leg still in the body, its right end clear of it.
+        Unlock => {
+            pen.arc(12.0, 7.5, 4.0, 180.0, 360.0);
+            pen.line(&[(8.0, 7.5), (8.0, 12.0)]);
+            pen.line(&[(16.0, 7.5), (16.0, 9.0)]);
             painter.add(Shape::rect_filled(Rect::from_min_max(pen.at(6.0, 11.5), pen.at(18.0, 20.5)), 2.0 * pen.s, color));
         }
         // A filled page, its corner turned down, with a dark cube on it (as observed).

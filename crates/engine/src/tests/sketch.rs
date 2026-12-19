@@ -3011,3 +3011,158 @@ fn angle_refuses_to_move_a_locked_line_joined_at_the_turning_end() {
     let (SketchEntity::Line { b, .. }, SketchEntity::Line { a, .. }) = (&sk.entities[1], &sk.entities[2]) else { panic!("not lines") };
     assert!(b.distance(*a) < 1e-6, "the join to the locked line opened: {b:?} {a:?}");
 }
+
+fn lock_kinds(s: &Session) -> (usize, usize) {
+    use shapecraft_doc::Constraint;
+    let cs = &s.active_sketch().unwrap().constraints;
+    (
+        cs.iter().filter(|c| matches!(c, Constraint::Lock { .. })).count(),
+        cs.iter().filter(|c| matches!(c, Constraint::LockPoint { .. })).count(),
+    )
+}
+
+#[test]
+fn locking_a_point_and_a_line_together_is_one_step() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1], "elements": [{"kind": "point", "entity": 0, "index": 0}]})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 1));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 0));
+}
+
+#[test]
+fn locking_again_adds_only_what_was_free() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    let a = json!({"kind": "point", "entity": 0, "index": 0});
+    let b = json!({"kind": "point", "entity": 0, "index": 1});
+    s.execute("constrain", &json!({"kind": "lock", "elements": [a]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [a, b]})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 2));
+    let err = s.execute("constrain", &json!({"kind": "lock", "elements": [a, b]})).unwrap_err();
+    assert!(err.to_string().contains("already locked"), "{err}");
+}
+
+#[test]
+fn unlock_frees_points_and_curves_in_one_step() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let a = json!({"kind": "point", "entity": 0, "index": 0});
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1], "elements": [a]})).unwrap();
+    s.execute("unlock", &json!({"entities": [1], "elements": [a]})).unwrap();
+    assert_eq!(lock_kinds(&s), (0, 0));
+    let err = s.execute("unlock", &json!({"entities": [1], "elements": [a]})).unwrap_err();
+    assert!(err.to_string().contains("not locked"), "{err}");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 1));
+}
+
+#[test]
+fn a_length_that_would_move_a_locked_point_is_refused() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [10, 0]})).unwrap();
+    let ends = [json!({"kind": "point", "entity": 0, "index": 0}), json!({"kind": "point", "entity": 0, "index": 1})];
+    s.execute("constrain", &json!({"kind": "lock", "elements": ends})).unwrap();
+    let before = s.active_sketch().unwrap().entities.clone();
+    assert!(s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 20})).is_err());
+    assert_eq!(s.active_sketch().unwrap().entities, before);
+}
+
+#[test]
+fn an_explicit_entities_lock_ignores_selected_points() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.selection = vec![Pick::SketchPoint { sketch: id, entity: 0, index: 0 }, Pick::SketchEntity { sketch: id, entity: 1 }];
+    s.execute("constrain", &json!({"kind": "lock", "entities": [1]})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 0));
+}
+
+#[test]
+fn a_lock_from_the_selection_takes_only_curves() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [5, 1]})).unwrap();
+    s.execute("line", &json!({"a": [12, 3], "b": [14, 9]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.selection = vec![Pick::SketchPoint { sketch: id, entity: 0, index: 0 }, Pick::SketchEntity { sketch: id, entity: 1 }];
+    s.execute("constrain", &json!({"kind": "lock"})).unwrap();
+    assert_eq!(lock_kinds(&s), (1, 0));
+}
+
+#[test]
+fn moving_a_curve_with_a_locked_point_is_refused() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [2, 2], "b": [10, 3]})).unwrap();
+    let id = s.active_sketch.unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+    let before = s.active_sketch().unwrap().entities.clone();
+    s.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch: id, entity: 0 }];
+    let err = s.execute("translate", &json!({"by": [5, 0, 0]})).unwrap_err();
+    assert!(err.to_string().contains("Locked point can't be moved."), "{err}");
+    assert_eq!(s.active_sketch().unwrap().entities, before);
+}
+
+#[test]
+fn a_fillet_or_chamfer_at_a_locked_corner_is_refused() {
+    for (command, params) in [("sketch_fillet", json!({"radius": 2})), ("sketch_chamfer", json!({"distance": 2}))] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"center": [7, 5], "size": [10, 6]})).unwrap();
+        let corner = shapecraft_doc::constraints::Element::Point { entity: 0, index: 1 };
+        let at = shapecraft_doc::constraints::point_of(&s.active_sketch().unwrap().entities, corner).unwrap();
+        s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+        let before = s.active_sketch().unwrap().entities.clone();
+        let mut params = params;
+        params["corners"] = json!([[at.x, at.y]]);
+        let err = s.execute(command, &params).unwrap_err();
+        assert!(err.to_string().contains("Locked point can't be moved."), "{command}: {err}");
+        assert_eq!(s.active_sketch().unwrap().entities, before, "{command}");
+    }
+}
+
+#[test]
+fn a_fillet_away_from_a_lock_left_within_solve_tolerance_goes_ahead() {
+    use shapecraft_doc::constraints::Constraint;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"center": [70, 50], "size": [100, 60]})).unwrap();
+    s.execute("rectangle", &json!({"center": [-70, -50], "size": [40, 20]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 1}]})).unwrap();
+    // A solve may leave a locked point a hair off its lock, well inside the solver's tolerance for a sketch this size.
+    let id = s.active_sketch.unwrap();
+    for c in &mut s.doc.sketch_mut(id).unwrap().constraints {
+        if let Constraint::LockPoint { at, .. } = c {
+            at.x += 1e-8;
+        }
+    }
+    let far = shapecraft_doc::constraints::point_of(
+        &s.active_sketch().unwrap().entities,
+        shapecraft_doc::constraints::Element::Point { entity: 4, index: 1 },
+    )
+    .unwrap();
+    s.execute("sketch_fillet", &json!({"radius": 2, "corners": [[far.x, far.y]]})).unwrap();
+}
+
+#[test]
+fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"center": [7, 5], "size": [10, 6]})).unwrap();
+    let defined = |s: &mut Session| s.execute("inspect", &json!({})).unwrap().value["sketches"][0]["defined"].clone();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 0}]})).unwrap();
+    assert_eq!(defined(&mut s), json!(false));
+    s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
+    s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 6})).unwrap();
+    assert_eq!(defined(&mut s), json!(true));
+}

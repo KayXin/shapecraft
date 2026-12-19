@@ -57,6 +57,19 @@ enum Grab {
 }
 
 impl CurveDrag {
+    /// Whether this grab takes hold of a point a lock keeps in place: the point itself, or a rectangle's corner.
+    fn grabs_locked_point(&self, sk: &shapecraft_doc::Sketch) -> bool {
+        use shapecraft_doc::constraints;
+        match self.grab {
+            Grab::Point => {
+                self.pick().point_element(sk).is_some_and(|el| constraints::locked_at(&sk.entities, &sk.constraints, el).is_some())
+            }
+            Grab::Corner(lines, k) => shapecraft_doc::rectangle_frame(&sk.entities, lines)
+                .is_some_and(|f| constraints::locked_near(&sk.entities, &sk.constraints, f.corners()[k]).is_some()),
+            _ => false,
+        }
+    }
+
     /// The group's changed curves for the pointer at `at`, as `set_entity` takes them; where the group can't go, the
     /// last place it could.
     fn group_step(&mut self, at: DVec2) -> Vec<serde_json::Value> {
@@ -443,6 +456,10 @@ impl Workspace {
     /// A press and drag on a curve of the sketch being edited reshapes it (see the module notes). Returns whether
     /// the drag was this one's.
     pub(super) fn curve_drags(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
+        if self.refused_drag {
+            self.refused_drag = resp.dragged() && !resp.drag_stopped();
+            return true;
+        }
         if self.curve_drag.is_none()
             && resp.drag_started_by(egui::PointerButton::Primary)
             && matches!(self.tool, Tool::Idle)
@@ -452,6 +469,12 @@ impl Workspace {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some(mut drag) = self.grab_curve(origin)
         {
+            if self.session.active_sketch().is_some_and(|sk| drag.grabs_locked_point(sk)) {
+                // Said in the banner's place, as other refusals are.
+                self.notice = Some(("Locked point can't be moved.".into(), self.now + 3.0));
+                self.refused_drag = true;
+                return true;
+            }
             if drag.grab != Grab::Point {
                 drag.start = self.grid_snapped(drag.start);
             }
@@ -810,6 +833,7 @@ mod tests {
 
         use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
+        use crate::workspace::constraints::{POINT_BUTTON_BELOW, POINT_BUTTON_PAIR};
 
         fn on_body(primitive: serde_json::Value, distance: f64) -> (Workspace, egui::Context) {
             use glam::DVec3;
@@ -947,13 +971,193 @@ mod tests {
             let sketch = ws.session.active_sketch.unwrap();
             ws.session.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
             assert_eq!(ws.constraint_badges().len(), 1);
-            ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.session.selection = vec![shapecraft_doc::Pick::SketchPoint { sketch, entity: 0, index: 0 }];
             assert!(ws.constraint_applies("disconnect"));
-            let button_at = screen(&ws, b) + vec2(0.0, 34.0);
+            let button_at = pad_center(&ws, a, -POINT_BUTTON_PAIR);
             assert_eq!(ws.link_button().unwrap().0.center(), button_at);
             tap(&ctx, &mut ws, button_at);
             assert_eq!(link_count(&ws), 1);
             assert!(!ws.constraint_applies("disconnect"));
+        }
+
+        fn pad_center(ws: &Workspace, p: DVec2, dx: f32) -> egui::Pos2 {
+            screen(ws, p) + vec2(dx, POINT_BUTTON_BELOW)
+        }
+
+        #[test]
+        fn a_selected_point_shows_an_open_padlock_below_it() {
+            let (mut ws, _ctx) = on_board();
+            let b = uv(&ws, -50.0, -20.0);
+            assert!(ws.add_line(uv(&ws, 50.0, 20.0), b));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let (rect, _, _, locked) = ws.lock_button().unwrap();
+            assert_eq!(rect.center(), pad_center(&ws, b, 0.0));
+            assert!(!locked);
+        }
+
+        #[test]
+        fn a_held_point_shows_link_left_and_padlock_right() {
+            let (mut ws, sketch) = two_line_ends();
+            let b = uv(&ws, -100.0, -100.0);
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let link = ws.link_button().unwrap().0.center();
+            let pad = ws.lock_button().unwrap().0.center();
+            assert_eq!(link, pad_center(&ws, b, -POINT_BUTTON_PAIR));
+            assert_eq!(pad, pad_center(&ws, b, POINT_BUTTON_PAIR));
+        }
+
+        #[test]
+        fn a_rectangle_center_shows_the_padlock() {
+            let (mut ws, _ctx) = on_board();
+            let (a, b) = (uv(&ws, -150.0, 20.0), uv(&ws, -110.0, 60.0));
+            ws.session.execute("rectangle", &json!({"corner": a.to_array(), "opposite": b.to_array()})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchCenter { sketch, entity: 0 }];
+            assert!(ws.lock_button().is_some());
+        }
+
+        #[test]
+        fn the_padlock_locks_and_clears_the_selection() {
+            let (mut ws, ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            let at = ws.lock_button().unwrap().0.center();
+            tap(&ctx, &mut ws, at);
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.session.selection.is_empty());
+        }
+
+        #[test]
+        fn the_padlock_unlocks_and_keeps_the_point_selected() {
+            let (mut ws, ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            let picks = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.session.selection = picks.clone();
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            let (rect, _, _, locked) = ws.lock_button().unwrap();
+            assert!(locked);
+            tap(&ctx, &mut ws, rect.center());
+            assert_eq!(lock_points(&ws), 0);
+            assert_eq!(ws.session.selection, picks);
+            assert!(!ws.lock_button().unwrap().3);
+        }
+
+        #[test]
+        fn hovering_the_padlock_shows_the_click_s_result() {
+            use crate::icons::Icon;
+            let icon = crate::workspace::constraints::padlock_icon;
+            assert_eq!(icon(false, false), Icon::Unlock);
+            assert_eq!(icon(false, true), Icon::Lock);
+            assert_eq!(icon(true, false), Icon::Lock);
+            assert_eq!(icon(true, true), Icon::Unlock);
+        }
+
+        #[test]
+        fn two_selected_points_show_no_padlock() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection =
+                vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            assert!(ws.lock_button().is_none());
+        }
+
+        #[test]
+        fn the_origin_gets_no_padlock_and_no_lock() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchOrigin { sketch }];
+            assert!(ws.lock_button().is_none());
+            assert!(!ws.constraint_applies("lock"));
+        }
+
+        #[test]
+        fn a_corner_locked_through_one_line_reads_locked_through_the_other() {
+            let (mut ws, _ctx) = on_board();
+            let (a, m, c) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, 0.0), uv(&ws, -200.0, 100.0));
+            assert!(ws.add_line(a, m));
+            assert!(ws.add_line(m, c));
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.apply_constraint("lock");
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 1, index: 0 }];
+            assert_eq!(ws.lock_button().map(|b| b.3), Some(true));
+        }
+
+        fn two_line_ends() -> (Workspace, shapecraft_doc::ItemId) {
+            let (mut ws, _ctx) = on_board();
+            let (a, b) = (uv(&ws, 0.0, 100.0), uv(&ws, -100.0, -100.0));
+            assert!(ws.add_line(a, b));
+            let sketch = ws.session.active_sketch.unwrap();
+            (ws, sketch)
+        }
+
+        fn lock_points(ws: &Workspace) -> usize {
+            let cs = &ws.session.active_sketch().unwrap().constraints;
+            cs.iter().filter(|c| matches!(c, shapecraft_doc::constraints::Constraint::LockPoint { .. })).count()
+        }
+
+        #[test]
+        fn lock_applies_to_a_picked_point() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            assert!(ws.constraint_applies("lock"));
+            ws.session.selection.clear();
+            assert!(!ws.constraint_applies("lock"));
+        }
+
+        #[test]
+        fn a_locked_point_shows_no_badge() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.settings.always_show_constraints = true;
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.constraint_badges().iter().all(|b| !matches!(b.3, shapecraft_doc::constraints::Constraint::LockPoint { .. })));
+        }
+
+        #[test]
+        fn mixed_points_read_lock_and_lock_the_rest() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }];
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 1);
+            assert!(ws.picked_all_locked());
+            ws.session.selection =
+                vec![Pick::SketchPoint { sketch, entity: 0, index: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            assert!(!ws.picked_all_locked());
+            let picks = ws.session.selection.clone();
+            ws.apply_constraint("lock");
+            assert_eq!(lock_points(&ws), 2);
+            assert!(ws.picked_all_locked());
+            assert_eq!(ws.session.selection, picks);
+        }
+
+        #[test]
+        fn all_locked_points_and_curves_unlock_together() {
+            let (mut ws, sketch) = two_line_ends();
+            ws.session.selection = vec![Pick::SketchEntity { sketch, entity: 0 }, Pick::SketchPoint { sketch, entity: 0, index: 1 }];
+            ws.apply_constraint("lock");
+            assert!(ws.picked_all_locked());
+            let locked = ws.session.active_sketch().unwrap().constraints.clone();
+            let picks = ws.session.selection.clone();
+            ws.apply_constraint("lock");
+            assert!(!ws.picked_all_locked());
+            assert_eq!(lock_points(&ws), 0);
+            assert!(
+                !ws.session
+                    .active_sketch()
+                    .unwrap()
+                    .constraints
+                    .iter()
+                    .any(|c| matches!(c, shapecraft_doc::constraints::Constraint::Lock { .. }))
+            );
+            assert_eq!(ws.session.selection, picks);
+            ws.session.execute("undo", &json!({})).unwrap();
+            assert_eq!(ws.session.active_sketch().unwrap().constraints, locked);
         }
 
         #[test]
@@ -1865,6 +2069,59 @@ mod tests {
             assert!(!matches!(middle, Some(Pick::SketchPoint { .. })), "a circle's middle: {middle:?}");
         }
 
+        /// A locked corner under the pointer shows green; a free one keeps the hover blue.
+        #[test]
+        fn a_hovered_locked_point_overlay_is_green() {
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            lock_corner(&mut ws, DVec2::new(16.0, 12.0));
+            let dot_at = |ws: &mut Workspace, p: DVec2| {
+                let at = screen(ws, p);
+                frame(&ctx, ws, vec![Event::PointerMoved(at)]);
+                ws.overlays().into_iter().find_map(|o| match o {
+                    shapecraft_render::Overlay::PickedPoint { color, .. } => Some(color),
+                    _ => None,
+                })
+            };
+            assert_eq!(dot_at(&mut ws, DVec2::new(16.0, 12.0)), Some(shapecraft_render::Rgba::hex(0x2ecd05)));
+            assert_eq!(dot_at(&mut ws, DVec2::new(4.0, 4.0)), Some(shapecraft_render::Rgba::hex(0x2e68ff)));
+        }
+
+        /// A selected locked corner is drawn without the soft disc; a free one keeps it.
+        #[test]
+        fn a_selected_locked_point_overlay_has_no_halo() {
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"corner": [4, 4], "opposite": [16, 12]}])]);
+            lock_corner(&mut ws, DVec2::new(16.0, 12.0));
+            let mut locked_of = |p: DVec2| {
+                let at = screen(&ws, p);
+                frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+                ws.session.selection = vec![ws.hover.unwrap()];
+                ws.overlays().into_iter().find_map(|o| match o {
+                    shapecraft_render::Overlay::PickedPoint { locked, .. } => Some(locked),
+                    _ => None,
+                })
+            };
+            assert_eq!(locked_of(DVec2::new(16.0, 12.0)), Some(true));
+            assert_eq!(locked_of(DVec2::new(4.0, 4.0)), Some(false));
+        }
+
+        /// Locks the rectangle corner at `at`.
+        fn lock_corner(ws: &mut Workspace, at: DVec2) {
+            let sk = ws.session.active_sketch().unwrap();
+            let (entity, index, _) = sk
+                .entities
+                .iter()
+                .enumerate()
+                .find_map(|(i, e)| {
+                    let pts = shapecraft_doc::constraints::points(e);
+                    pts.iter().position(|p| p.distance(at) < 1e-9).map(|k| (i as u32, k as u32, ()))
+                })
+                .unwrap();
+            let id = sk.id;
+            let el = shapecraft_doc::Element::Point { entity, index };
+            let lock = shapecraft_doc::constraints::lock_point(&ws.session.active_sketch().unwrap().entities, el).unwrap();
+            ws.session.doc.sketch_mut(id).unwrap().constraints.push(lock);
+        }
+
         /// The corner's orange disc: hovered, dragged and once let go, and drawn once.
         #[test]
         fn a_corner_shows_the_orange_disc() {
@@ -2360,6 +2617,100 @@ mod tests {
                 );
                 assert_eq!(kept(&ws, 0), 20.0);
             }
+        }
+
+        fn lock_point_of(ws: &mut Workspace, entity: u32, index: u32) {
+            let el = json!({"kind": "point", "entity": entity, "index": index});
+            ws.session.execute("constrain", &json!({"kind": "lock", "entities": [], "elements": [el]})).unwrap();
+            ws.session.selection.clear();
+        }
+
+        const LOCKED_POINT_NOTE: &str = "Locked point can't be moved.";
+
+        /// Whether the banner says the point can't move (1) or not (0).
+        fn locked_notes(ws: &Workspace) -> usize {
+            usize::from(ws.notice.as_ref().is_some_and(|(t, _)| t == LOCKED_POINT_NOTE))
+        }
+
+        #[test]
+        fn dragging_a_locked_point_says_it_cant_move() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let before = ends(&ws, 4);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 12.0)), screen(&ws, DVec2::new(-12.0, 20.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert!(ends(&ws, 4).iter().zip(before).all(|(a, b)| a.distance(b) < 1e-6), "{:?}", ends(&ws, 4));
+            assert_eq!(locked_notes(&ws), 1, "said once");
+        }
+
+        #[test]
+        fn a_drag_from_a_locked_point_draws_no_box_and_keeps_the_selection() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 12.0)), screen(&ws, DVec2::new(-20.0, 20.0)));
+            frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from)]);
+            frame(&ctx, &mut ws, vec![button(from, true)]);
+            for k in 1..=8 {
+                frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+                assert!(ws.area.is_none(), "no area selection while held");
+            }
+            frame(&ctx, &mut ws, vec![button(to, false)]);
+            frame(&ctx, &mut ws, Vec::new());
+            assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+            assert_eq!(locked_notes(&ws), 1);
+        }
+
+        #[test]
+        fn dragging_the_other_end_solves_around_the_lock() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 4, 0);
+            let before = ends(&ws, 4);
+            let (from, to) = (screen(&ws, DVec2::new(-12.0, 4.0)), screen(&ws, DVec2::new(-20.0, 4.0)));
+            drag(&ctx, &mut ws, from, to);
+            let after = ends(&ws, 4);
+            assert!(after[0].distance(before[0]) < 1e-6, "the locked end stays");
+            assert!(after[1].distance(before[1]) > 1.0, "the other end follows: {:?}", after[1]);
+            assert_eq!(locked_notes(&ws), 0);
+        }
+
+        #[test]
+        fn a_locked_corner_still_refuses_after_drifting() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 0, 0);
+            let es = ws.session.active_sketch().unwrap().entities.clone();
+            let corner = shapecraft_doc::constraints::point_of(&es, shapecraft_doc::Element::Point { entity: 0, index: 0 }).unwrap();
+            let sketch = ws.session.active_sketch;
+            let moved = {
+                let sk = ws.session.doc.sketch_mut(sketch.unwrap()).unwrap();
+                for e in sk.entities.iter_mut().take(4) {
+                    if let SketchEntity::Line { a, b } = e {
+                        for p in [a, b] {
+                            if p.distance(corner) < 1e-6 {
+                                p.x += 5e-9;
+                            }
+                        }
+                    }
+                }
+                sk.entities.clone()
+            };
+            assert!(moved != es, "the corner drifted");
+            let (from, to) = (screen(&ws, corner), screen(&ws, corner + DVec2::new(-6.0, 6.0)));
+            drag(&ctx, &mut ws, from, to);
+            assert_eq!(locked_notes(&ws), 1, "said once");
+        }
+
+        #[test]
+        fn dragging_a_locked_rectangle_corner_is_refused() {
+            let (mut ws, ctx) = rectangle_and_line();
+            lock_point_of(&mut ws, 0, 0);
+            let before = rect_of(&ws);
+            let es = ws.session.active_sketch().unwrap().entities.clone();
+            let corner = shapecraft_doc::constraints::point_of(&es, shapecraft_doc::Element::Point { entity: 0, index: 0 }).unwrap();
+            let (from, to) = (screen(&ws, corner), screen(&ws, corner + DVec2::new(-6.0, 6.0)));
+            drag(&ctx, &mut ws, from, to);
+            let now = rect_of(&ws);
+            assert!((now.0 - before.0).abs() < 1e-6 && (now.1 - before.1).abs() < 1e-6 && now.2.distance(before.2) < 1e-6, "{now:?}");
+            assert_eq!(locked_notes(&ws), 1, "said once");
         }
 
         /// The rectangle 8 from a locked line and 20 wide: its right side can't move, and the banner says why.

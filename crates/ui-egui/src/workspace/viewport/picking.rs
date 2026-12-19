@@ -169,9 +169,16 @@ impl Workspace {
     }
 
     /// The picked points of the open sketch, in its coordinates.
-    pub(super) fn picked_points(&self) -> Vec<DVec2> {
+    pub(super) fn picked_points(&self) -> Vec<(DVec2, Option<shapecraft_doc::Element>)> {
         let Some(sk) = self.session.active_sketch() else { return Vec::new() };
-        self.session.selection.iter().filter_map(|p| p.point_element(sk).and_then(|el| constraints::point_of(&sk.entities, el))).collect()
+        self.session
+            .selection
+            .iter()
+            .filter_map(|p| {
+                let el = p.point_element(sk)?;
+                Some((constraints::point_of(&sk.entities, el)?, Some(el)))
+            })
+            .collect()
     }
 
     /// Mirror's three planes through the selection's center (YZ, XZ, XY).

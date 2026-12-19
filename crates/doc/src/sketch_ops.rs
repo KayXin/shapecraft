@@ -424,6 +424,7 @@ impl Trimmed {
                     | Constraint::Concentric { .. }
                     | Constraint::Radius { .. }
                     | Constraint::Lock { .. }
+                    | Constraint::LockPoint { .. }
             );
             for combo in combinations(&options) {
                 let Some(mut now) = c.with_elements(&combo) else { continue };

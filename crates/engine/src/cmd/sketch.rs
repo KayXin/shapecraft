@@ -219,10 +219,21 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
+        },
+        CommandSpec {
+            id: "unlock",
+            label: "Unlock",
+            menu: "",
+            shortcut: None,
+            help: "Free sketch curves and points that were locked in place (curves: the selected ones; points: given as elements)",
+            params: r#"{"sketch": id?, "entities": [n]? (default: the selected elements), "elements": [{"kind": "point", "entity", "index"} | {"kind": "center", "lines": [a, b, c, d]}]? (the points to free; none by default)}"#,
+            modifies: true,
+            enabled: in_sketch,
+            run: unlock,
         },
         CommandSpec {
             id: "delete_constraint",
@@ -848,6 +859,9 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     if kind == "offset" {
         return set_offset(s, p);
     }
+    if kind == "lock" {
+        return lock(s, p);
+    }
     if kind == "horizontal_vertical" && !p.has("entities") && (p.has("elements") || picked_points(s, p)?.len() == 2) {
         return level_points(s, p);
     }
@@ -859,20 +873,6 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     }
     let (id, ents) = picked_entities(s, p)?;
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
-    // Lock takes every selected element (as observed s14-145: all of them turn green).
-    if kind == "lock" && ents.len() > 1 {
-        let before = sketch.constraints.len();
-        for &e in &ents {
-            let c = Constraint::Lock { entity: e };
-            if (e as usize) < sketch.entities.len() && !sketch.constraints.contains(&c) {
-                sketch.constraints.push(c);
-            }
-        }
-        if sketch.constraints.len() == before {
-            return Err(EngineError::NotAvailable("already locked".into()));
-        }
-        return Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": "Lock" }));
-    }
     let c = match kind {
         // Driving dimensions: a line's length (or a side's: "index"), a circle's radius.
         "distance" | "radius" => {
@@ -1424,6 +1424,72 @@ fn keep_place(sketch: &Sketch, mut c: Constraint) -> Constraint {
     label.and_then(|p| c.placed_at(&sketch.entities, p)).unwrap_or(c)
 }
 
+/// What Lock and Unlock work on: the curves in `entities` (else the selected ones) and the points in `elements` (only
+/// those given). Either list may be empty, not both.
+fn lock_targets(s: &Session, p: &Params) -> Result<(ItemId, Vec<u32>, Vec<Element>)> {
+    let id = target_sketch(s, p)?;
+    let sk = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let ents: Vec<u32> = if p.has("entities") {
+        p.u32s("entities")?
+    } else {
+        s.selection
+            .iter()
+            .filter_map(|pk| if let Pick::SketchEntity { sketch, entity } = *pk { (sketch == id).then_some(entity) } else { None })
+            .collect()
+    };
+    if ents.iter().any(|&e| e as usize >= sk.entities.len()) {
+        return Err(EngineError::BadParams("no such sketch element".into()));
+    }
+    // Points are only locked when given: the selection supplies curves.
+    let elements: Vec<Element> = if p.has("elements") { p.parse("elements")? } else { Vec::new() };
+    if ents.is_empty() && elements.is_empty() {
+        return Err(EngineError::NotAvailable("select sketch elements first".into()));
+    }
+    Ok((id, ents, elements))
+}
+
+/// Holds the curves and points where they are: a `Lock` for each curve, a `LockPoint` for each point not held yet.
+fn lock(s: &mut Session, p: &Params) -> Result<Value> {
+    use shapecraft_doc::constraints::{lock_point, locked_at};
+    let (id, ents, elements) = lock_targets(s, p)?;
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let before = sketch.constraints.len();
+    for e in ents {
+        let c = Constraint::Lock { entity: e };
+        if !sketch.constraints.contains(&c) {
+            sketch.constraints.push(c);
+        }
+    }
+    for el in elements {
+        let c = lock_point(&sketch.entities, el).ok_or_else(|| EngineError::BadParams("only points can be locked there".into()))?;
+        if locked_at(&sketch.entities, &sketch.constraints, el).is_none() {
+            sketch.constraints.push(c);
+        }
+    }
+    if sketch.constraints.len() == before {
+        return Err(EngineError::NotAvailable("already locked".into()));
+    }
+    Ok(json!({ "constraint": sketch.constraints.len() - 1, "kind": "Lock" }))
+}
+
+/// Frees the curves and points that [`lock`] held.
+fn unlock(s: &mut Session, p: &Params) -> Result<Value> {
+    use shapecraft_doc::constraints::locked_at;
+    let (id, ents, elements) = lock_targets(s, p)?;
+    let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let before = sketch.constraints.len();
+    sketch.constraints.retain(|c| !matches!(c, Constraint::Lock { entity } if ents.contains(entity)));
+    for el in elements {
+        while let Some(at) = locked_at(&sketch.entities, &sketch.constraints, el) {
+            sketch.constraints.remove(at);
+        }
+    }
+    if sketch.constraints.len() == before {
+        return Err(EngineError::NotAvailable("not locked".into()));
+    }
+    Ok(json!({"constraints": sketch.constraints.len()}))
+}
+
 /// Removes a dimension by kind and ordered elements, or a constraint by its list index.
 fn delete_constraint(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
@@ -1895,6 +1961,20 @@ fn cut_off_body(c: &Constraint, before: &[SketchEntity], after: &[SketchEntity])
     c.on_body() && off(after) > off(before) + 1e-6
 }
 
+/// A corner cut off moves the point a lock holds: the cut is refused, as a drag of that point is.
+/// Each lock is compared with itself before the cut, so one a solve left a hair off its spot doesn't count.
+fn refuse_moved_point_locks(cs: &[Constraint], before: &[SketchEntity], list: &[SketchEntity]) -> Result<()> {
+    use shapecraft_doc::constraints::residuals;
+    let moved = cs.iter().filter(|c| matches!(c, Constraint::LockPoint { .. })).any(|c| match (residuals(before, c), residuals(list, c)) {
+        (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-9),
+        _ => true,
+    });
+    if moved {
+        return Err(EngineError::NotAvailable("Locked point can't be moved.".into()));
+    }
+    Ok(())
+}
+
 fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let r = p.f64("radius")?;
@@ -1924,6 +2004,7 @@ fn sketch_fillet(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::fillet_corners(&sketch.entities, &corners, r).map_err(|m| EngineError::NotAvailable(m.into()))?;
+    refuse_moved_point_locks(&sketch.constraints, &sketch.entities, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // The lines keep their numbers and the order of their ends, so their constraints still point at them; but the
@@ -1997,6 +2078,7 @@ fn sketch_chamfer(s: &mut Session, p: &Params) -> Result<Value> {
     };
     let list =
         shapecraft_doc::sketch_ops::chamfer_corners(&sketch.entities, &corners, d1, d2).map_err(|m| EngineError::NotAvailable(m.into()))?;
+    refuse_moved_point_locks(&sketch.constraints, &sketch.entities, &list)?;
     let first = sketch.entities.len();
     let added = list.len() - first;
     // Corners cut off no longer hold two ends together, or at the origin (as with Fillet, #125).

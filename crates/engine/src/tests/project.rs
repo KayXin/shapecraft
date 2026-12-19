@@ -690,3 +690,18 @@ fn select_all_in_a_sketch_picks_every_curve() {
     assert_eq!(s.execute("select_all", &json!({})).unwrap().value["selected"], n as u64);
     assert!(s.selection.iter().all(|p| matches!(p, Pick::SketchEntity { .. })));
 }
+
+#[test]
+fn a_point_lock_survives_save_and_open() {
+    let dir = std::env::temp_dir().join(format!("shapecraft-pointlock-{}", std::process::id()));
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [1, 2], "b": [5, 2]})).unwrap();
+    s.execute("constrain", &json!({"kind": "lock", "elements": [{"kind": "point", "entity": 0, "index": 0}]})).unwrap();
+    let kept = s.active_sketch().unwrap().constraints.clone();
+    s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
+    let doc = shapecraft_doc::project::load(crate::tests::kernel().as_ref(), &dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(kept[..], [shapecraft_doc::Constraint::LockPoint { .. }]));
+    assert_eq!(doc.sketches[0].constraints, kept);
+}

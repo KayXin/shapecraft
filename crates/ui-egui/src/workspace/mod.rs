@@ -410,6 +410,8 @@ pub struct Workspace {
     pub(crate) side_drag: Option<(ItemId, u32, Vec<shapecraft_doc::SketchEntity>, Pos2)>,
     /// A sketch curve being dragged straight in the view (a side, a rectangle's corner, a circle's rim…): #87.
     pub(crate) curve_drag: Option<viewport::CurveDrag>,
+    /// A drag that began on a locked point: it moves nothing, and no box or orbit takes it over, until let go.
+    pub(crate) refused_drag: bool,
     /// The last drag couldn't move what it held, because its dimensions or a lock keep it in place: the banner says so
     /// while the project stays at this revision.
     pub(crate) held_note: Option<u64>,
@@ -1004,6 +1006,7 @@ impl Workspace {
             pen_stroke: viewport::PenStroke::default(),
             side_drag: None,
             curve_drag: None,
+            refused_drag: false,
             held_note: None,
             dim_lock: viewport::DimLock::default(),
             label_drag: None,
