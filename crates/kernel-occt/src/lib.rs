@@ -794,6 +794,15 @@ impl Kernel for OcctKernel {
             let after = (self.volume_of(r)?, self.bounds(r)?);
             Ok(offset_check::plausible(before, &levels, distance, after, loose, |n| Some([reach(shape, n)?, reach(r, n)?])))
         };
+        // A patch of a larger surface: a rib added or a groove cut, nothing else touched. The ways below would grow
+        // the patch's own surface around it instead, so a patch never goes on to them.
+        if let Some(r) = self.offset_patch(shape, faces, distance)? {
+            return if believable(&r)? {
+                Ok(r)
+            } else {
+                Err(KernelError::Operation { op: "offset", message: "offset failed for this distance".into() })
+            };
+        }
         let mut spare = None;
         // Flat faces between walls along their normal: a prism added or taken away, nothing else touched (#141).
         // SAFETY: `faces` outlives the call.
@@ -1048,14 +1057,31 @@ impl Kernel for OcctKernel {
     }
 
     fn imprint(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)]) -> Result<Shape> {
+        self.imprint_along(shape, face, tools, &[])
+    }
+
+    fn imprint_along(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)], lines: &[Option<DVec3>]) -> Result<Shape> {
         if tools.is_empty() || tools.len() > 10_000 {
             return Err(KernelError::InvalidInput("project 1 to 10000 items".into()));
         }
         let s = raw(shape)?;
         let ptrs = tools.iter().map(|(t, _)| raw(t)).collect::<Result<Vec<_>>>()?;
         let edges: Vec<i64> = tools.iter().map(|(_, e)| e.map_or(-1, i64::from)).collect();
-        // SAFETY: `ptrs` and `edges` outlive the call; the shapes are borrowed through `tools`.
-        shape_out("project as edge", |out| unsafe { ffi::sk_imprint(s, face, ptrs.as_ptr(), edges.as_ptr(), ptrs.len(), out) })
+        // Three numbers per tool: its line as a unit vector, or NaN for none.
+        let mut dirs = Vec::with_capacity(3 * tools.len());
+        for i in 0..tools.len() {
+            let d = match lines.get(i).copied().flatten() {
+                Some(d) => {
+                    d.try_normalize().filter(|u| u.is_finite()).ok_or_else(|| KernelError::InvalidInput("project: bad line".into()))?
+                }
+                None => DVec3::NAN,
+            };
+            dirs.extend([d.x, d.y, d.z]);
+        }
+        // SAFETY: `ptrs`, `edges` and `dirs` (3 per tool) outlive the call; the shapes are borrowed through `tools`.
+        shape_out("project as edge", |out| unsafe {
+            ffi::sk_imprint(s, face, ptrs.as_ptr(), edges.as_ptr(), dirs.as_ptr(), ptrs.len(), out)
+        })
     }
 
     fn loft(&self, sections: &[Shape]) -> Result<Shape> {
@@ -1547,6 +1573,19 @@ fn encode_curves(frame: PlaneFrame, curves: &[PlanarCurve]) -> Result<([f64; 9],
 }
 
 impl OcctKernel {
+    /// A patch of a larger surface offset into a rib (outwards) or a groove: `None` when `faces` aren't such patches.
+    fn offset_patch(&self, shape: &Shape, faces: &[u32], distance: f64) -> Result<Option<Shape>> {
+        let s = raw(shape)?;
+        let (mut piece, mut found) = (ptr::null_mut(), 0);
+        // SAFETY: `faces` outlives the call; `piece` and `found` are valid places to write.
+        check("offset", unsafe { ffi::sk_patch_piece(s, faces.as_ptr(), faces.len(), distance, &mut piece, &mut found) })?;
+        if found == 0 || piece.is_null() {
+            return Ok(None);
+        }
+        let piece = Shape::new(OcctShape(piece));
+        self.boolean(if distance > 0.0 { BoolOp::Union } else { BoolOp::Subtract }, shape, &piece).map(Some)
+    }
+
     /// A face on an analytic plane: its outward normal and level (n · a point of the plane); `None` for any other.
     fn face_level(&self, shape: &Shape, face: u32) -> Result<Option<(DVec3, f64)>> {
         let s = raw(shape)?;

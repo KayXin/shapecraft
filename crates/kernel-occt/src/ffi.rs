@@ -153,6 +153,7 @@ unsafe extern "C" {
     pub fn sk_tangent_chain(s: *const SkShape, ids: *const u32, n: usize, out: *mut *mut u32, count: *mut usize) -> i32;
     pub fn sk_edge_tube(s: *const SkShape, edge: u32, radius: f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_offset_planar_walls(s: *const SkShape, ids: *const u32, n: usize, distance: f64, out: *mut *mut SkShape) -> i32;
+    pub fn sk_patch_piece(s: *const SkShape, ids: *const u32, n: usize, distance: f64, piece: *mut *mut SkShape, found: *mut i32) -> i32;
     pub fn sk_volume(s: *const SkShape, volume: *mut f64) -> i32;
     pub fn sk_face_level(s: *const SkShape, face: u32, normal: *mut f64, level: *mut f64, found: *mut i32) -> i32;
     #[cfg(test)]
@@ -202,6 +203,7 @@ unsafe extern "C" {
         face: u32,
         tools: *const *const SkShape,
         edge: *const i64,
+        dirs: *const f64,
         n: usize,
         out: *mut *mut SkShape,
     ) -> i32;

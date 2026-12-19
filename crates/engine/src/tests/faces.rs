@@ -256,6 +256,290 @@ fn project_as_edge_imprints_a_region_on_a_face() {
     assert!(s.execute("project_edge", &json!({"to": {"body": body.0, "face": side}, "items": [{"sketch": sk, "region": 0}]})).is_err());
 }
 
+/// The spline vase (radius 38 at both rims, 200 tall, axis Z). Returns the body.
+fn vase(s: &mut Session) -> shapecraft_doc::ItemId {
+    s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [0, 200]})).unwrap();
+    s.execute("spline", &json!({"control": true, "points": [[38, 200], [10, 140], [97.87290299967658, 56.661278000095976], [38, 0]]}))
+        .unwrap();
+    s.execute("line", &json!({"a": [0, 200], "b": [38, 200]})).unwrap();
+    s.execute("line", &json!({"a": [0, 0], "b": [38, 0]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("revolve", &json!({"sketch": 1, "region": 0, "axis": {"line": 0}, "angle": 360})).unwrap();
+    s.doc.bodies[0].id
+}
+
+/// Faces of the first body that aren't flat, with their areas, smallest first.
+fn curved_faces(s: &mut Session) -> Vec<(u64, f64)> {
+    let body = s.doc.bodies[0].id;
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let ids: Vec<u64> =
+        v["bodies"][0]["faces"].as_array().unwrap().iter().filter(|f| f["planar"] == false).map(|f| f["face"].as_u64().unwrap()).collect();
+    let mut out: Vec<(u64, f64)> = ids
+        .into_iter()
+        .map(|f| {
+            let m = s.execute("measure", &json!({"picks": [{"kind": "face", "body": body.0, "face": f}]})).unwrap().value;
+            (f, m["items"][0]["area_mm2"].as_f64().unwrap())
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out
+}
+
+/// A 2 mm wide rectangle (v from -300 to 300, past both rims whichever way the sketch is turned) on the plane through `origin` with `normal`, projected onto the
+/// body's largest face that isn't flat. Returns the sketch id.
+fn strip_on_vase(s: &mut Session, body: shapecraft_doc::ItemId, origin: [f64; 3], normal: [f64; 3]) -> u64 {
+    let wall = curved_faces(s).last().unwrap().0;
+    let x_dir = if normal[0].abs() > 0.5 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let sk = s.execute("sketch", &json!({"origin": origin, "normal": normal, "x_dir": x_dir})).unwrap().value["sketch"].as_u64().unwrap();
+    s.execute("rectangle", &json!({"corner": [-1.0, -300.0], "opposite": [1.0, 300.0]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
+    sk
+}
+
+/// How many edges of the first body run at x = ±1 on the y < 0 side over more than 150 mm of height.
+fn side_lines(s: &Session) -> usize {
+    let m = &s.doc.bodies[0].mesh;
+    m.edges
+        .iter()
+        .filter(|l| {
+            let (lo, hi) = l.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])));
+            hi - lo > 150.0 && l.iter().all(|p| (p[0].abs() - 1.0).abs() < 1e-3 && p[1] < 0.0)
+        })
+        .count()
+}
+
+#[test]
+fn a_sketch_projects_straight_onto_a_revolved_wall() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let v0 = volume(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    // The strip, and the rest of the wall (in two pieces where the wall's own seam runs through it).
+    let faces = s.kernel.face_count(&s.doc.bodies[0].shape).unwrap();
+    assert!(faces == 4 || faces == 5, "{faces}");
+    assert!((volume(&mut s) - v0).abs() < 1.0, "the volume stays (1.39e6 mm³, to rounding)");
+    // Two lines from rim to rim at x = ±1 on the near side.
+    assert_eq!(side_lines(&s), 2);
+    // Nothing on the far side between the rims.
+    let back = edges_where(&s, 0, |p| p[1] > 0.5 && p[2] > 1.0 && p[2] < 199.0);
+    assert!(back.is_empty(), "{back:?}");
+    // 2 mm by the meridian's 210.33 mm.
+    let strip = curved_faces(&mut s)[0].1;
+    assert!((strip - 420.7).abs() < 3.0, "{strip}");
+}
+
+#[test]
+fn a_strip_across_the_seam_is_still_one_strips_worth() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let v0 = volume(&mut s);
+    strip_on_vase(&mut s, body, [70.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert!((volume(&mut s) - v0).abs() < 1.0);
+    let small: f64 = curved_faces(&mut s).iter().filter(|f| f.1 < 1000.0).map(|f| f.1).sum();
+    assert!((small - 420.7).abs() < 3.0, "{small}");
+    assert!(edges_where(&s, 0, |p| p[0] < -0.5 && p[2] > 1.0 && p[2] < 199.0).is_empty());
+}
+
+#[test]
+fn a_line_wider_than_the_body_lands_on_the_near_side_only() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let v0 = volume(&mut s);
+    let wall = curved_faces(&mut s)[0].0;
+    let sk = s
+        .execute("sketch", &json!({"origin": [0.0, -63.3, 0.0], "normal": [0.0, -1.0, 0.0], "x_dir": [1.0, 0.0, 0.0]}))
+        .unwrap()
+        .value["sketch"]
+        .as_u64()
+        .unwrap();
+    s.execute("rectangle", &json!({"corner": [-100, 90], "opposite": [100, 110]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
+    assert!((volume(&mut s) - v0).abs() < 1.0);
+    assert!(!edges_where(&s, 0, |p| p[1] < 0.5 && (p[2] - 90.0).abs() < 1e-3).is_empty(), "the lower line, near side");
+    assert!(edges_where(&s, 0, |p| p[1] > 0.5 && p[2] > 1.0 && p[2] < 199.0).is_empty(), "nothing on the far side");
+}
+
+#[test]
+fn a_tilted_sketch_projects_along_its_own_normal() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let v0 = volume(&mut s);
+    let wall = curved_faces(&mut s)[0].0;
+    // 20° up from -Y, 80 mm out from the point (0, 0, 100) on the axis: a 2 mm square about the sketch's origin.
+    let (sin, cos) = 20f64.to_radians().sin_cos();
+    let sk = s
+        .execute("sketch", &json!({"origin": [0.0, -80.0 * cos, 100.0 + 80.0 * sin], "normal": [0.0, -cos, sin], "x_dir": [1.0, 0.0, 0.0]}))
+        .unwrap()
+        .value["sketch"]
+        .as_u64()
+        .unwrap();
+    s.execute("rectangle", &json!({"corner": [-1, -1], "opposite": [1, 1]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
+    assert!((volume(&mut s) - v0).abs() < 1.0);
+    // The square lands within 1 mm of the line from the sketch's origin along its normal (seen from the side); straight
+    // along -Y it would land 10 mm off that line.
+    let m = &s.doc.bodies[0].mesh;
+    let landed: Vec<[f32; 3]> = m
+        .edges
+        .iter()
+        .filter(|l| l.iter().all(|p| p[0].abs() < 1.001 && p[1] < 0.0 && p[2] > 1.0 && p[2] < 199.0))
+        .flatten()
+        .copied()
+        .collect();
+    assert!(landed.len() >= 8, "{}", landed.len());
+    for p in landed {
+        let off = (p[1] as f64 * sin + (p[2] as f64 - 100.0) * cos).abs();
+        assert!(off < 1.01, "{p:?} is {off} mm off the line");
+    }
+}
+
+#[test]
+fn a_ring_on_the_wall_offsets_though_its_middle_is_a_hole() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let wall = curved_faces(&mut s)[0].0;
+    let sk = s
+        .execute("sketch", &json!({"origin": [0.0, -63.3, 0.0], "normal": [0.0, -1.0, 0.0], "x_dir": [1.0, 0.0, 0.0]}))
+        .unwrap()
+        .value["sketch"]
+        .as_u64()
+        .unwrap();
+    s.execute("circle", &json!({"center": [0, 100], "radius": 8})).unwrap();
+    s.execute("circle", &json!({"center": [0, 100], "radius": 4})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let v = s.execute("inspect", &json!({"sketch": sk})).unwrap().value;
+    let ring = v["sketches"][0]["regions"].as_array().unwrap().iter().find(|r| r["holes"] == 1).unwrap()["region"].as_u64().unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": ring}]})).unwrap();
+    let v0 = volume(&mut s);
+    // π(8² − 4²) = 150.8 mm² flat, a little more on the wall.
+    let face = curved_faces(&mut s).into_iter().find(|(_, a)| (140.0..170.0).contains(a)).map(|(f, _)| f).unwrap();
+    s.execute("offset_face", &json!({"body": body.0, "faces": [face], "distance": 1})).unwrap();
+    let grown = volume(&mut s) - v0;
+    assert!((135.0..180.0).contains(&grown), "{grown}");
+}
+
+#[test]
+fn a_sketch_plane_through_the_wall_is_refused() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let wall = curved_faces(&mut s)[0].0;
+    let sk = s.execute("sketch", &json!({"plane": "xz"})).unwrap().value["sketch"].as_u64().unwrap();
+    s.execute("rectangle", &json!({"corner": [-1, 50], "opposite": [1, 150]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let err =
+        s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap_err();
+    assert!(err.to_string().contains("move the sketch off the body to project it"), "{err}");
+}
+
+#[test]
+fn a_flat_face_looking_away_from_the_sketch_still_takes_the_imprint() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 20]})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 10})).unwrap();
+    let body = s.doc.bodies[0].id;
+    let faces0 = s.kernel.face_count(&s.doc.bodies[0].shape).unwrap();
+    let below = s.execute("offset_plane", &json!({"from": "xy", "distance": -30})).unwrap().value["plane"].as_u64().unwrap();
+    let sk = s.execute("sketch", &json!({"construction": below})).unwrap().value["sketch"].as_u64().unwrap();
+    s.execute("circle", &json!({"center": [10, 10], "radius": 4})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let top = top_face(&mut s);
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": top}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
+    assert_eq!(s.kernel.face_count(&s.doc.bodies[0].shape).unwrap(), faces0 + 1);
+}
+
+/// The area of face `f` of the first body.
+fn face_area(s: &mut Session, f: u64) -> f64 {
+    let body = s.doc.bodies[0].id;
+    s.execute("measure", &json!({"picks": [{"kind": "face", "body": body.0, "face": f}]})).unwrap().value["items"][0]["area_mm2"]
+        .as_f64()
+        .unwrap()
+}
+
+/// The first body's bounds as (min, max).
+fn bounds(s: &mut Session) -> ([f64; 3], [f64; 3]) {
+    let b = s.execute("inspect", &json!({"faces": false})).unwrap().value["bodies"][0]["bounds"].clone();
+    let p = |k: &str| [0, 1, 2].map(|i| b[k][i].as_f64().unwrap());
+    (p("min"), p("max"))
+}
+
+/// Whether every triangle of face `f` of the first body lies at y > 10.
+fn face_is_behind(s: &Session, f: u32) -> bool {
+    let m = &s.doc.bodies[0].mesh;
+    m.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&m.triangle_faces)
+        .filter(|(_, tf)| **tf == f)
+        .all(|(t, _)| t.iter().all(|i| m.positions[*i as usize][1] > 10.0))
+}
+
+#[test]
+fn a_strip_of_a_revolved_wall_offsets_into_a_rib_or_a_groove() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let v0 = volume(&mut s);
+    let top = top_face(&mut s);
+    let a0 = face_area(&mut s, top);
+    let (min0, max0) = bounds(&mut s);
+    let strip = curved_faces(&mut s)[0].0;
+
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    let grown = volume(&mut s) - v0;
+    assert!((780.0..900.0).contains(&grown), "a 2 mm rib on a 420.7 mm² strip: {grown}");
+    let (min, max) = bounds(&mut s);
+    assert!(min[2] > -1e-5 && max[2] < 200.0 + 1e-5, "flush with the rims: {min:?} {max:?}");
+    assert!(min[1] > min0[1] - 2.01 && max[0] < max0[0] + 0.01 && max[1] < max0[1] + 0.01, "{min:?} {max:?}");
+    let top = top_face(&mut s);
+    let wider = face_area(&mut s, top) - a0;
+    assert!((3.5..4.6).contains(&wider), "the rib reaches the top rim, 2 by 2 mm: {wider}");
+
+    s.execute("undo", &json!({})).unwrap();
+    let strip = curved_faces(&mut s)[0].0;
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": -2})).unwrap();
+    let cut = v0 - volume(&mut s);
+    assert!((780.0..900.0).contains(&cut), "{cut}");
+    assert!(bounds(&mut s).1[2] < 200.0 + 1e-5);
+    let top = top_face(&mut s);
+    let narrower = a0 - face_area(&mut s, top);
+    assert!((3.5..4.6).contains(&narrower), "the groove reaches the top rim: {narrower}");
+}
+
+#[test]
+fn a_second_rib_goes_on_a_body_that_has_one() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let strip = curved_faces(&mut s)[0].0;
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    let v1 = volume(&mut s);
+    strip_on_vase(&mut s, body, [0.0, 63.3, 0.0], [0.0, 1.0, 0.0]);
+    // The new strip: the curved face lying wholly at y > 10 with a strip's area.
+    let strip =
+        curved_faces(&mut s).into_iter().find(|(f, a)| (*a - 420.7).abs() < 3.0 && face_is_behind(&s, *f as u32)).map(|(f, _)| f).unwrap();
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    let grown = volume(&mut s) - v1;
+    assert!((780.0..900.0).contains(&grown), "{grown}");
+}
+
+#[test]
+fn a_groove_deeper_than_the_wall_is_refused_and_leaves_the_body() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let v0 = volume(&mut s);
+    let strip = curved_faces(&mut s)[0].0;
+    assert!(s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": -70})).is_err());
+    assert!((volume(&mut s) - v0).abs() < 1e-6);
+}
+
 #[test]
 fn an_offset_that_runs_away_fails_instead_of_making_a_wrong_solid() {
     // A half disc extruded both ways with a draft: OCCT's offset of its top runs the drafted wall up to the cone's
