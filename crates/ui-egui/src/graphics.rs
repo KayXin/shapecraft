@@ -87,16 +87,52 @@ fn known(name: &str) -> Option<&'static str> {
     ORDER.iter().copied().find(|p| *p == name.trim())
 }
 
+/// This version, written beside each skipped path.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The skipped paths in a skip file that were skipped by `version`. A path skipped by an earlier version (or by one
+/// that wrote no version) gets another try: an early death can be a bug since fixed, or the app being closed while it
+/// still lagged, and a GPU left on OpenGL for good fares far worse (#199: an RTX 3050 on Windows' OpenGL crashed).
+/// If it really is the driver, the next start skips it again.
+fn current_skips(text: &str, version: &str) -> Vec<&'static str> {
+    text.lines()
+        .filter_map(|line| {
+            let (path, by) = line.split_once('\t')?;
+            (by.trim() == version).then(|| known(path)).flatten()
+        })
+        .collect()
+}
+
 fn read_skip(dir: &Path) -> Vec<&'static str> {
-    std::fs::read_to_string(dir.join(SKIP)).unwrap_or_default().lines().filter_map(known).collect()
+    let text = std::fs::read_to_string(dir.join(SKIP)).unwrap_or_default();
+    let skip = current_skips(&text, VERSION);
+    if text.lines().filter(|l| !l.trim().is_empty()).count() != skip.len() {
+        write_skip(dir, &skip);
+    }
+    skip
 }
 
 fn write_skip(dir: &Path, skip: &[&str]) {
     let _ = if skip.is_empty() {
         std::fs::remove_file(dir.join(SKIP))
     } else {
-        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(SKIP), skip.join("\n") + "\n"))
+        let text: String = skip.iter().map(|p| format!("{p}\t{VERSION}\n")).collect();
+        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(SKIP), text))
     };
+}
+
+/// The paths this platform has (Preferences' list): no Metal outside Apple's systems, no DirectX outside Windows.
+fn on_this_platform(passes: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    let here = choices();
+    passes.into_iter().map(|pass| pass.into_iter().filter(|p| here.contains(p)).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect()
+}
+
+/// A Rust panic ends the run in our own code, not inside a graphics driver, so it doesn't count against the path it
+/// started on, unless it came from the graphics library itself. (A driver crash is native and never gets here.)
+pub fn panicked(file: &str) {
+    if !cfg!(test) && !file.contains("wgpu") {
+        settled();
+    }
 }
 
 /// A marker left by the last run means it died in native code (a graphics driver) before it settled: its path joins the
@@ -139,7 +175,7 @@ pub fn unknown_flag(value: &str) {
 /// The desktop app's startup attempts: `passes`, minus any path that crashed a run before (see `passes_without`).
 /// `forced` is true when `--graphics` named the choice.
 pub fn launch_passes(choice: &str, forced: bool) -> Vec<Vec<&'static str>> {
-    let Some(dir) = state_dir() else { return passes(choice) };
+    let Some(dir) = state_dir() else { return on_this_platform(passes(choice)) };
     let (skip, crashed) = take_crash(&dir);
     if let Some(path) = crashed {
         log::warn!(
@@ -152,7 +188,7 @@ pub fn launch_passes(choice: &str, forced: bool) -> Vec<Vec<&'static str>> {
     if let Ok(mut s) = SKIPPED_NOW.lock() {
         *s = skip.clone();
     }
-    let passes = passes_without(choice, &skip, forced);
+    let passes = on_this_platform(passes_without(choice, &skip, forced));
     log::info!("graphics: {choice}, trying {passes:?}");
     passes
 }
@@ -462,6 +498,24 @@ mod tests {
         write_skip(&dir, &[]);
         assert_eq!(take_crash(&dir), (vec![], None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_skip_from_an_earlier_version_gets_another_try() {
+        assert_eq!(current_skips("Vulkan\t0.14.23\nDirectX 12\t0.14.23\n", "0.14.23"), [VULKAN, DX12]);
+        assert_eq!(current_skips("Vulkan\t0.14.19\nDirectX 12\t0.14.23\n", "0.14.23"), [DX12]);
+        // Files written before versions were kept.
+        assert_eq!(current_skips("Vulkan\nDirectX 12\n", "0.14.23"), Vec::<&str>::new());
+        assert_eq!(current_skips("Glide\t0.14.23\n", "0.14.23"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn only_this_platforms_paths_are_tried() {
+        let tried: Vec<&str> = on_this_platform(passes(AUTOMATIC)).concat();
+        assert!(tried.iter().all(|p| choices().contains(p)), "{tried:?}");
+        assert_eq!(tried.contains(&METAL), cfg!(target_os = "macos"));
+        assert_eq!(tried.contains(&DX12), cfg!(target_os = "windows"));
+        assert!(tried.contains(&OPENGL) && tried.contains(&CPU));
     }
 
     #[test]
