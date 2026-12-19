@@ -2092,6 +2092,14 @@ fn a_wedge_run_into_a_notched_block_leaves_no_loose_edge() {
 }
 
 #[test]
+fn offsetting_many_faces_is_not_refused_for_their_number() {
+    let block = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
+    let top = (0..k().face_count(&block).unwrap()).find(|&f| k().face_plane(&block, f).unwrap().is_some_and(|p| p.normal.z > 0.9)).unwrap();
+    let r = k().offset_faces(&block, &vec![top; 300], 1.0);
+    assert!(!matches!(&r, Err(e) if e.to_string().contains("256")), "{:?}", r.err());
+}
+
+#[test]
 fn a_projected_line_survives_a_boolean_elsewhere() {
     let block = k().make_box(DVec3::ZERO, DVec3::new(20.0, 20.0, 10.0)).unwrap();
     let top = (0..k().face_count(&block).unwrap()).find(|&f| k().face_plane(&block, f).unwrap().is_some_and(|p| p.normal.z > 0.9)).unwrap();

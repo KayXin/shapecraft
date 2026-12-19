@@ -367,11 +367,59 @@ fn a_tilted_sketch_projects_along_its_own_normal() {
     let mut s = session();
     let body = vase(&mut s);
     let v0 = volume(&mut s);
-    // 20° up from -Y.
+    let wall = curved_faces(&mut s)[0].0;
+    // 20° up from -Y, 80 mm out from the point (0, 0, 100) on the axis: a 2 mm square about the sketch's origin.
     let (sin, cos) = 20f64.to_radians().sin_cos();
-    strip_on_vase(&mut s, body, [0.0, -80.0 * cos, 100.0 + 80.0 * sin], [0.0, -cos, sin]);
+    let sk = s
+        .execute("sketch", &json!({"origin": [0.0, -80.0 * cos, 100.0 + 80.0 * sin], "normal": [0.0, -cos, sin], "x_dir": [1.0, 0.0, 0.0]}))
+        .unwrap()
+        .value["sketch"]
+        .as_u64()
+        .unwrap();
+    s.execute("rectangle", &json!({"corner": [-1, -1], "opposite": [1, 1]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
     assert!((volume(&mut s) - v0).abs() < 1.0);
-    assert_eq!(side_lines(&s), 2);
+    // The square lands within 1 mm of the line from the sketch's origin along its normal (seen from the side); straight
+    // along -Y it would land 10 mm off that line.
+    let m = &s.doc.bodies[0].mesh;
+    let landed: Vec<[f32; 3]> = m
+        .edges
+        .iter()
+        .filter(|l| l.iter().all(|p| p[0].abs() < 1.001 && p[1] < 0.0 && p[2] > 1.0 && p[2] < 199.0))
+        .flatten()
+        .copied()
+        .collect();
+    assert!(landed.len() >= 8, "{}", landed.len());
+    for p in landed {
+        let off = (p[1] as f64 * sin + (p[2] as f64 - 100.0) * cos).abs();
+        assert!(off < 1.01, "{p:?} is {off} mm off the line");
+    }
+}
+
+#[test]
+fn a_ring_on_the_wall_offsets_though_its_middle_is_a_hole() {
+    let mut s = session();
+    let body = vase(&mut s);
+    let wall = curved_faces(&mut s)[0].0;
+    let sk = s
+        .execute("sketch", &json!({"origin": [0.0, -63.3, 0.0], "normal": [0.0, -1.0, 0.0], "x_dir": [1.0, 0.0, 0.0]}))
+        .unwrap()
+        .value["sketch"]
+        .as_u64()
+        .unwrap();
+    s.execute("circle", &json!({"center": [0, 100], "radius": 8})).unwrap();
+    s.execute("circle", &json!({"center": [0, 100], "radius": 4})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let v = s.execute("inspect", &json!({"sketch": sk})).unwrap().value;
+    let ring = v["sketches"][0]["regions"].as_array().unwrap().iter().find(|r| r["holes"] == 1).unwrap()["region"].as_u64().unwrap();
+    s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": ring}]})).unwrap();
+    let v0 = volume(&mut s);
+    // π(8² − 4²) = 150.8 mm² flat, a little more on the wall.
+    let face = curved_faces(&mut s).into_iter().find(|(_, a)| (140.0..170.0).contains(a)).map(|(f, _)| f).unwrap();
+    s.execute("offset_face", &json!({"body": body.0, "faces": [face], "distance": 1})).unwrap();
+    let grown = volume(&mut s) - v0;
+    assert!((135.0..180.0).contains(&grown), "{grown}");
 }
 
 #[test]

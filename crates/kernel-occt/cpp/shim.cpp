@@ -3718,8 +3718,8 @@ extern "C" {
 int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double distance, SkShape** piece, int* found) {
   return guard([&] {
     *found = 0;
-    if (n == 0 || n > 256) return fail("pick 1 to 256 faces");
-    if (distance == 0.0) return fail("offset distance is zero");
+    // More than this many: left to the other ways, which take any number.
+    if (n == 0 || n > 256 || distance == 0.0) return 0;
     const char* cant = "this face can't be offset that far";
     TopTools_IndexedMapOfShape map;
     TopExp::MapShapes(s->shape, TopAbs_FACE, map);
@@ -3760,11 +3760,24 @@ int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double dista
     const double far = 4.0 * std::sqrt(box.SquareExtent()) + 10.0 * reach;
     TopoDS_Shape all;
     for (const Patch& p : patches) {
-      // A point well inside the patch and the outward normal there.
-      // ponytail: the middle of the patch's parameter box; a patch that doesn't hold that point needs a real search.
+      // A point inside the patch (the first of a grid over its parameter box, from the middle outwards, that lies
+      // in the face: the middle itself can be in a hole) and the outward normal there.
       double u0, u1, v0, v1;
       BRepTools::UVBounds(p.face, u0, u1, v0, v1);
-      const gp_Pnt mid = BRep_Tool::Surface(p.face)->Value((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+      BRepTopAdaptor_FClass2d in_face(p.face, 1e-9);
+      gp_Pnt mid;
+      bool have = false;
+      const int grid = 16;
+      for (int ring = 0; ring <= grid / 2 && !have; ++ring)
+        for (int i = grid / 2 - ring; i <= grid / 2 + ring && !have; ++i)
+          for (int j = grid / 2 - ring; j <= grid / 2 + ring && !have; ++j) {
+            if (std::max(std::abs(i - grid / 2), std::abs(j - grid / 2)) != ring) continue;
+            const gp_Pnt2d uv(u0 + (u1 - u0) * i / grid, v0 + (v1 - v0) * j / grid);
+            if (in_face.Perform(uv) != TopAbs_IN) continue;
+            mid = BRep_Tool::Surface(p.face)->Value(uv.X(), uv.Y());
+            have = true;
+          }
+      if (!have) return fail(cant);
       gp_Dir out;
       if (!normal_at(p.face, mid, out)) return fail(cant);
       const gp_Pnt inside = mid.Translated(gp_Vec(out) * (distance / 2.0));
