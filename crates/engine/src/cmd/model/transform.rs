@@ -629,6 +629,18 @@ fn circle_center(a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
     (d > 1e-18).then(|| a + (ac.length_squared() * n.cross(ab) + ab.length_squared() * ac.cross(n)) / d)
 }
 
+/// The point of a face, plane or straight edge that meets the other side, when "at" names one.
+fn ref_at(v: &Value) -> Result<Option<DVec3>> {
+    let t = Params::new(v);
+    if !t.has("at") {
+        return Ok(None);
+    }
+    match t.vec3("at") {
+        Ok(q) if q.length() <= 1e9 => Ok(Some(q)),
+        _ => Err(EngineError::BadParams("at must be a finite point".into())),
+    }
+}
+
 fn align_ref(s: &Session, v: &Value) -> Result<AlignRef> {
     let t = Params::new(v);
     if t.has("point") {
@@ -653,7 +665,9 @@ fn align_ref(s: &Session, v: &Value) -> Result<AlignRef> {
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
         // A circle made a spline (a non-uniform scale, an imported file) is still round (#158).
         return match s.kernel.edge_curve(&b.shape, t.f64("edge")? as u32)?.recognized() {
-            shapecraft_kernel::EdgeCurve::Line { a, b } => Ok(AlignRef::Edge((a + b) / 2.0, (b - a).normalize_or_zero())),
+            shapecraft_kernel::EdgeCurve::Line { a, b } => {
+                Ok(AlignRef::Edge(ref_at(v)?.unwrap_or((a + b) / 2.0), (b - a).normalize_or_zero()))
+            }
             // A round edge lines up by its center and its axis (a hole onto a peg).
             shapecraft_kernel::EdgeCurve::Circle { center, normal, .. } => Ok(AlignRef::Edge(center, normal.normalize_or_zero())),
             shapecraft_kernel::EdgeCurve::Arc { a, mid, b } => {
@@ -668,14 +682,15 @@ fn align_ref(s: &Session, v: &Value) -> Result<AlignRef> {
 }
 
 /// Where an Align target sits and what its turn goes about: a face's middle and normal, an edge's middle and
-/// direction, a point (no axis). The gizmo after Align uses the same numbers as the step.
+/// direction, a point (no axis). A face or straight edge with "at" sits at that point instead of its middle. The
+/// gizmo after Align uses the same numbers as the step.
 pub fn align_target(s: &Session, to: &Value) -> Result<(DVec3, Option<DVec3>)> {
     Ok(match align_ref(s, to)? {
         AlignRef::Point(q) => (q, None),
         AlignRef::Edge(o, d) => (o, Some(d)),
         AlignRef::Face => {
             let (o, n) = face_frame(s, to)?;
-            (o, Some(n.normalize_or_zero()))
+            (ref_at(to)?.unwrap_or(o), Some(n.normalize_or_zero()))
         }
     })
 }
@@ -685,14 +700,14 @@ pub(super) fn align(s: &mut Session, p: &Params) -> Result<Value> {
     let to: Value = p.parse("to")?;
     let ids = if p.has("items") { p.ids("items")? } else { vec![Params::new(&from).id("body")?] };
     // After lining up, the gizmo's slide (world mm) and turn (degrees about the aligned face's normal or edge,
-    // through the target's middle) ride along in the same step.
+    // through the target's anchor point: its middle unless "at" is given) ride along in the same step.
     let slide = if p.has("slide") { p.vec3("slide")? } else { DVec3::ZERO };
     let turn = p.f64_or("turn", 0.0)?;
     if !slide.is_finite() || !turn.is_finite() || slide.length() > 1e9 {
         return Err(EngineError::BadParams("slide and turn must be finite".into()));
     }
-    // Points and edges: a point goes onto a point (or an edge's middle); an edge turns parallel to the other and
-    // their middles meet.
+    // Points and edges: a point goes onto a point (or an edge's anchor point); an edge turns parallel to the other
+    // and their anchor points meet. An anchor point is the middle unless "at" is given.
     let (fa, ta) = (align_ref(s, &from)?, align_ref(s, &to)?);
     let (o_s, o_t, rotation, about) = if !matches!((&fa, &ta), (AlignRef::Face, AlignRef::Face)) {
         let (o_s, o_t) = match (&fa, &ta) {
@@ -712,8 +727,10 @@ pub(super) fn align(s: &mut Session, p: &Params) -> Result<Value> {
     } else {
         let (o_s, n_s) = face_frame(s, &from)?;
         let (o_t, n_t) = face_frame(s, &to)?;
+        let (o_s, o_t) = (ref_at(&from)?.unwrap_or(o_s), ref_at(&to)?.unwrap_or(o_t));
         // Turn the source normal onto the reversed target normal (the faces end up touching), around the source
-        // face's center, then slide the centers together. Flipped, it goes through to the target's other side.
+        // face's center or its "at" point, then slide that onto the target's. Flipped, it goes through to the
+        // target's other side.
         let want = if p.bool_or("flip", false) { n_t.normalize() } else { -n_t.normalize() };
         let have = n_s.normalize();
         let cos = have.dot(want).clamp(-1.0, 1.0);

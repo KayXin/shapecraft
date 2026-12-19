@@ -292,6 +292,8 @@ impl Workspace {
             Key::Escape => self.escape(),
             // A History step's card open and nothing typed: Return keeps its edits and closes it.
             Key::Enter if !typing && self.open_step_alone() => self.accept_open_step(),
+            // Align picking its bodies: Return is Next.
+            Key::Enter if !typing && matches!(self.tool, Tool::Align { chosen: false, .. }) => self.align_next(),
             // Return with nothing to finish opens Search Commands at the pointer (26.202, s36).
             Key::Enter if !typing && !self.is_live() && self.nothing_to_finish() => {
                 let at = self.cursor.filter(|c| self.viewport_rect.contains(*c)).unwrap_or(self.viewport_rect.center());

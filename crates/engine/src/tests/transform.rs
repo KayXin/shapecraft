@@ -237,6 +237,123 @@ fn align_slides_and_turns_in_its_own_step() {
     assert!((g("min", 2) - 10.0).abs() < 1e-6 && (g("max", 2) - 14.0).abs() < 1e-6, "{bb}");
 }
 
+/// Two boxes for the anchor tests: A is 20×10×4 on the origin (x −10..10, y −5..5, z 0..4), B is a 10 mm cube
+/// with x 45..55. Returns their ids.
+fn anchor_boxes(s: &mut Session) -> (u64, u64) {
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 10, "height": 4})).unwrap();
+    let a = s.doc.bodies.last().unwrap().id.0;
+    s.execute("primitive", &json!({"kind": "box", "at": [50, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    (a, s.doc.bodies.last().unwrap().id.0)
+}
+
+/// The index of a body's flat face with this normal.
+fn face_facing(s: &mut Session, body: u64, n: [f64; 3]) -> u64 {
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    v["bodies"].as_array().unwrap().iter().find(|x| x["id"].as_u64() == Some(body)).unwrap()["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| (0..3).all(|i| (f["normal"][i].as_f64().unwrap_or(9.0) - n[i]).abs() < 1e-9))
+        .unwrap()["face"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A body's bounds as (min, max).
+fn bounds_of(s: &Session, body: u64) -> (glam::DVec3, glam::DVec3) {
+    let bb = s.kernel.bounds(&s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape).unwrap();
+    (bb.min, bb.max)
+}
+
+/// With "at" on both faces, the two points meet: the turn goes about the picked point, not the face's middle.
+#[test]
+fn align_puts_a_picked_point_on_a_picked_point() {
+    let mut s = session();
+    let (a, b) = anchor_boxes(&mut s);
+    let top = face_facing(&mut s, a, [0.0, 0.0, 1.0]);
+    let from = json!({"body": a, "face": top, "at": [10, 5, 4]});
+    let to = json!({"body": b, "face": face_facing(&mut s, b, [-1.0, 0.0, 0.0]), "at": [45, -2, 7]});
+    let (at, axis) = crate::cmd::align_target(&s, &to).unwrap();
+    assert!((at - glam::DVec3::new(45.0, -2.0, 7.0)).length() < 1e-9, "{at}");
+    assert!((axis.unwrap() + glam::DVec3::X).length() < 1e-9);
+    let depth = s.undo_depth();
+    s.execute("align", &json!({"from": from, "to": to})).unwrap();
+    assert_eq!(s.undo_depth(), depth + 1);
+    // The top turned to face +x about the corner [10,5,4], and the corner went to [45,-2,7]: the box hangs from
+    // it, 4 thick along x, 10 along -y, 20 along +z.
+    let (min, max) = bounds_of(&s, a);
+    assert!((min - glam::DVec3::new(41.0, -12.0, 7.0)).length() < 1e-6, "{min}");
+    assert!((max - glam::DVec3::new(45.0, -2.0, 27.0)).length() < 1e-6, "{max}");
+    let was_top = s.kernel.face_plane(&s.doc.body(shapecraft_doc::ItemId(a)).unwrap().shape, top as u32).unwrap().unwrap();
+    assert!((was_top.normal.normalize() - glam::DVec3::X).length() < 1e-9, "{}", was_top.normal);
+    // Nothing was cut or stretched: A is still 800 mm³ beside B's 1000.
+    assert!((volume(&mut s) - 1800.0).abs() < 1e-6);
+}
+
+/// The anchor also lands when the faces start out facing the same way (a half turn) or already facing each other
+/// (no turn).
+#[test]
+fn align_at_works_when_faces_already_face_each_other_or_away() {
+    let mut s = session();
+    let (a, b) = anchor_boxes(&mut s);
+    let to = json!({"body": b, "face": face_facing(&mut s, b, [-1.0, 0.0, 0.0]), "at": [45, -2, 7]});
+    // A's -x face onto B's -x face: a half turn about the vertical through [-10,5,4], which then sits on the target.
+    let from = json!({"body": a, "face": face_facing(&mut s, a, [-1.0, 0.0, 0.0]), "at": [-10, 5, 4]});
+    s.execute("align", &json!({"from": from, "to": to})).unwrap();
+    let (min, max) = bounds_of(&s, a);
+    assert!((min - glam::DVec3::new(25.0, -2.0, 3.0)).length() < 1e-6, "{min}");
+    assert!((max - glam::DVec3::new(45.0, 8.0, 7.0)).length() < 1e-6, "{max}");
+    s.execute("undo", &json!({})).unwrap();
+    // A's +x face onto B's -x face: a plain slide by [35,-7,3].
+    let from = json!({"body": a, "face": face_facing(&mut s, a, [1.0, 0.0, 0.0]), "at": [10, 5, 4]});
+    s.execute("align", &json!({"from": from, "to": to})).unwrap();
+    let (min, max) = bounds_of(&s, a);
+    assert!((min - glam::DVec3::new(25.0, -12.0, 3.0)).length() < 1e-6, "{min}");
+    assert!((max - glam::DVec3::new(45.0, -2.0, 7.0)).length() < 1e-6, "{max}");
+}
+
+/// A straight edge with "at" meets the other edge at that point instead of middle to middle.
+#[test]
+fn align_edge_at_puts_an_end_on_a_point_along_an_edge() {
+    let mut s = session();
+    let (a, b) = anchor_boxes(&mut s);
+    // The straight edge of a body whose ends are these two points, either way round.
+    let edge = |s: &Session, body: u64, p: [f64; 3], q: [f64; 3]| {
+        let shape = &s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape;
+        let (p, q) = (glam::DVec3::from(p), glam::DVec3::from(q));
+        (0..s.kernel.edge_count(shape).unwrap()).find(|&e| {
+            matches!(s.kernel.edge_curve(shape, e).unwrap(), shapecraft_kernel::EdgeCurve::Line { a, b }
+                if (a - p).length() + (b - q).length() < 1e-6 || (a - q).length() + (b - p).length() < 1e-6)
+        })
+    };
+    let from = edge(&s, a, [-10.0, -5.0, 4.0], [10.0, -5.0, 4.0]).unwrap();
+    let to = edge(&s, b, [45.0, -5.0, 0.0], [45.0, -5.0, 10.0]).unwrap();
+    s.execute("align", &json!({"from": {"body": a, "edge": from, "at": [-10, -5, 4]}, "to": {"body": b, "edge": to, "at": [45, -5, 3]}}))
+        .unwrap();
+    // The 20 mm edge now runs along z from [45,-5,3], up or down.
+    assert!(
+        edge(&s, a, [45.0, -5.0, 3.0], [45.0, -5.0, 23.0]).or(edge(&s, a, [45.0, -5.0, 3.0], [45.0, -5.0, -17.0])).is_some(),
+        "{:?}",
+        bounds_of(&s, a)
+    );
+}
+
+#[test]
+fn align_rejects_a_bad_at() {
+    let mut s = session();
+    let (a, b) = anchor_boxes(&mut s);
+    let (top, side) = (face_facing(&mut s, a, [0.0, 0.0, 1.0]), face_facing(&mut s, b, [-1.0, 0.0, 0.0]));
+    let depth = s.undo_depth();
+    for at in [json!([f64::NAN, 0, 0]), json!([1e12, 0, 0])] {
+        let (with, without) = (json!({"body": a, "face": top, "at": at}), json!({"body": b, "face": side}));
+        assert!(s.execute("align", &json!({"from": with, "to": without})).is_err(), "from {at}");
+        let (with, without) = (json!({"body": b, "face": side, "at": at}), json!({"body": a, "face": top}));
+        assert!(s.execute("align", &json!({"from": without, "to": with})).is_err(), "to {at}");
+        assert!(crate::cmd::align_target(&s, &with).is_err(), "target {at}");
+    }
+    assert_eq!(s.undo_depth(), depth);
+}
+
 /// Align reaches world planes and axes, and round edges line up by center and axis.
 #[test]
 fn align_to_world_planes_axes_and_round_edges() {

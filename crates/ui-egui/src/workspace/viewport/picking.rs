@@ -336,8 +336,9 @@ impl Workspace {
             // asked for (#95).
             (Tool::PickPlane { .. }, _) if crate::tablet::touch_ui() && !self.settings.touch_plane_squares => return Vec::new(),
             (Tool::PickPlane { hovered }, _) => hovered,
-            // Align with a face picked to move: the world planes are targets too.
-            (Tool::Align { from: Some(_), edge: false, .. }, _) => None,
+            // Align with a face picked to move: the world planes are targets too, for a click. A dragged point
+            // doesn't land on them.
+            (Tool::Align { from: Some(_), edge: false, drag: None, .. }, _) => None,
             _ => return Vec::new(),
         };
         self.origin_tiles()
@@ -448,6 +449,11 @@ impl Workspace {
 
     /// Everything under a screen point, nearest first (for "Select Through This Point…").
     pub(in crate::workspace) fn picks_through(&self, cursor: Pos2) -> Vec<Pick> {
+        self.hits_through(cursor).into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// Everything along the ray under a screen point, nearest first, each with how far along the ray it is.
+    pub(super) fn hits_through(&self, cursor: Pos2) -> Vec<(Pick, f64)> {
         let doc = self.pick_doc();
         let ctx = PickContext {
             doc: &doc,
@@ -458,7 +464,7 @@ impl Workspace {
             slop: self.pick_slop as f64,
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
         };
-        shapecraft_render::pick_through(&ctx, self.local(cursor)).into_iter().map(|(p, _)| p).collect()
+        shapecraft_render::pick_through(&ctx, self.local(cursor))
     }
 }
 

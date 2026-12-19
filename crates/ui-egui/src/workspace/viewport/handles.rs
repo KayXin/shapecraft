@@ -302,7 +302,8 @@ impl Workspace {
         let released = resp.drag_stopped();
         // A grab is tested where the button went down (the pointer has moved a little by the time a drag starts).
         let pointer = ui.input(|i| if pressed { i.pointer.press_origin().or(i.pointer.interact_pos()) } else { i.pointer.interact_pos() });
-        if self.draft_drags(pressed, released, pointer)
+        if self.align_drags(pressed, released, pointer)
+            || self.draft_drags(pressed, released, pointer)
             || self.revolve_height_drags(pressed, released, pointer)
             || self.revolve_angle_drags(pressed, released, pointer)
             || self.chamfer2_drags(pressed, released, pointer)

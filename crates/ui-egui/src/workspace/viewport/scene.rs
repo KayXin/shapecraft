@@ -20,7 +20,7 @@ const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
 
 /// Pieces being aligned: see-through teal (as observed).
-const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
+pub(super) const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
 
 impl Workspace {
     pub(super) fn overlays(&self) -> Vec<Overlay> {
@@ -105,16 +105,12 @@ impl Workspace {
                 .collect();
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(200) });
         }
-        // Align: the face picked to align fills purple (386), and stays filled while it sits on the target.
-        let aligning = match &self.tool {
-            Tool::Align { from: Some((body, face)), to: None, edge: false, .. } => Some((*body, *face)),
-            Tool::Move(t) => t.align.as_deref().filter(|a| !a.edge).map(|a| a.from),
-            _ => None,
-        };
-        let shown = aligning.map(|_| self.shown_doc());
-        if let Some((body, face)) = aligning
-            && let Some(b) = shown.as_ref().and_then(|d| d.body(body))
-        {
+        // Align: the face picked to align fills purple, and stays filled while it sits on the target. So do the
+        // face under the pointer whose points can be grabbed, and the one a dragged point would land on.
+        let aligning = self.align_lit_faces();
+        let shown = (!aligning.is_empty()).then(|| self.shown_doc());
+        for (body, face) in aligning {
+            let Some(b) = shown.as_ref().and_then(|d| d.body(body)) else { continue };
             let m = &b.mesh;
             let v = |i: u32| m.positions.get(i as usize).map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
             let tris: Vec<[DVec3; 3]> = m
@@ -868,15 +864,22 @@ impl Workspace {
         }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
-            // Align: the pieces being lined up see-through teal, from the first pick to Done (as observed, 26.230).
-            Tool::Align { items, from: Some(_), .. } => items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
-            Tool::Move(t) if t.align.is_some() => t.items.iter().map(|b| (*b, ALIGN_TINT)).collect(),
             _ => Vec::new(),
         }
     }
 
-    /// Bodies drawn see-through, their edges showing: a boolean's bodies, and where Rotate Around Axis's bodies were
-    /// (grey while the handle is held, teal once let go).
+    /// The bodies Align is lining up, from the moment they are chosen to Done.
+    pub(super) fn align_bodies(&self) -> Option<&[shapecraft_doc::ItemId]> {
+        match &self.tool {
+            Tool::Align { items, chosen: true, .. } => Some(items),
+            Tool::Move(t) if t.align.is_some() => Some(&t.items),
+            _ => None,
+        }
+    }
+
+    /// Bodies drawn see-through, their edges showing: a boolean's bodies, the ones Align is lining up (from the
+    /// moment they are chosen to Done), and where Rotate Around Axis's bodies were (grey while the handle is held,
+    /// teal once let go).
     pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
         if let Tool::RotateAxis(t) = &self.tool
             && !t.copy
@@ -885,6 +888,9 @@ impl Workspace {
             let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
             let was = if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) };
             return t.items.iter().map(|b| (Self::before_id(*b), was)).collect();
+        }
+        if let Some(items) = self.align_bodies() {
+            return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();
         }
         let Tool::Boolean(t) = &self.tool else { return Vec::new() };
         if t.op == "subtract" {

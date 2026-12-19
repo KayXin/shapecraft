@@ -323,6 +323,15 @@ pub struct Workspace {
     /// The key points of what lies on a sketch plane, with what they were found for ([`Workspace::body_points_on`]).
     pub(crate) plane_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
     plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
+    /// The snap points of the faces Align last asked about, with what they were found for
+    /// ([`Workspace::align_face_dots`]).
+    align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
+    /// The flat face of a body being aligned under the pointer: its points can be grabbed
+    /// ([`Workspace::align_face_under`]).
+    align_hover: Option<(ItemId, u32)>,
+    /// Escape ended Align's drag of a point with the button still down: until it is let go, moving the pointer
+    /// does nothing (it doesn't turn the view).
+    align_let_go: bool,
     pub(crate) anim: Option<Anim>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
@@ -821,6 +830,41 @@ impl Workspace {
         }
     }
 
+    /// Next while Align is picking its bodies: the picked bodies are settled, and stay picked. Nothing without one.
+    pub(crate) fn align_next(&mut self) {
+        if !self.align_next_ready() {
+            return;
+        }
+        self.session.selection.retain(|p| matches!(p, shapecraft_doc::Pick::Body { .. }));
+        if let tools::Tool::Align { items, chosen, .. } = &mut self.tool {
+            items.clear();
+            for body in self.session.selection.iter().filter_map(shapecraft_doc::Pick::body) {
+                if !items.contains(&body) {
+                    items.push(body);
+                }
+            }
+            *chosen = true;
+        }
+    }
+
+    /// Whether Next shows: Align is picking its bodies and one is picked, in the view or in the Items list.
+    pub(crate) fn align_next_ready(&self) -> bool {
+        matches!(self.tool, tools::Tool::Align { chosen: false, .. })
+            && self.session.selection.iter().any(|p| matches!(p, shapecraft_doc::Pick::Body { .. }))
+    }
+
+    /// Flip on Align's gizmo: the same step goes through to the other side, keeping the slide and turn.
+    pub(crate) fn flip_align_gizmo(&mut self) {
+        let tools::Tool::Move(t) = &self.tool else { return };
+        let Some(al) = t.align.as_deref() else { return };
+        let mut al = tools::AlignLive { flip: !al.flip, ..al.clone() };
+        let (slide, turn) = t.align_extra();
+        if self.run_live("align", al.request(slide, turn), false) {
+            (al.slide, al.turn) = (al.slide + slide, al.turn + turn);
+            self.align_gizmo(al);
+        }
+    }
+
     /// An applied Align shows the Move gizmo at once, as observed (26.230): on a face target two arrows, a tab and a
     /// turn in its plane; on an edge an arrow along it and a turn about it. Dragging them changes the Align step
     /// itself; Flip, Done and Cancel stay. A point target keeps the plain Align tool.
@@ -962,6 +1006,9 @@ impl Workspace {
             selection_box: Default::default(),
             plane_points: Default::default(),
             plane_edges: Default::default(),
+            align_dots: Default::default(),
+            align_hover: None,
+            align_let_go: false,
             tool: Tool::Idle,
             pending_tool: None,
             items_focus: false,

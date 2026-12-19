@@ -577,6 +577,10 @@ impl Workspace {
             self.history.editing = None;
             return;
         }
+        // A point Align is dragging is let go of first; the tool stays.
+        if self.cancel_align_drag() {
+            return;
+        }
         // In a sketch, Escape peels one layer at a time (reference 26.202, s36): an armed tool, then the
         // selection, then the sketch itself. A tool armed in a sketch with nothing drawn yet leaves it at once.
         let sketch_empty = self.session.active_sketch.and_then(|id| self.session.doc.sketch(id)).map(|sk| sk.entities.is_empty());
@@ -945,8 +949,16 @@ mod align_then_slide {
         let to = json!({ "world": "xy" });
         let params = json!({ "from": { "body": body.0, "face": face }, "to": to, "items": [body.0], "flip": false });
         assert!(ws.run_live("align", params, false));
-        let al =
-            tools::AlignLive { items: vec![body], from: (body, face), to, flip: false, edge: false, slide: glam::DVec3::ZERO, turn: 0.0 };
+        let al = tools::AlignLive {
+            items: vec![body],
+            from: (body, face),
+            from_at: None,
+            to,
+            flip: false,
+            edge: false,
+            slide: glam::DVec3::ZERO,
+            turn: 0.0,
+        };
         ws.align_gizmo(al);
         let Tool::Move(t) = &ws.tool else { panic!("the gizmo after the target, not {:?}", ws.tool.hint()) };
         assert!(t.align.is_some() && !t.copies(), "Align's gizmo, without Copy");
