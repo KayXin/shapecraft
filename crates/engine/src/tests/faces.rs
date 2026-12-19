@@ -286,13 +286,13 @@ fn curved_faces(s: &mut Session) -> Vec<(u64, f64)> {
     out
 }
 
-/// A 2 mm wide rectangle (v from -77.25 to 242.4) on the plane through `origin` with `normal`, projected onto the
+/// A 2 mm wide rectangle (v from -300 to 300, past both rims whichever way the sketch is turned) on the plane through `origin` with `normal`, projected onto the
 /// body's largest face that isn't flat. Returns the sketch id.
 fn strip_on_vase(s: &mut Session, body: shapecraft_doc::ItemId, origin: [f64; 3], normal: [f64; 3]) -> u64 {
     let wall = curved_faces(s).last().unwrap().0;
     let x_dir = if normal[0].abs() > 0.5 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
     let sk = s.execute("sketch", &json!({"origin": origin, "normal": normal, "x_dir": x_dir})).unwrap().value["sketch"].as_u64().unwrap();
-    s.execute("rectangle", &json!({"corner": [-1.0, -77.25], "opposite": [1.0, 242.4]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [-1.0, -300.0], "opposite": [1.0, 300.0]})).unwrap();
     s.execute("exit_sketching", &json!({})).unwrap();
     s.execute("project_edge", &json!({"to": {"body": body.0, "face": wall}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
     sk
@@ -402,6 +402,94 @@ fn a_flat_face_looking_away_from_the_sketch_still_takes_the_imprint() {
     let top = top_face(&mut s);
     s.execute("project_edge", &json!({"to": {"body": body.0, "face": top}, "items": [{"sketch": sk, "region": 0}]})).unwrap();
     assert_eq!(s.kernel.face_count(&s.doc.bodies[0].shape).unwrap(), faces0 + 1);
+}
+
+/// The area of face `f` of the first body.
+fn face_area(s: &mut Session, f: u64) -> f64 {
+    let body = s.doc.bodies[0].id;
+    s.execute("measure", &json!({"picks": [{"kind": "face", "body": body.0, "face": f}]})).unwrap().value["items"][0]["area_mm2"]
+        .as_f64()
+        .unwrap()
+}
+
+/// The first body's bounds as (min, max).
+fn bounds(s: &mut Session) -> ([f64; 3], [f64; 3]) {
+    let b = s.execute("inspect", &json!({"faces": false})).unwrap().value["bodies"][0]["bounds"].clone();
+    let p = |k: &str| [0, 1, 2].map(|i| b[k][i].as_f64().unwrap());
+    (p("min"), p("max"))
+}
+
+/// Whether every triangle of face `f` of the first body lies at y > 10.
+fn face_is_behind(s: &Session, f: u32) -> bool {
+    let m = &s.doc.bodies[0].mesh;
+    m.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&m.triangle_faces)
+        .filter(|(_, tf)| **tf == f)
+        .all(|(t, _)| t.iter().all(|i| m.positions[*i as usize][1] > 10.0))
+}
+
+#[test]
+fn a_strip_of_a_revolved_wall_offsets_into_a_rib_or_a_groove() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let v0 = volume(&mut s);
+    let top = top_face(&mut s);
+    let a0 = face_area(&mut s, top);
+    let (min0, max0) = bounds(&mut s);
+    let strip = curved_faces(&mut s)[0].0;
+
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    let grown = volume(&mut s) - v0;
+    assert!((780.0..900.0).contains(&grown), "a 2 mm rib on a 420.7 mm² strip: {grown}");
+    let (min, max) = bounds(&mut s);
+    assert!(min[2] > -1e-5 && max[2] < 200.0 + 1e-5, "flush with the rims: {min:?} {max:?}");
+    assert!(min[1] > min0[1] - 2.01 && max[0] < max0[0] + 0.01 && max[1] < max0[1] + 0.01, "{min:?} {max:?}");
+    let top = top_face(&mut s);
+    let wider = face_area(&mut s, top) - a0;
+    assert!((3.5..4.6).contains(&wider), "the rib reaches the top rim, 2 by 2 mm: {wider}");
+
+    s.execute("undo", &json!({})).unwrap();
+    let strip = curved_faces(&mut s)[0].0;
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": -2})).unwrap();
+    let cut = v0 - volume(&mut s);
+    assert!((780.0..900.0).contains(&cut), "{cut}");
+    assert!(bounds(&mut s).1[2] < 200.0 + 1e-5);
+    let top = top_face(&mut s);
+    let narrower = a0 - face_area(&mut s, top);
+    assert!((3.5..4.6).contains(&narrower), "the groove reaches the top rim: {narrower}");
+}
+
+#[test]
+fn a_second_rib_goes_on_a_body_that_has_one() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let strip = curved_faces(&mut s)[0].0;
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    let v1 = volume(&mut s);
+    strip_on_vase(&mut s, body, [0.0, 63.3, 0.0], [0.0, 1.0, 0.0]);
+    // The new strip: the curved face lying wholly at y > 10 with a strip's area.
+    let strip =
+        curved_faces(&mut s).into_iter().find(|(f, a)| (*a - 420.7).abs() < 3.0 && face_is_behind(&s, *f as u32)).map(|(f, _)| f).unwrap();
+    s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": 2})).unwrap();
+    let grown = volume(&mut s) - v1;
+    assert!((780.0..900.0).contains(&grown), "{grown}");
+}
+
+#[test]
+fn a_groove_deeper_than_the_wall_is_refused_and_leaves_the_body() {
+    let mut s = session();
+    let body = vase(&mut s);
+    strip_on_vase(&mut s, body, [0.0, -63.3, 0.0], [0.0, -1.0, 0.0]);
+    let v0 = volume(&mut s);
+    let strip = curved_faces(&mut s)[0].0;
+    assert!(s.execute("offset_face", &json!({"body": body.0, "faces": [strip], "distance": -70})).is_err());
+    assert!((volume(&mut s) - v0).abs() < 1e-6);
 }
 
 #[test]

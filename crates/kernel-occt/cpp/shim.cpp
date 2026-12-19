@@ -126,6 +126,9 @@
 #include <gp_GTrsf.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Lin.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <IntCurvesFace_Intersector.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
@@ -3633,6 +3636,230 @@ bool planar_wedge(const TopoDS_Face& f, const gp_Dir& n, double distance,
 }  // namespace
 
 extern "C" {
+
+}  // extern "C"
+
+namespace {
+
+// The surface under a patch, a little wider than the patch and carried on `reach` past it every way, as a face.
+bool carried_on(const TopoDS_Face& face, double reach, TopoDS_Face& out) {
+  Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
+  if (surf.IsNull()) return false;
+  double u0, u1, v0, v1, su0, su1, sv0, sv1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  surf->Bounds(su0, su1, sv0, sv1);
+  // Wider in each parameter by a fifth of the patch (within a closed surface's one turn), kept inside the surface.
+  auto widen = [](double& a, double& b, double lo, double hi, bool periodic, double period) {
+    double m = 0.2 * (b - a);
+    if (periodic) m = std::min(m, (period - (b - a)) / 2.0 - 1e-9);
+    if (m < 0.0) m = 0.0;
+    a -= m;
+    b += m;
+    if (!periodic) {
+      if (!Precision::IsInfinite(lo)) a = std::max(a, lo);
+      if (!Precision::IsInfinite(hi)) b = std::min(b, hi);
+    }
+  };
+  widen(u0, u1, su0, su1, surf->IsUPeriodic(), surf->IsUPeriodic() ? surf->UPeriod() : 0.0);
+  widen(v0, v1, sv0, sv1, surf->IsVPeriodic(), surf->IsVPeriodic() ? surf->VPeriod() : 0.0);
+  if (!(u1 - u0 > 1e-12) || !(v1 - v0 > 1e-12)) return false;
+  Handle(Geom_BoundedSurface) bounded;
+  try {
+    bounded = GeomConvert::SurfaceToBSplineSurface(new Geom_RectangularTrimmedSurface(surf, u0, u1, v0, v1));
+  } catch (const Standard_Failure&) {
+    return false;
+  }
+  if (bounded.IsNull()) return false;
+  for (int way = 0; way < 4; ++way) {
+    Handle(Geom_BoundedSurface) longer = bounded;
+    try {
+      GeomLib::ExtendSurfByLength(longer, reach, 1, way < 2 ? Standard_True : Standard_False, (way % 2) ? Standard_True : Standard_False);
+      if (!longer.IsNull()) bounded = longer;
+    } catch (const Standard_Failure&) {
+    }
+  }
+  BRepBuilderAPI_MakeFace mf(bounded, 1e-6);
+  if (!mf.IsDone()) return false;
+  out = mf.Face();
+  return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+}  // extern "C"
+
+namespace {
+
+// Whether face `a` lies on the surface of face `b` (which may reach further than `b` does): nine points of `a`.
+bool lies_on(const TopoDS_Face& a, const TopoDS_Face& b) {
+  Handle(Geom_Surface) sa = BRep_Tool::Surface(a), sb = BRep_Tool::Surface(b);
+  if (sa.IsNull() || sb.IsNull()) return false;
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(a, u0, u1, v0, v1);
+  ShapeAnalysis_Surface on(sb);
+  for (int i = 1; i <= 3; ++i)
+    for (int j = 1; j <= 3; ++j) {
+      const gp_Pnt p = sa->Value(u0 + (u1 - u0) * i / 4.0, v0 + (v1 - v0) * j / 4.0);
+      if (on.Value(on.ValueOfUV(p, 1e-7)).Distance(p) > 1e-6) return false;
+    }
+  return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+// For faces that are each a patch of a larger smooth surface (across every edge lies the same surface again, or a
+// flat face the patch ends on): the solid between the patch and the same patch moved `distance` along its normals,
+// with walls square to the surface, ending flush with those flat faces. A rib to add when `distance` is positive, a
+// groove to cut when it is negative. `found` is 0 when the faces aren't such patches.
+int sk_patch_piece(const SkShape* s, const uint32_t* ids, size_t n, double distance, SkShape** piece, int* found) {
+  return guard([&] {
+    *found = 0;
+    if (n == 0 || n > 256) return fail("pick 1 to 256 faces");
+    if (distance == 0.0) return fail("offset distance is zero");
+    const char* cant = "this face can't be offset that far";
+    TopTools_IndexedMapOfShape map;
+    TopExp::MapShapes(s->shape, TopAbs_FACE, map);
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(s->shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+    struct Patch {
+      TopoDS_Face face;
+      std::vector<std::pair<TopoDS_Edge, TopoDS_Face>> rims;
+    };
+    std::vector<Patch> patches;
+    for (size_t i = 0; i < n; ++i) {
+      if (ids[i] >= uint32_t(map.Extent())) return fail("no such face");
+      Patch p{TopoDS::Face(map(int(ids[i]) + 1)), {}};
+      if (BRepAdaptor_Surface(p.face).GetType() == GeomAbs_Plane) return 0;
+      TopLoc_Location here;
+      Handle(Geom_Surface) on = BRep_Tool::Surface(p.face, here);
+      int inner = 0;
+      for (TopExp_Explorer ex(p.face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge e = TopoDS::Edge(ex.Current());
+        if (!edge_faces.Contains(e)) return 0;
+        TopoDS_Face other;
+        for (TopTools_ListIteratorOfListOfShape it(edge_faces.FindFromKey(e)); it.More(); it.Next())
+          if (!it.Value().IsSame(p.face)) other = TopoDS::Face(it.Value());
+        if (other.IsNull()) continue;  // the face's own seam
+        TopLoc_Location there;
+        Handle(Geom_Surface) beside = BRep_Tool::Surface(other, there);
+        if ((beside == on && there.IsEqual(here)) || same_surface(p.face, other) || lies_on(other, p.face)) ++inner;
+        else if (BRepAdaptor_Surface(other).GetType() == GeomAbs_Plane) p.rims.push_back({e, other});
+        else return 0;
+      }
+      if (inner == 0) return 0;
+      patches.push_back(p);
+    }
+    *found = 1;
+    const double reach = 2.0 * std::abs(distance) + 1.0;
+    Bnd_Box box;
+    BRepBndLib::Add(s->shape, box);
+    const double far = 4.0 * std::sqrt(box.SquareExtent()) + 10.0 * reach;
+    TopoDS_Shape all;
+    for (const Patch& p : patches) {
+      // A point well inside the patch and the outward normal there.
+      // ponytail: the middle of the patch's parameter box; a patch that doesn't hold that point needs a real search.
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(p.face, u0, u1, v0, v1);
+      const gp_Pnt mid = BRep_Tool::Surface(p.face)->Value((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+      gp_Dir out;
+      if (!normal_at(p.face, mid, out)) return fail(cant);
+      const gp_Pnt inside = mid.Translated(gp_Vec(out) * (distance / 2.0));
+      const gp_Pnt level = mid.Translated(gp_Vec(out) * distance);
+      auto holds = [&](const TopoDS_Shape& solid) {
+        BRepClass3d_SolidClassifier c(solid, inside, 1e-7);
+        return c.State() == TopAbs_IN;
+      };
+      // The patch thickened past the distance, walls square to it.
+      TopoDS_Shape zone;
+      for (double way : {1.0, -1.0}) {
+        BRepOffset_MakeOffset mo;
+        mo.Initialize(p.face, way * (distance > 0.0 ? reach : -reach), 1.0e-6, BRepOffset_Skin, Standard_False, Standard_False,
+                      GeomAbs_Intersection, Standard_True);
+        Handle(SkProgress) progress = new SkProgress();
+        mo.MakeOffsetShape(progress->Start());
+        if (stop_now()) return fail("canceled");
+        if (!mo.IsDone() || mo.Shape().IsNull()) continue;
+        TopExp_Explorer so(mo.Shape(), TopAbs_SOLID);
+        if (so.More() && BRepCheck_Analyzer(so.Current()).IsValid() && holds(so.Current())) {
+          zone = so.Current();
+          break;
+        }
+      }
+      if (zone.IsNull()) return fail(cant);
+      // Where the patch ends on a flat face its end wall leans with the surface's normal: carried straight out past
+      // that face's plane, so that nothing is missing below the plane.
+      TopTools_IndexedDataMapOfShapeListOfShape walls;
+      TopExp::MapShapesAndAncestors(zone, TopAbs_EDGE, TopAbs_FACE, walls);
+      for (const auto& rim : p.rims) {
+        gp_Pnt o;
+        gp_Dir nd;
+        if (!plane_of(rim.second, o, nd) || !walls.Contains(rim.first)) continue;
+        for (TopTools_ListIteratorOfListOfShape it(walls.FindFromKey(rim.first)); it.More(); it.Next()) {
+          if (it.Value().IsSame(p.face)) continue;
+          BRepPrimAPI_MakePrism prism(it.Value(), gp_Vec(nd) * reach);
+          if (!prism.IsDone()) continue;
+          BRepAlgoAPI_Fuse join(zone, prism.Shape());
+          if (join.IsDone() && !join.HasErrors() && !join.Shape().IsNull()) zone = join.Shape();
+        }
+      }
+      // Cut at the patch's surface carried on and moved by the distance; the part beside the patch is the piece.
+      TopoDS_Face grown;
+      if (!carried_on(p.face, 2.0 * reach, grown)) return fail(cant);
+      double g0, g1, h0, h1;
+      BRepTools::UVBounds(grown, g0, g1, h0, h1);
+      TopoDS_Face moved;
+      for (double way : {1.0, -1.0}) {
+        Handle(Geom_OffsetSurface) off = new Geom_OffsetSurface(BRep_Tool::Surface(grown), way * distance);
+        BRepBuilderAPI_MakeFace mf(off, g0, g1, h0, h1, 1.0e-6);
+        if (!mf.IsDone()) continue;
+        BRepExtrema_DistShapeShape near(BRepBuilderAPI_MakeVertex(level).Vertex(), mf.Face());
+        if (near.IsDone() && near.Value() < std::abs(distance) * 0.5) {
+          moved = mf.Face();
+          break;
+        }
+      }
+      if (moved.IsNull()) return fail(cant);
+      BRepAlgoAPI_Splitter sp;
+      TopTools_ListOfShape args, tools;
+      args.Append(zone);
+      tools.Append(moved);
+      sp.SetArguments(args);
+      sp.SetTools(tools);
+      sp.Build();
+      if (!sp.IsDone() || sp.HasErrors()) return fail(cant);
+      TopoDS_Shape part;
+      int parts = 0;
+      for (TopExp_Explorer so(sp.Shape(), TopAbs_SOLID); so.More(); so.Next(), ++parts)
+        if (holds(so.Current())) part = so.Current();
+      if (part.IsNull() || parts < 2) return fail(cant);
+      // Flush with the flat faces the patch ends on.
+      for (const auto& rim : p.rims) {
+        gp_Pnt o;
+        gp_Dir nd;
+        if (!plane_of(rim.second, o, nd)) continue;
+        BRepBuilderAPI_MakeFace wide(gp_Pln(o, nd), -far, far, -far, far);
+        if (!wide.IsDone()) return fail(cant);
+        BRepPrimAPI_MakeHalfSpace beyond(wide.Face(), o.Translated(gp_Vec(nd)));
+        BRepAlgoAPI_Cut trim(part, beyond.Solid());
+        if (!trim.IsDone() || trim.HasErrors() || trim.Shape().IsNull()) return fail(cant);
+        part = trim.Shape();
+      }
+      if (!(volume_of(part) > 1e-9)) return fail(cant);
+      if (all.IsNull()) {
+        all = part;
+      } else {
+        BRepAlgoAPI_Fuse join(all, part);
+        if (!join.IsDone() || join.HasErrors()) return fail(cant);
+        all = join.Shape();
+      }
+    }
+    return put(piece, all);
+  });
+}
 
 // Flat faces whose every bordering face is a wall running along the face's normal (a bolt head's top, a boss's end):
 // moving them is the body with a prism of each face added (outwards) or taken away (inwards). Nothing else of the
