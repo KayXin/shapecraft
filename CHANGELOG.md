@@ -2,6 +2,31 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.23
+**Align by dragging a point, a rib or groove on curved walls, and a Windows crash fixed.**
+### New
+- **Align by dragging a point.** Hover a face of a body you're aligning to see its snap points (corners, side
+  middles, center), then drag one onto another body's face, edge or round end. A click still lines up middles.
+  Bodies being aligned show see-through teal until Done. Thanks [@jmtscaff](https://github.com/jmtscaff) (#198).
+- **Ribs and grooves on curved walls.** Project as Edge now sends a sketch straight onto a curved face (a vase, a
+  cup), cut off at the face's edges, and Offset Face turns that strip into a rib (outwards) or a groove (inwards)
+  without touching the rest of the wall. Thanks [@jmtscaff](https://github.com/jmtscaff) (#200).
+- **Lock sketch points.** Line ends, corners, centers and spline points can be locked (padlock under a picked
+  point, or Lock with ⇧L). A locked point turns green and stays put while the sketch solves around it. Thanks [@jmtscaff](https://github.com/jmtscaff) (#193).
+### Changed
+- **Rectangles can turn.** A drawn rectangle keeps square corners but no longer has to stay level: drag a corner
+  and it rotates. It shows no constraint badges while its four sides still close up. Thanks [@jmtscaff](https://github.com/jmtscaff) (#194).
+- **Rotate Around Axis takes whole bodies,** picked before or after the axis, with badges you can click to let a
+  pick go, and a see-through ghost where the body was while it turns. Thanks [@jmtscaff](https://github.com/jmtscaff) (#197).
+- **Always Show Dimensions now does something.** Off, a locked dimension shows only when one of its pieces is
+  picked; on, they all show. Thanks [@jmtscaff](https://github.com/jmtscaff) (#196).
+### Fixed
+- **Windows: a crash after minimizing on OpenGL.** A couple of early exits could leave a good GPU stuck on
+  OpenGL for good, where minimizing could crash ShapeCraft. Graphics that were skipped get a fresh try on each new
+  version, our own errors no longer count against your graphics card, and Windows no longer tries Apple's Metal
+  first. Thanks [@jgjd691995](https://github.com/jgjd691995) (#199).
+- **Typing an angle or a polygon's sides opens one value field,** not a second one on a length. Thanks [@jmtscaff](https://github.com/jmtscaff) (#192).
+
 ## 0.14.22
 **Updates install without scripts, and every download can be checked.**
 ### Changed

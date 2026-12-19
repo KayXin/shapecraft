@@ -648,7 +648,7 @@ fn fit_faces_to_surface(s: &Session, shape: &Shape, faces: &[u32], target: &Shap
     Ok(Some(out))
 }
 
-/// Project as Edge: imprints the items' outlines on a face, projected along its normal (26.200, s11-134..138). A
+/// Project as Edge: imprints the items' outlines on a face, projected along its normal. A
 /// sketch goes along its own normal onto a face that isn't flat.
 pub(super) fn project_edge(s: &mut Session, p: &Params) -> Result<Value> {
     let to: Value = p.parse("to")?;
