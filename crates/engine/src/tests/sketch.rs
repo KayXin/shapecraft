@@ -3156,7 +3156,7 @@ fn a_fillet_away_from_a_lock_left_within_solve_tolerance_goes_ahead() {
 }
 
 #[test]
-fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
+fn a_sketch_with_a_locked_corner_both_sizes_and_its_angle_reads_defined() {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
     s.execute("rectangle", &json!({"center": [7, 5], "size": [10, 6]})).unwrap();
@@ -3165,6 +3165,9 @@ fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
     assert_eq!(defined(&mut s), json!(false));
     s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
     s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 6})).unwrap();
+    // A rectangle keeps its square corners but can still turn about the locked corner.
+    assert_eq!(defined(&mut s), json!(false));
+    s.execute("constrain", &json!({"kind": "horizontal_vertical", "entities": [0]})).unwrap();
     assert_eq!(defined(&mut s), json!(true));
 }
 
