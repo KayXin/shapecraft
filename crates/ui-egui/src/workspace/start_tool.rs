@@ -443,10 +443,12 @@ impl Workspace {
                     }
                     self.tool = Tool::RotateAxis(t);
                 }
-                None => self.await_selection(
-                    ToolKind::RotateAxis,
-                    if self.session.active_sketch.is_some() { "Select sketch curves to turn" } else { "Select bodies to rotate" },
-                ),
+                // Outside a sketch only bodies turn: the tool runs at once, the first click picks a body or the axis.
+                None if self.session.active_sketch.is_none() => {
+                    self.remember("rotate");
+                    self.tool = Tool::RotateAxis(tools::RotateAxisTool::waiting());
+                }
+                None => self.await_selection(ToolKind::RotateAxis, "Select sketch curves to turn"),
             },
             ToolKind::OffsetPlane => match tools::OffsetPlaneTool::from_selection(&self.session) {
                 Some(t) => {
@@ -751,8 +753,11 @@ impl Workspace {
         {
             return;
         }
-        // Faces or bodies picked with one edge: they turn around it (Rotate Around Axis, the edge as the axis).
+        // Faces or bodies picked with one edge: their bodies turn whole around it (Rotate Around Axis, the edge as the
+        // axis), and show picked whole. The edge stays picked: a selection without it would predict Move/Rotate.
         if let Some(t) = tools::RotateAxisTool::items_and_axis(&self.session) {
+            let edges = self.session.selection.iter().filter(|p| matches!(p, Pick::Edge { .. })).copied();
+            self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).chain(edges).collect::<Vec<_>>();
             self.tool = Tool::RotateAxis(t);
             self.predicted = true;
             return;
@@ -782,6 +787,14 @@ impl Workspace {
     /// way to what the new selection predicts, so a body picked in Items brings up the Move gizmo instead of
     /// leaving the old face's Offset Face arrow up. A tool the user started keeps going.
     pub(crate) fn repredict(&mut self) {
+        // Rotate Around Axis waiting for what turns takes the bodies picked (in Items, say).
+        if let Tool::RotateAxis(t) = &mut self.tool
+            && !t.curves
+            && t.items.is_empty()
+        {
+            t.take_bodies(&self.session);
+            return;
+        }
         if self.predicted {
             self.end_model_tool();
         }

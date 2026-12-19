@@ -1500,84 +1500,141 @@ pub struct RotateAxisTool {
     pub copy: bool,
     /// The Link badge turned off: an Unlinked Copy step.
     pub unlinked: bool,
-    /// Faces of one body turning on their own (picked faces plus the edge they turn around).
-    pub faces: Option<(ItemId, Vec<u32>)>,
+    /// Sketch curves turning in their plane around a sketch point (Rotate Sketch Around Axis), not bodies.
+    pub curves: bool,
+    /// Where the cube badge on what turns sits: the click that picked it, or the bodies' middle.
+    pub body_at: Option<DVec3>,
+    /// Where the target badge on the axis sits: the click on it, or the origin for a world axis.
+    pub axis_at: Option<DVec3>,
+    /// Both halves have been picked once: from then on each badge shows while its half is picked.
+    pub badged: bool,
+}
+
+/// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
+/// middle.
+fn top_middle(min: DVec3, max: DVec3) -> DVec3 {
+    let c = (min + max) / 2.0;
+    DVec3::new(c.x, c.y, max.z)
 }
 
 impl RotateAxisTool {
-    /// Faces of one body, or bodies, picked together with one straight or round edge: they turn around that edge
-    /// straight away (the pick brings Rotate Around Axis up, the edge drawn as the axis).
+    /// Bodies to turn, nothing picked yet: the first click picks a body or the axis, the next one the other.
+    pub fn waiting() -> Self {
+        Self {
+            items: Vec::new(),
+            about: None,
+            angle: 0.0,
+            center: DVec3::ZERO,
+            axis: None,
+            dragging: None,
+            copy: false,
+            unlinked: false,
+            curves: false,
+            body_at: None,
+            axis_at: None,
+            badged: false,
+        }
+    }
+
+    /// Takes the picked bodies as what turns. False when no body is picked.
+    pub fn take_bodies(&mut self, s: &Session) -> bool {
+        let Some((items, min, max)) = selected_items_bounds(s) else { return false };
+        self.items = items;
+        self.center = (min + max) / 2.0;
+        self.body_at = Some(top_middle(min, max));
+        self.angle = 0.0;
+        self.arm_off_axis(s);
+        self.badged |= self.axis.is_some();
+        true
+    }
+
+    /// The cube badge clicked: what turns lets go, the axis stays.
+    pub fn let_go_bodies(&mut self) {
+        self.items.clear();
+        self.body_at = None;
+        self.angle = 0.0;
+        self.dragging = None;
+    }
+
+    /// The target badge clicked: the axis lets go, what turns stays.
+    pub fn let_go_axis(&mut self) {
+        self.about = None;
+        self.axis = None;
+        self.axis_at = None;
+        self.angle = 0.0;
+        self.dragging = None;
+    }
+
+    /// Bodies, or faces or edges of them, picked together with one straight or round edge: the bodies turn whole
+    /// around that edge straight away (the pick brings Rotate Around Axis up, the edge drawn as the axis).
     pub fn items_and_axis(s: &Session) -> Option<Self> {
         let edges: Vec<Pick> = s.selection.iter().copied().filter(|p| matches!(p, Pick::Edge { .. })).collect();
         let [edge] = edges.as_slice() else { return None };
         let rest: Vec<Pick> = s.selection.iter().copied().filter(|p| !matches!(p, Pick::Edge { .. })).collect();
-        let mut t = if rest.iter().all(|p| matches!(p, Pick::Body { .. })) && !rest.is_empty() {
-            let items: Vec<ItemId> = rest.iter().filter_map(Pick::body).collect();
-            let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
-            for id in &items {
-                let bb = s.doc.body(*id).and_then(|b| shapecraft_engine::cmd::body_box(s, b).ok())?;
-                min = min.min(bb.min);
-                max = max.max(bb.max);
+        if rest.is_empty() || !rest.iter().all(|p| matches!(p, Pick::Body { .. } | Pick::Face { .. })) {
+            return None;
+        }
+        let mut items: Vec<ItemId> = Vec::new();
+        for b in rest.iter().filter_map(Pick::body) {
+            if !items.contains(&b) {
+                items.push(b);
             }
-            Self {
-                items,
-                about: None,
-                angle: 0.0,
-                center: (min + max) / 2.0,
-                axis: None,
-                dragging: None,
-                copy: false,
-                unlinked: false,
-                faces: None,
-            }
-        } else {
-            let mut body = None;
-            let mut faces = Vec::new();
-            for p in &rest {
-                match *p {
-                    Pick::Face { body: b, face } if body.is_none_or(|x| x == b) => {
-                        body = Some(b);
-                        faces.push(face);
-                    }
-                    _ => return None,
-                }
-            }
-            let body = body?;
-            let b = s.doc.body(body)?;
-            let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
-            for f in &faces {
-                let bb = s.kernel.face(&b.shape, *f).and_then(|face| s.kernel.bounds(&face)).ok()?;
-                min = min.min(bb.min);
-                max = max.max(bb.max);
-            }
-            Self {
-                items: Vec::new(),
-                about: None,
-                angle: 0.0,
-                center: (min + max) / 2.0,
-                axis: None,
-                dragging: None,
-                copy: false,
-                unlinked: false,
-                faces: Some((body, faces)),
-            }
+        }
+        let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for id in &items {
+            let bb = s.doc.body(*id).and_then(|b| shapecraft_engine::cmd::body_box(s, b).ok())?;
+            min = min.min(bb.min);
+            max = max.max(bb.max);
+        }
+        let mut t = Self {
+            items,
+            about: None,
+            angle: 0.0,
+            center: (min + max) / 2.0,
+            axis: None,
+            dragging: None,
+            copy: false,
+            unlinked: false,
+            curves: false,
+            body_at: None,
+            axis_at: None,
+            badged: false,
         };
-        t.set_axis(s, *edge).then_some(t)
+        t.body_at = Some(top_middle(min, max));
+        if !t.set_axis(s, *edge) {
+            return None;
+        }
+        t.axis_at = t.foot();
+        Some(t)
     }
 
     /// Picked bodies, or (with none) picked sketch curves, which then turn in their sketch's plane.
     pub fn from_selection(s: &Session) -> Option<Self> {
-        let (items, center) = match selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)) {
-            Some((items, min, max)) => (items, (min + max) / 2.0),
-            None => (Vec::new(), selected_curves_center(s)?.1),
+        let (items, center, body_at) = match selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)) {
+            Some((items, min, max)) => (items, (min + max) / 2.0, Some(top_middle(min, max))),
+            None => (Vec::new(), selected_curves_center(s)?.1, None),
         };
-        Some(Self { items, about: None, angle: 0.0, center, axis: None, dragging: None, copy: false, unlinked: false, faces: None })
+        let curves = body_at.is_none();
+        Some(Self {
+            items,
+            about: None,
+            angle: 0.0,
+            center,
+            axis: None,
+            dragging: None,
+            copy: false,
+            unlinked: false,
+            curves,
+            body_at,
+            axis_at: None,
+            badged: false,
+        })
     }
 
     /// Takes a straight or round edge (or a round face) as the axis. Sketch curves turn in their plane, so for them
     /// the axis is square to the sketch, through a clicked sketch point (a clicked curve joins what turns instead).
     pub fn set_axis(&mut self, s: &Session, p: Pick) -> bool {
-        if self.items.is_empty() && self.faces.is_none() {
+        if self.curves {
             let at = match p {
                 Pick::SketchPoint { sketch, .. } | Pick::SketchOrigin { sketch } | Pick::SketchCenter { sketch, .. } => {
                     s.doc.sketch(sketch).and_then(|sk| {
@@ -1628,8 +1685,17 @@ impl RotateAxisTool {
         let d = dir.normalize_or(DVec3::Z);
         self.about = Some(about);
         self.axis = Some((origin, d));
+        self.axis_at = Some(origin);
         self.angle = 0.0;
-        // Items whose middle lies on the axis: the handle goes out beside them, or there'd be no arm to swing it on.
+        if !self.items.is_empty() {
+            self.arm_off_axis(s);
+            self.badged = true;
+        }
+    }
+
+    /// Items whose middle lies on the axis: the handle goes out beside them, or there'd be no arm to swing it on.
+    fn arm_off_axis(&mut self, s: &Session) {
+        let Some((_, d)) = self.axis else { return };
         if self.foot().is_some_and(|f| f.distance(self.center) < 1e-6) {
             let size =
                 selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)).map_or(20.0, |(_, min, max)| min.distance(max));
@@ -1637,8 +1703,12 @@ impl RotateAxisTool {
         }
     }
 
-    /// The point on the axis nearest the handle (where the dashed radius starts).
+    /// The point on the axis nearest the handle (where the dashed radius starts). None until something turns: the
+    /// axis alone has no handle, radius or Copy.
     pub fn foot(&self) -> Option<DVec3> {
+        if !self.curves && self.items.is_empty() {
+            return None;
+        }
         let (o, d) = self.axis?;
         Some(o + d * (self.center - o).dot(d))
     }
@@ -1651,17 +1721,13 @@ impl RotateAxisTool {
     }
 
     pub fn request(&self, angle: f64) -> Option<(&'static str, serde_json::Value)> {
-        if let Some((body, faces)) = &self.faces {
-            let (o, d) = self.axis?;
-            return Some((
-                "move_faces",
-                json!({ "body": body.0, "faces": faces, "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy }),
-            ));
-        }
-        if self.items.is_empty() {
+        if self.curves {
             // Sketch curves: about the axis square to their sketch.
             let (o, d) = self.axis?;
             return Some(("rotate", json!({ "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy })));
+        }
+        if self.items.is_empty() {
+            return None;
         }
         let items: Vec<u64> = self.items.iter().map(|i| i.0).collect();
         let mut v = json!({ "items": items, "angle": angle, "copy": self.copy });
@@ -2001,9 +2067,13 @@ impl Tool {
             Tool::Revolve(_) => {
                 ("Revolve (V)", "Type an angle (Tab, then a height for a helix), or click a line or edge to spin around it. Return applies")
             }
-            Tool::RotateAxis(t) if t.about.is_none() && t.items.is_empty() => {
+            Tool::RotateAxis(t) if t.curves && t.about.is_none() => {
                 ("Rotate Around Axis", "Click more curves to turn, then a sketch point to turn them around")
             }
+            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() && t.about.is_none() => {
+                ("Rotate Around Axis", "Click a body to turn, or an axis to turn it around")
+            }
+            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() => ("Rotate Around Axis", "Click a body to turn around the axis"),
             Tool::RotateAxis(t) if t.about.is_none() => {
                 ("Rotate Around Axis", "Click a straight or round edge, a round face or an axis to turn around")
             }

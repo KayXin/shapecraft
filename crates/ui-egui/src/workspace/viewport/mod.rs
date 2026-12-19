@@ -227,6 +227,8 @@ impl Workspace {
         } else if matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
             // While a Move handle is held the bodies show plain, unpicked.
             Vec::new()
+        } else if let Some(picked) = self.turned_shows_picked() {
+            picked
         } else if live
             && (matches!(self.tool, Tool::Move(_) | Tool::Scale(_) | Tool::Pattern(_) | Tool::RotateAxis(_))
                 || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_none()))
@@ -245,7 +247,11 @@ impl Workspace {
             doc: &shown,
             selection: if let Some(b) = &boxed {
                 b
-            } else if live || self.growing_face().is_some() || matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
+            } else if live
+                || self.growing_face().is_some()
+                || matches!(&self.tool, Tool::Move(t) if t.dragging.is_some())
+                || self.turned_from().is_some()
+            {
                 &kept
             } else if self.offsetting_region() || matches!(self.tool, Tool::SketchFillet { .. }) {
                 &[]
