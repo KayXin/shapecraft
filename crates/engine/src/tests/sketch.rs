@@ -3166,6 +3166,7 @@ fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
     s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
     s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 6})).unwrap();
     assert_eq!(defined(&mut s), json!(true));
+}
 
 /// Every rectangle holds square corners, not the sketch's axes: a corner pulled round turns it and it stays square.
 #[test]
