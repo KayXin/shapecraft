@@ -51,6 +51,7 @@ fn install_at(path: PathBuf) {
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
             let _ = file.write_all(entry(info).as_bytes());
         }
+        crate::graphics::panicked(info.location().map_or("", |l| l.file()));
         previous(info);
     }));
 }
