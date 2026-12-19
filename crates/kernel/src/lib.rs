@@ -773,6 +773,14 @@ pub trait Kernel: Send + Sync {
     /// them there: the face splits, the volume stays.
     fn imprint(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)]) -> Result<Shape>;
 
+    /// [`Self::imprint`] where `lines[i]` (either sign) is the line tool `i` is projected along onto a face that
+    /// isn't flat, landing where that line first meets the face from the tool. A tool without a line, and every tool
+    /// on a flat face, goes along the face's normal.
+    fn imprint_along(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)], lines: &[Option<DVec3>]) -> Result<Shape> {
+        let _ = lines;
+        self.imprint(shape, face, tools)
+    }
+
     fn loft(&self, sections: &[Shape]) -> Result<Shape>;
 
     /// Fill: a smooth face through a closed loop of the shape's edges, sewn on (a solid when that closes it).

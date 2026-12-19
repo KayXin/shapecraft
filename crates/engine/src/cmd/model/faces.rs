@@ -648,7 +648,8 @@ fn fit_faces_to_surface(s: &Session, shape: &Shape, faces: &[u32], target: &Shap
     Ok(Some(out))
 }
 
-/// Project as Edge: imprints the items' outlines on a face, projected along its normal (26.200, s11-134..138).
+/// Project as Edge: imprints the items' outlines on a face, projected along its normal (26.200, s11-134..138). A
+/// sketch goes along its own normal onto a face that isn't flat.
 pub(super) fn project_edge(s: &mut Session, p: &Params) -> Result<Value> {
     let to: Value = p.parse("to")?;
     let to = Params::new(&to);
@@ -673,12 +674,16 @@ pub(super) fn project_edge(s: &mut Session, p: &Params) -> Result<Value> {
         return Err(EngineError::BadParams("too many items".into()));
     }
     let mut tools = Vec::new();
+    let mut lines = Vec::new();
     for v in &items {
         let it = Params::new(v);
         if it.has("sketch") {
-            tools.push((profile_face(s, Profile::Region { sketch: it.id("sketch")?, region: it.f64("region")? as u32 })?, None));
+            let sketch = it.id("sketch")?;
+            tools.push((profile_face(s, Profile::Region { sketch, region: it.f64("region")? as u32 })?, None));
+            lines.push(s.doc.sketch(sketch).map(|sk| sk.plane.normal()));
             continue;
         }
+        lines.push(None);
         let b = it.id("body")?;
         let shape = s.doc.body(b).ok_or_else(|| EngineError::BadParams(format!("no body {}", b.0)))?.shape.clone();
         if it.has("edge") {
@@ -688,7 +693,7 @@ pub(super) fn project_edge(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    let shape = s.kernel.imprint(&b.shape, face, &tools)?;
+    let shape = s.kernel.imprint_along(&b.shape, face, &tools, &lines)?;
     set_body_shape(s, body, shape)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))

@@ -1048,14 +1048,31 @@ impl Kernel for OcctKernel {
     }
 
     fn imprint(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)]) -> Result<Shape> {
+        self.imprint_along(shape, face, tools, &[])
+    }
+
+    fn imprint_along(&self, shape: &Shape, face: u32, tools: &[(Shape, Option<u32>)], lines: &[Option<DVec3>]) -> Result<Shape> {
         if tools.is_empty() || tools.len() > 10_000 {
             return Err(KernelError::InvalidInput("project 1 to 10000 items".into()));
         }
         let s = raw(shape)?;
         let ptrs = tools.iter().map(|(t, _)| raw(t)).collect::<Result<Vec<_>>>()?;
         let edges: Vec<i64> = tools.iter().map(|(_, e)| e.map_or(-1, i64::from)).collect();
-        // SAFETY: `ptrs` and `edges` outlive the call; the shapes are borrowed through `tools`.
-        shape_out("project as edge", |out| unsafe { ffi::sk_imprint(s, face, ptrs.as_ptr(), edges.as_ptr(), ptrs.len(), out) })
+        // Three numbers per tool: its line as a unit vector, or NaN for none.
+        let mut dirs = Vec::with_capacity(3 * tools.len());
+        for i in 0..tools.len() {
+            let d = match lines.get(i).copied().flatten() {
+                Some(d) => {
+                    d.try_normalize().filter(|u| u.is_finite()).ok_or_else(|| KernelError::InvalidInput("project: bad line".into()))?
+                }
+                None => DVec3::NAN,
+            };
+            dirs.extend([d.x, d.y, d.z]);
+        }
+        // SAFETY: `ptrs`, `edges` and `dirs` (3 per tool) outlive the call; the shapes are borrowed through `tools`.
+        shape_out("project as edge", |out| unsafe {
+            ffi::sk_imprint(s, face, ptrs.as_ptr(), edges.as_ptr(), dirs.as_ptr(), ptrs.len(), out)
+        })
     }
 
     fn loft(&self, sections: &[Shape]) -> Result<Shape> {

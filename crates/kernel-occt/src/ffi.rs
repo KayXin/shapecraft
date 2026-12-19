@@ -202,6 +202,7 @@ unsafe extern "C" {
         face: u32,
         tools: *const *const SkShape,
         edge: *const i64,
+        dirs: *const f64,
         n: usize,
         out: *mut *mut SkShape,
     ) -> i32;
