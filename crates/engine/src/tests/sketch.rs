@@ -101,13 +101,13 @@ fn trimming_half_a_side_leaves_the_neighbours_alone() {
     for i in [0, 2, 3, 4, 5] {
         assert_eq!(sk.entities[i], before[i], "curve {i} moved");
     }
-    // The corner that is left still holds, and so do the sides' directions.
+    // The corner that is left still holds, and so do the right angles.
     let holds = |want: &Constraint| sk.constraints.contains(want);
     let point = |entity, index| shapecraft_doc::Element::Point { entity, index };
     let side = |entity| shapecraft_doc::Element::Segment { entity, index: 0 };
     assert!(holds(&Constraint::Coincident { a: point(0, 1), b: point(1, 0) }));
     assert!(!holds(&Constraint::Coincident { a: point(1, 1), b: point(2, 0) }));
-    assert!(holds(&Constraint::Vertical { a: side(1) }) && holds(&Constraint::Horizontal { a: side(2) }));
+    assert!(holds(&Constraint::Perpendicular { a: side(0), b: side(1) }) && holds(&Constraint::Perpendicular { a: side(1), b: side(2) }));
     // Undo brings the joined corner back.
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.active_sketch().unwrap().constraints.len(), 8 + 2);
@@ -123,7 +123,7 @@ fn trims_carry_constraints_and_construction_over() {
     s.execute("line", &json!({"a": [11, -5], "b": [11, 30]})).unwrap();
     s.execute("line", &json!({"a": [31, -5], "b": [31, 30], "construction": true})).unwrap();
     s.execute("circle", &json!({"center": [60, 10], "radius": 5})).unwrap();
-    // The top side's middle goes: two pieces, both level, each still joined to its own corner.
+    // The top side's middle goes: two pieces, both square to the sides, each still joined to its own corner.
     let before = s.active_sketch().unwrap().clone();
     s.execute("trim", &json!({"entity": 2, "at": [21, 21]})).unwrap();
     let sk = s.active_sketch().unwrap().clone();
@@ -132,9 +132,10 @@ fn trims_carry_constraints_and_construction_over() {
     let side = |entity| Element::Segment { entity, index: 0 };
     let point = |entity, index| Element::Point { entity, index };
     for c in [
-        Constraint::Horizontal { a: side(2) },
-        Constraint::Horizontal { a: side(3) },
-        Constraint::Vertical { a: side(4) },
+        Constraint::Perpendicular { a: side(1), b: side(2) },
+        Constraint::Perpendicular { a: side(1), b: side(3) },
+        Constraint::Perpendicular { a: side(2), b: side(4) },
+        Constraint::Perpendicular { a: side(3), b: side(4) },
         Constraint::Coincident { a: point(1, 1), b: point(2, 0) },
         Constraint::Coincident { a: point(3, 1), b: point(4, 0) },
     ] {
@@ -3165,4 +3166,45 @@ fn a_sketch_with_a_locked_corner_and_both_sizes_reads_defined() {
     s.execute("constrain", &json!({"kind": "distance", "entities": [0], "value": 10})).unwrap();
     s.execute("constrain", &json!({"kind": "distance", "entities": [1], "value": 6})).unwrap();
     assert_eq!(defined(&mut s), json!(true));
+
+/// Every rectangle holds square corners, not the sketch's axes: a corner pulled round turns it and it stays square.
+#[test]
+fn rectangles_hold_right_angles_and_can_turn() {
+    use glam::DVec2;
+    use shapecraft_doc::{Constraint as C, Element, SketchEntity as E, constraints};
+    use std::collections::BTreeSet;
+    let side = |entity| Element::Segment { entity, index: 0 };
+    for params in [
+        json!({"corner": [0, 0], "opposite": [20, 10]}),
+        json!({"center": [50, 50], "size": [20, 10]}),
+        json!({"points": [[100, 0], [120, 5], [118, 15]]}),
+    ] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &params).unwrap();
+        let sk = s.active_sketch().unwrap().clone();
+        for (x, y) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+            assert!(sk.constraints.contains(&C::Perpendicular { a: side(x), b: side(y) }), "{params}: {x}-{y}");
+        }
+        assert!(
+            !sk.constraints.iter().any(|c| matches!(c, C::Horizontal { .. } | C::Vertical { .. } | C::Parallel { .. })),
+            "{params}: {:?}",
+            sk.constraints
+        );
+    }
+    // The corner rectangle's first corner is held on the origin; its next corner is pulled up and round.
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    let sk = s.active_sketch().unwrap().clone();
+    let mut cs = sk.constraints.clone();
+    cs.push(C::Coincident { a: Element::Point { entity: 1, index: 0 }, b: Element::origin_at(DVec2::new(19.4, 4.8)).unwrap() });
+    let out = constraints::solve(&sk.entities, &cs, &BTreeSet::new()).expect("the rectangle turns");
+    for c in &cs {
+        assert!(constraints::residuals(&out, c).unwrap().iter().all(|r| r.abs() < 1e-6), "{c:?}");
+    }
+    let (E::Line { a: a0, b: b0 }, E::Line { a: a1, b: b1 }) = (&out[0], &out[1]) else { panic!("not lines") };
+    let (d0, d1) = (*b0 - *a0, *b1 - *a1);
+    assert!(d0.y.abs() > 4.0, "it turned: {d0}");
+    assert!(d0.normalize().dot(d1.normalize()).abs() < 1e-6, "still square: {d0} {d1}");
 }
