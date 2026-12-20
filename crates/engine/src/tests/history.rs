@@ -724,6 +724,57 @@ fn a_circular_pattern_of_the_selection_names_its_sources() {
     assert_eq!(s.step_sources(step).expect("models kept").len(), 1);
 }
 
+/// A 4 × 4 × 10 block at the origin patterned 4 times 10 mm apart along X, its last copy (x 28..32) landing in a
+/// 20 × 20 × 10 post at x 30..50: the session and the pattern's step.
+fn lined(result: Option<&str>) -> (Session, usize) {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+    let block = s.doc.bodies[0].id;
+    s.execute("primitive", &json!({"kind": "box", "at": [40, 0, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+    let mut p = json!({"items": [block.0], "direction": [1, 0, 0], "spacing": 10, "count": 4});
+    if let Some(r) = result {
+        p["result"] = json!(r);
+    }
+    s.execute("pattern", &p).unwrap();
+    let step = s.all_steps().len() - 1;
+    (s, step)
+}
+
+#[test]
+fn a_linear_pattern_step_made_its_copies_whatever_the_result() {
+    for result in ["new", "union", "subtract", "intersect"] {
+        let (s, step) = lined(Some(result));
+        let bodies = s.doc.bodies.len();
+        assert_eq!(s.step_made(step).expect("models kept").len(), 3, "{result}: one mesh per copy");
+        assert_eq!(s.step_sources(step).expect("models kept").len(), 1, "{result}: the block");
+        // Only the post is changed, and only by a combining result.
+        assert_eq!(s.step_changed_before(step).expect("models kept").len(), usize::from(result != "new"), "{result}");
+        assert_eq!(s.doc.bodies.len(), bodies, "{result}: the model itself is left alone");
+    }
+}
+
+#[test]
+fn a_linear_pattern_step_took_only_what_subtract_or_intersect_took() {
+    for (result, takes) in [("new", false), ("union", false), ("subtract", true), ("intersect", true)] {
+        let (s, step) = lined(Some(result));
+        assert_eq!(!s.step_removed(step).expect("models kept").is_empty(), takes, "{result}");
+    }
+    // Union added the copy that reached the post.
+    let (s, step) = lined(Some("union"));
+    assert!(!s.step_added(step).expect("models kept").is_empty());
+}
+
+#[test]
+fn a_linear_pattern_of_the_selection_names_its_sources() {
+    // No "items": the bodies come from the selection recorded with the step.
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+    s.selection = vec![Pick::Body { body: s.doc.bodies[0].id }];
+    s.execute("pattern", &json!({"direction": [1, 0, 0], "spacing": 10, "count": 4})).unwrap();
+    let step = s.all_steps().len() - 1;
+    assert_eq!(s.step_sources(step).expect("models kept").len(), 1);
+}
+
 #[test]
 fn a_circular_pattern_of_faces_added_to_its_body_and_made_no_body() {
     // A Ø40 × 30 cylinder with a 3 × 2 × 20 rib on its +X side, the rib repeated 6 times round Z.
@@ -778,4 +829,20 @@ fn circular_pattern_steps_are_named_pattern_circular() {
     let id = s.doc.bodies[0].id;
     s.execute("pattern_circular", &json!({"items": [id.0], "origin": [-20, 0, 0], "axis": [0, 0, 1], "count": 3})).unwrap();
     assert_eq!(s.doc.history.last().unwrap().label, "Pattern - Circular 01");
+}
+
+#[test]
+fn a_variable_inside_a_grid_pattern_rebuilds_it() {
+    let mut s = session();
+    // No other step holds text, so only the count inside `directions` uses the variable.
+    s.execute("sketch", &json!({"origin": [0, 0, 0], "normal": [0, 0, 1]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [2, 2]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 2})).unwrap();
+    let id = s.doc.bodies[0].id;
+    s.execute("set_variable", &json!({"name": "n", "value": 2})).unwrap();
+    let dirs = json!([{"distance": 5, "count": "n"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+    s.execute("pattern", &json!({"items": [id.0], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+    s.execute("set_variable", &json!({"name": "n", "value": 4})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 4);
 }

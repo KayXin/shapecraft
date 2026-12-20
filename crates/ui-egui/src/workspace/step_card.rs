@@ -10,7 +10,7 @@ use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, ThreadTool, Tool};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -27,6 +27,8 @@ pub struct CardUi {
     more: bool,
     /// How far a long pop-up list (a thread's sizes) is scrolled, in rows.
     list_scroll: f32,
+    /// How far the settings of a card taller than the window are scrolled, in points.
+    scroll: f32,
     /// The card's title is being dragged: where the card's corner was and how far the pointer has gone.
     drag: Option<(egui::Pos2, egui::Vec2)>,
     /// The tool the card last saw, so Show on Tool Start opens it once per tool.
@@ -36,6 +38,8 @@ pub struct CardUi {
     /// An opened circular pattern step: its parameters when its canvas tool was last built from them, and what the
     /// tool asked for then (only what the tool changes since goes into the step).
     circular_base: Option<(usize, Value, Value)>,
+    /// The same for an opened linear pattern step.
+    linear_base: Option<(usize, Value, Value)>,
 }
 
 impl CardUi {
@@ -43,7 +47,7 @@ impl CardUi {
     /// field comes up focused and empty on the next frame. Only the card's own number keys are taken.
     pub(crate) fn edit(&mut self, key: &str) -> bool {
         const KEYS: &[&str] = &["distance", "radius", "angle", "thickness", "draft", "offset", "length", "count", "spacing"];
-        let Some(k) = KEYS.iter().find(|k| **k == key) else { return false };
+        let Some(k) = KEYS.iter().chain(DIR_KEYS.iter().flat_map(|d| &d[1..])).find(|k| **k == key) else { return false };
         self.editing = Some((k, String::new(), true));
         true
     }
@@ -52,6 +56,8 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
+/// A heading between two panels of settings.
+const SECTION: f32 = 40.0;
 // Frosted: the model shows through a little (s29-014).
 fn card_bg() -> Color32 {
     theme::c(0x2a2727).gamma_multiply(0.94)
@@ -161,7 +167,7 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
 /// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
-/// options list had; Pattern - Circular lists every setting ([`circular_rows`]). `None` for other tools.
+/// options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`], [`circular_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -190,6 +196,11 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
+        Tool::Pattern(t) if !t.on_curves() => (
+            "Pattern - Linear",
+            // Found when the pattern is made.
+            linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), &t.dirs, t.result, 0),
+        ),
         Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
             "Pattern - Circular",
             circular_rows(
@@ -211,6 +222,60 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
 
 const ANGLE_TYPES: &[(&str, &str, bool)] = &[("Total", "total", true), ("Spacing", "spacing", true)];
 const ORIENTATION_KINDS: &[(&str, &str, bool)] = &[("Uniform", "uniform", true), ("Rotated", "rotated", true)];
+
+const DISTANCE_TYPES: &[(&str, &str, bool)] = &[("Spacing", "spacing", true), ("Total", "total", true)];
+
+/// The keys of a linear pattern's three directions on its card: Distance Type, Distance and Quantity of each.
+const DIR_KEYS: [[&str; 3]; 3] = [
+    ["distance_type.0", "distance.0", "count.0"],
+    ["distance_type.1", "distance.1", "count.1"],
+    ["distance_type.2", "distance.2", "count.2"],
+];
+
+/// The settings of a linear pattern of bodies or faces, as plain values (the running tool's card and a pattern step's
+/// card both list them): what is patterned and its Result (bodies only) first, then the distance and how many of
+/// each direction under its own heading.
+fn linear_rows(bodies: usize, faces: usize, dirs: &[LinearDir; 3], result: &str, targets: usize) -> Vec<Row> {
+    let mut rows = vec![Row::Picks("Bodies", "body", bodies), Row::Picks("Faces", "face", faces)];
+    if faces == 0 {
+        rows.extend(result_rows(result, targets));
+    }
+    for ((d, [kind, distance, count]), heading) in dirs.iter().zip(DIR_KEYS).zip(["Direction #1", "Direction #2", "Direction #3"]) {
+        rows.extend([
+            Row::Section(heading),
+            Row::Choice("Distance Type", kind, DISTANCE_TYPES[usize::from(d.total)].0, DISTANCE_TYPES),
+            Row::Number("Distance", distance, FieldKind::Length, d.distance, None),
+            Row::Number("Quantity", count, FieldKind::Count, f64::from(d.count), None),
+        ]);
+    }
+    rows
+}
+
+/// A card `full` points tall in a window with `room` for it: how tall it is drawn, and how far its settings scroll.
+fn card_fit(full: f32, room: f32) -> (f32, f32) {
+    let height = full.min(room);
+    (height, full - height)
+}
+
+/// A direction's key on the card (`"distance.1"`) as its setting and which direction; any other key as it is.
+fn dir_key(key: &str) -> (&str, Option<usize>) {
+    match key.rsplit_once('.').and_then(|(field, k)| Some((field, k.parse().ok().filter(|k| *k < 3)?))) {
+        Some((field, k)) => (field, Some(k)),
+        None => (key, None),
+    }
+}
+
+/// A pattern's Result row, in its own order, and the bodies it works on under it (none for New Body).
+fn result_rows(result: &str, targets: usize) -> Vec<Row> {
+    let lit = CIRCULAR_RESULTS.iter().position(|r| *r == result).unwrap_or(0);
+    let name = ["New Body", "Union", "Intersect", "Subtract"][lit];
+    let mut rows =
+        vec![Row::Segments("Result", name, &[Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract], lit, "result", CIRCULAR_RESULTS)];
+    if let Some(label) = target_label(result) {
+        rows.push(Row::Picks(label, "body", targets));
+    }
+    rows
+}
 
 /// The settings of a circular pattern of bodies or faces, as plain values (the running tool's card and a
 /// pattern step's card both list them). The Result row is for bodies only.
@@ -236,19 +301,7 @@ fn circular_rows(
         Row::Number("Quantity", "count", FieldKind::Count, count as f64, None),
     ];
     if faces == 0 {
-        let lit = CIRCULAR_RESULTS.iter().position(|r| *r == result).unwrap_or(0);
-        let name = ["New Body", "Union", "Intersect", "Subtract"][lit];
-        rows.push(Row::Segments(
-            "Result",
-            name,
-            &[Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract],
-            lit,
-            "result",
-            CIRCULAR_RESULTS,
-        ));
-        if let Some(label) = target_label(result) {
-            rows.push(Row::Picks(label, "body", targets));
-        }
+        rows.extend(result_rows(result, targets));
     }
     rows
 }
@@ -292,6 +345,18 @@ enum Row {
     Number(&'static str, &'static str, FieldKind, f64, Option<String>),
     /// A choice whose options are worked out (a thread standard's sizes): label, key, shown value, (shown, value).
     List(&'static str, &'static str, String, Vec<(String, String)>),
+    /// A heading over the settings that follow it, which sit in a panel of their own.
+    Section(&'static str),
+}
+
+impl Row {
+    fn height(&self) -> f32 {
+        match self {
+            Row::Picks(..) => 62.0,
+            Row::Section(_) => SECTION,
+            _ => ROW,
+        }
+    }
 }
 
 const HANDS: &[(&str, &str, bool)] = &[("Right Hand", "right", true), ("Left Hand", "left", true)];
@@ -408,10 +473,10 @@ const SIDES: &[&str] = &["one", "symmetric"];
 /// With ShapeCraft Extras: Two-Sided too.
 const SIDES3: &[&str] = &["one", "symmetric", "two"];
 const RESULTS: &[&str] = &["new", "union", "subtract", "intersect"];
-/// Pattern - Circular's Result row, in its own order.
+/// A pattern's Result row, in its own order.
 const CIRCULAR_RESULTS: &[&str] = &["new", "union", "intersect", "subtract"];
 
-/// The row under a circular pattern's Result that lists the bodies the copies go into (none for New Body).
+/// The row under a pattern's Result that lists the bodies the copies go into (none for New Body).
 fn target_label(result: &str) -> Option<&'static str> {
     match result {
         "union" => Some("Union With"),
@@ -542,6 +607,124 @@ fn step_fillet(ws: &Workspace, i: usize) -> Option<Fillet> {
         curvature: e.params.get("curvature").and_then(Value::as_f64).unwrap_or(0.0),
         tangent: e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false),
     })
+}
+
+/// A linear pattern step's settings, read from its three directions or from the older single direction.
+struct LinearStep {
+    dirs: [LinearDir; 3],
+    /// Each direction's distance and quantity as typed, where the step keeps an expression.
+    exprs: [[Option<String>; 2]; 3],
+    result: &'static str,
+    /// Where the step keeps the gizmo.
+    pivot: Option<glam::DVec3>,
+    /// The single direction of an older step that lies along no world axis; it is Direction #1.
+    off_axis: Option<glam::DVec3>,
+}
+
+impl LinearStep {
+    /// The three directions as the command takes them, an expression as it was typed.
+    fn directions(&self) -> [Value; 3] {
+        std::array::from_fn(|k| {
+            let (d, [distance, count]) = (self.dirs[k], &self.exprs[k]);
+            let mut e = json!({
+                "distance": distance.as_ref().map_or(json!(d.distance), |x| json!(x)),
+                "count": count.as_ref().map_or(json!(d.count), |x| json!(x)),
+            });
+            if d.total {
+                e["distance_type"] = json!("total");
+            }
+            e
+        })
+    }
+
+    /// The change that puts `directions` into the step, whose parameters are `stored`, and takes the older
+    /// single-direction settings out, so the step holds one form.
+    fn directions_edit(&self, stored: &Value, directions: [Value; 3]) -> serde_json::Map<String, Value> {
+        let mut params = serde_json::Map::new();
+        params.insert("directions".into(), Value::Array(directions.into()));
+        for old in ["direction", "spacing", "count", "distance_type", "merge"] {
+            params.insert(old.into(), Value::Null);
+        }
+        // `"merge": true` was Union: it is said outright now.
+        if stored.get("merge").and_then(Value::as_bool) == Some(true) && stored.get("result").is_none_or(Value::is_null) {
+            params.insert("result".into(), json!(self.result));
+        }
+        params
+    }
+}
+
+/// A linear pattern step of bodies or faces; `None` for one of sketch curves.
+fn step_linear(ws: &Workspace, i: usize) -> Option<LinearStep> {
+    let all = ws.session.all_steps();
+    let h = all.get(i).filter(|h| h.kind == "pattern")?;
+    if step_picks::slots(&h.kind).iter().all(|s| step_picks::picks(h, s).is_empty()) {
+        return None;
+    }
+    let p = &h.entries.first()?.params;
+    let vars = &ws.session.doc.variables;
+    // A typed expression counts as what it works out to.
+    let num = |v: Option<&Value>| match v {
+        Some(Value::String(x)) => shapecraft_doc::expr::eval(x, vars).ok(),
+        v => v.and_then(Value::as_f64),
+    };
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    let point = |k: &str| -> Option<glam::DVec3> {
+        let l: Vec<f64> = p.get(k)?.as_array()?.iter().filter_map(Value::as_f64).collect();
+        let [x, y, z] = l.as_slice() else { return None };
+        Some(glam::DVec3::new(*x, *y, *z)).filter(|v| v.is_finite())
+    };
+    // `"merge": true` is the older spelling of Union.
+    let merge = p.get("merge").and_then(Value::as_bool) == Some(true);
+    let result = p.get("result").and_then(Value::as_str).unwrap_or(if merge { "union" } else { "new" });
+    let mut step = LinearStep {
+        dirs: [LinearDir::OFF; 3],
+        exprs: Default::default(),
+        result: RESULTS.iter().find(|r| **r == result).copied().unwrap_or("new"),
+        pivot: point("pivot"),
+        off_axis: None,
+    };
+    if let Some(list) = p.get("directions").filter(|v| !v.is_null()) {
+        for ((d, x), e) in step.dirs.iter_mut().zip(&mut step.exprs).zip(list.as_array()?) {
+            *d = LinearDir {
+                distance: num(e.get("distance")).filter(|v| v.is_finite()).unwrap_or(0.0),
+                count: num(e.get("count")).and_then(|n| super::tools::pattern_dir_count(n.round()).ok()).unwrap_or(1),
+                total: e.get("distance_type").and_then(Value::as_str) == Some("total"),
+            };
+            *x = [text(e.get("distance")), text(e.get("count"))];
+        }
+        return Some(step);
+    }
+    // The older form keeps the gap between neighbours along one direction; Total only changes how it shows.
+    let direction = point("direction")?.try_normalize()?;
+    let count = num(p.get("count")).and_then(|n| super::tools::pattern_count(n.round()).ok()).unwrap_or(2);
+    let gap = num(p.get("spacing")).filter(|v| v.is_finite())?;
+    let total = p.get("distance_type").and_then(Value::as_str) == Some("total");
+    let world = super::tools::GizmoFrame::WORLD.axes;
+    let (k, sign) = match world.iter().position(|a| a.cross(direction).length() < 1e-9) {
+        Some(k) => (k, direction.dot(world[k]).signum()),
+        None => {
+            step.off_axis = Some(direction);
+            (0, 1.0)
+        }
+    };
+    let distance = sign * if total { gap * f64::from(count - 1) } else { gap };
+    step.dirs[k] = LinearDir { distance, count, total };
+    let quantity = text(p.get("count"));
+    // A typed gap goes along as the distance it makes: times the gaps for Total, turned round for the far side.
+    let typed = text(p.get("spacing")).map(|gap| match (sign < 0.0, total) {
+        (false, false) => gap,
+        (far, _) => {
+            let gaps = match (&quantity, total) {
+                (_, false) => String::new(),
+                (Some(n), true) => format!(" * (({n}) - 1)"),
+                (None, true) => format!(" * {}", count - 1),
+            };
+            format!("{}({gap}){gaps}", if far { "-" } else { "" })
+        }
+    });
+    let same = |x: &String| shapecraft_doc::expr::eval(x, vars).is_ok_and(|v| (v - distance).abs() <= 1e-9 * distance.abs().max(1.0));
+    step.exprs[k] = [typed.filter(same), quantity];
+    Some(step)
 }
 
 /// A circular pattern step's settings: the angle as the whole spread, as the step keeps it.
@@ -873,6 +1056,13 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     if step.kind == "thread" {
         return Some((step.label.clone(), thread_rows(&step_thread(ws, i)?), String::new()));
     }
+    if let Some(p) = step_linear(ws, i) {
+        let picked =
+            |label: &str| step_picks::slots(&step.kind).iter().find(|s| s.label == label).map_or(0, |s| step_picks::picks(step, s).len());
+        let targets = cut_list(ws, i).map_or(0, |l| l.len());
+        let rows = linear_rows(picked("Bodies"), picked("Faces"), &p.dirs, p.result, targets);
+        return Some((step.label.clone(), rows, String::new()));
+    }
     if step.kind == "pattern_circular" {
         let p = step_circular(ws, i)?;
         let picked =
@@ -971,6 +1161,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     step_picks::tend(ws);
     step_tool(ws);
     sync_circular_step(ws);
+    sync_linear_step(ws);
     // Show on Tool Start: a card tool that has just started opens its card once.
     // (A tool a pick started counts: the reference lights it as running, s29-010.)
     let tool_name = match &ws.tool {
@@ -1068,8 +1259,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
     let units = ws.session.doc.units;
-    let height = bar + 42.0 + 10.0 + rows.iter().map(|r| if matches!(r, Row::Picks(..)) { 62.0 } else { ROW }).sum::<f32>();
     let bounds = ui.ctx().content_rect();
+    // A card taller than the window keeps its title and scrolls its settings.
+    let (height, max_scroll) = card_fit(bar + 42.0 + 10.0 + rows.iter().map(Row::height).sum::<f32>(), bounds.height());
     // Where it was dragged last (kept on screen), else over the foot of the Items sidebar.
     let home = pos2(bounds.left() + 4.0, bounds.bottom() - 5.0 - height);
     let mut corner = ws.settings.card_at.map_or(home, |[x, y]| pos2(x, y));
@@ -1144,17 +1336,43 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             p.galley(pos2(r.left() + 30.0, r.center().y - text.size().y.min(36.0) / 2.0), text, Color32::WHITE);
         }
         let inner = Rect::from_min_max(pos2(rect.left() + 5.0, rect.top() + 42.0 + bar), pos2(rect.right() - 5.0, rect.bottom() - 5.0));
-        p.rect_filled(inner, radius(7), inner_bg());
+        if ui.rect_contains_pointer(rect) {
+            ws.card.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        ws.card.scroll = ws.card.scroll.clamp(0.0, max_scroll);
+        if max_scroll > 0.0 {
+            // A thin bar down the right edge: where the settings in view are among all of them.
+            let seen = inner.height() / (inner.height() + max_scroll);
+            let thumb =
+                Rect::from_min_size(pos2(rect.right() - 4.0, inner.top() + ws.card.scroll * seen), vec2(3.0, inner.height() * seen));
+            p.rect_filled(thumb, radius(2), pill_grey());
+        }
+        // Settings scrolled out of the card are neither drawn nor clicked.
+        ui.set_clip_rect(inner);
+        let p = p.with_clip_rect(inner);
+        // One panel under the settings, or one per run of them between headings.
+        let mut top = inner.top() - ws.card.scroll;
+        for run in rows.split(|r| matches!(r, Row::Section(_))) {
+            let h: f32 = run.iter().map(Row::height).sum();
+            if h > 0.0 {
+                p.rect_filled(Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), h)), radius(7), inner_bg());
+            }
+            top += h + SECTION;
+        }
         let lx = inner.left() + 11.0;
         let rx = inner.right() - 11.0;
-        let mut y = inner.top();
+        let mut y = inner.top() - ws.card.scroll;
         for (n, row) in rows.iter().enumerate() {
-            let h = if matches!(row, Row::Picks(..)) { 62.0 } else { ROW };
+            let h = row.height();
             let cy = y + ROW / 2.0;
-            if n > 0 {
+            // A rule between two settings of a panel.
+            if n > 0 && !matches!(row, Row::Section(_)) && !matches!(rows[n - 1], Row::Section(_)) {
                 p.hline(lx..=rx, y, Stroke::new(1.0, rule()));
             }
             match row {
+                Row::Section(label) => {
+                    p.text(pos2(lx, y + 27.0), Align2::LEFT_CENTER, tr(label), theme::body(11.0), Tokens::text_dim());
+                }
                 Row::Picks(label, noun, count) => {
                     p.text(pos2(lx, y + 18.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     // Edit... picks the step's regions again in the view; Done applies them.
@@ -1230,7 +1448,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             (Source::Tool(_), "To Object") => tool_to = Some(true),
                             (Source::Step(i), "Profile") => profile_click = Some(*i),
                             (Source::Step(i), l) if is_target_row(l) => cut_click = Some(*i),
-                            (_, l) if is_target_row(l) && matches!(ws.tool, Tool::CircularPattern(_)) => {
+                            (_, l) if is_target_row(l) && matches!(ws.tool, Tool::CircularPattern(_) | Tool::Pattern(_)) => {
                                 pick_hint = Some("The bodies are found when the pattern is made: open its step to pick them")
                             }
                             (_, "Subtract From") => pick_hint = Some("The cut goes into the body the profile rests on"),
@@ -1614,6 +1832,11 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             circular_drop(ws, row, k);
             return;
         }
+        if matches!(tool, Tool::Pattern(_)) {
+            ws.tool = tool;
+            linear_drop(ws, row, k);
+            return;
+        }
         match (&mut tool, row) {
             (Tool::Loft(t), 0) => drop(&mut t.profiles),
             (Tool::Loft(t), _) => drop(&mut t.guides),
@@ -1647,6 +1870,28 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some((key, value)) = change {
         apply(ws, source, key, value);
     }
+}
+
+/// The × on a running Pattern - Linear card's Bodies (row 0) or Faces (1) chip: that body or face lets go and the
+/// other settings stay. The last one stays, as a click on it on the canvas keeps it.
+fn linear_drop(ws: &mut Workspace, row: usize, k: usize) {
+    let Tool::Pattern(t) = &ws.tool else { return };
+    let mut picks: Vec<shapecraft_doc::Pick> = match (&t.faces, row) {
+        (Some((body, faces)), 1) => faces.iter().map(|&face| shapecraft_doc::Pick::Face { body: *body, face }).collect(),
+        (None, 0) => t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect(),
+        _ => return,
+    };
+    if picks.len() < 2 || k >= picks.len() {
+        return;
+    }
+    picks.remove(k);
+    let mut base = ws.session.fork();
+    base.selection = picks;
+    let Some(n) = super::tools::PatternTool::from_selection(&base) else { return };
+    let n = super::tools::PatternTool { frame: t.frame, dirs: t.dirs, active: t.active, result: t.result, count_field: t.count_field, ..n };
+    ws.session.selection = base.selection;
+    ws.tool = Tool::Pattern(n);
+    ws.preview = None;
 }
 
 /// The × on a running Pattern - Circular card's Bodies (row 0), Faces (1) or Axis (2) chip: that body or face, or
@@ -1734,7 +1979,28 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
         }
         Source::Options => {
             let on = value.as_bool() == Some(true);
-            if matches!(ws.tool, Tool::CircularPattern(_)) {
+            if let Tool::Pattern(t) = &mut ws.tool {
+                match (dir_key(key), value.as_str(), value.as_f64()) {
+                    // As the Distance Type pill does: the distance shown stays, what it spans changes.
+                    (("distance_type", Some(k)), Some(v), _) => {
+                        t.dirs[k].total = v == "total";
+                        ws.pattern_total = v == "total";
+                    }
+                    (("distance", Some(k)), _, Some(v)) if v.is_finite() => t.dirs[k].distance = v,
+                    (("count", Some(k)), _, Some(v)) => {
+                        if let Err(why) = super::tools::pattern_dir_count(v).and_then(|n| t.set_count(k, n)) {
+                            ws.toast(why);
+                        }
+                    }
+                    (("result", None), Some(v), _) => {
+                        if let Some(r) = RESULTS.iter().find(|r| **r == v) {
+                            t.result = r;
+                        }
+                    }
+                    _ => {}
+                }
+                ws.preview = None;
+            } else if matches!(ws.tool, Tool::CircularPattern(_)) {
                 let pick = |ws: &mut Workspace, badge, i| ws.badge_pick(badge, i);
                 match (key, value.as_str(), value.as_f64()) {
                     ("spacing", Some(v), _) => pick(ws, super::badges::Badge::Definition, usize::from(v == "spacing")),
@@ -1978,6 +2244,86 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
                 }
             }
             let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
+        }
+        // A linear pattern step keeps each direction's distance as its card shows it: Distance Type changes what that
+        // distance spans, and a new Quantity on Total sits in the same span.
+        Source::Step(i) if let Some(p) = step_linear(ws, i) => {
+            let Some(stored) = ws.session.all_steps().get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+            let params = match (dir_key(key), p.off_axis) {
+                (("result", None), _) => match RESULTS.iter().find(|r| Some(**r) == value.as_str()) {
+                    Some(r) => serde_json::Map::from_iter([(key.to_string(), json!(r))]),
+                    None => return,
+                },
+                // A direction off the world axes stays the step's only one, kept as the gap between neighbours.
+                ((field, Some(0)), Some(_)) => {
+                    let d = p.dirs[0];
+                    let mut params = serde_json::Map::new();
+                    match field {
+                        "distance_type" => {
+                            let total = value.as_str() == Some("total");
+                            params.insert("spacing".into(), json!(LinearDir { total, ..d }.gap()));
+                            params.insert(field.into(), json!(if total { "total" } else { "spacing" }));
+                        }
+                        "distance" => match value.as_f64().filter(|v| v.is_finite() && v.abs() > 1e-9) {
+                            Some(distance) => {
+                                params.insert("spacing".into(), json!(LinearDir { distance, ..d }.gap()));
+                            }
+                            None => return,
+                        },
+                        "count" => match value.as_f64().map(super::tools::pattern_count) {
+                            Some(Ok(count)) => {
+                                // Total keeps its span, so the gap changes; a Spacing gap stays as the step has it.
+                                if d.total {
+                                    params.insert("spacing".into(), json!(LinearDir { count, ..d }.gap()));
+                                }
+                                params.insert(field.into(), json!(count));
+                            }
+                            Some(Err(why)) => {
+                                ws.toast(why);
+                                return;
+                            }
+                            None => return,
+                        },
+                        _ => return,
+                    }
+                    params
+                }
+                ((field, Some(k)), None) => {
+                    let mut directions = p.directions();
+                    let Some(Value::Object(e)) = directions.get_mut(k) else { return };
+                    match field {
+                        "distance_type" if value.as_str() == Some("total") => {
+                            e.insert(field.into(), value);
+                        }
+                        "distance_type" => {
+                            e.remove(field);
+                        }
+                        "distance" => match value.as_f64().filter(|v| v.is_finite()) {
+                            Some(v) => {
+                                e.insert(field.into(), json!(v));
+                            }
+                            None => return,
+                        },
+                        "count" => match value.as_f64().map(super::tools::pattern_dir_count) {
+                            Some(Ok(c)) => {
+                                e.insert(field.into(), json!(c));
+                            }
+                            Some(Err(why)) => {
+                                ws.toast(why);
+                                return;
+                            }
+                            None => return,
+                        },
+                        _ => return,
+                    }
+                    p.directions_edit(&stored, directions)
+                }
+                _ => return,
+            };
+            if ws.run("edit_step", json!({ "step": i, "params": params })).is_some() {
+                // The step's tool on the canvas takes the new settings, so Return there keeps them.
+                linear_refresh(ws, i);
+            }
         }
         // A circular pattern step keeps the whole spread: Angle Type changes how it shows, and a Spacing angle is
         // stored as the spread it makes.
@@ -2325,6 +2671,10 @@ fn step_tool(ws: &mut Workspace) {
         circular_step_tool(ws, i, &e.params);
         return;
     }
+    if h.kind == "pattern" {
+        linear_step_tool(ws, i);
+        return;
+    }
     if h.kind == "shell" {
         let params = e.params.clone();
         let (Some(body), Some(th), Some(doc)) = (
@@ -2443,6 +2793,151 @@ fn circular_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
     ws.predicted = false;
     ws.tool = Tool::CircularPattern(t);
     circular_base(ws, i);
+}
+
+/// The opened linear pattern step's tool: on the model before the step, its bodies or faces picked, its three
+/// directions as the card shows them, the gizmo where the step keeps it. An older step along a direction off the
+/// world axes has the gizmo turned to it, as Direction #1.
+fn linear_step_tool(ws: &mut Workspace, i: usize) {
+    let (Some(p), Some(doc)) = (step_linear(ws, i), ws.session.model_before_rebuilt(i)) else { return };
+    let all = ws.session.all_steps();
+    let Some(h) = all.get(i) else { return };
+    let mut base = ws.session.fork();
+    base.doc = doc;
+    base.selection = step_picks::slots(&h.kind).iter().flat_map(|s| step_picks::picks(h, s)).collect();
+    let Some(mut t) = super::tools::PatternTool::from_selection(&base).filter(|t| !t.on_curves()) else { return };
+    if let Some(direction) = p.off_axis {
+        let (a, b) = direction.any_orthonormal_pair();
+        t.frame.axes = [direction, a, b];
+    }
+    (t.dirs, t.active, t.result) = (p.dirs, 0, p.result);
+    t.pivot = p.pivot.unwrap_or(t.pivot);
+    t.step = Some((i, ws.session.undo_depth()));
+    ws.predicted = false;
+    ws.tool = Tool::Pattern(t);
+    linear_base(ws, i);
+}
+
+/// The parameters a linear pattern step is made of that its tool sets (a missing one is the command's default).
+const LINEAR_KEYS: &[&str] = &["items", "directions", "pivot", "result"];
+/// The same for a step that keeps the older single direction.
+const SINGLE_KEYS: &[&str] = &["items", "direction", "spacing", "count", "result", "distance_type"];
+/// What each of a step's `directions` holds.
+const DIR_FIELDS: [&str; 3] = ["distance", "count", "distance_type"];
+
+/// A field of direction `k` in a step's `directions`.
+fn dir_field<'a>(directions: Option<&'a Value>, k: usize, field: &str) -> Option<&'a Value> {
+    directions?.get(k)?.get(field)
+}
+
+/// Whether two linear pattern steps' `key` are the same: defaults count as left out, numbers as numbers, and
+/// `directions` go entry by entry (one that repeats nothing is the same as none).
+fn same_linear(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    if key == "directions" {
+        return (0..3).all(|k| DIR_FIELDS.iter().all(|f| same_linear(f, dir_field(a, k, f), dir_field(b, k, f))));
+    }
+    let norm = |v: Option<&Value>| -> Option<Value> {
+        let v = v.filter(|v| !v.is_null())?;
+        let default = match key {
+            "result" => json!("new"),
+            "distance_type" => json!("spacing"),
+            "distance" => json!(0),
+            "count" => json!(1),
+            _ => Value::Null,
+        };
+        (!same_value(v, &default)).then(|| v.clone())
+    };
+    match (norm(a), norm(b)) {
+        (Some(a), Some(b)) => same_value(&a, &b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// Notes the step's parameters and what the opened tool asks for now, as the point later changes are measured from.
+fn linear_base(ws: &mut Workspace, i: usize) {
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let wanted = match &ws.tool {
+        Tool::Pattern(t) => t.request(t.active_dir().distance).1,
+        _ => Value::Null,
+    };
+    ws.card.linear_base = Some((i, now, wanted));
+}
+
+/// The opened linear pattern step's tool is built again from the step (after the card, an undo or a refusal changed
+/// it); Cancel still goes back to where the step opened.
+fn linear_refresh(ws: &mut Workspace, i: usize) {
+    let Some((_, depth)) = ws.tool.opened_step().filter(|(s, _)| *s == i && matches!(ws.tool, Tool::Pattern(_))) else {
+        return;
+    };
+    linear_step_tool(ws, i);
+    if let Tool::Pattern(t) = &mut ws.tool {
+        t.step = Some((i, depth));
+    }
+    // Built or not, this version of the step is the new starting point.
+    linear_base(ws, i);
+}
+
+/// An opened linear pattern step changes as soon as its canvas tool does, as [`sync_circular_step`] does for a
+/// circular one: only the settings the tool changed go into the step, then the tool is built again from it. The
+/// step then holds its three directions; a setting the tool left alone keeps what the step had, an expression too.
+pub(super) fn sync_linear_step(ws: &mut Workspace) {
+    let Tool::Pattern(t) = &ws.tool else { return };
+    let Some((i, _)) = t.step else { return };
+    if ws.working.is_some() || t.dragging.is_some() || ws.numeric.is_some() {
+        return;
+    }
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let Some((_, _, base)) = ws.card.linear_base.clone().filter(|(s, seen, _)| *s == i && *seen == now) else {
+        linear_refresh(ws, i);
+        return;
+    };
+    let (_, wanted) = t.request(t.active_dir().distance);
+    let grid = wanted.get("directions").is_some();
+    let mut params = serde_json::Map::new();
+    for k in if grid { LINEAR_KEYS } else { SINGLE_KEYS } {
+        if !same_linear(k, wanted.get(*k), base.get(*k)) {
+            params.insert((*k).into(), wanted.get(*k).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if params.is_empty() {
+        return;
+    }
+    let result = params.contains_key("result");
+    if grid {
+        let Some(p) = step_linear(ws, i) else { return };
+        let mut directions = p.directions();
+        let (asked, was) = (wanted.get("directions"), base.get("directions"));
+        for (k, e) in directions.iter_mut().enumerate() {
+            let Value::Object(e) = e else { continue };
+            for f in DIR_FIELDS {
+                match dir_field(asked, k, f) {
+                    v if same_linear(f, v, dir_field(was, k, f)) => {}
+                    Some(v) => {
+                        e.insert(f.into(), v.clone());
+                    }
+                    None => {
+                        e.remove(f);
+                    }
+                }
+            }
+        }
+        params.remove("directions");
+        let mut edit = p.directions_edit(&now, directions);
+        edit.extend(params);
+        params = edit;
+    } else if params.contains_key("spacing") {
+        // The tool holds a step along a direction as its distance that way: a new distance goes with its direction.
+        params.insert("direction".into(), wanted.get("direction").cloned().unwrap_or(Value::Null));
+    }
+    // New Body is said outright, or an older step's `"merge": true` would keep it Union.
+    if result {
+        params.insert("result".into(), wanted.get("result").cloned().unwrap_or(json!("new")));
+        params.insert("merge".into(), Value::Null);
+    }
+    let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
+    linear_refresh(ws, i);
 }
 
 /// The parameters a circular pattern step is made of (a missing one is the command's default).
@@ -3887,7 +4382,8 @@ mod cut_tests {
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
                 | Row::Number(l, ..)
-                | Row::List(l, ..) => *l,
+                | Row::List(l, ..)
+                | Row::Section(l) => *l,
             })
             .collect()
     }
@@ -3902,6 +4398,218 @@ mod cut_tests {
     fn a_faces_pattern_card_has_no_result_row() {
         let ws = circular_scene(true);
         assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity"]);
+    }
+
+    /// A box with the Pattern - Linear tool started on it, the body picked.
+    fn linear_scene() -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Linear card");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        s.selection = vec![shapecraft_doc::Pick::Body { body: s.doc.bodies[0].id }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
+        assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    #[test]
+    fn the_linear_pattern_card_lists_every_setting() {
+        let mut ws = linear_scene();
+        assert_eq!(options_card(&ws).map(|(title, _)| title), Some("Pattern - Linear"));
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+        // A fresh tool repeats nothing yet, in any direction.
+        let (_, rows) = options_card(&ws).unwrap();
+        let shown: Vec<(&str, String)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Choice(_, k, v, _) => Some((*k, (*v).to_string())),
+                Row::Number(_, k, _, v, _) => Some((*k, v.to_string())),
+                _ => None,
+            })
+            .collect();
+        let fresh = |k: usize| DIR_KEYS[k].into_iter().zip(["Spacing", "0", "1"].map(String::from));
+        assert_eq!(shown, (0..3).flat_map(fresh).collect::<Vec<_>>());
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.result = "subtract";
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Subtract From",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+    }
+
+    /// A box with the Pattern - Linear tool started on two of its faces.
+    fn linear_faces_scene() -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Linear faces");
+        s.execute("primitive", &json!({"kind": "box", "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.selection = vec![shapecraft_doc::Pick::Face { body, face: 0 }, shapecraft_doc::Pick::Face { body, face: 1 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.is_some()), "{:?}", ws.tool);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    #[test]
+    fn a_linear_card_of_faces_has_no_result() {
+        let mut ws = linear_faces_scene();
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
+        assert!(!ws.badges().iter().any(|(b, _)| *b == super::super::badges::Badge::Result));
+    }
+
+    #[test]
+    fn the_cross_on_a_linear_face_chip_drops_that_face() {
+        let mut ws = linear_faces_scene();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.active, t.dirs[1].distance, t.dirs[1].count) = (1, 20.0, 4);
+        linear_drop(&mut ws, 1, 0);
+        let t = linear_tool(&ws);
+        assert_eq!(t.faces.as_ref().map(|f| f.1.clone()), Some(vec![1]));
+        assert_eq!((t.active, t.dirs[1].distance, t.dirs[1].count), (1, 20.0, 4));
+        linear_drop(&mut ws, 1, 0);
+        assert_eq!(linear_tool(&ws).faces.as_ref().map(|f| f.1.len()), Some(1));
+    }
+
+    #[test]
+    fn card_choices_drive_the_running_linear_pattern() {
+        let mut ws = linear_scene();
+        use super::super::tools::LinearDir;
+        apply(&mut ws, Source::Options, "distance_type.0", json!("total"));
+        apply(&mut ws, Source::Options, "distance.0", json!(30.0));
+        apply(&mut ws, Source::Options, "count.0", json!(4));
+        apply(&mut ws, Source::Options, "distance.1", json!(30.0));
+        apply(&mut ws, Source::Options, "count.1", json!(2));
+        apply(&mut ws, Source::Options, "distance.2", json!(-8.0));
+        let Tool::Pattern(t) = &ws.tool else { panic!() };
+        assert_eq!(
+            t.dirs,
+            [
+                LinearDir { distance: 30.0, count: 4, total: true },
+                LinearDir { distance: 30.0, count: 2, total: false },
+                LinearDir { distance: -8.0, count: 1, total: false }
+            ]
+        );
+        assert_eq!(t.active, 0, "a card edit doesn't take hold of its direction");
+        // A direction the card doesn't have changes nothing.
+        apply(&mut ws, Source::Options, "count.3", json!(9));
+        apply(&mut ws, Source::Options, "count", json!(9));
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [4, 2, 1]);
+        for r in ["new", "union", "subtract", "intersect", "subtract"] {
+            apply(&mut ws, Source::Options, "result", json!(r));
+            let Tool::Pattern(t) = &ws.tool else { panic!() };
+            assert_eq!(t.result, r);
+        }
+    }
+
+    /// The linear card is taller than a small window: it stays inside it, and what is cut off can be scrolled to.
+    #[test]
+    fn a_linear_card_taller_than_the_window_scrolls() {
+        let ws = linear_scene();
+        let (_, rows) = options_card(&ws).unwrap();
+        let full = 52.0 + rows.iter().map(Row::height).sum::<f32>();
+        assert!(full > 700.0, "{full}");
+        assert_eq!(card_fit(full, 700.0), (700.0, full - 700.0));
+        assert_eq!(card_fit(full, 1200.0), (full, 0.0), "a card that fits doesn't scroll");
+    }
+
+    #[test]
+    fn a_card_quantity_past_the_grid_cap_toasts() {
+        let mut ws = linear_scene();
+        apply(&mut ws, Source::Options, "count.0", json!(200));
+        apply(&mut ws, Source::Options, "count.1", json!(3));
+        assert!(ws.toasts.iter().any(|t| t.text.contains("at most 500")), "{:?}", ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [200, 1, 1]);
+        ws.toasts.clear();
+        apply(&mut ws, Source::Options, "count.1", json!(2.5));
+        assert!(ws.toasts.iter().any(|t| t.text.contains("whole number")));
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [200, 1, 1]);
+    }
+
+    /// Distance Type on the running tool: the distance shown stays, the copies move closer under Total.
+    #[test]
+    fn the_running_linear_patterns_distance_type_keeps_the_distance_shown() {
+        let mut ws = linear_scene();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
+        apply(&mut ws, Source::Options, "distance_type.0", json!("total"));
+        let d = linear_tool(&ws).dirs[0];
+        assert_eq!((d.distance, d.count, d.total, d.gap()), (20.0, 3, true, 10.0));
+        assert!(!linear_tool(&ws).dirs[1].total, "the other directions keep their type");
+        apply(&mut ws, Source::Options, "distance_type.0", json!("spacing"));
+        let d = linear_tool(&ws).dirs[0];
+        assert_eq!((d.distance, d.total, d.gap()), (20.0, false, 20.0));
+    }
+
+    #[test]
+    fn a_curve_linear_pattern_has_no_card() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Curve card");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [10, 10], "radius": 3})).unwrap();
+        let sketch = s.doc.sketches[0].id;
+        s.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
+        assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        assert!(options_card(&ws).is_none());
     }
 
     #[test]
@@ -4239,7 +4947,12 @@ mod cut_tests {
             .iter()
             .map(|r| match r {
                 Row::Picks(l, _, n) => (*l, Some(*n)),
-                Row::Switch(l, ..) | Row::Segments(l, ..) | Row::Choice(l, ..) | Row::Number(l, ..) | Row::List(l, ..) => (*l, None),
+                Row::Switch(l, ..)
+                | Row::Segments(l, ..)
+                | Row::Choice(l, ..)
+                | Row::Number(l, ..)
+                | Row::List(l, ..)
+                | Row::Section(l) => (*l, None),
             })
             .collect();
         assert_eq!(
@@ -4304,6 +5017,20 @@ mod cut_tests {
         ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
         assert_eq!(step_params(&ws, step)["count"], json!(8));
         assert!(ws.session.undo_depth() >= depth);
+    }
+
+    /// Pulling an opened circular pattern step shows the rebuilt model before release; nothing is committed while held.
+    #[test]
+    fn a_held_circular_pattern_step_shows_the_pull_before_release() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.count = 8;
+        t.dragging = Some((0.0, 0.0));
+        settle(&mut ws);
+        assert_eq!(ws.shown_doc().bodies.len(), 8, "the pull shows");
+        assert_eq!(ws.session.doc.bodies.len(), 6, "nothing committed while held");
     }
 
     /// An undo while the step is open moves its tool back rather than being written over.
@@ -4459,6 +5186,562 @@ mod cut_tests {
         let (_, rows, _) = step_rows(&ws, step).unwrap();
         assert!(matches!(rows.last(), Some(Row::Picks("Union With", "body", 1))));
         assert_eq!(cut_list(&ws, step), Some(vec![b]));
+    }
+
+    /// A 10 × 10 × 5 box at x -5..5 patterned along X with `extra` over `{count 3, spacing 20}`; or, with `post`,
+    /// a 4 × 4 block reaching halfway into a 20 × 20 post at x 10..30 with one copy 10 mm on.
+    fn lane_row(post: bool, extra: Value) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lane row");
+        let mut p = if post {
+            s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+            s.execute("primitive", &json!({"kind": "box", "at": [20, 0, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+            json!({"items": [s.doc.bodies[0].id.0], "direction": [1, 0, 0], "spacing": 10, "count": 2})
+        } else {
+            s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+            json!({"items": [s.doc.bodies[0].id.0], "direction": [1, 0, 0], "spacing": 20, "count": 3})
+        };
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("pattern", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    /// A 10 × 10 × 5 box at x -5..5 patterned with `directions` (X, Y, Z) and `extra`: the workspace and the step.
+    fn grid_row(directions: Value, extra: Value) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Grid row");
+        s.execute("set_variable", &json!({"name": "n", "value": "3"})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let mut p = json!({"items": [s.doc.bodies[0].id.0], "directions": directions});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("pattern", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    fn dir(distance: f64, count: u32, total: bool) -> LinearDir {
+        LinearDir { distance, count, total }
+    }
+
+    #[test]
+    fn a_grid_step_reopens_with_its_directions_and_pivot() {
+        let dirs =
+            json!([{"distance": 20, "count": 3}, {"distance": 30, "count": 2, "distance_type": "total"}, {"distance": 0, "count": 1}]);
+        let (mut ws, step) = grid_row(dirs, json!({"pivot": [5, 5, 5]}));
+        assert_eq!(ws.session.doc.bodies.len(), 6);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!(t.dirs, [dir(20.0, 3, false), dir(30.0, 2, true), LinearDir::OFF]);
+        assert_eq!((t.active, t.pivot), (0, glam::DVec3::splat(5.0)));
+        // What the opened tool asks for is the grid, where the gizmo stands included.
+        let (_, v) = t.request(t.dirs[0].distance);
+        assert_eq!(v["directions"].as_array().map(Vec::len), Some(3), "{v}");
+        assert_eq!(v["pivot"], json!([5.0, 5.0, 5.0]));
+        assert!(v.get("direction").is_none() && v.get("spacing").is_none(), "{v}");
+    }
+
+    #[test]
+    fn an_old_step_opens_on_its_axis() {
+        let (mut ws, step) = lane_row(false, json!({"direction": [0, -1, 0], "spacing": 4, "count": 3, "distance_type": "total"}));
+        assert_eq!(card_value(&ws, step, "distance.1"), Some(-8.0));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!(t.dirs, [LinearDir::OFF, dir(-8.0, 3, true), LinearDir::OFF]);
+        assert_eq!(t.active, 0);
+    }
+
+    /// A box repeated along −Y in the single-direction form, its gap `n + 1` and quantity `n` typed, with n = 3, as
+    /// Total (a span of 8): the workspace and the step.
+    fn old_expression_row() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Old expressions");
+        s.execute("set_variable", &json!({"name": "n", "value": "3"})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let old =
+            json!({"items": [s.doc.bodies[0].id.0], "direction": [0, -1, 0], "spacing": "n + 1", "count": "n", "distance_type": "total"});
+        s.execute("pattern", &old).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    #[test]
+    fn an_unchanged_opened_old_step_writes_nothing() {
+        let (mut ws, step) = old_expression_row();
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        for _ in 0..3 {
+            sync_linear_step(&mut ws);
+        }
+        ws.press_done();
+        assert_eq!(step_params(&ws, step), before);
+        assert_eq!(ws.session.undo_depth(), depth);
+    }
+
+    /// An older step's typed quantity and distance go with it into its direction: the span for Total, its side kept.
+    #[test]
+    fn an_old_steps_expressions_go_into_its_direction() {
+        let (mut ws, step) = old_expression_row();
+        assert_eq!(card_value(&ws, step, "distance.1"), Some(-8.0));
+        apply(&mut ws, Source::Step(step), "distance.0", json!(25.0));
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0], json!({"distance": 25.0, "count": 1}), "{p}");
+        assert_eq!(p["directions"][1]["count"], json!("n"), "{p}");
+        assert_eq!(p["directions"][1]["distance_type"], json!("total"), "{p}");
+        for old in ["direction", "spacing", "count", "distance_type"] {
+            assert!(p.get(old).is_none(), "{old} stays in {p}");
+        }
+        assert!(ws.session.all_steps()[step].error.is_none(), "{:?}", ws.session.all_steps()[step].error);
+        assert_eq!(card_value(&ws, step, "distance.1"), Some(-8.0), "{p}");
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        // Both still follow the variable: 5 of them, 6 apart.
+        ws.session.execute("set_variable", &json!({"name": "n", "value": "5"})).unwrap();
+        assert_eq!(ws.session.doc.bodies.len(), 5);
+        assert_eq!(card_value(&ws, step, "distance.1"), Some(-24.0));
+    }
+
+    #[test]
+    fn an_expression_count_survives_an_edit_to_another_direction() {
+        let dirs = json!([{"distance": 20, "count": "n"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+        let (mut ws, step) = grid_row(dirs, json!({}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(linear_tool(&ws).dirs[0].count, 3);
+        apply(&mut ws, Source::Step(step), "distance.1", json!(15.0));
+        apply(&mut ws, Source::Step(step), "count.1", json!(2.0));
+        sync_linear_step(&mut ws);
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0]["count"], json!("n"), "{p}");
+        assert_eq!(p["directions"][1], json!({"distance": 15.0, "count": 2}), "{p}");
+        assert_eq!(ws.session.doc.bodies.len(), 6);
+        assert_eq!(linear_tool(&ws).dirs[1], dir(15.0, 2, false), "the opened tool takes the card's edit");
+    }
+
+    #[test]
+    fn an_opened_grid_keeps_a_negative_direction() {
+        let dirs = json!([{"distance": 20, "count": 2}, {"distance": 0, "count": 1}, {"distance": -7, "count": 2}]);
+        let (mut ws, step) = grid_row(dirs, json!({}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 3;
+        sync_linear_step(&mut ws);
+        let p = step_params(&ws, step);
+        assert_eq!((p["directions"][0]["count"].clone(), p["directions"][2]["distance"].as_f64()), (json!(3), Some(-7.0)), "{p}");
+        assert_eq!(linear_tool(&ws).dirs[2], dir(-7.0, 2, false));
+    }
+
+    #[test]
+    fn editing_a_closed_grid_step_from_history_keeps_total_as_its_span() {
+        let dirs =
+            json!([{"distance": 30, "count": 4, "distance_type": "total"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+        let (mut ws, step) = grid_row(dirs, json!({}));
+        apply(&mut ws, Source::Step(step), "distance.0", json!(12.0));
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0], json!({"distance": 12.0, "count": 4, "distance_type": "total"}), "{p}");
+        // More of them sit closer together over the same span.
+        apply(&mut ws, Source::Step(step), "count.0", json!(7.0));
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0], json!({"distance": 12.0, "count": 7, "distance_type": "total"}), "{p}");
+        let max_x = ws.session.doc.bodies.iter().filter_map(|b| b.mesh.bounds()).map(|(_, hi)| hi[0]).fold(f32::MIN, f32::max);
+        assert!((max_x - 17.0).abs() < 1e-3, "{max_x}");
+        // Distance Type keeps the distance shown: as the gap, the row grows.
+        apply(&mut ws, Source::Step(step), "distance_type.0", json!("spacing"));
+        assert_eq!(step_params(&ws, step)["directions"][0], json!({"distance": 12.0, "count": 7}));
+        // A quantity that is no whole number changes nothing.
+        apply(&mut ws, Source::Step(step), "count.1", json!(2.5));
+        assert_eq!(step_params(&ws, step)["directions"][1], json!({"distance": 0.0, "count": 1}));
+    }
+
+    /// A step along a direction off the world axes stays as it is: one direction, turned to it.
+    #[test]
+    fn an_off_axis_old_step_keeps_its_one_direction() {
+        let (mut ws, step) = lane_row(false, json!({"direction": [1, 1, 0]}));
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(20.0));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!((t.dirs[0], t.active), (dir(20.0, 3, false), 0));
+        assert!(t.frame.axes[0].distance(glam::DVec3::new(1.0, 1.0, 0.0).normalize()) < 1e-9, "{:?}", t.frame.axes);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 4;
+        sync_linear_step(&mut ws);
+        apply(&mut ws, Source::Step(step), "distance.0", json!(25.0));
+        // The other two have nowhere to go.
+        apply(&mut ws, Source::Step(step), "distance.1", json!(9.0));
+        let p = step_params(&ws, step);
+        assert_eq!((p["count"].clone(), p["spacing"].clone(), p["direction"].clone()), (json!(4), json!(25.0), json!([1, 1, 0])), "{p}");
+        assert!(p.get("directions").is_none(), "{p}");
+    }
+
+    /// A Quantity from the card leaves a typed gap of a step off the world axes as it was typed.
+    #[test]
+    fn a_quantity_edit_keeps_the_typed_spacing_of_an_off_axis_step() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Off axis");
+        s.execute("set_variable", &json!({"name": "n", "value": "19"})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        s.execute("pattern", &json!({"items": [s.doc.bodies[0].id.0], "direction": [1, 1, 0], "spacing": "n + 1", "count": 3})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        apply(&mut ws, Source::Step(step), "count.0", json!(4.0));
+        let p = step_params(&ws, step);
+        assert_eq!((p["count"].clone(), p["spacing"].clone()), (json!(4), json!("n + 1")), "{p}");
+        assert_eq!(ws.session.doc.bodies.len(), 4);
+    }
+
+    fn linear_tool(ws: &Workspace) -> super::super::tools::PatternTool {
+        let Tool::Pattern(t) = &ws.tool else { panic!("no linear pattern tool: {:?}", ws.tool) };
+        t.clone()
+    }
+
+    fn linear_slot(label: &str) -> Slot {
+        *step_picks::slots("pattern").iter().find(|s| s.label == label).unwrap()
+    }
+
+    /// A 60 x 20 x 10 slab with a 2 x 10 x 3 rib on top at x -21..-19: the session, its body, the rib's faces and
+    /// the slab's volume.
+    fn ribbed_slab() -> (shapecraft_engine::Session, ItemId, Vec<u32>, f64) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ribbed slab");
+        s.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+        let slab = s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
+        s.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+        s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        let rib: Vec<u32> = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][2].as_f64().is_some_and(|z| z > 10.5))
+            .map(|f| f["face"].as_u64().unwrap() as u32)
+            .collect();
+        assert_eq!(rib.len(), 5);
+        let body = s.doc.bodies[0].id;
+        (s, body, rib, slab)
+    }
+
+    /// The rib repeated twice along X, 10 apart: the workspace and the step.
+    fn rib_row() -> (Workspace, usize, ItemId, Vec<u32>) {
+        let (mut s, body, rib, _) = ribbed_slab();
+        s.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 10, "count": 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step, body, rib)
+    }
+
+    #[test]
+    fn a_linear_step_of_faces_lists_its_faces() {
+        let (ws, step, _, rib) = rib_row();
+        assert_eq!(
+            step_labels(&ws, step),
+            [
+                "Bodies",
+                "Faces",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+        let h = &ws.session.all_steps()[step];
+        assert_eq!(step_picks::picks(h, &linear_slot("Faces")).len(), rib.len());
+        assert!(step_picks::picks(h, &linear_slot("Bodies")).is_empty());
+    }
+
+    #[test]
+    fn a_linear_step_of_faces_opens_with_its_faces() {
+        let (mut ws, step, body, rib) = rib_row();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!(t.faces, Some((body, rib)));
+        assert!(t.items.is_empty());
+        assert_eq!(t.step.map(|s| s.0), Some(step));
+        assert_eq!(t.dirs[0].distance, 10.0);
+    }
+
+    #[test]
+    fn repicking_faces_on_a_linear_step_clears_its_bodies() {
+        let (mut s, body, rib, slab) = ribbed_slab();
+        s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        let other = s.doc.bodies[1].id;
+        s.execute("pattern", &json!({"items": [other.0], "direction": [1, 0, 0], "spacing": 10, "count": 2, "result": "union"})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_picks::begin(&mut ws, step, linear_slot("Faces"), serde_json::Map::new());
+        for &face in &rib {
+            step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body, face }));
+        }
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert!(ws.session.all_steps()[step].error.is_none(), "{:?}", ws.session.all_steps()[step].error);
+        assert_eq!(p["faces"], json!(rib), "{p}");
+        assert!(p.get("items").is_none() && p.get("result").is_none(), "{p}");
+        let made = ws.session.kernel.mass_props(&ws.session.doc.body(body).unwrap().shape).unwrap().volume;
+        assert!((made - (slab + 2.0 * 60.0)).abs() < 1e-6 * slab, "{made}");
+    }
+
+    fn step_labels(ws: &Workspace, step: usize) -> Vec<&'static str> {
+        step_rows(ws, step)
+            .expect("a card")
+            .1
+            .iter()
+            .map(|r| match r {
+                Row::Picks(l, ..)
+                | Row::Switch(l, ..)
+                | Row::Segments(l, ..)
+                | Row::Choice(l, ..)
+                | Row::Number(l, ..)
+                | Row::List(l, ..)
+                | Row::Section(l) => *l,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_linear_pattern_step_reopens_its_tool() {
+        let (mut ws, step) = lane_row(false, json!({}));
+        assert!(ws.session.all_steps()[step].label.starts_with("Pattern - Linear"), "{}", ws.session.all_steps()[step].label);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!((t.dirs[0].count, t.items.len(), t.dirs[0].distance), (3, 1, 20.0));
+        assert_eq!(t.step.map(|s| s.0), Some(step));
+        assert!(t.frame.axes[t.active].distance(glam::DVec3::X) < 1e-9, "{:?}", t.frame.axes[t.active]);
+        assert_eq!(
+            step_labels(&ws, step),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_history_card_edits_the_linear_pattern_in_place() {
+        let (mut ws, step) = lane_row(false, json!({}));
+        ws.open_history_step(step);
+        apply(&mut ws, Source::Step(step), "count.0", json!(4.0));
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0], json!({"distance": 20.0, "count": 4}), "{p}");
+        for old in ["direction", "spacing", "count", "distance_type"] {
+            assert!(p.get(old).is_none(), "{old} stays in {p}");
+        }
+        assert_eq!(ws.session.doc.bodies.len(), 4);
+        apply(&mut ws, Source::Step(step), "distance.0", json!(30.0));
+        assert_eq!(step_params(&ws, step)["directions"][0]["distance"], json!(30.0));
+        // The step ran along X; the other directions take their own rows.
+        apply(&mut ws, Source::Step(step), "distance.2", json!(7.0));
+        apply(&mut ws, Source::Step(step), "count.2", json!(2.0));
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"], json!([{"distance": 30.0, "count": 4}, {"distance": 0.0, "count": 1}, {"distance": 7.0, "count": 2}]));
+        assert_eq!(ws.session.doc.bodies.len(), 8);
+        assert_eq!(card_value(&ws, step, "count.1"), Some(1.0));
+        apply(&mut ws, Source::Step(step), "result", json!("union"));
+        assert_eq!(step_params(&ws, step)["result"], json!("union"));
+        assert_eq!(ws.session.all_steps().iter().filter(|h| h.kind == "pattern").count(), 1);
+    }
+
+    #[test]
+    fn the_history_card_takes_a_quantity_before_its_distance() {
+        let (mut ws, step) = lane_row(false, json!({}));
+        ws.open_history_step(step);
+        apply(&mut ws, Source::Step(step), "count.1", json!(3.0));
+        assert!(ws.toasts.is_empty(), "{:?}", ws.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+        assert_eq!(step_params(&ws, step)["directions"][1], json!({"distance": 0.0, "count": 3}));
+        assert_eq!(card_value(&ws, step, "count.1"), Some(3.0));
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        apply(&mut ws, Source::Step(step), "distance.1", json!(9.0));
+        assert_eq!(ws.session.doc.bodies.len(), 9);
+        // Back at no distance it keeps its quantity and repeats nothing.
+        apply(&mut ws, Source::Step(step), "distance.1", json!(0.0));
+        assert!(ws.toasts.is_empty());
+        assert_eq!(step_params(&ws, step)["directions"][1], json!({"distance": 0.0, "count": 3}));
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+    }
+
+    #[test]
+    fn canvas_changes_on_an_opened_linear_pattern_reach_its_step() {
+        let (mut ws, step) = lane_row(false, json!({}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 5;
+        sync_linear_step(&mut ws);
+        let p = step_params(&ws, step);
+        assert_eq!(p["directions"][0], json!({"distance": 20.0, "count": 5}), "{p}");
+        assert!(p.get("count").is_none() && p.get("spacing").is_none() && p.get("direction").is_none(), "{p}");
+        assert!(p.get("pivot").is_none(), "the gizmo wasn't moved: {p}");
+        assert_eq!(linear_tool(&ws).dirs[0].count, 5, "the tool is built again from the step");
+    }
+
+    /// Pulling an opened linear pattern step shows the rebuilt model before release; nothing is committed while held.
+    #[test]
+    fn a_held_linear_pattern_step_shows_the_pull_before_release() {
+        let (mut ws, step) = lane_row(false, json!({}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 5;
+        t.dragging = Some((pos2(0.0, 0.0), 20.0));
+        settle(&mut ws);
+        assert_eq!(ws.shown_doc().bodies.len(), 5, "the pull shows");
+        assert_eq!(ws.session.doc.bodies.len(), 3, "nothing committed while held");
+    }
+
+    /// Total keeps the span from the first copy to the last: more copies sit closer together.
+    #[test]
+    fn a_card_quantity_on_a_total_direction_keeps_its_span() {
+        let (mut ws, step) = lane_row(false, json!({"spacing": 10, "count": 4, "distance_type": "total"}));
+        ws.open_history_step(step);
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(30.0));
+        apply(&mut ws, Source::Step(step), "count.0", json!(7.0));
+        assert_eq!(step_params(&ws, step)["directions"][0], json!({"distance": 30.0, "count": 7, "distance_type": "total"}));
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(30.0));
+        apply(&mut ws, Source::Step(step), "distance_type.0", json!("spacing"));
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(30.0), "the distance shown stays, what it spans changes");
+        // On the running tool, each direction by itself.
+        let mut ws = linear_scene();
+        for (key, v) in [("distance_type.1", json!("total")), ("distance.1", json!(30.0)), ("count.1", json!(4)), ("count.1", json!(7))] {
+            apply(&mut ws, Source::Options, key, v);
+        }
+        let d = linear_tool(&ws).dirs;
+        assert_eq!((d[1].distance, d[1].count, d[1].gap()), (30.0, 7, 5.0));
+        assert_eq!((d[0], d[2]), (super::super::tools::LinearDir::OFF, super::super::tools::LinearDir::OFF));
+    }
+
+    #[test]
+    fn a_combining_linear_pattern_card_picks_its_target_bodies() {
+        let (mut ws, step) = lane_row(true, json!({"result": "subtract"}));
+        let post = ws.session.doc.bodies[1].id;
+        assert_eq!(cut_list(&ws, step), Some(vec![post]));
+        cut_begin(&mut ws, step, true);
+        ws.cut_edit.as_mut().unwrap().1.push(post);
+        cut_done(&mut ws, step);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["from"], json!([post.0]));
+        apply(&mut ws, Source::Step(step), "result", json!("union"));
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Picks("Union With", "body", 1))));
+    }
+
+    /// The copies of an opened step are in the model already: none are drawn over it, and Result stays on show.
+    #[test]
+    fn an_opened_linear_pattern_draws_no_see_through_copies_and_shows_its_result() {
+        let (mut ws, step) = lane_row(true, json!({"result": "subtract"}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(linear_tool(&ws).step.is_some());
+        assert!(ws.pattern_tinted().is_none());
+        let (mut ws, step) = lane_row(false, json!({}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(ws.badges().iter().any(|(b, _)| *b == super::super::badges::Badge::Result));
+    }
+
+    #[test]
+    fn a_curve_linear_pattern_step_keeps_its_card() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Curves");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [10, 10], "radius": 3})).unwrap();
+        let sketch = s.doc.sketches[0].id;
+        s.selection = vec![shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 }];
+        s.execute("pattern", &json!({"direction": [1, 0, 0], "spacing": 10, "count": 3})).unwrap();
+        s.active_sketch = None;
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(!matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
+        assert!(step_rows(&ws, step).is_none_or(|(_, rows, _)| !rows.iter().any(|r| matches!(r, Row::Choice("Distance Type", ..)))));
+    }
+
+    /// A step along −X keeps its side when its distance changes on the canvas: the copies stay at negative x.
+    #[test]
+    fn an_opened_linear_pattern_along_minus_x_keeps_its_side() {
+        let (mut ws, step) = lane_row(false, json!({"direction": [-1, 0, 0]}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.dirs[0].distance, -20.0);
+        t.dirs[0].distance *= 1.5;
+        sync_linear_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["directions"][0]["distance"], json!(-30.0));
+        let max_x = ws.session.doc.bodies.iter().filter_map(|b| b.mesh.bounds()).map(|(_, hi)| hi[0]).fold(f32::MIN, f32::max);
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        assert!(max_x <= 5.0 + 1e-3, "every copy on the −X side: {max_x}");
+    }
+
+    /// A step saved with `"merge": true` reads Union; New Body picked on the canvas makes it New Body.
+    #[test]
+    fn a_merged_linear_pattern_step_goes_to_new_body_from_the_canvas() {
+        let (mut ws, step) = lane_row(false, json!({"spacing": 5, "merge": true}));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(linear_tool(&ws).result, "union");
+        ws.tool = Tool::Pattern(super::super::tools::PatternTool { result: "new", ..linear_tool(&ws) });
+        sync_linear_step(&mut ws);
+        assert_eq!(step_linear(&ws, step).map(|p| p.result), Some("new"));
+        assert_eq!(linear_tool(&ws).result, "new");
+        // A merged step whose distance changes stays Union.
+        let (mut ws, step) = lane_row(false, json!({"spacing": 5, "merge": true}));
+        apply(&mut ws, Source::Step(step), "distance.0", json!(6.0));
+        let p = step_params(&ws, step);
+        assert_eq!((p["result"].clone(), p.get("merge")), (json!("union"), None), "{p}");
+    }
+
+    /// The × on one of two bodies keeps the arrow the pattern was pulled along.
+    #[test]
+    fn dropping_a_body_from_the_linear_card_keeps_its_arrow() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Two");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [10, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        s.selection = s.doc.bodies.iter().map(|b| shapecraft_doc::Pick::Body { body: b.id }).collect();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.active, t.dirs[2].distance, t.dirs[2].count) = (2, 20.0, 3);
+        linear_drop(&mut ws, 0, 0);
+        let t = linear_tool(&ws);
+        assert_eq!((t.items.len(), t.active, t.dirs[2].distance), (1, 2, 20.0));
+    }
+
+    #[test]
+    fn a_merged_linear_pattern_step_reads_union() {
+        let (ws, step) = lane_row(false, json!({"spacing": 5, "merge": true}));
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(rows.iter().any(|r| matches!(r, Row::Segments("Result", "Union", ..))));
     }
 
     /// A pattern that touched no other body lists its own body; Edit... then Done with nothing changed keeps it.

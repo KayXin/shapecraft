@@ -103,9 +103,12 @@ impl Workspace {
         if self.badge_click(ui, c) {
             return;
         }
+        // A pill of another direction of a linear pattern makes that direction the active one.
+        if self.other_direction_pill_click(ui, c) {
+            return;
+        }
         // A pattern's Quantity pill opens its own field with the count, selected (#6).
-        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_))
-            && let Some(qr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-count-pill")))
+        if let Some(qr) = self.pattern_pill(ui, 2)
             && qr.expand(3.0).contains(c)
         {
             self.open_pattern_count();
@@ -141,11 +144,8 @@ impl Workspace {
             return;
         }
         // A pattern's open field takes its value with a click anywhere else, and that's all the click does.
-        let on_pill = |id: &str| {
-            let r = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with(id)));
-            r.is_some_and(|r| r.expand(2.0).contains(c))
-        };
-        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) && self.numeric.is_some() && !on_pill("pattern-kind-pill") {
+        let on_kind = self.pattern_pill(ui, 0).is_some_and(|r| r.expand(2.0).contains(c));
+        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) && self.numeric.is_some() && !on_kind {
             if self.typed_ok() {
                 self.take_pattern_value();
             }
@@ -228,8 +228,7 @@ impl Workspace {
             return;
         }
         // Linear Pattern's "Spacing ⌄" / "Total ⌄" pill opens its Distance Type menu.
-        if matches!(self.tool, Tool::Pattern(_))
-            && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-kind-pill")))
+        if let Some(pr) = self.pattern_pill(ui, 0)
             && pr.expand(2.0).contains(c)
         {
             self.distance_menu = if self.distance_menu.is_some() { None } else { Some(pos2(pr.right() + 10.0, pr.center().y)) };
@@ -626,14 +625,15 @@ impl Workspace {
         if matches!(&self.tool, Tool::RotateAxis(t) if !t.curves) {
             return true;
         }
-        // A circular pattern not pulled yet (or waiting again, the first click having taken out its last face): the
-        // second click takes the whole body in place of the faces, or lets go of a body that was picked.
+        // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
+        // face): the second click takes the whole body in place of the faces, or lets go of a body that was picked.
         let let_go = match &self.tool {
-            Tool::CircularPattern(t) if t.turn.is_none() && t.step.is_none() => Some(t.let_go.clone()),
-            Tool::Await { kind: ToolKind::CircularPattern, .. } => Some(Vec::new()),
+            Tool::CircularPattern(t) if t.turn.is_none() && t.step.is_none() => Some((ToolKind::CircularPattern, t.let_go.clone())),
+            Tool::Pattern(t) if !t.pulled() && t.step.is_none() => Some((ToolKind::Pattern, t.let_go.clone())),
+            Tool::Await { kind: kind @ (ToolKind::CircularPattern | ToolKind::Pattern), .. } => Some((*kind, Vec::new())),
             _ => None,
         };
-        if let Some(mut items) = let_go
+        if let Some((kind, mut items)) = let_go
             && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = self.pick_at(c)
         {
             match items.iter().position(|i| *i == body) {
@@ -645,7 +645,7 @@ impl Workspace {
             self.session.selection = items.into_iter().map(|body| Pick::Body { body }).collect();
             self.tool = Tool::Idle;
             self.preview = None;
-            self.start_tool(ToolKind::CircularPattern);
+            self.start_tool(kind);
             return true;
         }
         // Only over what the first click started (a predicted tool waiting for a drag), never a tool in use.
@@ -826,6 +826,57 @@ impl Workspace {
             return Some(true);
         }
         (t.axis.is_some() && near(t.axis_at)).then_some(false)
+    }
+
+    /// A running pattern's pill: its Distance Type (0, linear only) or its Quantity (2). A linear pattern's are the
+    /// active direction's.
+    fn pattern_pill(&self, ui: &Ui, i: usize) -> Option<Rect> {
+        match &self.tool {
+            Tool::Pattern(t) => super::paint::pattern_pills(ui.ctx())[t.active.min(2)].and_then(|r| r.get(i).copied()),
+            Tool::CircularPattern(_) if i == 2 => ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-count-pill"))),
+            _ => None,
+        }
+    }
+
+    /// A click on a pill of a linear pattern's direction that isn't the active one: what was being typed goes to
+    /// the direction it was for, the clicked one becomes active, and the pill does what the active one's does (its
+    /// distance or quantity opens in the value field, selected; its Distance Type opens the list).
+    fn other_direction_pill_click(&mut self, ui: &Ui, c: Pos2) -> bool {
+        let Tool::Pattern(t) = &self.tool else { return false };
+        let active = t.active.min(2);
+        let pills = super::paint::pattern_pills(ui.ctx());
+        let hit = pills.iter().enumerate().filter(|(k, _)| *k != active).find_map(|(k, rects)| {
+            let rects = rects.as_ref()?;
+            let i = rects.iter().position(|r| r.expand(3.0).contains(c))?;
+            Some((k, i, rects[i]))
+        });
+        let Some((k, i, rect)) = hit else { return false };
+        // A value that doesn't work keeps its field open, and the click does nothing else.
+        if self.numeric.is_some() && !self.typed_ok() {
+            return true;
+        }
+        self.take_pattern_value();
+        let units = self.session.doc.units;
+        let Tool::Pattern(t) = &mut self.tool else { return false };
+        t.activate(k);
+        let distance = t.dirs[k].distance;
+        match i {
+            0 => {
+                self.distance_menu = Some(pos2(rect.right() + 10.0, rect.center().y));
+                self.popup_opened_at = self.now;
+            }
+            1 => {
+                self.numeric = super::paint::pill_number(&shapecraft_doc::format_length(distance.abs(), units));
+                self.numeric_fresh = self.numeric.is_some();
+                self.numpad_at = Some(c);
+            }
+            _ => {
+                self.open_pattern_count();
+                self.numpad_at = Some(c);
+            }
+        }
+        self.preview = None;
+        true
     }
 
     fn click_at(&mut self, c: Pos2, shift: bool) {
@@ -1712,9 +1763,46 @@ impl Workspace {
                     self.preview = None;
                 }
             }
-            Tool::Pattern(t) if t.spacing.abs() < 1e-9 && !t.items.is_empty() => {
-                if let Some((Pick::Face { body, .. } | Pick::Body { body }, _)) = self.pick_at(c) {
-                    self.toggle_patterned(body);
+            // An opened step's faces change only through its card's Faces row: the canvas shows the model after it.
+            Tool::Pattern(t) if !t.on_curves() && t.step.is_none() => {
+                let Some((Pick::Face { body, face }, _)) = self.pick_at(c) else { return };
+                // As for Pattern - Circular: with faces picked, a face of their body joins them or leaves; before the
+                // pull the last one leaving leaves nothing picked. With bodies picked, a face before the pull is taken
+                // in their place.
+                let fresh = !t.pulled();
+                // What an earlier click let go of is only for the double-click that follows it.
+                if let Tool::Pattern(now) = &mut self.tool {
+                    now.let_go.clear();
+                }
+                if let Some((b, faces)) = &t.faces
+                    && *b == body
+                {
+                    if fresh && faces[..] == [face] {
+                        self.session.selection.clear();
+                        self.tool = Tool::Idle;
+                        self.preview = None;
+                        self.start_tool(ToolKind::Pattern);
+                    } else {
+                        self.toggle_pattern_face(face);
+                    }
+                } else if fresh && !t.items.is_empty() {
+                    let held = std::mem::replace(&mut self.session.selection, vec![Pick::Face { body, face }]);
+                    match crate::workspace::tools::PatternTool::from_selection(&self.session) {
+                        Some(n) => {
+                            self.tool = Tool::Pattern(crate::workspace::tools::PatternTool {
+                                dirs: t.dirs,
+                                active: t.active,
+                                result: t.result,
+                                let_go: t.items,
+                                // A dot that was dragged stays where it was put.
+                                pivot: if t.relocated { t.pivot } else { n.pivot },
+                                relocated: t.relocated,
+                                ..n
+                            });
+                            self.preview = None;
+                        }
+                        None => self.session.selection = held,
+                    }
                 }
             }
             // Brought up by the pick itself (faces or bodies plus an edge): a click picks again, as on a bare
@@ -2584,6 +2672,7 @@ mod world_axis_tests {
     fn pattern_faces(ws: &Workspace) -> usize {
         match &ws.tool {
             Tool::CircularPattern(t) => t.faces.as_ref().map_or(0, |f| f.1.len()),
+            Tool::Pattern(t) => t.faces.as_ref().map_or(0, |f| f.1.len()),
             _ => 0,
         }
     }
@@ -2595,7 +2684,7 @@ mod world_axis_tests {
     }
 
     fn waits(ws: &Workspace) -> bool {
-        matches!(ws.tool, Tool::Await { kind: ToolKind::CircularPattern, .. }) && ws.session.selection.is_empty()
+        matches!(ws.tool, Tool::Await { kind: ToolKind::CircularPattern | ToolKind::Pattern, .. }) && ws.session.selection.is_empty()
     }
 
     /// Before the pull a click adds a face or takes it out; taking out the last one leaves nothing picked.
@@ -2642,6 +2731,110 @@ mod world_axis_tests {
         click(&mut ws, top);
         assert!(double(&mut ws, top));
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+    }
+
+    /// The same block with Pattern - Linear waiting for a pick; a point on its front face and one on its top.
+    fn waiting_linear_pattern() -> (Workspace, shapecraft_doc::ItemId, DVec3, DVec3) {
+        let (mut ws, body, front, top) = waiting_pattern();
+        ws.tool = Tool::Idle;
+        ws.start_tool(ToolKind::Pattern);
+        assert!(waits(&ws), "{:?}", ws.tool);
+        (ws, body, front, top)
+    }
+
+    /// Pattern - Linear started with nothing picked: a click takes the face under it, a double-click the whole
+    /// body in its place. Once the arrow is pulled a double-click changes nothing.
+    #[test]
+    fn a_double_click_gives_a_waiting_linear_pattern_the_whole_body() {
+        let (mut ws, body, front, _) = waiting_linear_pattern();
+        click(&mut ws, front);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.is_some() && t.items.is_empty()), "{:?}", ws.tool);
+        let c = ws.to_screen(front).unwrap();
+        assert!(ws.double_click(c), "the second click is taken");
+        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body] && t.faces.is_none()), "{:?}", ws.tool);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.dirs[0].distance, t.dirs[0].count) = (5.0, 3);
+        assert!(!ws.double_click(c), "pulled: not taken");
+    }
+
+    /// Before the pull a click adds a face or takes it out; taking out the last one leaves nothing picked.
+    #[test]
+    fn clicks_add_and_remove_linear_pattern_faces_down_to_none() {
+        let (mut ws, _, front, top) = waiting_linear_pattern();
+        click(&mut ws, front);
+        click(&mut ws, top);
+        assert_eq!(pattern_faces(&ws), 2);
+        click(&mut ws, front);
+        assert_eq!(pattern_faces(&ws), 1);
+        click(&mut ws, top);
+        assert!(waits(&ws), "{:?}", ws.tool);
+    }
+
+    /// With faces picked, a double-click lets go of them and takes the whole body.
+    #[test]
+    fn a_double_click_swaps_linear_pattern_faces_for_the_body() {
+        let (mut ws, body, front, top) = waiting_linear_pattern();
+        click(&mut ws, front);
+        click(&mut ws, top);
+        assert!(double(&mut ws, top));
+        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body] && t.faces.is_none()), "{:?}", ws.tool);
+    }
+
+    /// With the body picked, a double-click on it lets go of it; a click on one of its faces takes that face in
+    /// its place, keeping the quantity.
+    #[test]
+    fn a_linear_pattern_body_is_let_go_by_a_double_click_and_replaced_by_a_clicked_face() {
+        let (mut ws, body, front, _) = waiting_linear_pattern();
+        assert!(double(&mut ws, front));
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body]), "{:?}", ws.tool);
+        assert!(double(&mut ws, front));
+        assert!(waits(&ws), "{:?}", ws.tool);
+        assert!(double(&mut ws, front));
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 5;
+        click(&mut ws, front);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items.is_empty() && t.dirs[0].count == 5), "{:?}", ws.tool);
+        assert_eq!(pattern_faces(&ws), 1);
+        assert!(matches!(ws.session.selection[..], [Pick::Face { .. }]));
+    }
+
+    /// A 10 mm block (x, y 5..15) with nothing picked; its body and the index of its top face.
+    fn block_and_top() -> (Workspace, shapecraft_doc::ItemId, u32) {
+        let ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, 5], "opposite": [15, 15] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("deselect_all", json!({})),
+        ]);
+        let body = ws.session.doc.bodies[0].id;
+        let c = ws.to_screen(DVec3::new(10.0, 10.0, 10.0)).unwrap();
+        let Some((Pick::Face { face, .. }, _)) = ws.pick_at(c) else { panic!("no top face") };
+        (ws, body, face)
+    }
+
+    #[test]
+    fn a_linear_pattern_of_picked_faces_holds_the_faces() {
+        let (mut ws, body, top) = block_and_top();
+        ws.session.selection = vec![Pick::Face { body, face: top }];
+        let t = crate::workspace::tools::PatternTool::from_selection(&ws.session).unwrap();
+        assert_eq!(t.faces, Some((body, vec![top])));
+        assert!(t.items.is_empty() && !t.on_curves());
+        assert!((t.pivot.z - 10.0).abs() < 1e-6, "{:?}", t.pivot);
+    }
+
+    #[test]
+    fn a_linear_pattern_of_faces_sends_body_and_faces_and_no_result() {
+        let (mut ws, body, top) = block_and_top();
+        ws.session.selection = vec![Pick::Face { body, face: top }];
+        let mut t = crate::workspace::tools::PatternTool::from_selection(&ws.session).unwrap();
+        t.result = "union";
+        let (id, v) = t.request(5.0);
+        assert_eq!(id, "pattern");
+        assert_eq!(v["body"], json!(body.0));
+        assert_eq!(v["faces"], json!([top]));
+        assert!(v.get("result").is_none() && v.get("items").is_none(), "{v}");
     }
 
     /// With the tool waiting, a click on any face picks the whole body it turns. A double-click does the same: its second
@@ -3328,8 +3521,7 @@ mod world_axis_tests {
         let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::Pattern);
         let before = volume(&ws);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 2);
         let p = empty(&ws);
         ws.click_at(p, false);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
@@ -3504,8 +3696,8 @@ mod world_axis_tests {
     fn an_empty_click_in_a_sketch_makes_the_linear_pattern() {
         let mut ws = sketching(&[], ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        t.dirs[0].distance = 20.0;
+        t.dirs[0].count = 2;
         let p = empty(&ws);
         ws.click_at(p, false);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
@@ -3616,8 +3808,7 @@ mod world_axis_tests {
     fn a_click_on_a_curve_in_a_sketch_does_not_apply_the_tool() {
         let mut ws = sketching(&[("circle", json!({ "center": [30, 10], "radius": 3 }))], ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 2);
         click(&mut ws, DVec3::new(30.0, 13.0, 0.0));
         assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
         assert_eq!(curves(&ws), 2);
@@ -5425,13 +5616,51 @@ mod align_stage_tests {
         click(&mut ws, DVec3::new(25.0, 0.0, 10.0));
         assert_eq!(state(&ws), (Some(step), true, DVec3::new(25.0, 0.0, 10.0)), "the top face's center");
     }
+
+    /// An opened Linear step of faces, History hidden: a click on another face of the body picks nothing in; its
+    /// faces change only through the card's Faces row.
+    #[test]
+    fn a_click_on_an_opened_linear_faces_step_keeps_its_faces() {
+        let (mut ws, _) = cubes(&[]);
+        ws.session.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+        let (a, b) = (ws.session.doc.bodies[0].id.0, ws.session.doc.bodies[1].id.0);
+        ws.session.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let body = ws.session.doc.bodies[0].id;
+        let v = ws.session.execute("inspect", &json!({})).unwrap().value;
+        let rib: Vec<u32> = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][2].as_f64().is_some_and(|z| z > 10.5))
+            .map(|f| f["face"].as_u64().unwrap() as u32)
+            .collect();
+        ws.session.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 10, "count": 2})).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.as_ref().is_some_and(|f| f.1 == rib)), "{:?}", ws.tool.hint());
+        // History hidden: the click reaches the step's tool instead of closing the step.
+        ws.show_history = false;
+        let at = ws.to_screen(DVec3::new(20.0, 0.0, 10.0)).unwrap();
+        ws.click_at(at, false);
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.as_ref().is_some_and(|f| f.1 == rib)), "{:?}", ws.tool.hint());
+        let params = &ws.session.all_steps()[step].entries[0].params;
+        assert_eq!(params["faces"], json!(rib), "{params}");
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod circular_axis_click_tests {
     use super::*;
-    use crate::workspace::tools::CircularAxis;
     use std::sync::Arc;
 
     /// A Ø40 × 30 cylinder with a rib on its +X side, Pattern - Circular started on the rib's faces: (workspace,
@@ -5605,6 +5834,110 @@ mod circular_axis_click_tests {
         assert_eq!(fills, vec![12; 499]);
     }
 
+    /// A 4 × 4 block at the origin with Pattern - Linear pulled 10 mm along X, one copy (x 8..12); `post` puts a
+    /// 20 × 20 post at x 10..30, which the copy reaches halfway.
+    fn lane_pattern(post: bool) -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lane");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+        let block = s.doc.bodies[0].id;
+        if post {
+            s.execute("primitive", &json!({"kind": "box", "at": [20, 0, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        }
+        s.selection = vec![Pick::Body { body: block }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.dirs[0].distance, t.dirs[0].count) = (10.0, 2);
+        ws
+    }
+
+    /// As for Pattern - Circular: Subtract and Intersect show their result under the copy drawn see-through, red for
+    /// what is taken away; Intersect keeps the post whole and see-through around the piece left.
+    #[test]
+    fn a_running_linear_subtract_or_intersect_shows_its_result_under_see_through_copies() {
+        use shapecraft_render::Overlay;
+        let fills = |ws: &Workspace| -> Vec<shapecraft_render::Rgba> {
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { color, .. } = o { Some(*color) } else { None }).collect()
+        };
+        let mut seen = Vec::new();
+        for result in ["new", "union", "subtract", "intersect"] {
+            let mut ws = lane_pattern(true);
+            let post = ws.session.doc.bodies[1].id;
+            let whole = ws.session.doc.bodies[1].mesh.positions.len();
+            let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            t.result = result;
+            ws.update_preview();
+            assert!(ws.has_live_preview(), "{result}");
+            let shown = ws.shown_doc().body(post).map(|b| b.mesh.positions.len());
+            let piece = ws.shown_doc().body(post).and_then(|b| b.mesh.bounds()).map(|(lo, hi)| hi[0] - lo[0]);
+            let tints = ws.split_tints();
+            let tint = tints.iter().find(|(id, _)| *id == post).map(|(_, c)| c.3);
+            let was = Workspace::before_id(post);
+            let ghost = ws.shown_doc().body(was).map(|b| b.mesh.positions.len());
+            let ghost_tint = tints.iter().find(|(id, _)| *id == was).map(|(_, c)| c.3);
+            let fills = fills(&ws);
+            match result {
+                "new" => assert!(shown == Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                "union" => assert!(shown != Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                _ => {
+                    assert_eq!(fills.len(), 1, "{result}: one per copy");
+                    assert!(fills[0].3 <= 45, "{result}: see-through, {:?}", fills[0]);
+                    if result == "intersect" {
+                        assert_eq!(ghost, Some(whole), "the post whole around its piece");
+                        assert!(piece.is_some_and(|w| w < 5.0), "the piece left is narrow: {piece:?}");
+                        assert!(ghost_tint.is_some_and(|a| a < 100) && tint.is_some(), "{ghost_tint:?} {tint:?}");
+                    } else {
+                        assert_ne!(shown, Some(whole), "the cut shows");
+                        assert!(ghost.is_none() && tint.is_none(), "{ghost:?} {tint:?}");
+                    }
+                    seen.push(fills[0]);
+                }
+            }
+        }
+        assert!(seen[0].0 > 180 && seen[0].1 < 60 && seen[0].2 < 60, "subtract is red: {:?}", seen[0]);
+        assert_ne!(seen[0], seen[1]);
+    }
+
+    /// A body too heavy to draw every copy of: each see-through copy is its box, 12 triangles.
+    #[test]
+    fn a_heavy_linear_patterns_see_through_copies_are_boxes() {
+        use shapecraft_render::Overlay;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Heavy");
+        s.execute("primitive", &json!({"kind": "sphere", "at": [0, 0, 0], "diameter": 4})).unwrap();
+        let ball = s.doc.bodies[0].id;
+        s.selection = vec![Pick::Body { body: ball }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.dirs[0].distance, t.dirs[0].count, t.result) = (10.0, 500, "subtract");
+        let fills: Vec<usize> =
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { tris, .. } = o { Some(tris.len()) } else { None }).collect();
+        assert_eq!(fills, vec![12; 499]);
+    }
+
+    /// Result shows once a copy reaches another body, or once a Result other than New Body is chosen; never for curves.
+    #[test]
+    fn a_linear_patterns_result_badge_shows_once_a_copy_reaches_a_body() {
+        let result = |ws: &Workspace| ws.badges().iter().any(|(b, _)| *b == crate::workspace::badges::Badge::Result);
+        assert!(!result(&lane_pattern(false)), "nothing reached");
+        assert!(result(&lane_pattern(true)), "the post is reached");
+        let mut ws = lane_pattern(false);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.result = "union";
+        assert!(result(&ws), "a Result chosen stays on show");
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Curve");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [10, 10], "radius": 3})).unwrap();
+        let sketch = s.doc.sketches[0].id;
+        s.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].distance = 20.0;
+        assert!(!result(&ws), "curves have no Result");
+    }
+
     /// A Union pattern's History step, open: the patterned block in the step's green, the copies much fainter.
     #[test]
     fn a_union_patterns_copies_are_drawn_faint() {
@@ -5693,5 +6026,300 @@ mod circular_axis_click_tests {
         let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert!(t.faces.is_some() && t.turn.is_none());
         assert_eq!(ws.circular_shapes(t).len(), 3);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod linear_pattern_canvas_tests {
+    use std::sync::Arc;
+
+    use egui::{Event, Pos2, Rect};
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use crate::workspace::tools::{LinearDir, PatternTool, Tool};
+    use crate::workspace::viewport::paint::pattern_pills;
+    use crate::workspace::{ToolKind, Workspace};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn press(ctx: &egui::Context, ws: &mut Workspace, at: Pos2) {
+        frame(ctx, ws, vec![Event::PointerMoved(at)]);
+        frame(ctx, ws, vec![button(at, true)]);
+        frame(ctx, ws, vec![button(at, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    fn drag(ctx: &egui::Context, ws: &mut Workspace, from: Pos2, to: Pos2) {
+        frame(ctx, ws, vec![Event::PointerMoved(from)]);
+        frame(ctx, ws, vec![button(from, true)]);
+        for k in 1..=8 {
+            frame(ctx, ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+        }
+        frame(ctx, ws, vec![button(to, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    fn tool(ws: &mut Workspace) -> &mut PatternTool {
+        match &mut ws.tool {
+            Tool::Pattern(t) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A 10 mm cube standing on the origin, picked and seen from above at an angle.
+    fn cube() -> (Workspace, egui::Context) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Grid");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        s.selection = vec![Pick::Body { body: s.doc.bodies[0].id }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        (ws.camera.target, ws.camera.distance) = (DVec3::new(0.0, 0.0, 5.0), 160.0);
+        (ws.camera.yaw, ws.camera.pitch) = (30f64.to_radians(), 50f64.to_radians());
+        (ws, ctx)
+    }
+
+    /// Pattern - Linear running on the cube.
+    fn running() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = cube();
+        ws.start_tool(ToolKind::Pattern);
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    /// X pulled to 3 × 20 mm and Y to 2 × 30 mm, Y the active one; X's pills (kind, value, quantity).
+    fn two_pulled() -> (Workspace, egui::Context, [Rect; 3]) {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 3, total: false };
+        t.dirs[1] = LinearDir { distance: 30.0, count: 2, total: false };
+        t.active = 1;
+        frame(&ctx, &mut ws, Vec::new());
+        let pills = pattern_pills(&ctx);
+        assert!(pills[1].is_some() && pills[2].is_none(), "{pills:?}");
+        (ws, ctx, pills[0].unwrap())
+    }
+
+    #[test]
+    fn a_click_on_another_directions_value_pill_activates_it() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (0, false));
+        assert_eq!(ws.numeric.as_deref(), Some("20"));
+        assert!(ws.numeric_fresh);
+    }
+
+    #[test]
+    fn a_click_on_another_directions_pill_takes_what_was_typed() {
+        let (mut ws, ctx, x) = two_pulled();
+        ws.numeric = Some("45".into());
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!((tool(&mut ws).dirs[1].distance, tool(&mut ws).active), (45.0, 0));
+        assert_eq!(ws.numeric.as_deref(), Some("20"));
+    }
+
+    #[test]
+    fn a_click_on_another_directions_pill_keeps_a_value_that_does_not_work() {
+        let (mut ws, ctx, x) = two_pulled();
+        ws.numeric = Some("4 +".into());
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("4 +"));
+        assert!(ws.numeric_error.is_some());
+        assert_eq!((tool(&mut ws).dirs[1].distance, tool(&mut ws).active), (30.0, 1));
+    }
+
+    #[test]
+    fn a_click_on_another_directions_quantity_pill_opens_its_count() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[2].center());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (0, true));
+        assert_eq!(ws.numeric.as_deref(), Some("3"));
+    }
+
+    /// The active direction's own Distance and Quantity pills open the value field.
+    #[test]
+    fn a_click_on_the_active_directions_pills_opens_them() {
+        let (mut ws, ctx, _) = two_pulled();
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("30"), "distance: {:?}", ws.tool.hint());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (1, false));
+        ws.numeric = None;
+        frame(&ctx, &mut ws, Vec::new());
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[2].center());
+        assert_eq!(ws.numeric.as_deref(), Some("2"), "quantity");
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (1, true));
+    }
+
+    /// A direction pulled the negative way keeps its side when its value is opened and typed: the pills stay
+    /// under the pointer.
+    #[test]
+    fn a_value_typed_for_a_negative_direction_keeps_its_side() {
+        let (mut ws, ctx, _) = two_pulled();
+        tool(&mut ws).dirs[1].distance = -30.0;
+        frame(&ctx, &mut ws, Vec::new());
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("30"));
+        let now = pattern_pills(&ctx)[1].unwrap();
+        assert!(now[1].center().distance(y[1].center()) < 2.0, "the row jumped: {:?} → {:?}", y[1], now[1]);
+        ws.numeric = Some("45".into());
+        assert!(ws.take_pattern_value());
+        assert_eq!(tool(&mut ws).dirs[1].distance, -45.0);
+    }
+
+    /// A click on the active direction's Distance or Quantity pill opens the value field over it, as Circular's do.
+    #[test]
+    fn a_click_on_a_pill_opens_the_value_field() {
+        for i in [1, 2] {
+            let (mut ws, ctx, _) = two_pulled();
+            assert!(crate::workspace::viewport::paint::field_rect(&ctx).is_none());
+            let y = pattern_pills(&ctx)[1].unwrap();
+            press(&ctx, &mut ws, y[i].center());
+            let field = crate::workspace::viewport::paint::field_rect(&ctx);
+            assert!(field.is_some_and(|f| f.contains(y[i].center())), "pill {i}: {field:?} over {:?}", y[i]);
+        }
+    }
+
+    #[test]
+    fn a_click_on_another_directions_kind_pill_opens_its_menu() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[0].center());
+        assert_eq!(tool(&mut ws).active, 0);
+        assert!(ws.distance_menu.is_some());
+    }
+
+    /// Before any pull the active direction shows its pills, the others only their arrows.
+    #[test]
+    fn a_fresh_tool_shows_only_the_active_directions_pills() {
+        let (_, ctx) = running();
+        let pills = pattern_pills(&ctx);
+        assert!(pills[0].is_some() && pills[1].is_none() && pills[2].is_none(), "{pills:?}");
+    }
+
+    /// A Subtract over two directions: a see-through copy for every cell of the grid but the original's.
+    #[test]
+    fn see_through_copies_fill_the_whole_grid() {
+        use shapecraft_render::Overlay;
+        let (mut ws, _) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 2, total: false };
+        t.dirs[1] = LinearDir { distance: 30.0, count: 3, total: false };
+        t.result = "subtract";
+        let fills = ws.overlays().iter().filter(|o| matches!(o, Overlay::Fill { .. })).count();
+        assert_eq!(fills, 5);
+    }
+
+    #[test]
+    fn the_dot_drags_the_gizmo_and_stays_put_after() {
+        let (mut ws, ctx) = running();
+        let top = DVec3::new(0.0, 0.0, 10.0);
+        let pivot = tool(&mut ws).pivot;
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(top).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot.distance(top) < 1e-6 && t.relocated && !t.relocating, "{t:?}");
+        // A face in place of the body, then another beside it: the dot stays where it was put.
+        for face in [DVec3::new(0.0, -5.0, 5.0), DVec3::new(5.0, 0.0, 5.0)] {
+            let c = ws.to_screen(face).unwrap();
+            ws.click_at(c, false);
+            let t = tool(&mut ws);
+            assert!(t.faces.is_some() && t.pivot.distance(top) < 1e-6 && t.relocated, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_opened_steps_dot_does_not_drag() {
+        let (mut ws, ctx) = cube();
+        let body = ws.session.doc.bodies[0].id.0;
+        ws.session.execute("pattern", &json!({"items": [body], "direction": [1, 0, 0], "spacing": 20, "count": 2})).unwrap();
+        ws.session.selection.clear();
+        ws.open_history_step(ws.session.all_steps().len() - 1);
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        let pivot = tool(&mut ws).pivot;
+        assert!(tool(&mut ws).step.is_some());
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot == pivot && !t.relocated && !t.relocating, "{t:?}");
+    }
+
+    /// X out at `distance` with Y the active one; the middle of X's arrow at rest and as drawn.
+    fn x_out(distance: f64) -> (Workspace, egui::Context, Pos2, Pos2) {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance, count: 3, total: false };
+        t.active = 1;
+        let (pivot, frame) = (t.pivot, t.frame);
+        frame_(&ctx, &mut ws);
+        let rest = (ws.gizmo_shapes(pivot, frame).into_iter())
+            .find_map(|(h, pts)| (h == crate::workspace::tools::Handle::Arrow(0)).then(|| pts[0] + (pts[1] - pts[0]) / 2.0))
+            .unwrap();
+        let (dot, end) = (ws.to_screen(pivot).unwrap(), ws.to_screen(pivot + DVec3::X * distance).unwrap());
+        // Pulled to the far side it points the other way from the dot.
+        let toward = ws.toward_viewer(DVec3::X) * distance.signum();
+        let drawn = if toward > 0.0 { rest } else { dot - (rest - dot) } + (end - dot);
+        assert!(drawn.distance(rest) > 40.0, "{drawn:?} {rest:?}");
+        (ws, ctx, rest, drawn)
+    }
+
+    fn frame_(ctx: &egui::Context, ws: &mut Workspace) {
+        frame(ctx, ws, Vec::new());
+    }
+
+    #[test]
+    fn a_pulled_arrow_is_taken_hold_of_where_it_is_drawn() {
+        for distance in [20.0, -20.0] {
+            let (mut ws, ctx, rest, drawn) = x_out(distance);
+            let along = (drawn - rest).normalized() * 30.0;
+            drag(&ctx, &mut ws, rest, rest + along);
+            let t = tool(&mut ws);
+            assert_eq!((t.active, t.dirs[0].distance), (1, distance), "its old spot by the dot takes no hold");
+            let (mut ws, ctx, _, drawn) = x_out(distance);
+            drag(&ctx, &mut ws, drawn, drawn + along);
+            let t = tool(&mut ws);
+            assert_eq!(t.active, 0);
+            assert!(t.dirs[0].distance.abs() > distance.abs() + 1.0, "{:?}", t.dirs[0]);
+            assert_eq!(t.dirs[0].distance.signum(), distance.signum());
+            // A click there makes it the active one; a click on its old spot doesn't.
+            let (mut ws, ctx, rest, drawn) = x_out(distance);
+            press(&ctx, &mut ws, rest);
+            assert_eq!(tool(&mut ws).active, 1);
+            press(&ctx, &mut ws, drawn);
+            assert_eq!(tool(&mut ws).active, 0);
+        }
+    }
+
+    #[test]
+    fn the_dot_still_drags_after_a_pull() {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 3, total: false };
+        let dirs = t.dirs;
+        let top = DVec3::new(0.0, 0.0, 10.0);
+        let pivot = tool(&mut ws).pivot;
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(top).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot.distance(top) < 1e-6 && t.relocated, "{t:?}");
+        assert_eq!(t.dirs, dirs);
     }
 }

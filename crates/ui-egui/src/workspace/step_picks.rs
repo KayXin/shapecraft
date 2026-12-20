@@ -70,8 +70,8 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
     const BOOLEAN: &[Slot] = &[slot("Target", "body", "target", Held::Body), slot("Tools", "body", "tools", Held::Bodies)];
     const MIRROR: &[Slot] = &[ITEMS, slot("Mirror Plane", "item", "plane", Held::Target { bodies: false })];
     const ABOUT: &[Slot] = &[ITEMS, AXIS];
-    // Bodies or faces of one body: a step has one or the other, so either may be empty.
-    const CIRCULAR: &[Slot] = &[
+    // Bodies or faces of one body (a circular or linear pattern): a step has one or the other, so either may be empty.
+    const PATTERN: &[Slot] = &[
         Slot { label: "Bodies", noun: "body", key: "items", held: Held::Bodies, optional: true },
         Slot { label: "Faces", noun: "face", key: "faces", held: Held::Faces, optional: true },
     ];
@@ -104,8 +104,8 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         "union" | "subtract" | "intersect" => BOOLEAN,
         "mirror" => MIRROR,
         "rotate" => ABOUT,
-        "pattern_circular" => CIRCULAR,
-        "translate" | "scale" | "pattern" | "split_body" => MOVED,
+        "pattern_circular" | "pattern" => PATTERN,
+        "translate" | "scale" | "split_body" => MOVED,
         "align" => ALIGN,
         "project_edge" => PROJECT,
         "wrap_emboss" => WRAP,
@@ -332,10 +332,11 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     let Some(h) = all.get(step) else { return };
     let picks = picks(h, &slot);
     let mut extra = extra;
-    // A circular pattern repeats bodies or faces, not both: picking one lets go of the other.
+    // A circular or linear pattern repeats bodies or faces, not both: picking one lets go of the other. Result is for
+    // bodies only, so faces let go of it too.
     let other: &[&str] = match (h.kind.as_str(), slot.key) {
-        ("pattern_circular", "faces") => &["items"],
-        ("pattern_circular", "items") => &["body", "faces"],
+        ("pattern_circular" | "pattern", "faces") => &["items", "result", "merge", "from"],
+        ("pattern_circular" | "pattern", "items") => &["body", "faces"],
         _ => &[],
     };
     for k in other {

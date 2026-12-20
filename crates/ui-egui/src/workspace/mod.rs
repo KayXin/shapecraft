@@ -815,6 +815,7 @@ impl Workspace {
         if self.tool.opened_step().is_some() {
             self.numeric = None;
             step_card::sync_circular_step(self);
+            step_card::sync_linear_step(self);
             self.tool = tools::Tool::Idle;
             self.history.open = None;
             return;

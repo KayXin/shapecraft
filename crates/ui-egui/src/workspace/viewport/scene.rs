@@ -61,7 +61,7 @@ impl Workspace {
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
-            // A circular pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
+            // A pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
             // were, in their grey.
             out.push(Overlay::Fill { tris: look.faint.clone(), color: STEP_FAINT });
             let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
@@ -777,7 +777,7 @@ impl Workspace {
                 t.overlays(&mut out);
             }
         }
-        self.circular_copy_overlays(&mut out);
+        self.pattern_copy_overlays(&mut out);
         self.section_cap_overlays(&mut out, self.camera.world_per_pixel(self.size().y));
         out
     }
@@ -838,9 +838,9 @@ impl Workspace {
         if let Some((body, _)) = self.growing_face() {
             return vec![(body, Rgba(grey.0, grey.1, grey.2, 150))];
         }
-        // A running circular pattern set to Intersect: the bodies it works on see-through, the pieces left of them
-        // in the copies' colour.
-        if let Some((_, color)) = self.circular_tinted().filter(|(t, _)| t.result == "intersect") {
+        // A running pattern set to Intersect: the bodies it works on see-through, the pieces left of them in the
+        // copies' colour.
+        if let Some((_, color)) = self.pattern_tinted().filter(|(r, _)| *r == "intersect") {
             let shown = self.shown_doc();
             let worked = self.session.doc.bodies.iter().map(|b| b.id).filter(|b| shown.body(Self::before_id(*b)).is_some());
             return worked.flat_map(|b| [(Self::before_id(b), Rgba(grey.0, grey.1, grey.2, 45)), (b, color)]).collect();

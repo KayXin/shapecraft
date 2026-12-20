@@ -7523,6 +7523,18 @@ msgid "Angle Type"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "Direction #1"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Direction #2"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Direction #3"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
 msgid "Select bodies..."
 msgstr ""
 

@@ -548,10 +548,20 @@ impl Workspace {
                 if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) && self.numeric.is_none() =>
             {
                 let step = |c: u32| if key == Key::Minus { c.saturating_sub(1).max(2) } else { (c + 1).min(tools::PATTERN_MAX_COUNT) };
+                let mut refused = None;
                 match &mut self.tool {
-                    Tool::Pattern(t) => t.count = step(t.count),
+                    Tool::Pattern(t) => {
+                        let c = t.active_dir().count;
+                        let n = if key == Key::Minus { c.saturating_sub(1).max(t.least_count()) } else { c.saturating_add(1) };
+                        if n != c {
+                            refused = t.set_count(t.active, n).err();
+                        }
+                    }
                     Tool::CircularPattern(t) => t.count = step(t.count),
                     _ => {}
+                }
+                if let Some(why) = refused {
+                    self.toast(why);
                 }
                 self.preview = None;
             }
@@ -759,22 +769,216 @@ mod tests {
         ws
     }
 
+    /// Takes hold of arrow `k` and lets it go `to` mm out.
+    fn pull(ws: &mut Workspace, k: usize, to: f64) {
+        ws.pull_pattern_arrow(k, egui::pos2(0.0, 0.0));
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("the pull ended the tool: {:?}", ws.tool) };
+        (t.dirs[k].distance, t.dragging) = (to, None);
+    }
+
+    /// [`patterning`] with the X arrow taken hold of: three along X, no distance yet.
+    fn patterning_x() -> Workspace {
+        let mut ws = patterning();
+        pull(&mut ws, 0, 0.0);
+        ws
+    }
+
+    fn linear(ws: &Workspace) -> &tools::PatternTool {
+        let Tool::Pattern(t) = &ws.tool else { panic!("no linear pattern: {:?}", ws.tool) };
+        t
+    }
+
+    #[test]
+    fn a_fresh_linear_pattern_starts_on_x_at_one() {
+        let ws = patterning();
+        let t = linear(&ws);
+        assert_eq!(t.active, 0);
+        assert_eq!(t.dirs, [tools::LinearDir::OFF; 3]);
+        assert_eq!(tools::LinearDir::OFF, tools::LinearDir { distance: 0.0, count: 1, total: false });
+        assert_eq!(t.product(), 1);
+        assert!(!t.pulled(), "nothing to make");
+    }
+
+    /// A Linear Pattern that was made leaves nothing picked.
+    #[test]
+    fn a_made_linear_pattern_leaves_nothing_picked() {
+        let mut ws = patterning();
+        pull(&mut ws, 0, 20.0);
+        assert!(!ws.session.selection.is_empty());
+        ws.commit_tool();
+        assert!(matches!(ws.tool, Tool::Idle), "the pattern was made: {:?}", ws.tool);
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+    }
+
+    #[test]
+    fn typing_before_a_pull_makes_nothing() {
+        let mut ws = patterning();
+        type_text(&mut ws, "200");
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.doc.bodies.len(), 1, "no new body");
+        assert_eq!(linear(&ws).dirs[0], tools::LinearDir::OFF, "the arrow stays at rest");
+        type_text(&mut ws, "200");
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.bodies.len(), 1, "Done makes nothing either");
+        assert_eq!(linear(&ws).dirs[0], tools::LinearDir::OFF);
+    }
+
+    #[test]
+    fn pulling_y_after_x_keeps_x() {
+        let mut ws = patterning();
+        pull(&mut ws, 0, 20.0);
+        assert_eq!(linear(&ws).dirs[0].count, 3, "a first pull starts at three");
+        pull(&mut ws, 1, 30.0);
+        let t = linear(&ws);
+        assert_eq!(t.dirs[0], tools::LinearDir { distance: 20.0, count: 3, total: false });
+        assert_eq!(t.dirs[1], tools::LinearDir { distance: 30.0, count: 3, total: false });
+        assert_eq!(t.active, 1);
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.bodies.len(), 9, "eight new bodies beside the original");
+        let at: Vec<(f64, f64)> = (ws.session.doc.bodies.iter())
+            .map(|b| ws.session.kernel.bounds(&b.shape).unwrap().min)
+            .map(|p| (p.x.round(), p.y.round()))
+            .collect();
+        for cell in [(0.0, 0.0), (40.0, 0.0), (0.0, 60.0), (40.0, 60.0), (20.0, 30.0)] {
+            assert!(at.contains(&cell), "{cell:?} of {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_clamps_its_count_to_fit_the_grid() {
+        let mut ws = patterning();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.dirs[0].count = 200;
+        pull(&mut ws, 1, 30.0);
+        assert_eq!(linear(&ws).dirs[1].count, 2, "500 / 200");
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.dirs[0].count = 500;
+        pull(&mut ws, 2, 10.0);
+        assert_eq!(
+            linear(&ws).dirs[2],
+            tools::LinearDir { distance: 10.0, count: 1, total: false },
+            "no room: the distance is still taken"
+        );
+    }
+
+    #[test]
+    fn the_active_direction_stays_inside_the_three() {
+        let mut ws = patterning();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[2].distance, t.active) = (7.0, 9);
+        assert_eq!(t.active_dir().distance, 7.0);
+        t.active_dir_mut().count = 4;
+        assert_eq!(t.dirs[2].count, 4);
+        assert!(ws.tool.step_edit().is_none());
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.step = Some((0, 0));
+        assert_eq!(ws.tool.step_edit().map(|(_, p)| p["directions"][2]["distance"].clone()), Some(serde_json::json!(7.0)));
+    }
+
+    #[test]
+    fn a_typed_quantity_past_the_grid_cap_is_refused() {
+        let mut ws = patterning();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[0].count, t.active) = (200, 1);
+        ws.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert!(linear(&ws).count_field);
+        type_text(&mut ws, "3");
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.toasts.len(), 1, "the reason is shown");
+        assert_eq!(linear(&ws).dirs[1].count, 1);
+        let mut t = linear(&ws).clone();
+        assert!(t.set_count(1, 2).is_ok() && t.set_count(1, 0).is_err() && t.set_count(3, 2).is_err());
+        assert_eq!(t.product(), 400);
+    }
+
+    /// A circle in an XY sketch, picked, with Linear Pattern running on it.
+    fn patterning_a_curve() -> Workspace {
+        let mut ws = workspace();
+        let s = &mut ws.session;
+        s.execute("sketch", &serde_json::json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &serde_json::json!({"center": [10, 10], "radius": 3})).unwrap();
+        s.selection = vec![Pick::SketchEntity { sketch: s.doc.sketches[0].id, entity: 0 }];
+        ws.start_tool(super::super::toolbar::ToolKind::Pattern);
+        ws
+    }
+
+    /// Sketch curves repeat along one direction and start at three: a spacing typed before any pull makes them.
+    #[test]
+    fn a_typed_spacing_on_a_fresh_curve_pattern_makes_three() {
+        let mut ws = patterning_a_curve();
+        assert_eq!(linear(&ws).dirs[0], tools::LinearDir { distance: 0.0, count: 3, total: false });
+        type_text(&mut ws, "20");
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!(ws.session.doc.sketches[0].entities.len(), 3);
+    }
+
+    /// Another arrow of a curve pattern takes over: the first one's distance goes, the quantity stays.
+    #[test]
+    fn another_arrow_of_a_curve_pattern_starts_over() {
+        let mut ws = patterning_a_curve();
+        pull(&mut ws, 0, 20.0);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.dirs[0].count = 5;
+        t.activate(1);
+        assert_eq!((t.active, t.dirs[0]), (1, tools::LinearDir::OFF));
+        assert_eq!(t.dirs[1], tools::LinearDir { distance: 0.0, count: 5, total: false });
+        assert!(!t.pulled() && t.set_count(1, 1).is_err(), "nothing to make; a curve pattern holds two or more");
+        pull(&mut ws, 0, 15.0);
+        assert_eq!(
+            linear(&ws).dirs,
+            [tools::LinearDir { distance: 15.0, count: 5, total: false }, tools::LinearDir::OFF, tools::LinearDir::OFF]
+        );
+    }
+
+    /// Bodies and faces go as three directions along X, Y and Z with the gizmo's spot; curves as one direction.
+    #[test]
+    fn a_linear_pattern_of_bodies_sends_three_directions() {
+        let mut ws = patterning();
+        pull(&mut ws, 1, 30.0);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.dirs[1].total = true;
+        // A quantity with no distance repeats nothing.
+        t.dirs[2].count = 4;
+        let (id, v) = t.request(-12.0);
+        assert_eq!(id, "pattern");
+        let dirs = serde_json::json!([
+            {"distance": 0.0, "count": 1},
+            {"distance": -12.0, "count": 3, "distance_type": "total"},
+            {"distance": 0.0, "count": 1},
+        ]);
+        assert_eq!(v["directions"], dirs);
+        assert_eq!(v["pivot"], serde_json::json!([t.pivot.x, t.pivot.y, t.pivot.z]));
+        assert!(v.get("direction").is_none() && v.get("spacing").is_none() && v.get("count").is_none(), "{v}");
+        let mut ws = patterning_a_curve();
+        pull(&mut ws, 1, 30.0);
+        let t = linear(&ws);
+        let (_, v) = t.request(30.0);
+        let d = t.frame.axes[1];
+        assert_eq!(v["direction"], serde_json::json!([d.x, d.y, d.z]));
+        assert_eq!((&v["spacing"], &v["count"]), (&serde_json::json!(30.0), &serde_json::json!(3)));
+        assert!(v.get("directions").is_none() && v.get("pivot").is_none(), "{v}");
+    }
+
     /// #6: Tab goes from the spacing to Quantity instead of finishing; Return applies both.
     #[test]
     fn tab_moves_a_pattern_from_spacing_to_quantity() {
-        let mut ws = patterning();
+        let mut ws = patterning_x();
         type_text(&mut ws, "20");
         ws.key(egui::Key::Tab, egui::Modifiers::NONE);
         let Tool::Pattern(t) = &ws.tool else { panic!("Tab finished the pattern: {:?}", ws.tool) };
         assert!(t.count_field);
-        assert!((t.spacing - 20.0).abs() < 1e-9, "the typed spacing is kept");
+        assert!((t.dirs[0].distance - 20.0).abs() < 1e-9, "the typed spacing is kept");
         assert_eq!(ws.numeric.as_deref(), Some("3"), "Quantity opens with the count");
         assert_eq!(ws.typed_kind(), VarKind::Number);
         type_text(&mut ws, "5");
         assert_eq!(ws.numeric.as_deref(), Some("5"), "the first key replaces the count");
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
         let Tool::Pattern(t) = &ws.tool else { panic!("Return on the field only takes the value (#96)") };
-        assert_eq!((t.count, t.count_field), (5, false));
+        assert_eq!((t.dirs[0].count, t.count_field), (5, false));
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert!(matches!(ws.tool, Tool::Idle), "Return applied the pattern");
         assert_eq!(ws.session.doc.bodies.len(), 5, "five copies, the original included");
@@ -783,31 +987,33 @@ mod tests {
     /// #6: Tab again goes back to the spacing, keeping the count; Escape closes Quantity.
     #[test]
     fn tab_cycles_back_to_the_spacing_and_escape_closes_quantity() {
-        let mut ws = patterning();
+        let mut ws = patterning_x();
         type_text(&mut ws, "15");
         ws.key(egui::Key::Tab, egui::Modifiers::NONE);
         type_text(&mut ws, "4");
         ws.key(egui::Key::Tab, egui::Modifiers::NONE);
         let Tool::Pattern(t) = &ws.tool else { panic!() };
         assert!(!t.count_field);
-        assert_eq!(t.count, 4);
+        assert_eq!(t.dirs[0].count, 4);
         assert_eq!(ws.typed_kind(), VarKind::Length);
         ws.key(egui::Key::Tab, egui::Modifiers::NONE);
         ws.key(egui::Key::Escape, egui::Modifiers::NONE);
         let Tool::Pattern(t) = &ws.tool else { panic!("Escape on the field keeps the tool") };
         assert!(!t.count_field, "digits typed next go to the spacing");
-        assert_eq!(t.count, 4);
+        assert_eq!(t.dirs[0].count, 4);
     }
 
     /// #96: pulling an arrow with the Quantity field open keeps the typed count (it went back to 3).
     #[test]
     fn pulling_an_arrow_keeps_the_typed_quantity() {
         let mut ws = patterning();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.active = 1;
         ws.open_pattern_count();
         type_text(&mut ws, "8");
         ws.pull_pattern_arrow(1, egui::pos2(0.0, 0.0));
         let Tool::Pattern(t) = &ws.tool else { panic!("the pull ended the tool") };
-        assert_eq!((t.count, t.axis, t.count_field), (8, 1, false));
+        assert_eq!((t.dirs[1].count, t.active, t.count_field), (8, 1, false));
         assert!(ws.numeric.is_none());
         type_text(&mut ws, "20");
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
@@ -818,7 +1024,7 @@ mod tests {
     /// #96: Done (a click, no Return) takes the Quantity being typed; it went in as the spacing.
     #[test]
     fn done_takes_the_typed_quantity() {
-        let mut ws = patterning();
+        let mut ws = patterning_x();
         type_text(&mut ws, "20");
         ws.open_pattern_count();
         type_text(&mut ws, "5");
@@ -942,12 +1148,12 @@ mod tests {
         assert_eq!(v["angle"], serde_json::json!(t.total_angle(40.0)));
     }
 
-    /// #6: a quantity must be a whole number of 2 to 500; a bad one keeps the box open with the reason.
+    /// #6: a direction's quantity must be a whole number of 1 to 500; a bad one keeps the box open with the reason.
     #[test]
     fn a_bad_quantity_keeps_the_box_open() {
         let mut ws = patterning();
         ws.open_pattern_count();
-        for bad in ["1", "2.5", "501"] {
+        for bad in ["0", "2.5", "501"] {
             ws.numeric = Some(bad.into());
             ws.key(egui::Key::Enter, egui::Modifiers::NONE);
             assert_eq!(ws.numeric.as_deref(), Some(bad), "{bad} was taken");
@@ -957,7 +1163,7 @@ mod tests {
         ws.numeric = Some("n * 2".into());
         ws.key(egui::Key::Tab, egui::Modifiers::NONE);
         let Tool::Pattern(t) = &ws.tool else { panic!() };
-        assert_eq!(t.count, 6, "a variable works in Quantity too");
+        assert_eq!(t.dirs[0].count, 6, "a variable works in Quantity too");
     }
 
     /// #11: a variable picked from the box's list goes in after what's typed, or replaces a value taken from a pill.
@@ -976,7 +1182,7 @@ mod tests {
     /// #12: a name that isn't a variable yet is offered for creating; creating it applies the box.
     #[test]
     fn a_missing_variable_is_created_from_the_box_and_the_value_applies() {
-        let mut ws = patterning();
+        let mut ws = patterning_x();
         ws.session.doc.units = Units::Inch;
         type_text(&mut ws, "2*w");
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
@@ -990,7 +1196,7 @@ mod tests {
         let w = &ws.session.doc.variables[0];
         assert!((shapecraft_doc::expr::eval(&w.expr, &[]).unwrap() - 25.4).abs() < 1e-9, "a bare 1 is an inch: {}", w.expr);
         let Tool::Pattern(t) = &ws.tool else { panic!("the pattern goes on with the value") };
-        assert!((t.spacing - 50.8).abs() < 1e-9, "2 × 1 inch: {}", t.spacing);
+        assert!((t.dirs[0].distance - 50.8).abs() < 1e-9, "2 × 1 inch: {}", t.dirs[0].distance);
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert!(matches!(ws.tool, Tool::Idle), "the pattern applied");
         assert_eq!(ws.session.doc.bodies.len(), 3);

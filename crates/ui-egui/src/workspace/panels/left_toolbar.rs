@@ -255,7 +255,7 @@ pub(super) fn tool_mode(ws: &Workspace) -> Option<Vec<ToolDef>> {
     let mut v = match &ws.tool {
         // Text hides the column (its Cancel / Done sit at the bottom of the view, s11-072/074).
         Tool::Text { .. } => return Some(Vec::new()),
-        Tool::Pattern(t) if t.spacing.abs() > 1e-9 => vec![toolbar::TOOL_DONE],
+        Tool::Pattern(t) if t.pulled() => vec![toolbar::TOOL_DONE],
         Tool::Pattern(_) => vec![toolbar::PATTERN_TYPE],
         // Sketch Mirror keeps the sketch column (Cancel sits at the bottom, s11-091).
         Tool::Mirror(_) if ws.session.active_sketch.is_some() => return None,

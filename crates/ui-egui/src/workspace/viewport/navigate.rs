@@ -164,7 +164,7 @@ impl Workspace {
             || matches!(&self.tool, Tool::Align { drag: Some(_), .. })
             || self.align_let_go
             || self.section.is_some_and(|s| s.dragging.is_some() || s.turning.is_some())
-            || matches!(&self.tool, Tool::Pattern(t) if t.dragging.is_some())
+            || matches!(&self.tool, Tool::Pattern(t) if t.dragging.is_some() || t.relocating)
             || matches!(&self.tool, Tool::CircularPattern(t) if t.dragging.is_some() || t.relocating)
             || matches!(&self.tool, Tool::Extrude(t) if t.dragging.is_some() || t.drafting.is_some() || t.two_dragging.is_some())
             || matches!(&self.tool, Tool::Fillet(t) if t.dragging.is_some() || t.slider.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()))

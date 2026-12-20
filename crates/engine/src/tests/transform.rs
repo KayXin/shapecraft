@@ -1019,6 +1019,85 @@ fn uniform_faces_off_the_wall_are_refused() {
     }
 }
 
+/// A 60 x 20 x 10 slab (x -30..30) with a 2 x 10 x 3 rib on top at x -21..-19; returns (body, rib faces, slab volume).
+fn ribbed_slab(s: &mut Session) -> (shapecraft_doc::ItemId, Vec<u32>, f64) {
+    s.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+    let slab = volume(s);
+    s.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+    combine(s, "union");
+    let rib: Vec<u32> = face_centres(s).into_iter().filter(|(_, c)| c.is_some_and(|c| c.z > 10.5)).map(|f| f.0).collect();
+    assert_eq!(rib.len(), 5, "{:?}", face_centres(s));
+    (s.doc.bodies[0].id, rib, slab)
+}
+
+fn row() -> serde_json::Value {
+    json!({"direction": [1, 0, 0], "spacing": 10, "count": 4})
+}
+
+fn row_with(extra: serde_json::Value) -> serde_json::Value {
+    let mut v = row();
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    v
+}
+
+#[test]
+fn faces_pattern_along_a_line_in_one_body() {
+    let mut s = session();
+    let (body, rib, slab) = ribbed_slab(&mut s);
+    let steps = s.doc.history.len();
+    s.execute("pattern", &row_with(json!({"body": body.0, "faces": rib}))).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), slab + 4.0 * 60.0, slab), "{} vs {}", volume(&mut s), slab + 240.0);
+    assert_eq!(s.doc.history.len(), steps + 1);
+}
+
+#[test]
+fn linear_faces_default_to_the_selected_faces() {
+    let mut s = session();
+    let (body, rib, slab) = ribbed_slab(&mut s);
+    s.selection = rib.iter().map(|&face| Pick::Face { body, face }).collect();
+    s.execute("pattern", &row()).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), slab + 240.0, slab), "{}", volume(&mut s));
+}
+
+#[test]
+fn overlapping_linear_face_copies_are_refused() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_slab(&mut s);
+    let before = volume(&mut s);
+    let e = s.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 1, "count": 4}));
+    assert_eq!(e.unwrap_err().to_string(), REFUSED);
+    assert!((volume(&mut s) - before).abs() < 1e-9);
+}
+
+#[test]
+fn linear_faces_pattern_refusals() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_slab(&mut s);
+    s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    let other = s.doc.bodies[1].id;
+    s.selection = vec![Pick::Face { body, face: rib[0] }, Pick::Face { body: other, face: 0 }];
+    let e = s.execute("pattern", &row()).unwrap_err().to_string();
+    assert!(e.contains("pick faces of one body"), "{e}");
+    let e = s.execute("pattern", &row_with(json!({"body": body.0, "faces": rib, "result": "union"}))).unwrap_err().to_string();
+    assert!(e.contains("Result applies to bodies"), "{e}");
+    let e = s.execute("pattern", &row_with(json!({"items": [other.0], "body": body.0, "faces": rib}))).unwrap_err().to_string();
+    assert!(e.contains("pattern bodies or faces, not both"), "{e}");
+    assert!(s.execute("pattern", &row_with(json!({"body": body.0, "faces": [999]}))).is_err());
+    let e = s.execute("pattern", &row_with(json!({"faces": rib}))).unwrap_err().to_string();
+    assert!(e.contains("faces needs body"), "{e}");
+}
+
+#[test]
+fn the_linear_pattern_command_describes_bodies_and_faces() {
+    let spec = crate::cmd::find("pattern").unwrap();
+    assert!(spec.help.contains("bodies or faces"), "{}", spec.help);
+    for key in ["\"body\"", "\"faces\""] {
+        assert!(spec.params.contains(key), "{key} in {}", spec.params);
+    }
+}
+
 /// A 10 mm tall box on the ground between two corners; its body.
 fn slab(s: &mut Session, lo: [f64; 2], hi: [f64; 2]) -> u64 {
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
@@ -1138,4 +1217,272 @@ fn a_patterned_body_named_in_from_takes_its_own_copies() {
     assert_eq!(s.doc.bodies.len(), 1);
     assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
     assert_eq!(out["targets"], json!([block]));
+}
+
+/// A 4 × 4 block at the origin and three slabs: copies 15 mm apart along X poke 2 mm into `b` (x 10..15) and `c`
+/// (x 25..30); `a` stands off to +Y where no copy goes. (session, [a, b, c, block])
+fn lane() -> (Session, [u64; 4]) {
+    let mut s = session();
+    let a = slab(&mut s, [-10.0, 20.0], [10.0, 40.0]);
+    let b = slab(&mut s, [10.0, -10.0], [15.0, 10.0]);
+    let c = slab(&mut s, [25.0, -10.0], [30.0, 10.0]);
+    let block = slab(&mut s, [-2.0, -2.0], [2.0, 2.0]);
+    (s, [a, b, c, block])
+}
+
+fn row_of(block: u64, result: &str) -> serde_json::Value {
+    json!({"items": [block], "direction": [1, 0, 0], "spacing": 15, "count": 3, "result": result})
+}
+
+#[test]
+fn a_combining_linear_pattern_works_on_the_bodies_its_copies_land_on() {
+    let (mut s, [a, b, c, block]) = lane();
+    let out = s.execute("pattern", &row_of(block, "subtract")).unwrap().value;
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 920.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+    assert_eq!(s.doc.bodies.len(), 4);
+    assert_eq!(out["targets"], json!([b, c]));
+    assert_eq!(out["bodies"], json!([]));
+    // Fewer copies: the bodies are found again.
+    s.execute("edit_step", &json!({"step": s.doc.history.len() - 1, "params": {"count": 2}})).unwrap();
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 1000.0), "{} {}", vol(&s, b), vol(&s, c));
+
+    let (mut s, [a, b, c, block]) = lane();
+    s.execute("pattern", &row_of(block, "union")).unwrap();
+    assert!(near(vol(&s, b), 1080.0) && near(vol(&s, c), 1080.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+
+    let (mut s, [a, b, c, block]) = lane();
+    s.execute("pattern", &row_of(block, "intersect")).unwrap();
+    assert!(near(vol(&s, b), 80.0) && near(vol(&s, c), 80.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0));
+}
+
+#[test]
+fn a_linear_pattern_takes_the_bodies_named_in_from() {
+    let with_from = |block: u64, from: serde_json::Value| {
+        let mut v = row_of(block, "subtract");
+        v["from"] = from;
+        v
+    };
+    let (mut s, [_, b, c, block]) = lane();
+    let out = s.execute("pattern", &with_from(block, json!([b]))).unwrap().value;
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 1000.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert_eq!(out["targets"], json!([b]));
+
+    // Naming only a body no copy reaches is refused: nothing would change.
+    let (mut s, [a, b, c, block]) = lane();
+    let e = s.execute("pattern", &with_from(block, json!([a]))).unwrap_err().to_string();
+    assert!(e.contains("don't touch"), "{e}");
+    for bad in [json!([9999]), json!([]), json!("b")] {
+        assert!(s.execute("pattern", &with_from(block, bad.clone())).is_err(), "{bad}");
+    }
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 1000.0) && near(vol(&s, c), 1000.0));
+}
+
+#[test]
+fn a_linear_patterns_distance_type_is_checked() {
+    for (kind, ok) in [("spacing", true), ("total", true), ("sideways", false)] {
+        let (mut s, [.., block]) = lane();
+        let mut p = row_of(block, "new");
+        p["distance_type"] = json!(kind);
+        assert_eq!(s.execute("pattern", &p).is_ok(), ok, "{kind}");
+    }
+}
+
+/// A 2 × 2 × 2 cube with a corner on the origin, so its middle is (1, 1, 1); its body.
+fn cube_2(s: &mut Session) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [2, 2]})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 2})).unwrap();
+    s.doc.bodies[0].id.0
+}
+
+/// The middle of every body's bounds.
+fn centres(s: &Session) -> Vec<glam::DVec3> {
+    s.doc.bodies.iter().map(|b| bounds_of(s, b.id.0)).map(|(lo, hi)| (lo + hi) / 2.0).collect()
+}
+
+fn has_centre(s: &Session, at: [f64; 3]) -> bool {
+    centres(s).iter().any(|c| c.distance(glam::DVec3::from_array(at)) < 1e-6)
+}
+
+/// Three directions for X, Y and Z, each as (distance, count).
+fn grid(x: (f64, u32), y: (f64, u32), z: (f64, u32)) -> serde_json::Value {
+    json!([{"distance": x.0, "count": x.1}, {"distance": y.0, "count": y.1}, {"distance": z.0, "count": z.1}])
+}
+
+#[test]
+fn a_grid_pattern_places_every_cell() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let dirs = grid((5.0, 3), (6.0, 2), (7.0, 2));
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs, "pivot": [1, 1, 1]})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 12);
+    for (a, b, c) in [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1), (2, 1, 0), (2, 1, 1)] {
+        let at = [1.0 + 5.0 * f64::from(a), 1.0 + 6.0 * f64::from(b), 1.0 + 7.0 * f64::from(c)];
+        assert!(has_centre(&s, at), "{at:?} in {:?}", centres(&s));
+    }
+}
+
+#[test]
+fn a_grid_direction_takes_expressions() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let dirs = json!([{"distance": "2 + 3", "count": "1 + 2"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [11.0, 1.0, 1.0]), "{:?}", centres(&s));
+}
+
+#[test]
+fn a_total_direction_spreads_its_span() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let dirs = json!([{"distance": 10, "count": 3, "distance_type": "total"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [6.0, 1.0, 1.0]) && has_centre(&s, [11.0, 1.0, 1.0]), "{:?}", centres(&s));
+}
+
+#[test]
+fn a_negative_distance_runs_the_other_way() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "directions": grid((0.0, 1), (-6.0, 2), (0.0, 1))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+    assert!(has_centre(&s, [1.0, -5.0, 1.0]), "{:?}", centres(&s));
+    s.execute("undo", &json!({})).unwrap();
+    let dirs = json!([{"distance": -10, "count": 3, "distance_type": "total"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [-4.0, 1.0, 1.0]) && has_centre(&s, [-9.0, 1.0, 1.0]), "{:?}", centres(&s));
+}
+
+#[test]
+fn a_grid_count_a_hair_off_a_whole_number_is_that_number() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let one = json!({"distance": 0, "count": 1});
+    let dirs = json!([{"distance": 5, "count": "(0.1 + 0.2) * 10"}, one, one]);
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [6.0, 1.0, 1.0]) && has_centre(&s, [11.0, 1.0, 1.0]), "{:?}", centres(&s));
+}
+
+#[test]
+fn a_grid_direction_with_no_distance_adds_nothing() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "directions": grid((5.0, 3), (0.0, 4), (0.0, 1))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [6.0, 1.0, 1.0]) && has_centre(&s, [11.0, 1.0, 1.0]), "{:?}", centres(&s));
+    // Its quantity doesn't count toward the most a pattern makes.
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "directions": grid((5.0, 5), (5.0, 100), (0.0, 500))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 500);
+}
+
+#[test]
+fn grid_counts_are_checked() {
+    let one = json!({"distance": 0, "count": 1});
+    let x = |entry: serde_json::Value| json!([entry, one, one]);
+    let cases = [
+        (grid((5.0, 1), (5.0, 1), (5.0, 1)), Some("more than one copy")),
+        (grid((5.0, 3), (5.0, 167), (0.0, 1)), Some("the pattern makes 501 copies; at most 500")),
+        (grid((5.0, 0), (5.0, 2), (0.0, 1)), Some("each direction's quantity must be 1 to 500")),
+        (grid((5.0, 501), (0.0, 1), (0.0, 1)), Some("each direction's quantity must be 1 to 500")),
+        (x(json!({"distance": 5, "count": 2.5})), Some("each direction's quantity must be 1 to 500")),
+        (x(json!({"distance": 5, "count": -2})), Some("each direction's quantity must be 1 to 500")),
+        (grid((0.0, 2), (0.0, 1), (0.0, 1)), Some("more than one copy")),
+        (x(json!({"distance": f64::NAN, "count": 2})), Some("'distance'")),
+        (x(json!({"distance": "1 / 0", "count": 2})), Some("'distance'")),
+        (x(json!({"count": 2})), Some("'distance'")),
+        (x(json!({"distance": 5, "count": 2, "distance_type": "sideways"})), Some("distance_type is spacing or total")),
+        (
+            json!([{"distance": 5, "count": 2}, one, {"distance": 0, "count": 1, "distance_type": "sideways"}]),
+            Some("distance_type is spacing or total"),
+        ),
+        (json!([{"distance": 5, "count": 2}]), Some("directions")),
+        (json!("x"), Some("directions")),
+        (x(json!(7)), Some("'count'")),
+        (grid((5.0, 5), (5.0, 10), (5.0, 10)), None),
+    ];
+    for (dirs, refusal) in cases {
+        let mut s = session();
+        let cube = cube_2(&mut s);
+        let out = s.execute("pattern", &json!({"items": [cube], "directions": dirs}));
+        match refusal {
+            Some(text) => {
+                let e = out.err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(e.contains(text), "{dirs}: {e:?} lacks {text:?}");
+                assert_eq!(s.doc.bodies.len(), 1, "{dirs}");
+            }
+            None => {
+                out.unwrap();
+                assert_eq!(s.doc.bodies.len(), 500, "{dirs}");
+            }
+        }
+    }
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let dirs = grid((5.0, 2), (0.0, 1), (0.0, 1));
+    for pivot in [json!([f64::NAN, 0, 0]), json!([1, 2]), json!("here")] {
+        assert!(s.execute("pattern", &json!({"items": [cube], "directions": dirs, "pivot": pivot})).is_err(), "{pivot}");
+    }
+    assert_eq!(s.doc.bodies.len(), 1);
+}
+
+#[test]
+fn the_old_single_direction_form_still_builds() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "direction": [1, 0, 0], "spacing": 5, "count": 4, "pivot": [1, 1, 1]})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 4);
+    assert!(has_centre(&s, [16.0, 1.0, 1.0]), "{:?}", centres(&s));
+    s.execute("undo", &json!({})).unwrap();
+    // Off the world axes: the gap runs along the direction, whatever its length.
+    s.execute("pattern", &json!({"items": [cube], "direction": [3, 4, 0], "spacing": 5, "count": 2})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+    assert!(has_centre(&s, [4.0, 5.0, 1.0]), "{:?}", centres(&s));
+    for count in [1, 501] {
+        assert!(s.execute("pattern", &json!({"items": [cube], "direction": [1, 0, 0], "spacing": 5, "count": count})).is_err());
+    }
+}
+
+#[test]
+fn faces_pattern_on_a_two_by_two_grid() {
+    // A 60 × 60 × 10 slab with a 2 × 2 × 3 boss on top near one corner.
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "length": 60, "width": 60, "height": 10})).unwrap();
+    let slab = volume(&mut s);
+    s.execute("primitive", &json!({"kind": "box", "at": [-20, -20, 10], "length": 2, "width": 2, "height": 3})).unwrap();
+    combine(&mut s, "union");
+    let boss: Vec<u32> = face_centres(&mut s).into_iter().filter(|(_, c)| c.is_some_and(|c| c.z > 10.5)).map(|f| f.0).collect();
+    assert_eq!(boss.len(), 5);
+    let body = s.doc.bodies[0].id.0;
+    let steps = s.doc.history.len();
+    s.execute("pattern", &json!({"body": body, "faces": boss, "directions": grid((10.0, 2), (10.0, 2), (0.0, 1))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), slab + 4.0 * 12.0, slab), "{} vs {}", volume(&mut s), slab + 48.0);
+    assert_eq!(s.doc.history.len(), steps + 1);
+}
+
+#[test]
+fn a_union_grid_merges_every_cell() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    let dirs = grid((1.0, 3), (1.0, 3), (0.0, 1));
+    s.execute("pattern", &json!({"items": [cube], "directions": dirs, "result": "union"})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!((volume(&mut s) - 4.0 * 4.0 * 2.0).abs() < 1e-6, "{}", volume(&mut s));
+}
+
+#[test]
+fn the_linear_pattern_command_describes_its_directions() {
+    let spec = crate::cmd::find("pattern").unwrap();
+    for key in ["\"directions\"", "\"pivot\"", "\"direction\"", "\"spacing\""] {
+        assert!(spec.params.contains(key), "{key} in {}", spec.params);
+    }
 }

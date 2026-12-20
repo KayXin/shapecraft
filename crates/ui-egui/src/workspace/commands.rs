@@ -227,6 +227,8 @@ impl Workspace {
             Tool::Extrude(t) => t.dragging.is_some() || t.drafting.is_some(),
             Tool::Fillet(t) => t.dragging.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()),
             Tool::Shell(t) => t.dragging.is_some(),
+            Tool::Pattern(t) => t.dragging.is_some(),
+            Tool::CircularPattern(t) => t.dragging.is_some(),
             _ => false,
         };
         if self.tool.opened_step().is_some() && !held {
@@ -262,10 +264,7 @@ impl Workspace {
                 let f = t.factor;
                 t.changed(f).then(|| t.request(f))
             }
-            Tool::Pattern(t) => {
-                let sp = t.spacing;
-                (sp.abs() > 1e-9).then(|| t.request(sp))
-            }
+            Tool::Pattern(t) => t.pulled().then(|| t.request(t.active_dir().distance)),
             Tool::OffsetEdge(t) => {
                 let d = t.distance;
                 (d.abs() > 1e-9).then(|| t.request(&self.session, d))
@@ -435,9 +434,9 @@ impl Workspace {
             }
             _ => std::borrow::Cow::Borrowed(base),
         };
-        // A circular pattern set to Intersect keeps the bodies it works on, whole and see-through, around the pieces
-        // left of them.
-        let base = match preview.filter(|_| show_uncut && self.circular_tinted().is_some_and(|(t, _)| t.result == "intersect")) {
+        // A pattern set to Intersect keeps the bodies it works on, whole and see-through, around the pieces left of
+        // them.
+        let base = match preview.filter(|_| show_uncut && self.pattern_tinted().is_some_and(|(r, _)| r == "intersect")) {
             Some(pieces) => {
                 let mut d = base.into_owned();
                 for old in &self.session.doc.bodies {
