@@ -184,6 +184,11 @@ pub fn feature(command: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.command == command)
 }
 
+/// Whether a `rotate` call comes from the Rotate Around Axis tool (it sends `"tool": "axis"`; the command ignores it).
+pub fn by_axis_tool(params: &Value) -> bool {
+    params.get("tool").and_then(Value::as_str) == Some("axis")
+}
+
 /// A feature step's current value for a field.
 pub fn value(step: &HistoryStep, field: &Field, vars: &[shapecraft_doc::Variable]) -> f64 {
     match step.entries.first().and_then(|e| e.params.get(field.key)) {
@@ -293,16 +298,20 @@ impl Session {
             Some("cylinder") => "Cylinder",
             _ => "Box",
         });
-        let name = shape_name.unwrap_or_else(|| feat.map_or(label, |f| f.name));
+        // A turn made with the Rotate Around Axis tool is named and counted apart from other turns.
+        let axis_turn = id == "rotate" && by_axis_tool(params);
+        let base = shape_name.unwrap_or_else(|| feat.map_or(label, |f| f.name));
+        let name = if axis_turn { "Rotate Around Axis" } else { base };
         let n = self
             .doc
             .history
             .iter()
             .filter(|h| {
                 !h.quiet
+                    && (id != "rotate" || h.kind != "rotate" || h.entries.first().is_some_and(|e| by_axis_tool(&e.params)) == axis_turn)
                     && match shape_name {
                         Some(sn) => h.kind == id && h.label.starts_with(sn),
-                        None => feature(&h.kind).map_or(h.kind == id, |f| f.name == name),
+                        None => feature(&h.kind).map_or(h.kind == id, |f| f.name == base),
                     }
             })
             .count()

@@ -846,3 +846,21 @@ fn a_variable_inside_a_grid_pattern_rebuilds_it() {
     s.execute("set_variable", &json!({"name": "n", "value": 4})).unwrap();
     assert_eq!(s.doc.bodies.len(), 4);
 }
+
+#[test]
+fn a_turn_by_the_axis_tool_has_its_own_name_and_count() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    let out = s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let body = out.value["body"].as_u64().unwrap();
+    let turn = json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10});
+    let by_tool = json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10, "tool": "axis"});
+    for params in [&turn, &by_tool, &turn, &by_tool] {
+        s.execute("rotate", params).unwrap();
+    }
+    let turns = &s.doc.history[s.doc.history.len() - 4..];
+    let labels: Vec<_> = turns.iter().map(|h| h.label.as_str()).collect();
+    assert_eq!(labels, ["Rotate 01", "Rotate Around Axis 01", "Rotate 02", "Rotate Around Axis 02"]);
+    assert!(turns.iter().all(|h| h.kind == "rotate"));
+}
