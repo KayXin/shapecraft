@@ -600,12 +600,7 @@ impl Session {
     /// Takes new variables, rebuilding the model when any step used an expression.
     fn apply_variables(&mut self, vars: Vec<shapecraft_doc::Variable>) -> Result<()> {
         let old = std::mem::replace(&mut self.doc.variables, vars);
-        let uses = self
-            .doc
-            .history
-            .iter()
-            .flat_map(|h| &h.entries)
-            .any(|e| e.params.as_object().is_some_and(|m| m.values().any(serde_json::Value::is_string)));
+        let uses = self.doc.history.iter().flat_map(|h| &h.entries).any(|e| has_text(&e.params));
         if uses
             && !self.editing_past()
             && self.doc.history.iter().all(|h| !h.entries.is_empty())
@@ -992,6 +987,16 @@ fn replay_root(doc: &shapecraft_doc::Document) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(&(doc.units, doc.face_axes, &doc.variables)).unwrap_or_default().hash(&mut h);
     h.finish()
+}
+
+/// Whether a string sits anywhere in `v`: an expression can be a field of a nested entry.
+fn has_text(v: &Value) -> bool {
+    match v {
+        Value::String(_) => true,
+        Value::Array(a) => a.iter().any(has_text),
+        Value::Object(m) => m.values().any(has_text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
 }
 
 /// Whether a step recorded sketch links to body edges, which a replay finds again and may let go.

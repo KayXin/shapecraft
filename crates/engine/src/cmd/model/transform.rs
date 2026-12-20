@@ -1073,30 +1073,105 @@ pub(super) fn mirror(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "bodies": made }))
 }
 
-pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
+/// Where each copy of a grid goes: every cell but the first, which is the original. The first direction runs
+/// fastest. Each step is (the gap between neighbours, how many along it).
+fn grid_offsets(steps: &[(DVec3, usize)]) -> Vec<DVec3> {
+    let mut cells = vec![DVec3::ZERO];
+    for &(gap, count) in steps {
+        cells = (0..count).flat_map(|k| cells.iter().map(move |&c| c + gap * k as f64)).collect();
+    }
+    cells.into_iter().skip(1).collect()
+}
+
+/// The single-direction form: (unit direction, the gap between neighbours, how many with the original).
+fn single_direction(s: &Session, p: &Params) -> Result<(DVec3, f64, usize)> {
     let dir = p.vec3("direction")?.try_normalize().ok_or_else(|| EngineError::BadParams("direction must not be zero".into()))?;
     let spacing = p.f64("spacing")?;
     let count = count_param(s, p, "count", 0.0)?;
     if !(2.0..=500.0).contains(&count) {
         return Err(EngineError::BadParams("count must be 2–500".into()));
     }
+    Ok((dir, spacing, count as usize))
+}
+
+/// Whether a distance is the gap between neighbours (false) or the span from the first to the last (true).
+fn is_total(p: &Params) -> Result<bool> {
+    match p.opt_str("distance_type") {
+        None | Some("spacing") => Ok(false),
+        Some("total") => Ok(true),
+        Some(other) => Err(EngineError::BadParams(format!("distance_type is spacing or total, not {other:?}"))),
+    }
+}
+
+/// The most a linear pattern makes, the original included; also the most along one direction.
+const PATTERN_MAX_COUNT: usize = 500;
+
+/// A linear pattern's directions, each as (the gap between neighbours, how many along it with the original).
+/// `directions` gives three, along X, Y and Z; without it the single `direction` gives one.
+fn linear_steps(s: &Session, p: &Params) -> Result<Vec<(DVec3, usize)>> {
+    if !p.has("directions") {
+        let (dir, spacing, count) = single_direction(s, p)?;
+        // Shown on the card only: `spacing` is always the gap between neighbours.
+        is_total(p)?;
+        return Ok(vec![(dir * spacing, count)]);
+    }
+    let entries = p
+        .raw("directions")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| EngineError::BadParams("directions must be three entries, for X, Y and Z".into()))?;
+    let mut steps = Vec::with_capacity(3);
+    let mut cells = 1;
+    for (entry, axis) in entries.iter().zip(DVec3::AXES) {
+        let e = Params::with_variables(entry, &s.doc.variables);
+        // An expression may land a hair off a whole number.
+        let typed = e.f64("count")?;
+        let count = typed.round();
+        if (typed - count).abs() > 1e-9 || !(1.0..=PATTERN_MAX_COUNT as f64).contains(&count) {
+            return Err(EngineError::BadParams("each direction's quantity must be 1 to 500".into()));
+        }
+        let count = count as usize;
+        let distance = e.f64("distance")?;
+        let total = is_total(&e)?;
+        let gap = if total && count > 1 { distance / (count - 1) as f64 } else { distance };
+        if count > 1 && gap.abs() < 1e-9 {
+            return Err(EngineError::BadParams("set a distance for a direction with more than one copy".into()));
+        }
+        steps.push((axis * gap, count));
+        cells *= count;
+    }
+    if cells < 2 {
+        return Err(EngineError::BadParams("give a direction a quantity above 1 to make more than one copy".into()));
+    }
+    if cells > PATTERN_MAX_COUNT {
+        return Err(EngineError::BadParams(format!("the pattern makes {cells} copies; at most 500")));
+    }
+    Ok(steps)
+}
+
+pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
+    // Sketch curves repeat along one direction.
     if let Some(sel) = selected_entities(s, p) {
+        let (dir, spacing, count) = single_direction(s, p)?;
         let pl = sketch_plane_of(s, sel.0)?;
         let d = DVec2::new(dir.dot(pl.x), dir.dot(pl.y)) * spacing;
-        let maps: Vec<DAffine2> = (1..count as usize).map(|i| DAffine2::from_translation(d * i as f64)).collect();
+        let maps: Vec<DAffine2> = (1..count).map(|i| DAffine2::from_translation(d * i as f64)).collect();
         return sketch_xform(s, sel, &maps, true, true);
     }
-    // Shown on the card only: `spacing` is always the gap between neighbours.
-    match p.opt_str("distance_type") {
-        None | Some("spacing" | "total") => {}
-        Some(other) => return Err(EngineError::BadParams(format!("distance_type is spacing or total, not {other:?}"))),
+    let steps = linear_steps(s, p)?;
+    // Where the tool's arrows stand: kept with the step, the copies don't depend on it.
+    if p.has("pivot") {
+        p.vec3("pivot")?;
     }
+    let offsets = grid_offsets(&steps);
+    let count = offsets.len() + 1;
     let place = |s: &Session, piece: &Shape, _center: DVec3, i: usize| -> Result<Shape> {
-        Ok(s.kernel.translate(piece, dir * spacing * i as f64)?)
+        let by = i.checked_sub(1).and_then(|i| offsets.get(i)).ok_or_else(|| EngineError::BadParams(format!("no copy {i}")))?;
+        Ok(s.kernel.translate(piece, *by)?)
     };
     // Moved copies keep facing one way, so they are checked as Uniform ones: each must land clear of the others.
     if p.has("faces") || (!p.has("items") && s.selection.iter().any(|pk| matches!(pk, Pick::Face { .. }))) {
-        return pattern_faces(s, p, count as usize, true, &place);
+        return pattern_faces(s, p, count, true, &place);
     }
     let ids = if p.has("items") { p.ids("items")? } else { selected_bodies(s) };
     if ids.is_empty() {
@@ -1105,13 +1180,12 @@ pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
     let op = pattern_op(p)?;
     if let Some(op) = op {
         no_meshes(s, &ids, "A combined pattern")?;
-        return pattern_combine(s, p, op, &ids, count as usize, &place);
+        return pattern_combine(s, p, op, &ids, count, &place);
     }
     let mut made = Vec::new();
     for id in &ids {
         if s.doc.body(*id).is_some_and(|b| b.is_mesh()) {
-            for i in 1..count as usize {
-                let by = dir * spacing * i as f64;
+            for &by in &offsets {
                 let moved = Moved::of(s, *id, &translation(by), |sh| Ok(s.kernel.translate(sh, by)?))?;
                 made.push(add_moved(s, moved)?.0);
             }
@@ -1119,10 +1193,23 @@ pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
         }
         let b = s.doc.body(*id).ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)))?;
         let original = b.shape.clone();
-        for i in 1..count as usize {
-            let copy = s.kernel.translate(&original, dir * spacing * i as f64)?;
+        for &by in &offsets {
+            let copy = s.kernel.translate(&original, by)?;
             made.push(add_body(s, copy)?.0);
         }
     }
     Ok(json!({ "bodies": made }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_offsets_run_the_first_direction_fastest() {
+        let steps = [(DVec3::X, 2), (DVec3::Y, 2), (DVec3::Z, 1)];
+        assert_eq!(grid_offsets(&steps), [DVec3::X, DVec3::Y, DVec3::X + DVec3::Y]);
+        assert_eq!(grid_offsets(&[(DVec3::X * 2.0, 3)]), [DVec3::X * 2.0, DVec3::X * 4.0]);
+        assert!(grid_offsets(&[(DVec3::X, 1), (DVec3::Y, 1)]).is_empty());
+    }
 }

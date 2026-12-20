@@ -830,3 +830,19 @@ fn circular_pattern_steps_are_named_pattern_circular() {
     s.execute("pattern_circular", &json!({"items": [id.0], "origin": [-20, 0, 0], "axis": [0, 0, 1], "count": 3})).unwrap();
     assert_eq!(s.doc.history.last().unwrap().label, "Pattern - Circular 01");
 }
+
+#[test]
+fn a_variable_inside_a_grid_pattern_rebuilds_it() {
+    let mut s = session();
+    // No other step holds text, so only the count inside `directions` uses the variable.
+    s.execute("sketch", &json!({"origin": [0, 0, 0], "normal": [0, 0, 1]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [2, 2]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 2})).unwrap();
+    let id = s.doc.bodies[0].id;
+    s.execute("set_variable", &json!({"name": "n", "value": 2})).unwrap();
+    let dirs = json!([{"distance": 5, "count": "n"}, {"distance": 0, "count": 1}, {"distance": 0, "count": 1}]);
+    s.execute("pattern", &json!({"items": [id.0], "directions": dirs})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+    s.execute("set_variable", &json!({"name": "n", "value": 4})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 4);
+}
