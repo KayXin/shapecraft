@@ -299,7 +299,8 @@ pub struct Workspace {
     pub xray_opacity: f32,
     /// A step card's Profile ▸ Edit...: the step, its sketch, and the regions picked so far (clicks toggle them).
     pub profile_edit: Option<(usize, ItemId, Vec<u32>)>,
-    /// A cut step's Subtract From ▸ Edit...: the step and the bodies picked so far (clicks toggle them).
+    /// A step's Subtract From, Union With or Intersect With ▸ Edit...: the step and the bodies picked so far (clicks
+    /// toggle them).
     pub cut_edit: Option<(usize, Vec<ItemId>)>,
     /// A fillet's or chamfer's Edge ▸ Edit...: the edges being picked again with the model rolled back (#89).
     pub(crate) edge_edit: Option<step_card::EdgeEdit>,
@@ -813,6 +814,7 @@ impl Workspace {
         // A History step opened on the canvas: Done keeps its edits and closes it.
         if self.tool.opened_step().is_some() {
             self.numeric = None;
+            step_card::sync_circular_step(self);
             self.tool = tools::Tool::Idle;
             self.history.open = None;
             return;

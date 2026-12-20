@@ -967,22 +967,9 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
         }
         Ok(out)
     };
-    let refused = || {
-        let why = if copy {
-            "these faces can't be copied on their own; pick the whole feature"
-        } else {
-            "these faces can't be moved on their own; pick the whole feature"
-        };
-        EngineError::NotAvailable(why.into())
-    };
-    let without = s.kernel.remove_faces(&shape, &faces).map_err(|_| refused())?;
+    let FaceFeature { without, added, cut } = face_feature(s, &shape, &faces, copy)?;
     let volume = |s: &Session, sh: &Shape| s.kernel.mass_props(sh).map(|m| m.volume).unwrap_or(0.0);
     let tiny = 1e-9 * volume(s, &shape).abs().max(1.0);
-    let cut = s.kernel.boolean(BoolOp::Subtract, &without, &shape).ok().filter(|c| volume(s, c) > tiny);
-    let added = s.kernel.boolean(BoolOp::Subtract, &shape, &without).ok().filter(|a| volume(s, a) > tiny);
-    if cut.is_none() && added.is_none() {
-        return Err(refused());
-    }
     let mut out = if copy { shape } else { without };
     if let Some(c) = &cut {
         out = s.kernel.boolean(BoolOp::Subtract, &out, &place(s, c)?)?;
@@ -994,6 +981,36 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
         return Err(EngineError::NotAvailable("moving these faces leaves nothing of the body".into()));
     }
     moved_faces(s, body, &marks, out)
+}
+
+/// Picked faces seen as a feature: the body without them, what they add to the body and what they cut from it.
+pub(super) struct FaceFeature {
+    pub without: Shape,
+    pub added: Option<Shape>,
+    pub cut: Option<Shape>,
+}
+
+/// Cuts `faces` out of `shape` as a feature (`remove_faces`, then `shape - without` for what they add and
+/// `without - shape` for what they cut; each kept only when it has real volume). Faces that don't make a clean
+/// feature on their own are refused ("pick the whole feature"), worded for a copy or a move by `copy`.
+pub(super) fn face_feature(s: &Session, shape: &Shape, faces: &[u32], copy: bool) -> Result<FaceFeature> {
+    let refused = || {
+        let why = if copy {
+            "these faces can't be copied on their own; pick the whole feature"
+        } else {
+            "these faces can't be moved on their own; pick the whole feature"
+        };
+        EngineError::NotAvailable(why.into())
+    };
+    let without = s.kernel.remove_faces(shape, faces).map_err(|_| refused())?;
+    let volume = |sh: &Shape| s.kernel.mass_props(sh).map(|m| m.volume).unwrap_or(0.0);
+    let tiny = 1e-9 * volume(shape).abs().max(1.0);
+    let cut = s.kernel.boolean(BoolOp::Subtract, &without, shape).ok().filter(|c| volume(c) > tiny);
+    let added = s.kernel.boolean(BoolOp::Subtract, shape, &without).ok().filter(|a| volume(a) > tiny);
+    if cut.is_none() && added.is_none() {
+        return Err(refused());
+    }
+    Ok(FaceFeature { without, added, cut })
 }
 
 /// Puts the moved body in and keeps the moved faces picked where they went (so the gizmo's next drag works on

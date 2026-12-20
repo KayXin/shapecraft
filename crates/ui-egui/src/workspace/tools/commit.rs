@@ -349,12 +349,19 @@ impl Workspace {
                     self.tool = Tool::Revolve(t);
                 }
             }
-            Tool::CircularPattern(t) => {
+            Tool::CircularPattern(mut t) => {
                 let angle = self.numeric_angle.take().unwrap_or(t.angle);
-                if let Some((id, params)) = t.request(angle)
+                if t.step.is_some() {
+                    // A History step opened on the canvas: what changed goes into the step, and its tool stays.
+                    t.angle = angle;
+                    t.dragging = None;
+                    self.tool = Tool::CircularPattern(t);
+                    crate::workspace::step_card::sync_circular_step(self);
+                } else if let Some((id, params)) = t.request(angle)
                     && self.run(id, params).is_some()
                 {
                     self.tool = Tool::Idle;
+                    self.session.selection.clear();
                 }
             }
             Tool::RotateAxis(mut t) => {

@@ -33,6 +33,9 @@ pub struct CardUi {
     seen_tool: Option<&'static str>,
     /// The opened step (and model) the canvas tool was last set up for, so letting it go doesn't bring it back.
     step_tool_for: Option<(usize, u64)>,
+    /// An opened circular pattern step: its parameters when its canvas tool was last built from them, and what the
+    /// tool asked for then (only what the tool changes since goes into the step).
+    circular_base: Option<(usize, Value, Value)>,
 }
 
 impl CardUi {
@@ -157,8 +160,8 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// A pick row with nothing in it says what to pick.
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
-/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror, Translate and Pattern - Circular carry
-/// the switch their options list had. `None` for other tools.
+/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
+/// options list had; Pattern - Circular lists every setting ([`circular_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -187,9 +190,67 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
-        Tool::CircularPattern(t) if !t.items.is_empty() => ("Pattern - Circular", vec![Row::Switch("Uniform", "option", t.uniform)]),
+        Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
+            "Pattern - Circular",
+            circular_rows(
+                t.items.len(),
+                t.faces.as_ref().map_or(0, |f| f.1.len()),
+                t.about.is_some(),
+                t.spacing,
+                t.angle,
+                t.uniform,
+                i64::from(t.count),
+                t.result,
+                // Found when the pattern is made.
+                0,
+            ),
+        ),
         _ => return None,
     })
+}
+
+const ANGLE_TYPES: &[(&str, &str, bool)] = &[("Total", "total", true), ("Spacing", "spacing", true)];
+const ORIENTATION_KINDS: &[(&str, &str, bool)] = &[("Uniform", "uniform", true), ("Rotated", "rotated", true)];
+
+/// The settings of a circular pattern of bodies or faces, as plain values (the running tool's card and a
+/// pattern step's card both list them). The Result row is for bodies only.
+#[allow(clippy::too_many_arguments)]
+fn circular_rows(
+    bodies: usize,
+    faces: usize,
+    has_axis: bool,
+    spacing: bool,
+    angle: f64,
+    uniform: bool,
+    count: i64,
+    result: &str,
+    targets: usize,
+) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Picks("Bodies", "body", bodies),
+        Row::Picks("Faces", "face", faces),
+        Row::Picks("Center", "point", usize::from(has_axis)),
+        Row::Choice("Angle Type", "spacing", ANGLE_TYPES[usize::from(spacing)].0, ANGLE_TYPES),
+        Row::Number("Angle", "angle", FieldKind::Angle, angle, None),
+        Row::Choice("Orientation", "orientation", ORIENTATION_KINDS[usize::from(!uniform)].0, ORIENTATION_KINDS),
+        Row::Number("Quantity", "count", FieldKind::Count, count as f64, None),
+    ];
+    if faces == 0 {
+        let lit = CIRCULAR_RESULTS.iter().position(|r| *r == result).unwrap_or(0);
+        let name = ["New Body", "Union", "Intersect", "Subtract"][lit];
+        rows.push(Row::Segments(
+            "Result",
+            name,
+            &[Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract],
+            lit,
+            "result",
+            CIRCULAR_RESULTS,
+        ));
+        if let Some(label) = target_label(result) {
+            rows.push(Row::Picks(label, "body", targets));
+        }
+    }
+    rows
 }
 
 /// Whether the running tool's ≡ opens an options card ([`options_card`]).
@@ -203,6 +264,7 @@ fn nothing_picked(label: &str) -> &'static str {
         "Guide Curves" => "Select sketch edges...",
         "Path" => "Select edges or curves...",
         "To Object" => "Select a face or a plane...",
+        "Union With" | "Intersect With" | "Subtract From" => "Select bodies...",
         _ => "Select...",
     }
 }
@@ -346,6 +408,23 @@ const SIDES: &[&str] = &["one", "symmetric"];
 /// With ShapeCraft Extras: Two-Sided too.
 const SIDES3: &[&str] = &["one", "symmetric", "two"];
 const RESULTS: &[&str] = &["new", "union", "subtract", "intersect"];
+/// Pattern - Circular's Result row, in its own order.
+const CIRCULAR_RESULTS: &[&str] = &["new", "union", "intersect", "subtract"];
+
+/// The row under a circular pattern's Result that lists the bodies the copies go into (none for New Body).
+fn target_label(result: &str) -> Option<&'static str> {
+    match result {
+        "union" => Some("Union With"),
+        "intersect" => Some("Intersect With"),
+        "subtract" => Some("Subtract From"),
+        _ => None,
+    }
+}
+
+/// A row of bodies a step works on, picked again with Edit... ([`cut_begin`]).
+fn is_target_row(label: &str) -> bool {
+    matches!(label, "Union With" | "Intersect With" | "Subtract From")
+}
 const POSITIONS: &[(&str, &str, bool)] = &[
     ("Auto", "auto", true),
     ("Path Intersection", "intersection", true),
@@ -462,6 +541,39 @@ fn step_fillet(ws: &Workspace, i: usize) -> Option<Fillet> {
         setback: get("corner") == Some("setback") || e.params.get("setback").and_then(Value::as_bool) == Some(true),
         curvature: e.params.get("curvature").and_then(Value::as_f64).unwrap_or(0.0),
         tangent: e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false),
+    })
+}
+
+/// A circular pattern step's settings: the angle as the whole spread, as the step keeps it.
+struct CircularStep {
+    count: u32,
+    total: f64,
+    spacing: bool,
+    uniform: bool,
+    result: &'static str,
+    has_axis: bool,
+}
+
+fn step_circular(ws: &Workspace, i: usize) -> Option<CircularStep> {
+    let all = ws.session.all_steps();
+    let p = &all.get(i)?.entries.first()?.params;
+    let vars = &ws.session.doc.variables;
+    // A typed expression counts as what it works out to.
+    let num = |k: &str| match p.get(k) {
+        Some(Value::String(x)) => shapecraft_doc::expr::eval(x, vars).ok(),
+        v => v.and_then(Value::as_f64),
+    };
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    // `"merge": true` is the older spelling of Union.
+    let merge = p.get("merge").and_then(Value::as_bool) == Some(true);
+    let result = p.get("result").and_then(Value::as_str).unwrap_or(if merge { "union" } else { "new" });
+    Some(CircularStep {
+        count: num("count").and_then(|n| super::tools::pattern_count(n.round()).ok()).unwrap_or(2),
+        total: num("angle").unwrap_or(360.0),
+        spacing: p.get("spacing").and_then(Value::as_bool) == Some(true),
+        uniform: p.get("orientation").and_then(Value::as_str) == Some("uniform"),
+        result: RESULTS.iter().find(|r| **r == result).copied().unwrap_or("new"),
+        has_axis: given("about") || given("axis"),
     })
 }
 
@@ -761,6 +873,25 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     if step.kind == "thread" {
         return Some((step.label.clone(), thread_rows(&step_thread(ws, i)?), String::new()));
     }
+    if step.kind == "pattern_circular" {
+        let p = step_circular(ws, i)?;
+        let picked =
+            |label: &str| step_picks::slots(&step.kind).iter().find(|s| s.label == label).map_or(0, |s| step_picks::picks(step, s).len());
+        let angle = if p.spacing { super::tools::spacing_step(p.total, p.count) } else { p.total };
+        let targets = cut_list(ws, i).map_or(0, |l| l.len());
+        let rows = circular_rows(
+            picked("Bodies"),
+            picked("Faces"),
+            p.has_axis,
+            p.spacing,
+            angle,
+            p.uniform,
+            i64::from(p.count),
+            p.result,
+            targets,
+        );
+        return Some((step.label.clone(), rows, String::new()));
+    }
     if step.kind == "shell" {
         let e = step.entries.first()?;
         let field = history::feature("shell")?.fields.first()?;
@@ -839,6 +970,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     }
     step_picks::tend(ws);
     step_tool(ws);
+    sync_circular_step(ws);
     // Show on Tool Start: a card tool that has just started opens its card once.
     // (A tool a pick started counts: the reference lights it as running, s29-010.)
     let tool_name = match &ws.tool {
@@ -956,7 +1088,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     let mut cut_click: Option<usize> = None;
     let mut edge_click: Option<usize> = None;
     let mut cut_clear: Option<usize> = None;
+    let mut target_off: Option<(usize, usize)> = None;
     let mut slot_click: Option<(usize, Slot)> = None;
+    let mut center_click = false;
     let mut slot_drop: Option<(usize, Slot, usize)> = None;
     // A pick let go of in the running tool's card: which row, which pick.
     let mut drop_pick: Option<(usize, usize)> = None;
@@ -1025,7 +1159,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     p.text(pos2(lx, y + 18.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     // Edit... picks the step's regions again in the view; Done applies them.
                     let cut_step = match (&source, *label) {
-                        (Source::Step(i), "Subtract From") => Some(*i),
+                        (Source::Step(i), l) if is_target_row(l) => Some(*i),
                         _ => None,
                     };
                     // A setting with picks of its own (a path, a target, the bodies moved).
@@ -1049,8 +1183,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let edge_editing = slot.is_none()
                         && *label == "Edge"
                         && matches!((&source, ws.edge_edit.as_ref()), (Source::Step(i), Some(e)) if e.step == *i);
+                    // An opened circular pattern's Center, picked on the canvas by its tool.
+                    let center_picking = matches!((&source, *label), (Source::Step(_), "Center"))
+                        && matches!(&ws.tool, Tool::CircularPattern(t) if t.picking_center);
                     let editing = slot_editing
                         || edge_editing
+                        || center_picking
                         || match cut_step {
                             Some(i) => ws.cut_edit.as_ref().is_some_and(|(s, _)| *s == i),
                             None if slot.is_some() => false,
@@ -1091,13 +1229,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             _ if slot.is_some() => slot_click = slot,
                             (Source::Tool(_), "To Object") => tool_to = Some(true),
                             (Source::Step(i), "Profile") => profile_click = Some(*i),
-                            (Source::Step(i), "Subtract From") => cut_click = Some(*i),
+                            (Source::Step(i), l) if is_target_row(l) => cut_click = Some(*i),
+                            (_, l) if is_target_row(l) && matches!(ws.tool, Tool::CircularPattern(_)) => {
+                                pick_hint = Some("The bodies are found when the pattern is made: open its step to pick them")
+                            }
                             (_, "Subtract From") => pick_hint = Some("The cut goes into the body the profile rests on"),
                             (Source::Thread(_), _) => pick_hint = Some("Click cylindrical faces in the view to add or remove them"),
                             (Source::Step(_), "Faces to Thread") => {
                                 pick_hint = Some("Pick the faces again: undo the thread and thread them anew")
                             }
                             (Source::Step(i), "Edge") => edge_click = Some(*i),
+                            (Source::Step(_), "Center") => center_click = true,
                             (Source::Step(_), _) => pick_hint = Some("Pick the edges again: open the step's body and fillet them anew"),
                             (Source::Split { .. }, _) => {
                                 pick_hint = Some("Click bodies, faces, planes or sketches in the view to change them")
@@ -1122,9 +1264,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     // One chip for each pick while a few fit, else one for all of them. A fillet's edges and an extrude's
                     // profiles too, each with its own × (as observed).
                     let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
-                    let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own) && count <= 4;
-                    let picking =
-                        slot_editing || extrude_picking || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
+                    // A circular pattern's bodies to work on, one chip each.
+                    let targets =
+                        !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
+                    let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own || targets) && count <= 4;
+                    let picking = slot_editing
+                        || extrude_picking
+                        || center_picking
+                        || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
                     for k in 0..if each { count } else { 1 } {
@@ -1161,6 +1308,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if off.clicked() {
                             let which = if each { k } else { usize::MAX };
                             match (cut_step, slot) {
+                                (Some(i), _) if targets && each => target_off = Some((i, k)),
                                 (Some(i), _) => cut_clear = Some(i),
                                 (None, Some((i, slot))) => slot_drop = Some((i, slot, which)),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
@@ -1172,7 +1320,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     }
                 }
                 Row::Segments(label, sub, icons_, lit, key, values) => {
-                    let label_sub = if *key == "result" { result_sub.as_str() } else { sub };
+                    let label_sub = if *key == "result" && !result_sub.is_empty() { result_sub.as_str() } else { sub };
                     p.text(pos2(lx, cy - 6.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     p.text(pos2(lx, cy + 8.0), Align2::LEFT_CENTER, tr(label_sub), theme::body(10.0), Tokens::text_dim());
                     let cell = 34.0;
@@ -1415,6 +1563,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some(i) = cut_clear {
         cut_begin(ws, i, true);
     }
+    if let Some((i, k)) = target_off {
+        target_drop(ws, i, k);
+    }
     if let Some((i, slot, k)) = slot_drop {
         step_picks::drop_one(ws, i, slot, k);
     }
@@ -1458,6 +1609,11 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.preview = None;
             return;
         }
+        if matches!(tool, Tool::CircularPattern(_)) {
+            ws.tool = tool;
+            circular_drop(ws, row, k);
+            return;
+        }
         match (&mut tool, row) {
             (Tool::Loft(t), 0) => drop(&mut t.profiles),
             (Tool::Loft(t), _) => drop(&mut t.guides),
@@ -1478,6 +1634,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         ws.tool = tool;
         ws.preview = None;
     }
+    if center_click {
+        toggle_center_picking(ws);
+    }
     if let Some((i, slot)) = slot_click {
         if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
             step_picks::end(ws, true);
@@ -1488,6 +1647,54 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some((key, value)) = change {
         apply(ws, source, key, value);
     }
+}
+
+/// The × on a running Pattern - Circular card's Bodies (row 0), Faces (1) or Axis (2) chip: that body or face, or
+/// the axis, lets go and the other settings stay. The last body or face stays, as a click on it on the canvas keeps it.
+fn circular_drop(ws: &mut Workspace, row: usize, k: usize) {
+    let Tool::CircularPattern(t) = &ws.tool else { return };
+    let mut t = t.clone();
+    if row >= 2 {
+        (t.about, t.turn) = (None, None);
+        ws.tool = Tool::CircularPattern(t);
+        ws.preview = None;
+        return;
+    }
+    let mut picks: Vec<shapecraft_doc::Pick> = match (&t.faces, row) {
+        (Some((body, faces)), 1) => faces.iter().map(|&face| shapecraft_doc::Pick::Face { body: *body, face }).collect(),
+        (None, 0) => t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect(),
+        _ => return,
+    };
+    if picks.len() < 2 || k >= picks.len() {
+        return;
+    }
+    picks.remove(k);
+    // An opened step's tool works on the model as it was before the step.
+    let mut base = ws.session.fork();
+    if let Some((i, _)) = t.step {
+        let Some(doc) = ws.session.model_before_rebuilt(i) else { return };
+        base.doc = doc;
+    }
+    base.selection = picks.clone();
+    let Some(n) = super::tools::CircularPatternTool::from_selection(&base) else { return };
+    let mut n = super::tools::CircularPatternTool {
+        count: t.count,
+        angle: t.angle,
+        uniform: t.uniform,
+        spacing: t.spacing,
+        result: t.result,
+        count_field: t.count_field,
+        step: t.step,
+        ..n
+    };
+    if let Some(a) = t.about {
+        n.set_about(&base, a);
+    }
+    if t.step.is_none() {
+        ws.session.selection = picks;
+    }
+    ws.tool = Tool::CircularPattern(n);
+    ws.preview = None;
 }
 
 fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
@@ -1527,7 +1734,30 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
         }
         Source::Options => {
             let on = value.as_bool() == Some(true);
-            if let Tool::Boolean(t) = &mut ws.tool {
+            if matches!(ws.tool, Tool::CircularPattern(_)) {
+                let pick = |ws: &mut Workspace, badge, i| ws.badge_pick(badge, i);
+                match (key, value.as_str(), value.as_f64()) {
+                    ("spacing", Some(v), _) => pick(ws, super::badges::Badge::Definition, usize::from(v == "spacing")),
+                    ("orientation", Some(v), _) => pick(ws, super::badges::Badge::Orientation, usize::from(v == "rotated")),
+                    ("result", Some(v), _) => {
+                        if let (Some(r), Tool::CircularPattern(t)) = (RESULTS.iter().find(|r| **r == v), &mut ws.tool) {
+                            t.result = r;
+                        }
+                    }
+                    ("angle", _, Some(v)) if v.is_finite() => {
+                        if let Tool::CircularPattern(t) = &mut ws.tool {
+                            t.angle = v;
+                        }
+                    }
+                    ("count", _, Some(v)) => {
+                        if let (Ok(n), Tool::CircularPattern(t)) = (super::tools::pattern_count(v), &mut ws.tool) {
+                            t.count = n;
+                        }
+                    }
+                    _ => {}
+                }
+                ws.preview = None;
+            } else if let Tool::Boolean(t) = &mut ws.tool {
                 t.keep = match key {
                     "keep_all" if on => 3,
                     "keep_all" => 0,
@@ -1749,6 +1979,41 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
             }
             let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
         }
+        // A circular pattern step keeps the whole spread: Angle Type changes how it shows, and a Spacing angle is
+        // stored as the spread it makes.
+        Source::Step(i) if ws.session.all_steps().get(i).is_some_and(|s| s.kind == "pattern_circular") => {
+            let Some(p) = step_circular(ws, i) else { return };
+            let mut params = serde_json::Map::new();
+            let value = match key {
+                "spacing" => json!(value.as_str() == Some("spacing")),
+                "angle" => match value.as_f64().filter(|v| v.is_finite()) {
+                    Some(v) if p.spacing => json!(super::tools::spacing_total(v, p.count)),
+                    Some(v) => json!(v.clamp(-360.0, 360.0)),
+                    None => return,
+                },
+                // With Spacing on, the copies stay as far apart as they were, as on the canvas: the spread changes.
+                "count" => match value.as_f64().map(super::tools::pattern_count) {
+                    Some(Ok(n)) => {
+                        if p.spacing {
+                            let step = super::tools::spacing_step(p.total, p.count);
+                            params.insert("angle".into(), json!(super::tools::spacing_total(step, n)));
+                        }
+                        json!(n)
+                    }
+                    Some(Err(why)) => {
+                        ws.toast(why);
+                        return;
+                    }
+                    None => return,
+                },
+                _ => value,
+            };
+            params.insert(key.into(), value);
+            if ws.run("edit_step", json!({ "step": i, "params": params })).is_some() {
+                // The step's tool on the canvas takes the new settings, so Return there keeps them.
+                circular_refresh(ws, i);
+            }
+        }
         // A chamfer step's Type: Two-Distance starts its second distance at the first; Equal Distance drops it.
         Source::Step(i) if key == "type" => {
             let all = ws.session.all_steps();
@@ -1857,7 +2122,20 @@ fn cut_begin(ws: &mut Workspace, step: usize, empty: bool) {
     let list = if empty { Vec::new() } else { cut_list(ws, step).unwrap_or_default() };
     ws.session.selection = list.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
     ws.cut_edit = Some((step, list));
-    ws.toast("Click the bodies to cut in the view, then Done");
+    ws.toast("Click the bodies in the view, then Done");
+}
+
+/// The × on one body's chip: the step goes on without that body. The last one can't go (a step needs one): the
+/// picking starts over instead.
+fn target_drop(ws: &mut Workspace, step: usize, k: usize) {
+    let Some(mut list) = cut_list(ws, step).filter(|l| k < l.len()) else { return };
+    list.remove(k);
+    if list.is_empty() {
+        cut_begin(ws, step, true);
+        return;
+    }
+    let ids: Vec<u64> = list.iter().map(|b| b.0).collect();
+    let _ = ws.run("edit_step", json!({ "step": step, "params": { "from": ids } }));
 }
 
 fn cut_done(ws: &mut Workspace, step: usize) {
@@ -1867,7 +2145,7 @@ fn cut_done(ws: &mut Workspace, step: usize) {
     }
     if list.is_empty() {
         ws.cut_edit = Some((s, list));
-        ws.toast("Pick at least one body to cut");
+        ws.toast("Pick at least one body");
         return;
     }
     ws.session.selection.clear();
@@ -2043,6 +2321,10 @@ fn step_tool(ws: &mut Workspace) {
         fillet_step_tool(ws, i, h.kind == "chamfer", &e.params);
         return;
     }
+    if h.kind == "pattern_circular" {
+        circular_step_tool(ws, i, &e.params);
+        return;
+    }
     if h.kind == "shell" {
         let params = e.params.clone();
         let (Some(body), Some(th), Some(doc)) = (
@@ -2126,6 +2408,144 @@ fn fillet_step_tool(ws: &mut Workspace, i: usize, chamfer: bool, params: &Value)
     t.step = Some((i, ws.session.undo_depth()));
     ws.predicted = false;
     ws.tool = Tool::Fillet(t);
+}
+
+/// A Pattern - Circular step opened from History: its tool on the model as it was before the step, with the step's
+/// bodies or faces, axis and settings.
+fn circular_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
+    let (Some(p), Some(doc)) = (step_circular(ws, i), ws.session.model_before_rebuilt(i)) else { return };
+    let all = ws.session.all_steps();
+    let Some(h) = all.get(i) else { return };
+    let mut base = ws.session.fork();
+    base.doc = doc;
+    // The step's bodies or faces, as its card counts them (from the selection it ran on when it names neither).
+    base.selection = step_picks::slots(&h.kind)
+        .iter()
+        .filter(|s| matches!(s.held, step_picks::Held::Bodies | step_picks::Held::Faces))
+        .flat_map(|s| step_picks::picks(h, s))
+        .collect();
+    let point = |k: &str| -> Option<glam::DVec3> {
+        let l: Vec<f64> = params.get(k)?.as_array()?.iter().filter_map(Value::as_f64).collect();
+        let [x, y, z] = l.as_slice() else { return None };
+        Some(glam::DVec3::new(*x, *y, *z))
+    };
+    let about = match params.get("about").filter(|v| !v.is_null()) {
+        Some(a) => step_picks::entry(a).first().copied().map(super::tools::CircularAxis::Topo),
+        None => point("origin").zip(point("axis")).map(|(o, d)| super::tools::CircularAxis::Free(o, d)),
+    };
+    let Some(mut t) = super::tools::CircularPatternTool::from_selection(&base) else { return };
+    if !about.is_some_and(|a| t.set_about(&base, a)) {
+        return;
+    }
+    (t.count, t.spacing, t.uniform, t.result) = (p.count, p.spacing, p.uniform, p.result);
+    t.angle = if p.spacing { super::tools::spacing_step(p.total, p.count) } else { p.total };
+    t.step = Some((i, ws.session.undo_depth()));
+    ws.predicted = false;
+    ws.tool = Tool::CircularPattern(t);
+    circular_base(ws, i);
+}
+
+/// The parameters a circular pattern step is made of (a missing one is the command's default).
+const CIRCULAR_KEYS: &[&str] = &["items", "body", "faces", "about", "origin", "axis", "count", "angle", "orientation", "spacing", "result"];
+
+/// Whether two circular pattern steps' `key` are the same: defaults count as left out, numbers as numbers.
+fn same_circular(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    let norm = |v: Option<&Value>| -> Option<Value> {
+        let v = v.filter(|v| !v.is_null())?;
+        let default = match key {
+            "spacing" => json!(false),
+            "orientation" => json!("rotated"),
+            "result" => json!("new"),
+            "angle" => json!(360.0),
+            _ => Value::Null,
+        };
+        (!same_value(v, &default)).then(|| v.clone())
+    };
+    match (norm(a), norm(b)) {
+        (Some(a), Some(b)) => same_value(&a, &b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(1.0),
+            _ => false,
+        },
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, a)| y.get(k).is_some_and(|b| same_value(a, b))),
+        _ => a == b,
+    }
+}
+
+/// Notes the step's parameters and what the opened tool asks for now, as the point later changes are measured from.
+fn circular_base(ws: &mut Workspace, i: usize) {
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let wanted = match &ws.tool {
+        Tool::CircularPattern(t) => t.request(t.angle).map_or(Value::Null, |r| r.1),
+        _ => Value::Null,
+    };
+    ws.card.circular_base = Some((i, now, wanted));
+}
+
+/// An opened circular pattern step's Center row: Edit... starts picking a point for it on the canvas, Done ends that.
+pub(super) fn toggle_center_picking(ws: &mut Workspace) {
+    if let Tool::CircularPattern(t) = &mut ws.tool
+        && t.step.is_some()
+        && t.turn.is_some()
+    {
+        t.picking_center = !t.picking_center;
+    }
+}
+
+/// The opened circular pattern step's tool is built again from the step (after the card, an undo or a refusal
+/// changed it), bodies, faces and axis included; Cancel still goes back to where the step opened.
+fn circular_refresh(ws: &mut Workspace, i: usize) {
+    let Some((_, depth)) = ws.tool.opened_step().filter(|(s, _)| *s == i && matches!(ws.tool, Tool::CircularPattern(_))) else {
+        return;
+    };
+    let all = ws.session.all_steps();
+    let Some(params) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let picking = matches!(&ws.tool, Tool::CircularPattern(t) if t.picking_center);
+    circular_step_tool(ws, i, &params);
+    if let Tool::CircularPattern(t) = &mut ws.tool {
+        t.step = Some((i, depth));
+        t.picking_center = picking;
+    }
+    // Built or not, this version of the step is the new starting point.
+    circular_base(ws, i);
+}
+
+/// An opened circular pattern step changes as soon as its canvas tool does (a handle let go, a badge, a pill, the
+/// arrow keys, a typed value): only the settings the tool changed go into the step, and the rebuilt model is what
+/// shows. Afterwards, or when the step can't take them, the tool is built again from the step. A change made
+/// elsewhere (the card, an undo) goes the other way. Opening a step never changes it.
+pub(super) fn sync_circular_step(ws: &mut Workspace) {
+    let Tool::CircularPattern(t) = &ws.tool else { return };
+    let Some((i, _)) = t.step else { return };
+    if ws.working.is_some() || t.dragging.is_some() || t.relocating || ws.numeric.is_some() {
+        return;
+    }
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let Some((_, _, base)) = ws.card.circular_base.clone().filter(|(s, seen, _)| *s == i && *seen == now) else {
+        circular_refresh(ws, i);
+        return;
+    };
+    let Some((_, wanted)) = t.request(t.angle) else { return };
+    let mut params = serde_json::Map::new();
+    for k in CIRCULAR_KEYS {
+        if !same_circular(k, wanted.get(*k), base.get(*k)) {
+            params.insert((*k).into(), wanted.get(*k).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if params.is_empty() {
+        return;
+    }
+    let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
+    circular_refresh(ws, i);
 }
 
 /// Lets go of one of a fillet's edges or an extrude's profiles (its chip's ×): the step is built again without it, or
@@ -3441,5 +3861,764 @@ mod cut_tests {
         assert_eq!((fillet_tool(&ws).chamfer, fillet_tool(&ws).radius), (true, 2.0));
         ws.commit_tool();
         assert_eq!((step_param(&ws, step, "distance"), step_param(&ws, step, "radius")), (Some(2.0), None));
+    }
+    /// A box with the Pattern - Circular tool started on it: the body picked, or one of its faces.
+    fn circular_scene(face: bool) -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Circular card");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        let body = s.doc.bodies[0].id;
+        s.selection = vec![if face { shapecraft_doc::Pick::Face { body, face: 0 } } else { shapecraft_doc::Pick::Body { body } }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::CircularPattern);
+        assert!(matches!(ws.tool, Tool::CircularPattern(_)), "{:?}", ws.tool);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    fn card_labels(ws: &Workspace) -> Vec<&'static str> {
+        let (_, rows) = options_card(ws).expect("a card");
+        rows.iter()
+            .map(|r| match r {
+                Row::Picks(l, ..)
+                | Row::Switch(l, ..)
+                | Row::Segments(l, ..)
+                | Row::Choice(l, ..)
+                | Row::Number(l, ..)
+                | Row::List(l, ..) => *l,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_circular_pattern_card_lists_every_setting() {
+        let ws = circular_scene(false);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity", "Result"]);
+    }
+
+    #[test]
+    fn a_faces_pattern_card_has_no_result_row() {
+        let ws = circular_scene(true);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity"]);
+    }
+
+    #[test]
+    fn card_choices_drive_the_running_pattern() {
+        let mut ws = circular_scene(false);
+        apply(&mut ws, Source::Options, "spacing", json!("spacing"));
+        apply(&mut ws, Source::Options, "orientation", json!("uniform"));
+        apply(&mut ws, Source::Options, "count", json!(8));
+        apply(&mut ws, Source::Options, "angle", json!(45.0));
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        assert!(t.spacing && t.uniform && t.count == 8 && t.angle == 45.0);
+        for r in ["new", "union", "subtract", "intersect", "subtract"] {
+            apply(&mut ws, Source::Options, "result", json!(r));
+            let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+            assert_eq!(t.result, r);
+        }
+    }
+
+    /// Pattern - Circular running on `picks`, round Z, 5 over 270°, Uniform.
+    fn running_pattern(s: shapecraft_engine::Session, picks: Vec<shapecraft_doc::Pick>) -> Workspace {
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.session.selection = picks;
+        ws.start_tool(crate::workspace::toolbar::ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.set_about(&ws.session, super::super::tools::CircularAxis::Free(glam::DVec3::ZERO, glam::DVec3::Z)));
+        (t.count, t.angle, t.uniform) = (5, 270.0, true);
+        ws
+    }
+
+    fn kept_settings(t: &super::super::tools::CircularPatternTool) {
+        assert_eq!((t.count, t.angle, t.uniform), (5, 270.0, true));
+    }
+
+    #[test]
+    fn a_bodies_chip_cross_lets_go_of_that_body() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Two boxes");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [45, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        let mut ws = running_pattern(s, vec![shapecraft_doc::Pick::Body { body: a }, shapecraft_doc::Pick::Body { body: b }]);
+        circular_drop(&mut ws, 0, 1);
+        let t = circular_tool(&ws);
+        assert_eq!(t.items, vec![a]);
+        assert!(t.about.is_some());
+        kept_settings(&t);
+        assert_eq!(ws.session.selection, vec![shapecraft_doc::Pick::Body { body: a }]);
+        // The last body stays, as a click on it does.
+        circular_drop(&mut ws, 0, 0);
+        assert_eq!(circular_tool(&ws).items, vec![a]);
+    }
+
+    #[test]
+    fn a_faces_chip_cross_lets_go_of_that_face() {
+        let (s, body, rib, ..) = ribbed_cylinder();
+        let picks = rib.iter().map(|&face| shapecraft_doc::Pick::Face { body, face }).collect();
+        let mut ws = running_pattern(s, picks);
+        circular_drop(&mut ws, 1, 0);
+        let t = circular_tool(&ws);
+        assert_eq!(t.faces, Some((body, rib[1..].to_vec())));
+        assert!(t.items.is_empty() && t.about.is_some());
+        kept_settings(&t);
+    }
+
+    #[test]
+    fn the_axis_chip_cross_lets_go_of_the_axis() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Box");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let a = s.doc.bodies[0].id;
+        let mut ws = running_pattern(s, vec![shapecraft_doc::Pick::Body { body: a }]);
+        circular_drop(&mut ws, 2, 0);
+        let t = circular_tool(&ws);
+        assert!(t.about.is_none() && t.turn.is_none());
+        assert_eq!(t.items, vec![a]);
+        kept_settings(&t);
+    }
+
+    fn step_volume(ws: &Workspace) -> f64 {
+        ws.session.doc.bodies.iter().map(|b| ws.session.kernel.mass_props(&b.shape).unwrap().volume).sum()
+    }
+
+    /// A 10 × 10 × 5 box at x 20..30, repeated round Z: `count` in all over `angle`. Returns the step.
+    fn box_ring(count: u32, angle: f64) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Box ring");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let ring = json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": count, "angle": angle});
+        s.execute("pattern_circular", &ring).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    /// The opened `box_ring` step's tool.
+    fn ring_tool(ws: &Workspace) -> super::super::tools::CircularPatternTool {
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("no pattern tool") };
+        t.clone()
+    }
+
+    #[test]
+    fn a_moved_center_keeps_the_direction() {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let mut t = ring_tool(&ws);
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(t.pivot, glam::DVec3::new(10.0, 0.0, 0.0));
+        assert_eq!(t.turn.unwrap().0, glam::DVec3::Z);
+        assert_eq!(t.about, Some(super::super::tools::CircularAxis::Free(glam::DVec3::new(10.0, 0.0, 0.0), glam::DVec3::Z)));
+        assert_eq!((t.count, t.angle), (4, 360.0), "the settings stay");
+        // Straight below the box's middle (25, 0, 2.5): the arm is still a unit vector square to Z.
+        assert!(t.set_center(glam::DVec3::new(25.0, 0.0, 0.0)));
+        let (d, arm) = t.turn.unwrap();
+        assert!((arm.length() - 1.0).abs() < 1e-9 && arm.dot(d).abs() < 1e-9);
+        assert!(t.request(t.angle).is_some());
+    }
+
+    #[test]
+    fn a_tool_without_an_axis_has_no_center_to_move() {
+        let (mut ws, _) = box_ring(4, 360.0);
+        ws.session.selection = vec![shapecraft_doc::Pick::Body { body: ws.session.doc.bodies[0].id }];
+        let mut t = super::super::tools::CircularPatternTool::from_selection(&ws.session).unwrap();
+        let was = t.pivot;
+        assert!(!t.set_center(glam::DVec3::ONE));
+        assert_eq!(t.pivot, was);
+    }
+
+    /// `box_ring`, its step opened with its tool, picking the center.
+    fn picking_ring() -> (Workspace, usize) {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        toggle_center_picking(&mut ws);
+        (ws, step)
+    }
+
+    fn synced(ws: &mut Workspace) {
+        for _ in 0..3 {
+            sync_circular_step(ws);
+        }
+    }
+
+    #[test]
+    fn a_picked_center_goes_into_the_step_and_picking_stays_on() {
+        let (mut ws, step) = picking_ring();
+        assert!(ring_tool(&ws).picking_center);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        synced(&mut ws);
+        let p = step_params(&ws, step);
+        assert!(same_value(&p["origin"], &json!([10.0, 0.0, 0.0])) && same_value(&p["axis"], &json!([0.0, 0.0, 1.0])), "{p}");
+        assert_eq!(p["count"], json!(4));
+        let t = ring_tool(&ws);
+        assert!(t.picking_center, "the rebuilt tool is still picking");
+        assert_eq!(t.pivot, glam::DVec3::new(10.0, 0.0, 0.0));
+        toggle_center_picking(&mut ws);
+        assert!(!ring_tool(&ws).picking_center);
+    }
+
+    #[test]
+    fn a_center_picked_on_a_pattern_about_an_edge_keeps_the_edges_direction() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "About an edge");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        // An upright edge of the box.
+        let edge = (0..s.kernel.edge_count(&shape).unwrap())
+            .find(|e| s.kernel.axis_of(&shape, shapecraft_kernel::SubShape::Edge(*e)).ok().flatten().is_some_and(|a| a.dir.z.abs() > 0.99))
+            .unwrap();
+        s.execute("pattern_circular", &json!({"items": [body.0], "about": {"body": body.0, "edge": edge}, "count": 4})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        let dir = ring_tool(&ws).turn.unwrap().0;
+        toggle_center_picking(&mut ws);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::ZERO));
+        synced(&mut ws);
+        let p = step_params(&ws, step);
+        assert!(p.get("about").is_none_or(Value::is_null), "{p}");
+        assert!(same_value(&p["origin"], &json!([0.0, 0.0, 0.0])) && same_value(&p["axis"], &json!(dir.to_array())), "{p}");
+    }
+
+    #[test]
+    fn picking_a_center_without_a_click_leaves_the_step_alone() {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        toggle_center_picking(&mut ws);
+        synced(&mut ws);
+        toggle_center_picking(&mut ws);
+        synced(&mut ws);
+        assert_eq!(step_params(&ws, step), before);
+        assert_eq!(ws.session.undo_depth(), depth);
+    }
+
+    #[test]
+    fn escape_while_picking_a_center_only_ends_the_picking() {
+        let (mut ws, step) = picking_ring();
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        synced(&mut ws);
+        ws.escape();
+        let t = ring_tool(&ws);
+        assert!(!t.picking_center && t.step.is_some() && ws.history.open == Some(step));
+        assert!(same_value(&step_params(&ws, step)["origin"], &json!([10.0, 0.0, 0.0])));
+    }
+
+    /// A Ø40 × 30 cylinder with a 3 × 2 × 20 rib on its +X side: (session, body, rib faces, cylinder volume, rib volume).
+    fn ribbed_cylinder() -> (shapecraft_engine::Session, ItemId, Vec<u32>, f64, f64) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ribbed");
+        s.execute("primitive", &json!({"kind": "cylinder", "diameter": 40, "height": 30})).unwrap();
+        let cyl = s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
+        s.execute("primitive", &json!({"kind": "box", "at": [20.5, 0, 5], "length": 3, "width": 2, "height": 20})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+        s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        let rib: Vec<u32> = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][0].as_f64().is_some_and(|x| x > 19.0))
+            .map(|f| f["face"].as_u64().unwrap() as u32)
+            .collect();
+        let r = s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume - cyl;
+        let body = s.doc.bodies[0].id;
+        (s, body, rib, cyl, r)
+    }
+
+    /// The rib repeated 6 times round the cylinder's axis, as one faces step: (workspace, step, body, rib faces,
+    /// cylinder volume, rib volume).
+    fn rib_ring() -> (Workspace, usize, ItemId, Vec<u32>, f64, f64) {
+        let (mut s, body, rib, cyl, r) = ribbed_cylinder();
+        s.execute("pattern_circular", &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step, body, rib, cyl, r)
+    }
+
+    fn step_params(ws: &Workspace, step: usize) -> Value {
+        ws.session.all_steps()[step].entries[0].params.clone()
+    }
+
+    fn circular_tool(ws: &Workspace) -> super::super::tools::CircularPatternTool {
+        if let Tool::CircularPattern(t) = &ws.tool { Some(t.clone()) } else { None }.unwrap()
+    }
+
+    fn circular_slot(label: &str) -> Slot {
+        *step_picks::slots("pattern_circular").iter().find(|s| s.label == label).unwrap()
+    }
+
+    #[test]
+    fn a_circular_pattern_step_reopens_its_tool() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = circular_tool(&ws);
+        assert_eq!((t.count, t.items.len(), t.angle), (6, 1, 360.0));
+        assert_eq!(t.step.map(|s| s.0), Some(step));
+        assert!(t.about.is_some() && t.faces.is_none());
+
+        let (mut ws, step, body, rib, ..) = rib_ring();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = circular_tool(&ws);
+        assert_eq!(t.faces, Some((body, rib)));
+        assert!(t.items.is_empty() && t.about.is_some() && t.step.is_some());
+    }
+
+    #[test]
+    fn the_history_card_edits_the_pattern_in_place() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        apply(&mut ws, Source::Step(step), "count", json!(12.0));
+        assert_eq!(step_params(&ws, step)["count"], json!(12));
+        assert_eq!(ws.session.all_steps().iter().filter(|h| h.kind == "pattern_circular").count(), 1);
+        assert_eq!(ws.session.doc.bodies.len(), 12);
+
+        let (mut ws, step, _, _, cyl, r) = rib_ring();
+        ws.open_history_step(step);
+        apply(&mut ws, Source::Step(step), "count", json!(12.0));
+        assert_eq!(step_params(&ws, step)["count"], json!(12));
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+        assert!((step_volume(&ws) - (cyl + 12.0 * r)).abs() < 1e-6 * cyl, "{} vs {}", step_volume(&ws), cyl + 12.0 * r);
+    }
+
+    #[test]
+    fn spacing_round_trips_through_the_history_card() {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        apply(&mut ws, Source::Step(step), "spacing", json!("spacing"));
+        assert_eq!(step_params(&ws, step)["angle"], json!(360.0), "the total stays");
+        assert_eq!(card_value(&ws, step, "angle"), Some(90.0));
+        apply(&mut ws, Source::Step(step), "angle", json!(60.0));
+        assert_eq!(step_params(&ws, step)["angle"], json!(180.0), "60 × 3");
+        assert_eq!(card_value(&ws, step, "angle"), Some(60.0));
+        apply(&mut ws, Source::Step(step), "spacing", json!("total"));
+        assert_eq!(card_value(&ws, step, "angle"), Some(180.0));
+    }
+
+    #[test]
+    fn repicking_faces_clears_bodies_on_the_step() {
+        let (mut s, body, rib, cyl, r) = ribbed_cylinder();
+        s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        let other = s.doc.bodies[1].id;
+        s.execute("pattern_circular", &json!({"items": [other.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_picks::begin(&mut ws, step, circular_slot("Faces"), serde_json::Map::new());
+        for &face in &rib {
+            step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body, face }));
+        }
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert!(ws.session.all_steps()[step].error.is_none(), "{:?}", ws.session.all_steps()[step].error);
+        assert_eq!(p["faces"], json!(rib), "{p}");
+        assert!(p.get("items").is_none(), "{p}");
+        let ribbed = ws.session.kernel.mass_props(&ws.session.doc.body(body).unwrap().shape).unwrap().volume;
+        assert!((ribbed - (cyl + 6.0 * r)).abs() < 1e-6 * cyl);
+    }
+
+    #[test]
+    fn a_faces_step_card_has_no_result_row() {
+        let (ws, step, _, rib, ..) = rib_ring();
+        let (title, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(title.contains("Pattern - Circular"), "{title}");
+        let labels: Vec<(&str, Option<usize>)> = rows
+            .iter()
+            .map(|r| match r {
+                Row::Picks(l, _, n) => (*l, Some(*n)),
+                Row::Switch(l, ..) | Row::Segments(l, ..) | Row::Choice(l, ..) | Row::Number(l, ..) | Row::List(l, ..) => (*l, None),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Bodies", Some(0)),
+                ("Faces", Some(rib.len())),
+                ("Center", Some(1)),
+                ("Angle Type", None),
+                ("Angle", None),
+                ("Orientation", None),
+                ("Quantity", None)
+            ]
+        );
+        let (ws, step) = box_ring(6, 360.0);
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows.first(), Some(Row::Picks("Bodies", _, 1))));
+        assert!(matches!(rows.last(), Some(Row::Segments("Result", ..))));
+    }
+
+    /// Return on an opened step's tool changes that step; no second pattern is made.
+    #[test]
+    fn return_on_an_opened_pattern_edits_its_step() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        ws.tool = Tool::CircularPattern(super::super::tools::CircularPatternTool { count: 8, ..circular_tool(&ws) });
+        ws.commit_tool();
+        assert_eq!(step_params(&ws, step)["count"], json!(8));
+        assert_eq!(ws.session.all_steps().iter().filter(|h| h.kind == "pattern_circular").count(), 1);
+        assert_eq!(ws.session.doc.bodies.len(), 8);
+        assert_eq!(ws.tool.opened_step().map(|s| s.0), Some(step), "its tool stays");
+        apply(&mut ws, Source::Step(step), "count", json!(10.0));
+        ws.commit_tool();
+        assert_eq!(step_params(&ws, step)["count"], json!(10), "Return keeps the card's count");
+    }
+
+    /// Changes made on an opened step's canvas tool reach the step at once, with nothing typed; Done keeps them.
+    #[test]
+    fn canvas_changes_on_an_opened_pattern_reach_its_step() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let depth = ws.session.undo_depth();
+        ws.badge_pick(super::super::badges::Badge::Orientation, 0);
+        sync_circular_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["orientation"], json!("uniform"), "the badge reaches the step");
+        ws.tool = Tool::CircularPattern(super::super::tools::CircularPatternTool { count: 8, ..circular_tool(&ws) });
+        ws.press_done();
+        assert_eq!(step_params(&ws, step)["count"], json!(8), "Done keeps the count");
+        assert_eq!(step_params(&ws, step)["orientation"], json!("uniform"));
+        assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none());
+        assert_eq!(ws.session.doc.bodies.len(), 8);
+        assert_eq!(ws.session.all_steps().iter().filter(|h| h.kind == "pattern_circular").count(), 1);
+
+        // Cancel goes back to how the step was when it opened.
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        ws.tool = Tool::CircularPattern(super::super::tools::CircularPatternTool { count: 4, ..circular_tool(&ws) });
+        sync_circular_step(&mut ws);
+        assert_eq!(ws.session.doc.bodies.len(), 4);
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        assert_eq!(step_params(&ws, step)["count"], json!(8));
+        assert!(ws.session.undo_depth() >= depth);
+    }
+
+    /// An undo while the step is open moves its tool back rather than being written over.
+    #[test]
+    fn an_undo_on_an_opened_pattern_moves_its_tool() {
+        let (mut ws, step) = box_ring(6, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        ws.tool = Tool::CircularPattern(super::super::tools::CircularPatternTool { count: 8, ..circular_tool(&ws) });
+        sync_circular_step(&mut ws);
+        let _ = ws.run("undo", json!({}));
+        sync_circular_step(&mut ws);
+        assert_eq!((circular_tool(&ws).count, step_params(&ws, step)["count"].clone()), (6, json!(6)));
+        sync_circular_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["count"], json!(6), "it stays undone");
+    }
+
+    /// Opening a step whose count is a variable changes nothing: no edit, no undo step, the expression kept.
+    #[test]
+    fn opening_a_pattern_with_an_expression_count_leaves_it_be() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Expression count");
+        s.execute("set_variable", &json!({"name": "n", "value": "6"})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("pattern_circular", &json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": "n"})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(circular_tool(&ws).count, 6);
+        for _ in 0..3 {
+            sync_circular_step(&mut ws);
+        }
+        ws.press_done();
+        assert_eq!(step_params(&ws, step), before);
+        assert_eq!(ws.session.undo_depth(), depth);
+    }
+
+    /// A Spacing ring: 4 copies of a box round Z over `angle` (the whole spread), its step opened. Returns the step.
+    fn spacing_ring(angle: f64) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Spacing count");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let ring = json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "angle": angle, "spacing": true});
+        s.execute("pattern_circular", &ring).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        (ws, step)
+    }
+
+    /// Spacing on, 4 over 240° (80° apart): Quantity 3 from the card keeps 80° apart, so the spread is 160°. A full
+    /// circle of 4 (90° apart) made 3 keeps 90° too: 180°.
+    #[test]
+    fn a_card_quantity_on_a_spacing_pattern_keeps_the_spacing() {
+        for (angle, total) in [(240.0, 160.0), (360.0, 180.0)] {
+            let (mut ws, step) = spacing_ring(angle);
+            let depth = ws.session.undo_depth();
+            apply(&mut ws, Source::Step(step), "count", json!(3.0));
+            for _ in 0..3 {
+                sync_circular_step(&mut ws);
+            }
+            let p = step_params(&ws, step);
+            assert_eq!((p["count"].clone(), p["angle"].as_f64()), (json!(3), Some(total)), "{p}");
+            assert_eq!(ws.session.undo_depth(), depth + 1, "one edit");
+        }
+    }
+
+    /// Quantity from the card and from the canvas tool make the same step.
+    #[test]
+    fn a_spacing_quantity_from_the_card_and_the_canvas_agree() {
+        for angle in [240.0, 360.0] {
+            let (mut card, step) = spacing_ring(angle);
+            apply(&mut card, Source::Step(step), "count", json!(3.0));
+            sync_circular_step(&mut card);
+            let (mut canvas, _) = spacing_ring(angle);
+            canvas.tool = Tool::CircularPattern(super::super::tools::CircularPatternTool { count: 3, ..circular_tool(&canvas) });
+            sync_circular_step(&mut canvas);
+            let (a, b) = (step_params(&card, step), step_params(&canvas, step));
+            for key in CIRCULAR_KEYS {
+                assert!(same_circular(key, a.get(*key), b.get(*key)), "{key}: card {a}, canvas {b}");
+            }
+        }
+    }
+
+    /// Three 20 × 20 × 10 posts at +X, +Y and −X and a block standing 2 mm into the first, patterned four times
+    /// about Z with `result`: one copy lands in the second post, one in the third. (workspace, step, [a, b, c, block])
+    fn posts(result: &str) -> (Workspace, usize, [ItemId; 4]) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Posts");
+        let mut ids = Vec::new();
+        for (lo, hi) in [([10, -10], [30, 10]), ([-10, 10], [10, 30]), ([-30, -10], [-10, 10]), ([28, -2], [32, 2])] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": lo, "opposite": hi})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            ids.push(s.doc.bodies.last().unwrap().id);
+        }
+        // The last extrude left its cap picked; the pattern is of the block alone.
+        s.selection.clear();
+        let ring = json!({"items": [ids[3].0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": result});
+        s.execute("pattern_circular", &ring).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        (ws, step, [ids[0], ids[1], ids[2], ids[3]])
+    }
+
+    /// With Union, Intersect or Subtract the card names the bodies the copies went into, under a Result row that
+    /// says which it is.
+    #[test]
+    fn a_combining_circular_pattern_card_names_the_bodies_it_works_on() {
+        for (result, label, name) in
+            [("union", "Union With", "Union"), ("intersect", "Intersect With", "Intersect"), ("subtract", "Subtract From", "Subtract")]
+        {
+            let (ws, step, [_, b, c, _]) = posts(result);
+            let (_, rows, _) = step_rows(&ws, step).unwrap();
+            let Some(Row::Segments("Result", sub, icons_, lit, "result", values)) = rows.get(rows.len() - 2) else {
+                panic!("{result}: no Result row before the last")
+            };
+            assert_eq!(*sub, name);
+            assert_eq!(*values, ["new", "union", "intersect", "subtract"]);
+            assert_eq!(*icons_, [Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract]);
+            assert_eq!(values[*lit], result);
+            assert!(matches!(rows.last(), Some(Row::Picks(l, "body", 2)) if *l == label), "{result}");
+            assert_eq!(cut_list(&ws, step), Some(vec![b, c]));
+        }
+        let (ws, step) = box_ring(6, 360.0);
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows.last(), Some(Row::Segments("Result", "New Body", ..))));
+    }
+
+    /// Edit... on the row picks the bodies again; they stay when the Result changes.
+    #[test]
+    fn a_circular_pattern_card_picks_its_target_bodies() {
+        let (mut ws, step, [_, b, c, _]) = posts("subtract");
+        cut_begin(&mut ws, step, true);
+        cut_done(&mut ws, step);
+        assert!(ws.cut_edit.is_some(), "an empty list is refused");
+        ws.cut_edit.as_mut().unwrap().1.push(b);
+        cut_done(&mut ws, step);
+        assert!(ws.cut_edit.is_none());
+        assert_eq!(cut_list(&ws, step), Some(vec![b]));
+        let volume = |ws: &Workspace, id: ItemId| ws.session.kernel.mass_props(&ws.session.doc.body(id).unwrap().shape).unwrap().volume;
+        assert!((volume(&ws, c) - 4000.0).abs() < 1e-6, "the third post is no longer cut");
+        assert!((volume(&ws, b) - 3920.0).abs() < 1e-6);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["from"], json!([b.0]));
+        apply(&mut ws, Source::Step(step), "result", json!("union"));
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows.last(), Some(Row::Picks("Union With", "body", 1))));
+        assert_eq!(cut_list(&ws, step), Some(vec![b]));
+    }
+
+    /// A pattern that touched no other body lists its own body; Edit... then Done with nothing changed keeps it.
+    #[test]
+    fn confirming_a_lone_patterns_own_body_changes_nothing() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lone");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [28, -2], "opposite": [32, 2]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let block = s.doc.bodies[0].id;
+        s.selection.clear();
+        s.execute("pattern_circular", &json!({"items": [block.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": "union"}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        assert_eq!(cut_list(&ws, step), Some(vec![block]));
+        cut_begin(&mut ws, step, false);
+        cut_done(&mut ws, step);
+        let volume = ws.session.kernel.mass_props(&ws.session.doc.body(block).unwrap().shape).unwrap().volume;
+        assert!((volume - 640.0).abs() < 1e-6, "{volume}");
+    }
+
+    /// The × on one body's chip lets go of that body; on the last one it starts the picking over.
+    #[test]
+    fn a_circular_pattern_card_lets_go_of_one_target_body() {
+        let (mut ws, step, [_, b, c, _]) = posts("subtract");
+        target_drop(&mut ws, step, 0);
+        assert_eq!(cut_list(&ws, step), Some(vec![c]));
+        let volume = |ws: &Workspace, id: ItemId| ws.session.kernel.mass_props(&ws.session.doc.body(id).unwrap().shape).unwrap().volume;
+        assert!((volume(&ws, b) - 4000.0).abs() < 1e-6, "the second post is whole again");
+        assert!((volume(&ws, c) - 3920.0).abs() < 1e-6);
+        target_drop(&mut ws, step, 0);
+        assert_eq!(ws.cut_edit, Some((step, Vec::new())));
+        assert!((volume(&ws, c) - 3920.0).abs() < 1e-6, "nothing changes until Done");
+    }
+
+    /// A step written with the older `"merge": true` reads as Union.
+    #[test]
+    fn a_merge_step_reads_as_union() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Merge ring");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("pattern_circular", &json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "merge": true}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert_eq!(step_circular(&ws, step).map(|p| p.result), Some("union"));
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(circular_tool(&ws).result, "union");
+    }
+
+    /// A step that ran on the selection (no `items`, no `body`/`faces`) reopens its tool and shows its body; a
+    /// faces step logged the same way shows no bodies.
+    #[test]
+    fn a_step_made_from_the_selection_reopens_its_tool() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Selected ring");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.selection = vec![shapecraft_doc::Pick::Body { body }];
+        s.execute("pattern_circular", &json!({"origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let h = ws.session.all_steps()[step].clone();
+        assert_eq!(step_picks::picks(&h, &circular_slot("Bodies")).len(), 1);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(circular_tool(&ws).items, vec![body]);
+
+        let (mut s, body, rib, ..) = ribbed_cylinder();
+        s.selection = rib.iter().map(|&face| shapecraft_doc::Pick::Face { body, face }).collect();
+        s.execute("pattern_circular", &json!({"origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let h = ws.session.all_steps()[step].clone();
+        assert_eq!(step_picks::picks(&h, &circular_slot("Bodies")).len(), 0);
+        assert_eq!(step_picks::picks(&h, &circular_slot("Faces")).len(), rib.len());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(circular_tool(&ws).faces, Some((body, rib)));
+    }
+
+    /// Faces picked again with the step open, then undone: it stays undone.
+    #[test]
+    fn undoing_a_faces_repick_with_the_step_open_stays_undone() {
+        let (mut s, body, rib, ..) = ribbed_cylinder();
+        s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        let other = s.doc.bodies[1].id;
+        s.execute("pattern_circular", &json!({"items": [other.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        // Picking from the card takes over from the canvas tool, as the card does.
+        ws.tool = Tool::Idle;
+        step_picks::begin(&mut ws, step, circular_slot("Faces"), serde_json::Map::new());
+        for &face in &rib {
+            step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body, face }));
+        }
+        step_picks::end(&mut ws, true);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        assert!(circular_tool(&ws).faces.is_some());
+        let _ = ws.run("undo", json!({}));
+        for _ in 0..3 {
+            sync_circular_step(&mut ws);
+        }
+        let p = step_params(&ws, step);
+        assert_eq!(p["items"], json!([other.0]), "{p}");
+        assert!(p.get("faces").is_none(), "{p}");
+        assert_eq!(circular_tool(&ws).items, vec![other]);
+    }
+
+    /// An axis the step can't take is tried once; the tool goes back to the step's axis.
+    #[test]
+    fn a_refused_axis_on_the_opened_tool_is_tried_once() {
+        let (mut ws, step, ..) = rib_ring();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        let mut t = circular_tool(&ws);
+        assert!(t.set_about(&ws.session, super::super::tools::CircularAxis::Free(glam::DVec3::ZERO, glam::DVec3::X)));
+        ws.tool = Tool::CircularPattern(t);
+        sync_circular_step(&mut ws);
+        assert!(ws.toasts.iter().any(|t| t.text.contains("pick the whole feature")));
+        assert_eq!(step_params(&ws, step), before);
+        assert_eq!(circular_tool(&ws).about, Some(super::super::tools::CircularAxis::Free(glam::DVec3::ZERO, glam::DVec3::Z)));
+        ws.toasts.clear();
+        for _ in 0..3 {
+            sync_circular_step(&mut ws);
+        }
+        assert!(ws.toasts.is_empty(), "not tried again");
+        assert_eq!((step_params(&ws, step), ws.session.undo_depth()), (before, depth));
+    }
+
+    /// Ruling: the faces picked again leave the rib short a side: the step can't take them and stays as it was.
+    #[test]
+    fn a_failing_card_edit_leaves_the_step_as_it_was() {
+        let (mut ws, step, body, rib, ..) = rib_ring();
+        ws.open_history_step(step);
+        let before = step_params(&ws, step);
+        let volume = step_volume(&ws);
+        step_picks::begin(&mut ws, step, circular_slot("Faces"), serde_json::Map::new());
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body, face: rib[0] }));
+        step_picks::end(&mut ws, true);
+        assert_eq!(step_params(&ws, step), before);
+        assert!(ws.session.all_steps()[step].error.is_none());
+        assert!((step_volume(&ws) - volume).abs() < 1e-9);
+        assert!(
+            ws.toasts.iter().any(|t| t.text.contains("pick the whole feature")),
+            "{:?}",
+            ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
     }
 }

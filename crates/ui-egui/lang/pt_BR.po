@@ -1336,10 +1336,6 @@ msgstr "Clique em um canto e depois no oposto"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "Clique em um canto e depois no oposto. Digite para definir o tamanho"
 
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
-msgstr "Clique nos corpos a cortar e depois em Concluído"
-
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -5140,10 +5136,6 @@ msgstr "Escolher e pressionar. Passar por cima ilumina o que um toque escolhe."
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "Escolha pelo menos um"
-
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
-msgstr "Escolha ao menos um corpo para cortar"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"

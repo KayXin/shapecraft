@@ -1336,10 +1336,6 @@ msgstr "Щёлкните один угол, затем противополож�
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "Щёлкните один угол, затем противоположный. Введите число, чтобы задать размер"
 
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
-msgstr "Щёлкните тела для вырезания, затем «Готово»"
-
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -5140,10 +5136,6 @@ msgstr "Выбирать и нажимать. При наведении подс
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "Выберите хотя бы один"
-
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
-msgstr "Выберите хотя бы одно тело"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"

@@ -18,6 +18,10 @@ const UNDO_FLASH_PEAK: f32 = 0.55;
 const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 /// A hovered History step's faces: matched to the reference's look (faces × about 0.77 / 0.84 / 0.73).
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
+/// The copies a hovered circular pattern step joined onto other bodies.
+const STEP_FAINT: Rgba = Rgba(12, 60, 0, 20);
+/// How see-through the bodies a hovered Intersect pattern worked on show, as they were before it.
+const STEP_WAS_ALPHA: u8 = 18;
 
 /// Pieces being aligned: see-through teal (as observed).
 pub(super) const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
@@ -57,6 +61,11 @@ impl Workspace {
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
+            // A circular pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
+            // were, in their grey.
+            out.push(Overlay::Fill { tris: look.faint.clone(), color: STEP_FAINT });
+            let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
+            out.push(Overlay::Fill { tris: look.was.clone(), color: grey.with_alpha(STEP_WAS_ALPHA) });
             out.extend(look.outline.iter().map(|[a, b]| Overlay::Line { a: *a, b: *b, color: Rgba::hex(0x000000), width: 1.0 }));
         } else if let Some((step, _)) = look
             && let Some(meshes) = self.session.step_result(step).or_else(|| self.history.touched_now(step, &self.session.doc))
@@ -768,6 +777,7 @@ impl Workspace {
                 t.overlays(&mut out);
             }
         }
+        self.circular_copy_overlays(&mut out);
         self.section_cap_overlays(&mut out, self.camera.world_per_pixel(self.size().y));
         out
     }
@@ -827,6 +837,13 @@ impl Workspace {
         }
         if let Some((body, _)) = self.growing_face() {
             return vec![(body, Rgba(grey.0, grey.1, grey.2, 150))];
+        }
+        // A running circular pattern set to Intersect: the bodies it works on see-through, the pieces left of them
+        // in the copies' colour.
+        if let Some((_, color)) = self.circular_tinted().filter(|(t, _)| t.result == "intersect") {
+            let shown = self.shown_doc();
+            let worked = self.session.doc.bodies.iter().map(|b| b.id).filter(|b| shown.body(Self::before_id(*b)).is_some());
+            return worked.flat_map(|b| [(Self::before_id(b), Rgba(grey.0, grey.1, grey.2, 45)), (b, color)]).collect();
         }
         // A profile pulled out into a new body: that body in plain grey, a little see-through, so its sketch shows
         // inside it.

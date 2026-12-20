@@ -893,6 +893,55 @@ mod tests {
         assert!(t.request(t.angle).is_none() && !t.ready());
     }
 
+    /// Picked faces of one body go around on their own: the request names the body and faces, never items.
+    #[test]
+    fn a_circular_pattern_of_picked_faces_sends_the_faces() {
+        let mut ws = patterning();
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Face { body, face: 0 }, Pick::Face { body, face: 1 }];
+        ws.start_tool(super::super::toolbar::ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        assert!(t.items.is_empty());
+        assert_eq!(t.faces, Some((body, vec![0, 1])));
+        let mut t = t.clone();
+        let n = ws.session.kernel.edge_count(&ws.session.doc.body(body).unwrap().shape).unwrap() as u32;
+        assert!((0..n).any(|e| t.set_about(&ws.session, tools::CircularAxis::Topo(Pick::Edge { body, edge: e }))));
+        let (_, v) = t.request(360.0).unwrap();
+        assert_eq!(v["body"], serde_json::json!(body.0));
+        assert_eq!(v["faces"], serde_json::json!([0, 1]));
+        assert!(v.get("items").is_none() && v.get("result").is_none(), "{v}");
+    }
+
+    /// A Circular Pattern that was made leaves nothing picked.
+    #[test]
+    fn a_made_circular_pattern_leaves_nothing_picked() {
+        let mut ws = patterning();
+        ws.start_tool(super::super::toolbar::ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        let body = t.items[0];
+        let n = ws.session.kernel.edge_count(&ws.session.doc.body(body).unwrap().shape).unwrap();
+        let mut t = t.clone();
+        assert!((0..n).any(|e| t.set_about(&ws.session, tools::CircularAxis::Topo(Pick::Edge { body, edge: e }))));
+        ws.tool = Tool::CircularPattern(t);
+        assert!(!ws.session.selection.is_empty());
+        ws.commit_tool();
+        assert!(matches!(ws.tool, Tool::Idle), "the pattern was made: {:?}", ws.tool);
+        assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+    }
+
+    /// Spacing is logged with the step, with the whole spread as the angle.
+    #[test]
+    fn spacing_is_logged_with_the_pattern() {
+        let mut ws = patterning();
+        ws.start_tool(super::super::toolbar::ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        t.set_axis(glam::DVec3::Z, glam::DVec3::X);
+        t.spacing = true;
+        let (_, v) = t.request(40.0).unwrap();
+        assert_eq!(v["spacing"], serde_json::json!(true));
+        assert_eq!(v["angle"], serde_json::json!(t.total_angle(40.0)));
+    }
+
     /// #6: a quantity must be a whole number of 2 to 500; a bad one keeps the box open with the reason.
     #[test]
     fn a_bad_quantity_keeps_the_box_open() {

@@ -67,11 +67,16 @@ pub struct HistoryUi {
 }
 
 /// How a hovered step that took material away is shown (as observed): the faces it made green, what it took a
-/// dark see-through ghost.
+/// dark see-through ghost. A circular pattern: its copies green (joined on: only faintly), the bodies it repeated
+/// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
     pub gone: Vec<[glam::DVec3; 3]>,
+    /// Drawn like `made`, much fainter.
+    pub faint: Vec<[glam::DVec3; 3]>,
+    /// Bodies as they were before the step, drawn in their grey, see-through.
+    pub was: Vec<[glam::DVec3; 3]>,
     /// The edges of the solid a step made, drawn over everything like its faces.
     pub outline: Vec<[glam::DVec3; 2]>,
 }
@@ -102,9 +107,57 @@ fn to_triangle(p: glam::DVec3, t: &[glam::DVec3; 3]) -> f64 {
     seg(a, b).min(seg(b, c)).min(seg(c, a))
 }
 
+/// A circular pattern of bodies, by its Result. New Body: the copies green. Union: the copies faint. Subtract:
+/// what they cut away a dark ghost, outlined. Intersect: the bodies worked on, as they were, see-through, the
+/// pieces left of them outlined. All but New Body: the bodies repeated green. `None` for any other step, a
+/// pattern of faces, or when the models aren't kept.
+fn circular_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+    type Meshes = [std::sync::Arc<shapecraft_kernel::Mesh>];
+    let p = &s.doc.history.get(step)?.entries.iter().find(|e| e.command == "pattern_circular")?.params;
+    let copies = s.step_made(step).filter(|m| !m.is_empty())?;
+    let sources = s.step_sources(step)?;
+    let tris = |ms: &Meshes| -> Vec<[glam::DVec3; 3]> { ms.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect() };
+    let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+    let edges = |ms: &Meshes| -> Vec<[glam::DVec3; 2]> {
+        ms.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect()
+    };
+    let merged = p.get("merge").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let result = p.get("result").and_then(serde_json::Value::as_str).unwrap_or(if merged { "union" } else { "new" });
+    let mut look = StepLook::default();
+    if result == "new" {
+        look.made = tris(&copies);
+        look.outline = edges(&copies);
+        return Some(look);
+    }
+    look.made = tris(&sources);
+    look.outline = edges(&sources);
+    match result {
+        "union" => {
+            look.faint = tris(&copies);
+            look.outline.extend(edges(&copies));
+        }
+        "intersect" => {
+            let before = s.step_changed_before(step)?;
+            look.was = tris(&before);
+            look.outline.extend(edges(&before));
+            // The pieces left, inside the see-through bodies.
+            look.outline.extend(edges(&s.step_result(step)?));
+        }
+        _ => {
+            let cut = s.step_removed(step)?;
+            look.gone = tris(&cut);
+            look.outline.extend(edges(&cut));
+        }
+    }
+    Some(look)
+}
+
 /// What a step took away, and the faces of its result that lie on that (the ones it made). `None` when it took
 /// nothing away, so the step's whole result is shown.
 pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+    if let Some(look) = circular_look(s, step) {
+        return Some(look);
+    }
     let removed = s.step_removed(step)?;
     let gone: Vec<[glam::DVec3; 3]> = removed.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
     if gone.is_empty() {
@@ -114,7 +167,7 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
         let made: Vec<[glam::DVec3; 3]> = solid.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect();
         let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
         let outline = solid.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect();
-        return (!made.is_empty()).then_some(StepLook { made, gone, outline });
+        return (!made.is_empty()).then_some(StepLook { made, gone, outline, ..Default::default() });
     }
     let (lo, hi) =
         gone.iter().flatten().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
@@ -136,7 +189,7 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
             best.into_iter().filter(|(_, (_, mid))| gone.iter().any(|t| to_triangle(*mid, t) < tol)).map(|(f, _)| f).collect();
         made.extend(triangles(&m).filter(|(k, _)| m.triangle_faces.get(*k).is_some_and(|f| new.contains(f))).map(|(_, t)| t));
     }
-    Some(StepLook { made, gone, outline: Vec::new() })
+    Some(StepLook { made, gone, ..Default::default() })
 }
 
 impl Workspace {
@@ -224,14 +277,15 @@ impl Workspace {
     }
 }
 
-/// Whether `at` lies on what step `step` shows green: the faces it made, else its whole result. A step that shows
-/// nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
+/// Whether `at` lies on what step `step` shows: the faces it made (a circular pattern: its copies, what it cut and
+/// the bodies it worked on too), else its whole result. A step that shows nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
 pub(crate) fn on_step(ws: &mut Workspace, step: usize, at: glam::DVec3) -> bool {
     let rev = ws.session.content_revision;
     if ws.history.removed.as_ref().is_none_or(|(s, r, _)| *s != step || *r != rev) {
         ws.history.removed = Some((step, rev, step_look(&ws.session, step).unwrap_or_default()));
     }
-    let made = ws.history.removed.as_ref().map(|(.., l)| l.made.clone()).filter(|m| !m.is_empty());
+    let shown = |l: &StepLook| -> Vec<[glam::DVec3; 3]> { [&l.made, &l.faint, &l.was, &l.gone].into_iter().flatten().copied().collect() };
+    let made = ws.history.removed.as_ref().map(|(.., l)| shown(l)).filter(|m| !m.is_empty());
     let tris: Vec<[glam::DVec3; 3]> = made.unwrap_or_else(|| {
         ws.session.step_result(step).unwrap_or_default().iter().flat_map(|m| triangles(m).map(|(_, t)| t).collect::<Vec<_>>()).collect()
     });
@@ -1795,6 +1849,155 @@ mod look_tests {
         assert_ne!(ws.session.revision, rev, "a selection step");
         refresh(&mut ws);
         assert_eq!(ws.history.removed.as_ref().map(|(_, _, l)| l.made.as_ptr()), first, "kept, not made again");
+    }
+
+    /// A 4 × 4 × 10 block at x 28..32 patterned 4 times round Z, one of its copies landing in a 20 × 20 × 10 post;
+    /// `result` is merged into the pattern's parameters. Returns the pattern's step.
+    fn ring(result: serde_json::Value) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ring");
+        s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+        let block = s.doc.bodies[0].id;
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 20, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        let mut p = json!({"items": [block.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4});
+        for (k, v) in result.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("pattern_circular", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        (ws, step)
+    }
+
+    fn look(ws: &Workspace) -> &StepLook {
+        &ws.history.removed.as_ref().unwrap().2
+    }
+
+    #[test]
+    fn a_circular_pattern_step_looks_its_result() {
+        for (result, faint, gone, was) in [
+            ("new", false, false, false),
+            ("union", true, false, false),
+            ("subtract", false, true, false),
+            ("intersect", false, false, true),
+        ] {
+            let (mut ws, step) = ring(json!({"result": result}));
+            ws.history.open = Some(step);
+            refresh(&mut ws);
+            let l = look(&ws);
+            assert!(!l.made.is_empty() && !l.outline.is_empty(), "{result}");
+            assert_eq!(!l.faint.is_empty(), faint, "{result}: faint");
+            assert_eq!(!l.gone.is_empty(), gone, "{result}: gone");
+            assert_eq!(!l.was.is_empty(), was, "{result}: was");
+            // New Body leaves the block as it is: nothing is drawn over it.
+            if result == "new" {
+                let drawn = [&l.made, &l.faint, &l.was, &l.gone];
+                assert!(drawn.into_iter().flatten().flatten().all(|p| p.x < 28.0), "{result}: the block is left alone");
+            }
+            // What Subtract cut out of the post is outlined too, away from the block.
+            if result == "subtract" {
+                assert!(l.outline.iter().flatten().any(|p| p.x < 20.0), "the cut is outlined");
+            }
+            // The piece Intersect left of the post (x -2..2, y 28..30) keeps its edges inside the see-through post.
+            if result == "intersect" {
+                let corner = |p: &glam::DVec3| (p.x - 2.0).abs() < 1e-3 && (p.y - 28.0).abs() < 1e-3;
+                assert!(l.outline.iter().flatten().any(corner), "the piece left is outlined");
+            }
+            let (lo, hi) = made_x_range(&ws);
+            if result == "new" {
+                // The three copies, not the block at x 28..32.
+                assert!(lo < 0.0 && hi < 28.0, "{result}: {lo}..{hi}");
+            } else {
+                // Only the patterned block goes green.
+                assert!(lo >= 28.0 - 1e-3 && hi <= 32.0 + 1e-3, "{result}: {lo}..{hi}");
+            }
+        }
+    }
+
+    /// A click counts as on the step where any of its look is: the copy joined on, the notch cut, the body as it was.
+    #[test]
+    fn a_click_on_what_a_circular_pattern_changed_is_on_its_step() {
+        // The copy turned a quarter sits at x -2..2, y 28..32; the post ends at y 30 and is 10 high.
+        for (result, at) in [("union", [0.0, 32.0, 5.0]), ("subtract", [0.0, 28.0, 5.0]), ("intersect", [5.0, 15.0, 10.0])] {
+            let (mut ws, step) = ring(json!({"result": result}));
+            assert!(on_step(&mut ws, step, glam::DVec3::from(at)), "{result}");
+            assert!(!on_step(&mut ws, step, glam::DVec3::new(0.0, 0.0, 50.0)), "{result}: nowhere near");
+        }
+    }
+
+    #[test]
+    fn a_hovered_circular_pattern_step_looks_as_it_does_open() {
+        let (mut ws, step) = ring(json!({"result": "subtract"}));
+        ws.history.open = Some(step);
+        refresh(&mut ws);
+        let sizes = |ws: &Workspace| (look(ws).made.len(), look(ws).gone.len(), look(ws).outline.len());
+        let open = sizes(&ws);
+        ws.history.open = None;
+        ws.history.hovered = Some((step, ws.now));
+        ws.history.removed = None;
+        refresh(&mut ws);
+        assert_eq!(sizes(&ws), open);
+    }
+
+    #[test]
+    fn a_merged_circular_pattern_looks_like_union() {
+        let (mut ws, step) = ring(json!({"merge": true}));
+        ws.history.open = Some(step);
+        refresh(&mut ws);
+        assert!(!look(&ws).faint.is_empty() && look(&ws).gone.is_empty());
+    }
+
+    /// A bar cut by its own copy, no other body reached: the bar is both what is patterned and what is cut.
+    #[test]
+    fn a_circular_pattern_cutting_its_own_body_still_has_a_look() {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Bar");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 12, "width": 4, "height": 10})).unwrap();
+        let bar = s.doc.bodies[0].id;
+        let p = json!({"items": [bar.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 2, "angle": 90, "result": "subtract"});
+        s.execute("pattern_circular", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws.history.open = Some(step);
+        refresh(&mut ws);
+        assert!(!look(&ws).gone.is_empty() && !look(&ws).made.is_empty());
+    }
+
+    #[test]
+    fn a_reopened_circular_pattern_gets_its_look_once_models_are_made_again() {
+        let (ws, step) = ring(json!({"result": "union"}));
+        let mut ws = reopened(ws);
+        ws.history.open = Some(step);
+        refresh_until_kept(&mut ws);
+        assert!(!look(&ws).faint.is_empty());
+    }
+
+    /// A Ø40 × 30 cylinder with a rib on its +X side, the rib's faces repeated 6 times round Z.
+    #[test]
+    fn a_circular_pattern_of_faces_goes_green_where_it_added() {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ribbed");
+        s.execute("primitive", &json!({"kind": "cylinder", "diameter": 40, "height": 30})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [20.5, 0, 5], "length": 3, "width": 2, "height": 20})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+        s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        let faces = v["bodies"][0]["faces"].as_array().unwrap();
+        let rib: Vec<u64> =
+            faces.iter().filter(|f| f["center"][0].as_f64().is_some_and(|x| x > 19.0)).map(|f| f["face"].as_u64().unwrap()).collect();
+        let body = s.doc.bodies[0].id;
+        s.execute("pattern_circular", &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let whole = s.doc.bodies[0].mesh.indices.len() / 3;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws.history.open = Some(step);
+        refresh(&mut ws);
+        let green = look(&ws).made.len();
+        assert!(green > 0 && green < whole, "the new ribs, not the whole body: {green} of {whole}");
+        assert!(!look(&ws).outline.is_empty());
     }
 
     #[test]

@@ -435,6 +435,22 @@ impl Workspace {
             }
             _ => std::borrow::Cow::Borrowed(base),
         };
+        // A circular pattern set to Intersect keeps the bodies it works on, whole and see-through, around the pieces
+        // left of them.
+        let base = match preview.filter(|_| show_uncut && self.circular_tinted().is_some_and(|(t, _)| t.result == "intersect")) {
+            Some(pieces) => {
+                let mut d = base.into_owned();
+                for old in &self.session.doc.bodies {
+                    if pieces.body(old.id).is_some_and(|b| !std::sync::Arc::ptr_eq(&b.mesh, &old.mesh)) {
+                        let mut was = old.clone();
+                        was.id = Self::before_id(old.id);
+                        d.bodies.push(was);
+                    }
+                }
+                std::borrow::Cow::Owned(d)
+            }
+            None => base,
+        };
         // The items Translate moves stay where they were too, see-through (as observed, 26.230).
         let base = match &self.tool {
             Tool::Translate { items, copy: false, .. } if show_uncut && preview.is_some() => {

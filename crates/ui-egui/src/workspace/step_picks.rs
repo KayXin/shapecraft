@@ -51,6 +51,7 @@ const fn slot(label: &'static str, noun: &'static str, key: &'static str, held: 
 const TO: Slot = slot("To Object", "item", "to", Held::Target { bodies: true });
 const START: Slot = slot("Start Plane", "item", "start_plane", Held::Target { bodies: false });
 const ITEMS: Slot = slot("Items", "body", "items", Held::Bodies);
+const AXIS: Slot = slot("Axis", "axis", "about", Held::Axis);
 
 /// The settings a step's card can pick again, in order.
 pub(super) fn slots(kind: &str) -> &'static [Slot] {
@@ -68,7 +69,12 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
     const THREAD: &[Slot] = &[slot("Faces to Thread", "face", "faces", Held::Faces)];
     const BOOLEAN: &[Slot] = &[slot("Target", "body", "target", Held::Body), slot("Tools", "body", "tools", Held::Bodies)];
     const MIRROR: &[Slot] = &[ITEMS, slot("Mirror Plane", "item", "plane", Held::Target { bodies: false })];
-    const ABOUT: &[Slot] = &[ITEMS, slot("Axis", "axis", "about", Held::Axis)];
+    const ABOUT: &[Slot] = &[ITEMS, AXIS];
+    // Bodies or faces of one body: a step has one or the other, so either may be empty.
+    const CIRCULAR: &[Slot] = &[
+        Slot { label: "Bodies", noun: "body", key: "items", held: Held::Bodies, optional: true },
+        Slot { label: "Faces", noun: "face", key: "faces", held: Held::Faces, optional: true },
+    ];
     const MOVED: &[Slot] = &[ITEMS];
     const ALIGN: &[Slot] = &[
         slot("Face to Align", "item", "from", Held::Target { bodies: false }),
@@ -97,7 +103,8 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         "thread" => THREAD,
         "union" | "subtract" | "intersect" => BOOLEAN,
         "mirror" => MIRROR,
-        "rotate" | "pattern_circular" => ABOUT,
+        "rotate" => ABOUT,
+        "pattern_circular" => CIRCULAR,
         "translate" | "scale" | "pattern" | "split_body" => MOVED,
         "align" => ALIGN,
         "project_edge" => PROJECT,
@@ -119,7 +126,7 @@ fn num(v: Option<&Value>) -> Option<u32> {
 }
 
 /// The picks one entry of a parameter stands for.
-fn entry(v: &Value) -> Vec<Pick> {
+pub(super) fn entry(v: &Value) -> Vec<Pick> {
     let id = |k: &str| v.get(k).and_then(Value::as_u64).map(ItemId);
     let many = |one: &str, all: &str| -> Vec<u32> {
         match v.get(all).and_then(Value::as_array) {
@@ -197,6 +204,14 @@ pub(super) fn picks(step: &HistoryStep, slot: &Slot) -> Vec<Pick> {
         Held::Target { .. } | Held::Axis => v.map(entry).unwrap_or_default(),
         Held::Bodies => match v {
             Some(v) => ids(Some(v)).into_iter().map(|body| Pick::Body { body }).collect(),
+            // An optional slot (a circular pattern's Bodies) is empty when the step repeated faces instead: given
+            // as `body`/`faces`, or faces selected when it ran.
+            None if slot.optional
+                && (["body", "faces"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+                    || e.selection.iter().any(|x| matches!(x, Pick::Face { .. }))) =>
+            {
+                Vec::new()
+            }
             None => {
                 let mut seen: Vec<ItemId> = Vec::new();
                 for b in e.selection.iter().filter_map(Pick::body) {
@@ -316,6 +331,16 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     let all = ws.session.all_steps();
     let Some(h) = all.get(step) else { return };
     let picks = picks(h, &slot);
+    let mut extra = extra;
+    // A circular pattern repeats bodies or faces, not both: picking one lets go of the other.
+    let other: &[&str] = match (h.kind.as_str(), slot.key) {
+        ("pattern_circular", "faces") => &["items"],
+        ("pattern_circular", "items") => &["body", "faces"],
+        _ => &[],
+    };
+    for k in other {
+        extra.insert((*k).into(), Value::Null);
+    }
     let held = all.iter().position(|h| h.kind == BREAKPOINT);
     let plain = step - usize::from(held.is_some_and(|b| b < step));
     if ws.run("set_breakpoint", json!({ "before": plain })).is_none() {

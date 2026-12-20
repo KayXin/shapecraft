@@ -262,11 +262,16 @@ impl Workspace {
             // The manual's pattern control badges: Definition, then (bodies) Orientation and Result.
             Tool::CircularPattern(t) if t.about.is_some() => {
                 out.push((Badge::Definition, Face::Text(if t.spacing { "Spacing" } else { "Total" })));
-                if !t.items.is_empty() {
+                if !t.items.is_empty() || t.faces.is_some() {
                     out.push((Badge::Orientation, Face::Icon(if t.uniform { Icon::Translate } else { Icon::RotateAxis })));
-                    if let Some(i) = self.badge_current(Badge::Result) {
-                        out.push((Badge::Result, Face::Icon(RESULTS[i].2)));
-                    }
+                }
+                // New bodies unless a copy reaches another body: only then is there a Result to choose (one chosen
+                // stays on show). An opened step's copies are in the model already, so it always shows.
+                if !t.items.is_empty()
+                    && (t.result != "new" || t.step.is_some() || !self.circular_reached(t).is_empty())
+                    && let Some(i) = self.badge_current(Badge::Result)
+                {
+                    out.push((Badge::Result, Face::Icon(RESULTS[i].2)));
                 }
             }
             Tool::Scale(t) => out.push((Badge::ScaleMode, Face::Icon(if t.uniform { Icon::Scale } else { Icon::ScaleFree }))),

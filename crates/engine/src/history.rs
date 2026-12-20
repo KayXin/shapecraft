@@ -77,7 +77,7 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         command: "pattern_circular",
-        name: "Circular Pattern",
+        name: "Pattern - Circular",
         fields: &[f("count", "Count", Count, 2.0), f("angle", "Angle", Angle, 360.0)],
     },
     Feature { command: "split_body", name: "Split Body", fields: &[] },
@@ -967,6 +967,9 @@ impl Session {
 /// Steps a rebuild keeps the model after (from the first): a long history's later steps run again each time.
 const REPLAYS_KEPT: usize = 256;
 
+/// The circular pattern's command.
+const CIRCULAR: &str = "pattern_circular";
+
 /// The models after each step, made on another thread by [`Session::models_rebuilt`].
 #[derive(Clone)]
 pub struct KeptModels(std::sync::Arc<Vec<Replayed>>);
@@ -1279,8 +1282,9 @@ impl Session {
     }
 
     /// What the step at `index` took away (#118): each body it changed, as it was before minus as it is after (a
-    /// chamfer's sliver, a cut's hole). Moves and copies take nothing away; `None` when the models after each step
-    /// aren't kept for this history as it is, or a body is too big to work out quickly.
+    /// chamfer's sliver, a cut's hole, what a circular pattern's copies cut). Moves and other copies take nothing
+    /// away; `None` when the models after each step aren't kept for this history as it is, or a body is too big to
+    /// work out quickly.
     pub fn step_removed(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
         self.step_change(index, false)
     }
@@ -1292,10 +1296,11 @@ impl Session {
     }
 
     /// The solid the step at `index` made on its own, before it was joined to or cut from anything: an extrude
-    /// that runs through a body, all of its length. `None` when the models kept don't fit the history, the step
-    /// isn't one that makes a solid (extrude, revolve, loft, sweep, fill), or running it again fails.
+    /// that runs through a body, all of its length; a circular pattern's copies (none for a pattern of faces).
+    /// `None` when the models kept don't fit the history, the step isn't one that makes a solid (extrude, revolve,
+    /// loft, sweep, fill, circular pattern), or running it again fails.
     pub fn step_made(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
-        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill"];
+        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill", CIRCULAR];
         if !self.kept_fit(index) {
             return None;
         }
@@ -1313,6 +1318,34 @@ impl Session {
         fork.doc = before.clone();
         fork.run_step(&mut step).ok()?;
         Some(fork.doc.bodies.iter().filter(|b| !before.bodies.iter().any(|o| o.id == b.id)).map(|b| b.mesh.clone()).collect())
+    }
+
+    /// The bodies the circular pattern at `index` repeated, as they were right after it: the ones its `items`
+    /// name, else the bodies selected when it ran. None for a pattern of faces. `None` when the models kept don't
+    /// fit the history or the step isn't a circular pattern.
+    pub fn step_sources(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let e = self.doc.history[index].entries.iter().find(|e| e.command == CIRCULAR)?;
+        let ids: Vec<ItemId> = match e.params.get("items").and_then(Value::as_array) {
+            Some(items) => items.iter().filter_map(Value::as_u64).map(ItemId).collect(),
+            None if e.params.get("faces").is_some() => Vec::new(),
+            None => e.selection.iter().filter_map(|p| if let Pick::Body { body } = p { Some(*body) } else { None }).collect(),
+        };
+        let after = &self.replayed[index].doc;
+        Some(ids.iter().filter_map(|id| after.body(*id)).map(|b| b.mesh.clone()).collect())
+    }
+
+    /// The bodies the step at `index` changed or removed, as they were just before it. `None` when the models kept
+    /// don't fit the history.
+    pub fn step_changed_before(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
+        let same = |b: &&Body| after.body(b.id).is_some_and(|a| std::sync::Arc::ptr_eq(&a.mesh, &b.mesh));
+        Some(before.bodies.iter().filter(|b| !same(b)).map(|b| b.mesh.clone()).collect())
     }
 
     /// The models kept for the steps up to `index` are those of the history as it is now.
@@ -1334,7 +1367,8 @@ impl Session {
         if index == 0 || index >= steps.len() || self.replayed.len() <= index {
             return None;
         }
-        if steps[index].entries.iter().any(|e| MOVES.iter().any(|m| e.command.starts_with(m))) {
+        // (A circular pattern set to join, cut or intersect changes the bodies its copies reach.)
+        if steps[index].entries.iter().any(|e| e.command != CIRCULAR && MOVES.iter().any(|m| e.command.starts_with(m))) {
             return Some(Vec::new());
         }
         if !self.kept_fit(index) {

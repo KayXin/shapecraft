@@ -1367,6 +1367,8 @@ pub(crate) fn sketch_line(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
 #[derive(Clone, Debug)]
 pub struct CircularPatternTool {
     pub items: Vec<ItemId>,
+    /// Picked faces of one body repeated on their own (then `items` is empty).
+    pub faces: Option<(ItemId, Vec<u32>)>,
     /// What it goes around: the line a turning arrow was pulled about, or a clicked edge, axis or sketch circle.
     pub about: Option<CircularAxis>,
     /// The turning arrows' directions, and the dot they stand around (dragged elsewhere before the pull).
@@ -1381,6 +1383,8 @@ pub struct CircularPatternTool {
     /// The dot is being dragged; it sits on a snap point.
     pub relocating: bool,
     pub snapped: bool,
+    /// The card's Center is being picked: a click on a face's snap point moves the dot.
+    pub picking_center: bool,
     pub count: u32,
     pub angle: f64,
     /// Uniform: the copies keep facing the same way (the ≡ menu's Orientation), else they turn with the circle.
@@ -1391,6 +1395,10 @@ pub struct CircularPatternTool {
     pub result: &'static str,
     /// The value box is on Quantity (Tab), not on the angle.
     pub count_field: bool,
+    /// The bodies a click just let go of to take a face in their place: a double-click reads them.
+    pub let_go: Vec<ItemId>,
+    /// The History step it has open on the canvas, and the undo depth when it opened.
+    pub step: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1401,16 +1409,34 @@ pub enum CircularAxis {
 }
 
 impl CircularPatternTool {
+    /// Sketch curves are repeated: neither bodies nor faces are picked.
+    pub fn on_curves(&self) -> bool {
+        self.items.is_empty() && self.faces.is_none()
+    }
+
     pub fn from_selection(s: &Session) -> Option<Self> {
-        let (items, frame, center) = match selected_items_bounds(s) {
-            Some((items, min, max)) => (items, GizmoFrame::WORLD, (min + max) / 2.0),
-            None => {
-                let (frame, center, _) = selected_curves_center(s)?;
-                (Vec::new(), frame, center)
+        let faces = Self::picked_faces(s);
+        let (items, frame, center) = if let Some((body, list)) = &faces {
+            let b = s.doc.body(*body)?;
+            let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+            for f in list {
+                let bb = s.kernel.face(&b.shape, *f).and_then(|face| s.kernel.bounds(&face)).ok()?;
+                min = min.min(bb.min);
+                max = max.max(bb.max);
+            }
+            (Vec::new(), GizmoFrame::WORLD, (min + max) / 2.0)
+        } else {
+            match selected_items_bounds(s) {
+                Some((items, min, max)) => (items, GizmoFrame::WORLD, (min + max) / 2.0),
+                None => {
+                    let (frame, center, _) = selected_curves_center(s)?;
+                    (Vec::new(), frame, center)
+                }
             }
         };
         Some(Self {
             items,
+            faces,
             about: None,
             frame,
             pivot: center,
@@ -1419,13 +1445,33 @@ impl CircularPatternTool {
             dragging: None,
             relocating: false,
             snapped: false,
+            picking_center: false,
             count: 3,
             angle: 0.0,
             uniform: false,
             spacing: false,
             result: "new",
             count_field: false,
+            let_go: Vec::new(),
+            step: None,
         })
+    }
+
+    /// The selection when it is only faces, all of one body.
+    fn picked_faces(s: &Session) -> Option<(ItemId, Vec<u32>)> {
+        let mut body = None;
+        let mut faces = Vec::new();
+        for p in &s.selection {
+            let Pick::Face { body: b, face } = *p else { return None };
+            if body.is_some_and(|x| x != b) {
+                return None;
+            }
+            body = Some(b);
+            if !faces.contains(&face) {
+                faces.push(face);
+            }
+        }
+        Some((body?, faces))
     }
 
     /// Goes around `axis` (through the dot); the handle stands along `arm` at 0°.
@@ -1433,6 +1479,15 @@ impl CircularPatternTool {
         let d = axis.normalize_or(DVec3::Z);
         self.about = Some(CircularAxis::Free(self.pivot, d));
         self.turn = Some((d, (arm - d * arm.dot(d)).try_normalize().unwrap_or_else(|| d.any_orthonormal_vector())));
+    }
+
+    /// Moves the dot to `at` and goes on turning about the same direction. Nothing without an axis.
+    pub fn set_center(&mut self, at: DVec3) -> bool {
+        let Some((d, _)) = self.turn else { return false };
+        self.pivot = at;
+        self.snapped = false;
+        self.set_axis(d, self.center - self.pivot);
+        true
     }
 
     /// Goes around a clicked edge, axis or sketch circle: the dot moves onto it, and the copies fill the circle
@@ -1506,11 +1561,7 @@ impl CircularPatternTool {
     /// The whole spread for a typed angle: as is for Total; for Spacing, the step times the gaps (a step that goes
     /// exactly round the circle is a full circle, its copies spread evenly), at most a turn.
     pub fn total_angle(&self, angle: f64) -> f64 {
-        if !self.spacing {
-            return angle;
-        }
-        let n = f64::from(self.count.max(2));
-        if ((angle * n).abs() - 360.0).abs() < 1e-6 { 360f64.copysign(angle) } else { (angle * (n - 1.0)).clamp(-360.0, 360.0) }
+        if self.spacing { spacing_total(angle, self.count) } else { angle }
     }
 
     pub fn request(&self, angle: f64) -> Option<(&'static str, serde_json::Value)> {
@@ -1523,15 +1574,36 @@ impl CircularPatternTool {
         };
         v["count"] = json!(self.count);
         v["angle"] = json!(self.total_angle(angle));
-        if self.uniform && !self.items.is_empty() {
+        if self.uniform && (!self.items.is_empty() || self.faces.is_some()) {
             v["orientation"] = json!("uniform");
         }
-        if !self.items.is_empty() && self.result != "new" {
-            v["result"] = json!(self.result);
+        if self.spacing {
+            v["spacing"] = json!(true);
         }
-        with_items(&mut v, &self.items);
+        if let Some((body, faces)) = &self.faces {
+            v["body"] = json!(body.0);
+            v["faces"] = json!(faces);
+        } else {
+            if !self.items.is_empty() && self.result != "new" {
+                v["result"] = json!(self.result);
+            }
+            with_items(&mut v, &self.items);
+        }
         Some(("pattern_circular", v))
     }
+}
+
+/// A circular pattern's whole spread for a Spacing angle: the step times the gaps (a step that goes exactly round the
+/// circle is a full circle, its copies spread evenly), at most a turn.
+pub fn spacing_total(step: f64, count: u32) -> f64 {
+    let n = f64::from(count.max(2));
+    if ((step * n).abs() - 360.0).abs() < 1e-6 { 360f64.copysign(step) } else { (step * (n - 1.0)).clamp(-360.0, 360.0) }
+}
+
+/// The Spacing angle a whole spread makes: a full circle shared by all the copies, a part of one by the gaps.
+pub fn spacing_step(total: f64, count: u32) -> f64 {
+    let n = f64::from(count.max(2));
+    if (total.abs() - 360.0).abs() < 1e-6 { total / n } else { total / (n - 1.0) }
 }
 
 /// Rotate Around Axis: the bodies, the edge, round face or axis they turn around, and the angle.
@@ -1949,18 +2021,20 @@ impl Tool {
             Tool::Extrude(t) => t.step,
             Tool::Fillet(t) => t.step,
             Tool::Shell(t) => t.step,
+            Tool::CircularPattern(t) => t.step,
             _ => None,
         }
     }
 
     /// The History step this tool has open and the parameters a pull changes it with (its distance or draft, a
-    /// fillet's size, a shell's thickness).
+    /// fillet's size, a shell's thickness, a circular pattern's settings).
     pub fn step_edit(&self) -> Option<(usize, serde_json::Value)> {
         let (step, _) = self.opened_step()?;
         let params = match self {
             Tool::Extrude(t) => t.step_params(),
             Tool::Fillet(t) => fillet_request(t, t.radius).1,
             Tool::Shell(t) => t.request(t.thickness).1,
+            Tool::CircularPattern(t) => t.request(t.angle)?.1,
             _ => return None,
         };
         Some((step, params))

@@ -827,4 +827,315 @@ fn copying_a_whole_folder_copies_the_folder() {
     let n = s.doc.folders.len();
     s.execute("translate", &json!({"items": [ids[0]], "by": [0, 40, 0], "copy": true})).unwrap();
     assert_eq!(s.doc.folders.len(), n);
+
+/// The first body's faces: (index, centre when the face is planar).
+fn face_centres(s: &mut Session) -> Vec<(u32, Option<glam::DVec3>)> {
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    v["bodies"][0]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let c =
+                f["center"].as_array().map(|c| glam::DVec3::new(c[0].as_f64().unwrap(), c[1].as_f64().unwrap(), c[2].as_f64().unwrap()));
+            (f["face"].as_u64().unwrap() as u32, c)
+        })
+        .collect()
+}
+
+fn face_total(s: &mut Session) -> usize {
+    face_centres(s).len()
+}
+
+fn cylinder_40x30(s: &mut Session) -> f64 {
+    s.execute("primitive", &json!({"kind": "cylinder", "diameter": 40, "height": 30})).unwrap();
+    volume(s)
+}
+
+fn combine(s: &mut Session, result: &str) {
+    let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+    s.execute(result, &json!({"target": a, "tools": [b]})).unwrap();
+}
+
+/// A Ø40 x 30 cylinder with a 3 x 2 x 20 rib unioned on its +X side (z 5..25); returns (body, rib faces, cylinder volume).
+fn ribbed_cylinder(s: &mut Session) -> (shapecraft_doc::ItemId, Vec<u32>, f64) {
+    let cyl = cylinder_40x30(s);
+    s.execute("primitive", &json!({"kind": "box", "at": [20.5, 0, 5], "length": 3, "width": 2, "height": 20})).unwrap();
+    combine(s, "union");
+    let rib = face_centres(s).into_iter().filter(|(_, c)| c.is_some_and(|c| c.x > 19.0)).map(|f| f.0).collect();
+    (s.doc.bodies[0].id, rib, cyl)
+}
+
+/// The same cylinder with a 4 x 2 x 30 groove cut into its +X side; returns (body, groove faces, cylinder volume).
+fn grooved_cylinder(s: &mut Session) -> (shapecraft_doc::ItemId, Vec<u32>, f64) {
+    let cyl = cylinder_40x30(s);
+    s.execute("primitive", &json!({"kind": "box", "at": [20, 0, 0], "length": 4, "width": 2, "height": 30})).unwrap();
+    combine(s, "subtract");
+    let groove = face_centres(s).into_iter().filter(|(_, c)| c.is_some_and(|c| c.x > 17.5 && c.y.abs() < 1.5)).map(|f| f.0).collect();
+    (s.doc.bodies[0].id, groove, cyl)
+}
+
+const REFUSED: &str = "these faces can't be patterned on their own; pick the whole feature";
+
+fn close(a: f64, b: f64, cyl: f64) -> bool {
+    (a - b).abs() < 1e-6 * cyl
+}
+
+#[test]
+fn faces_pattern_round_a_cylinder_in_one_body() {
+    let mut s = session();
+    let (body, rib, cyl) = ribbed_cylinder(&mut s);
+    let r = volume(&mut s) - cyl;
+    let (faces, steps) = (face_total(&mut s), s.doc.history.len());
+    s.execute("pattern_circular", &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), cyl + 6.0 * r, cyl), "{} vs {}", volume(&mut s), cyl + 6.0 * r);
+    assert_eq!(face_total(&mut s), faces + 5 * rib.len());
+    assert_eq!(s.doc.history.len(), steps + 1);
+}
+
+#[test]
+fn a_groove_patterns_as_a_cut() {
+    let mut s = session();
+    let (body, groove, cyl) = grooved_cylinder(&mut s);
+    let g = cyl - volume(&mut s);
+    assert!(g > 1.0);
+    s.execute("pattern_circular", &json!({"body": body.0, "faces": groove, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), cyl - 6.0 * g, cyl), "{} vs {}", volume(&mut s), cyl - 6.0 * g);
+}
+
+#[test]
+fn a_partial_arc_of_faces_ends_on_the_last_copy() {
+    let mut s = session();
+    let (body, rib, cyl) = ribbed_cylinder(&mut s);
+    let r = volume(&mut s) - cyl;
+    s.execute(
+        "pattern_circular",
+        &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "angle": 90, "spacing": true}),
+    )
+    .unwrap();
+    assert!(close(volume(&mut s), cyl + 4.0 * r, cyl));
+    let turned = glam::DVec3::new(0.0, 22.0, 15.0);
+    assert!(face_centres(&mut s).iter().any(|(_, c)| c.is_some_and(|c| c.distance(turned) < 1e-3)));
+}
+
+#[test]
+fn faces_patterns_default_to_the_selected_faces() {
+    let mut s = session();
+    let (body, rib, cyl) = ribbed_cylinder(&mut s);
+    let r = volume(&mut s) - cyl;
+    s.selection = rib.iter().map(|&face| Pick::Face { body, face }).collect();
+    s.execute("pattern_circular", &json!({"origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), cyl + 6.0 * r, cyl));
+}
+
+#[test]
+fn a_partial_rib_pick_is_refused() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    let (v, faces) = (volume(&mut s), face_total(&mut s));
+    let partial: Vec<u32> = rib[1..].to_vec();
+    let e = s.execute("pattern_circular", &json!({"body": body.0, "faces": partial, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6}));
+    assert_eq!(e.unwrap_err().to_string(), REFUSED);
+    assert!((volume(&mut s) - v).abs() < 1e-9);
+    assert_eq!(face_total(&mut s), faces);
+}
+
+#[test]
+fn faces_pattern_refusals() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    let other = s.doc.bodies[1].id;
+    let ring = json!({"origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6});
+    let with = |extra: serde_json::Value| {
+        let mut v = ring.clone();
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    s.selection = vec![Pick::Face { body, face: rib[0] }, Pick::Face { body: other, face: 0 }];
+    let e = s.execute("pattern_circular", &ring).unwrap_err().to_string();
+    assert!(e.contains("pick faces of one body"), "{e}");
+    let e = s.execute("pattern_circular", &with(json!({"body": body.0, "faces": rib, "result": "union"}))).unwrap_err().to_string();
+    assert!(e.contains("Result applies to bodies"), "{e}");
+    let e = s.execute("pattern_circular", &with(json!({"items": [other.0], "body": body.0, "faces": rib}))).unwrap_err().to_string();
+    assert!(e.contains("pattern bodies or faces, not both"), "{e}");
+    assert!(s.execute("pattern_circular", &with(json!({"body": body.0, "faces": [999]}))).is_err());
+}
+
+#[test]
+fn faces_without_a_body_are_refused_rather_than_taken_from_the_selection() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    let (v, faces) = (volume(&mut s), face_total(&mut s));
+    s.selection = rib.iter().map(|&face| Pick::Face { body, face }).collect();
+    let e = s.execute("pattern_circular", &json!({"faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6}));
+    assert_eq!(e.unwrap_err().to_string(), crate::EngineError::BadParams("faces needs body".into()).to_string());
+    assert!((volume(&mut s) - v).abs() < 1e-9);
+    assert_eq!(face_total(&mut s), faces);
+}
+
+#[test]
+fn the_circular_pattern_command_describes_bodies_faces_and_spacing() {
+    let spec = crate::cmd::find("pattern_circular").unwrap();
+    assert!(spec.help.contains("bodies or faces"), "{}", spec.help);
+    for key in ["\"body\"", "\"faces\"", "\"spacing\""] {
+        assert!(spec.params.contains(key), "{key} in {}", spec.params);
+    }
+}
+
+#[test]
+fn overlapping_face_copies_stay_one_body_or_refuse() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    let out = s.execute("pattern_circular", &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 200}));
+    if out.is_ok() {
+        assert_eq!(s.doc.bodies.len(), 1);
+        assert!(volume(&mut s) > 0.0);
+    }
+}
+
+#[test]
+fn uniform_faces_off_the_wall_are_refused() {
+    let mut s = session();
+    let (body, rib, cyl) = ribbed_cylinder(&mut s);
+    let r = volume(&mut s) - cyl;
+    let before = volume(&mut s);
+    let out = s.execute(
+        "pattern_circular",
+        &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6, "orientation": "uniform"}),
+    );
+    match out {
+        Err(e) => {
+            assert_eq!(e.to_string(), REFUSED);
+            assert!((volume(&mut s) - before).abs() < 1e-9);
+        }
+        Ok(_) => {
+            assert_eq!(s.doc.bodies.len(), 1);
+            assert!(close(volume(&mut s), cyl + 6.0 * r, cyl));
+        }
+    }
+}
+
+/// A 10 mm tall box on the ground between two corners; its body.
+fn slab(s: &mut Session, lo: [f64; 2], hi: [f64; 2]) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": lo, "opposite": hi})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    s.doc.bodies.last().unwrap().id.0
+}
+
+fn vol(s: &Session, id: u64) -> f64 {
+    s.kernel.mass_props(&s.doc.body(shapecraft_doc::ItemId(id)).unwrap().shape).unwrap().volume
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Three 20 × 20 posts at +X, +Y and −X and a 4 × 4 block standing 2 mm into the first: four copies about Z put
+/// one into the second post, one into the third and one on nothing. (session, [a, b, c, block])
+fn posts() -> (Session, [u64; 4]) {
+    let mut s = session();
+    let a = slab(&mut s, [10.0, -10.0], [30.0, 10.0]);
+    let b = slab(&mut s, [-10.0, 10.0], [10.0, 30.0]);
+    let c = slab(&mut s, [-30.0, -10.0], [-10.0, 10.0]);
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    (s, [a, b, c, block])
+}
+
+fn ring_of(block: u64, result: &str) -> serde_json::Value {
+    json!({"items": [block], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": result})
+}
+
+#[test]
+fn a_combining_circular_pattern_works_on_the_bodies_its_copies_land_on() {
+    let (mut s, [a, b, c, block]) = posts();
+    let out = s.execute("pattern_circular", &ring_of(block, "subtract")).unwrap().value;
+    assert!(near(vol(&s, b), 3920.0) && near(vol(&s, c), 3920.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+    assert_eq!(s.doc.bodies.len(), 4);
+    assert_eq!(out["targets"], json!([b, c]));
+    assert_eq!(out["bodies"], json!([]));
+    // Fewer copies: the bodies are found again.
+    s.execute("edit_step", &json!({"step": s.doc.history.len() - 1, "params": {"count": 2}})).unwrap();
+    assert!(near(vol(&s, b), 4000.0) && near(vol(&s, c), 3920.0), "{} {}", vol(&s, b), vol(&s, c));
+
+    let (mut s, [a, b, c, block]) = posts();
+    s.execute("pattern_circular", &ring_of(block, "union")).unwrap();
+    assert!(near(vol(&s, b), 4080.0) && near(vol(&s, c), 4080.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+
+    let (mut s, [a, b, c, block]) = posts();
+    s.execute("pattern_circular", &ring_of(block, "intersect")).unwrap();
+    assert!(near(vol(&s, b), 80.0) && near(vol(&s, c), 80.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0));
+}
+
+#[test]
+fn a_body_reached_by_several_copies_meets_them_all_at_once() {
+    for (result, expected) in [("intersect", 240.0), ("union", 36240.0)] {
+        let mut s = session();
+        let plate = slab(&mut s, [-30.0, -30.0], [30.0, 30.0]);
+        let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+        s.execute("pattern_circular", &ring_of(block, result)).unwrap();
+        assert!(near(vol(&s, plate), expected), "{result}: {}", vol(&s, plate));
+        assert!(near(vol(&s, block), 160.0));
+    }
+}
+
+#[test]
+fn a_circular_pattern_takes_the_bodies_named_in_from() {
+    let with_from = |block: u64, from: serde_json::Value| {
+        let mut v = ring_of(block, "subtract");
+        v["from"] = from;
+        v
+    };
+    let (mut s, [_, b, c, block]) = posts();
+    let out = s.execute("pattern_circular", &with_from(block, json!([b]))).unwrap().value;
+    assert!(near(vol(&s, b), 3920.0) && near(vol(&s, c), 4000.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert_eq!(out["targets"], json!([b]));
+
+    // Naming only a body no copy reaches is refused: nothing would change.
+    let (mut s, [a, b, c, block]) = posts();
+    let e = s.execute("pattern_circular", &with_from(block, json!([a]))).unwrap_err().to_string();
+    assert!(e.contains("don't touch"), "{e}");
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 4000.0) && near(vol(&s, c), 4000.0));
+
+    for bad in [json!([9999]), json!([]), json!("b")] {
+        assert!(s.execute("pattern_circular", &with_from(block, bad.clone())).is_err(), "{bad}");
+        assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 4000.0) && near(vol(&s, c), 4000.0));
+    }
+
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    let faces = json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6, "from": [body.0]});
+    let e = s.execute("pattern_circular", &faces).unwrap_err().to_string();
+    assert!(e.contains("Result applies to bodies"), "{e}");
+}
+
+#[test]
+fn a_pattern_touching_nothing_combines_with_its_original() {
+    let mut s = session();
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    let out = s.execute("pattern_circular", &ring_of(block, "union")).unwrap().value;
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
+    assert_eq!(out["targets"], json!([block]));
+}
+
+/// Naming the patterned body itself is the same as naming nothing when nothing else is touched: it takes its own
+/// copies.
+#[test]
+fn a_patterned_body_named_in_from_takes_its_own_copies() {
+    let mut s = session();
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    let mut ring = ring_of(block, "union");
+    ring["from"] = json!([block]);
+    let out = s.execute("pattern_circular", &ring).unwrap().value;
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
+    assert_eq!(out["targets"], json!([block]));
 }

@@ -143,7 +143,7 @@ const HOT_DOT: f32 = 1.4;
 
 /// A snap point drawn on screen: a corner white, a middle or a center white in a purple ring. The one under the
 /// pointer (`hot`) is a little bigger.
-fn paint_dot(painter: &egui::Painter, at: Pos2, kind: DotKind, hot: bool) {
+pub(super) fn paint_dot(painter: &egui::Painter, at: Pos2, kind: DotKind, hot: bool) {
     let grow = if hot { HOT_DOT } else { 1.0 };
     match kind {
         DotKind::Corner => {

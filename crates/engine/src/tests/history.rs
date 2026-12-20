@@ -673,6 +673,82 @@ fn a_joined_extrude_made_its_whole_length() {
     assert_eq!(s.doc.bodies.len(), 1, "the model itself is left alone");
 }
 
+/// A 4 × 4 × 10 block patterned 4 times round Z, one of its copies landing in a 20 × 20 × 10 post: the session
+/// and the pattern's step.
+fn patterned(result: Option<&str>) -> (Session, usize) {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+    let block = s.doc.bodies[0].id;
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 20, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+    let mut p = json!({"items": [block.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4});
+    if let Some(r) = result {
+        p["result"] = json!(r);
+    }
+    s.execute("pattern_circular", &p).unwrap();
+    let step = s.all_steps().len() - 1;
+    (s, step)
+}
+
+#[test]
+fn a_circular_pattern_step_made_its_copies_whatever_the_result() {
+    for result in ["new", "union", "subtract", "intersect"] {
+        let (s, step) = patterned(Some(result));
+        let bodies = s.doc.bodies.len();
+        assert_eq!(s.step_made(step).expect("models kept").len(), 3, "{result}: one mesh per copy");
+        assert_eq!(s.step_sources(step).expect("models kept").len(), 1, "{result}: the block");
+        // Only the post is changed, and only by a combining result.
+        assert_eq!(s.step_changed_before(step).expect("models kept").len(), usize::from(result != "new"), "{result}");
+        assert_eq!(s.doc.bodies.len(), bodies, "{result}: the model itself is left alone");
+    }
+}
+
+#[test]
+fn a_circular_pattern_step_took_only_what_subtract_or_intersect_took() {
+    for (result, takes) in [("new", false), ("union", false), ("subtract", true), ("intersect", true)] {
+        let (s, step) = patterned(Some(result));
+        assert_eq!(!s.step_removed(step).expect("models kept").is_empty(), takes, "{result}");
+    }
+    // Union added the copy that reached the post.
+    let (s, step) = patterned(Some("union"));
+    assert!(!s.step_added(step).expect("models kept").is_empty());
+}
+
+#[test]
+fn a_circular_pattern_of_the_selection_names_its_sources() {
+    // No "items": the bodies come from the selection recorded with the step.
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+    s.selection = vec![Pick::Body { body: s.doc.bodies[0].id }];
+    s.execute("pattern_circular", &json!({"origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4})).unwrap();
+    let step = s.all_steps().len() - 1;
+    assert_eq!(s.step_sources(step).expect("models kept").len(), 1);
+}
+
+#[test]
+fn a_circular_pattern_of_faces_added_to_its_body_and_made_no_body() {
+    // A Ø40 × 30 cylinder with a 3 × 2 × 20 rib on its +X side, the rib repeated 6 times round Z.
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "cylinder", "diameter": 40, "height": 30})).unwrap();
+    s.execute("primitive", &json!({"kind": "box", "at": [20.5, 0, 5], "length": 3, "width": 2, "height": 20})).unwrap();
+    let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+    s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let rib: Vec<u64> = v["bodies"][0]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["center"][0].as_f64().is_some_and(|x| x > 19.0))
+        .map(|f| f["face"].as_u64().unwrap())
+        .collect();
+    let body = s.doc.bodies[0].id;
+    s.execute("pattern_circular", &json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6})).unwrap();
+    let step = s.all_steps().len() - 1;
+    assert!(s.step_made(step).expect("models kept").is_empty());
+    assert!(s.step_sources(step).expect("models kept").is_empty());
+    assert!(!s.step_added(step).expect("models kept").is_empty(), "the five new ribs");
+    assert!(s.step_removed(step).expect("models kept").is_empty());
+}
+
 /// Models made for the history before a step was deleted don't replace the ones kept for the history as it is, even
 /// when there are more of them.
 #[test]
@@ -691,4 +767,15 @@ fn models_for_an_older_history_dont_replace_valid_ones() {
     assert!(opened.step_result(last).is_some(), "kept by the delete's own rebuild");
     assert!(!opened.keep_models(stale), "the older history's models aren't taken");
     assert!(opened.step_result(last).is_some(), "the valid ones stay");
+}
+
+#[test]
+fn circular_pattern_steps_are_named_pattern_circular() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+    let id = s.doc.bodies[0].id;
+    s.execute("pattern_circular", &json!({"items": [id.0], "origin": [-20, 0, 0], "axis": [0, 0, 1], "count": 3})).unwrap();
+    assert_eq!(s.doc.history.last().unwrap().label, "Pattern - Circular 01");
 }

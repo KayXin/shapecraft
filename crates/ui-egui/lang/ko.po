@@ -1336,10 +1336,6 @@ msgstr "한 꼭짓점을 클릭한 다음 반대쪽을 클릭하세요"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "한 꼭짓점을 클릭한 다음 반대쪽을 클릭하세요. 입력해 크기를 정합니다"
 
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
-msgstr "자를 바디를 클릭한 다음 완료를 누르세요"
-
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -5140,10 +5136,6 @@ msgstr "고르고 누르기. 위에 올리면 탭이 고를 것이 빛납니다.
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "하나 이상 선택하세요"
-
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
-msgstr "자를 바디를 하나 이상 선택하세요"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"
