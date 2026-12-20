@@ -1401,6 +1401,11 @@ pub enum CircularAxis {
 }
 
 impl CircularPatternTool {
+    /// Sketch curves are repeated: neither bodies nor faces are picked.
+    pub fn on_curves(&self) -> bool {
+        self.items.is_empty() && self.faces.is_none()
+    }
+
     pub fn from_selection(s: &Session) -> Option<Self> {
         let faces = Self::picked_faces(s);
         let (items, frame, center) = if let Some((body, list)) = &faces {

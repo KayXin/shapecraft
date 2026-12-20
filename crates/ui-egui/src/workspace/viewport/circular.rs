@@ -23,9 +23,9 @@ impl Workspace {
 
     /// The turning arrows on screen: all three before the pull (around the sketch's normal only, for curves), then
     /// the pulled one where it got to.
-    fn circular_shapes(&self, t: &CircularPatternTool) -> Vec<(usize, Vec<Pos2>)> {
+    pub(super) fn circular_shapes(&self, t: &CircularPatternTool) -> Vec<(usize, Vec<Pos2>)> {
         let Some((d, _)) = t.turn else {
-            let sketch = t.items.is_empty();
+            let sketch = t.on_curves();
             let rings = self.gizmo_shapes(t.pivot, t.frame).into_iter();
             return rings
                 .filter_map(|(h, pts)| match h {
@@ -109,7 +109,7 @@ impl Workspace {
             if let Tool::CircularPattern(t) = &mut self.tool {
                 if let Some((at, snapped)) = target {
                     (t.pivot, t.snapped) = (at, snapped);
-                    t.frame = onto.filter(|_| !t.items.is_empty()).unwrap_or(frame);
+                    t.frame = onto.filter(|_| !t.on_curves()).unwrap_or(frame);
                 }
                 if resp.drag_stopped() {
                     t.relocating = false;
@@ -153,10 +153,10 @@ impl Workspace {
 
     /// Where the dragged dot lands: a face's center or another notable point near the pointer (a hole's center, a
     /// corner, an edge's middle), else on the model.
-    fn center_target(&self, p: Pos2) -> Option<(DVec3, bool)> {
+    pub(super) fn center_target(&self, p: Pos2) -> Option<(DVec3, bool)> {
         // Curves: anywhere on their sketch, snapped as drawing is.
         if let Tool::CircularPattern(t) = &self.tool
-            && t.items.is_empty()
+            && t.on_curves()
         {
             return match (self.sketch_plane(), self.sketch_cursor()) {
                 (Some(plane), Some(c)) => Some((plane.to_world(c), false)),
@@ -203,6 +203,28 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+        self.preview = None;
+    }
+
+    /// With faces picked, a click on another face of their body adds it and on a picked one takes it out (the last
+    /// stays). Before an axis is picked the dot moves to the middle of the faces, as for bodies.
+    pub(super) fn toggle_pattern_face(&mut self, face: u32) {
+        let Tool::CircularPattern(t) = &mut self.tool else { return };
+        let Some((body, faces)) = &mut t.faces else { return };
+        match faces.iter().position(|f| *f == face) {
+            Some(_) if faces.len() == 1 => return,
+            Some(k) => {
+                faces.remove(k);
+            }
+            None => faces.push(face),
+        }
+        let body = *body;
+        self.session.selection = faces.iter().map(|&face| Pick::Face { body, face }).collect();
+        if t.about.is_none()
+            && let Some(n) = CircularPatternTool::from_selection(&self.session)
+        {
+            (t.pivot, t.frame) = (n.pivot, n.frame);
         }
         self.preview = None;
     }

@@ -1645,11 +1645,18 @@ impl Workspace {
             }
             Tool::CircularPattern(mut t) => {
                 let Some((p, _)) = self.pick_at(c) else { return };
-                // A face before the pull takes its body in (or out); an edge, an axis or a sketch circle is gone around.
-                if let Pick::Face { body, .. } | Pick::Body { body } = p {
-                    if t.about.is_none() && !t.items.is_empty() {
-                        self.toggle_patterned(body);
-                    }
+                // With faces picked, a face of their body joins them (or leaves). A face before the pull takes its
+                // body in (or out); an edge, an axis, a sketch circle or (an axis already set) a round face is gone
+                // around.
+                if let Pick::Face { body, face } = p
+                    && t.faces.as_ref().is_some_and(|(b, _)| *b == body)
+                {
+                    self.toggle_pattern_face(face);
+                } else if let Pick::Face { body, .. } | Pick::Body { body } = p
+                    && t.about.is_none()
+                    && !t.items.is_empty()
+                {
+                    self.toggle_patterned(body);
                 } else if let Some(a) = crate::workspace::tools::CircularPatternTool::axis_from_click(&self.session, p)
                     && t.set_about(&self.session, a)
                 {
@@ -5185,5 +5192,90 @@ mod align_stage_tests {
         for _ in 0..3 {
             assert!(Arc::ptr_eq(&ask(grabbed), &first) && Arc::ptr_eq(&ask(target), &second), "found again, not worked out again");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod circular_axis_click_tests {
+    use super::*;
+    use crate::workspace::tools::CircularAxis;
+    use std::sync::Arc;
+
+    /// A Ø40 × 30 cylinder with a rib on its +X side, Pattern - Circular started on the rib's faces: (workspace,
+    /// body, a point on the cylinder's round side facing the camera).
+    fn faces_pattern() -> (Workspace, shapecraft_doc::ItemId, DVec3) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Rib");
+        s.execute("primitive", &json!({"kind": "cylinder", "diameter": 40, "height": 30})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [20.5, 0, 5], "length": 3, "width": 2, "height": 20})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+        s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        s.selection = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][0].as_f64().is_some_and(|x| x > 19.0))
+            .map(|f| Pick::Face { body, face: f["face"].as_u64().unwrap() as u32 })
+            .collect();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws.start_tool(ToolKind::CircularPattern);
+        // On the side toward the camera, turned away from the rib.
+        let eye = ws.camera_eye();
+        let toward = DVec3::new(eye.x, eye.y, 0.0).normalize();
+        let side = glam::DQuat::from_rotation_z(-0.6) * toward * 20.0 + DVec3::new(0.0, 0.0, 15.0);
+        (ws, body, side)
+    }
+
+    #[test]
+    fn a_face_click_in_faces_mode_adds_or_removes_that_face() {
+        let (mut ws, body, side) = faces_pattern();
+        let c = ws.to_screen(side).unwrap();
+        let Some((Pick::Face { body: b, face }, _)) = ws.pick_at(c) else { panic!("no face under the point") };
+        assert_eq!(b, body);
+        let faces = |ws: &Workspace| match &ws.tool {
+            Tool::CircularPattern(t) => t.faces.clone().map(|(_, f)| f).unwrap_or_default(),
+            other => panic!("{other:?}"),
+        };
+        let before = faces(&ws);
+        ws.click_at(c, false);
+        let after = faces(&ws);
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(after.contains(&face));
+        assert!(matches!(&ws.tool, Tool::CircularPattern(t) if t.about.is_none() && t.items.is_empty()));
+        assert_eq!(ws.session.selection.len(), after.len());
+        ws.click_at(c, false);
+        assert_eq!(faces(&ws), before);
+    }
+
+    #[test]
+    fn the_last_face_of_a_faces_pattern_stays() {
+        let (mut ws, body, side) = faces_pattern();
+        let c = ws.to_screen(side).unwrap();
+        let Some((Pick::Face { face, .. }, _)) = ws.pick_at(c) else { panic!("no face under the point") };
+        ws.session.selection = vec![Pick::Face { body, face }];
+        ws.start_tool(ToolKind::CircularPattern);
+        ws.click_at(c, false);
+        assert!(matches!(&ws.tool, Tool::CircularPattern(t) if t.faces == Some((body, vec![face]))), "{:?}", ws.tool);
+    }
+
+    #[test]
+    fn the_dot_of_a_faces_pattern_snaps_to_the_origin_and_a_face_center() {
+        let (ws, _, _) = faces_pattern();
+        let near_origin = ws.to_screen(DVec3::ZERO).unwrap() + egui::vec2(5.0, 3.0);
+        assert_eq!(ws.center_target(near_origin), Some((DVec3::ZERO, true)));
+        let top = DVec3::new(0.0, 0.0, 30.0);
+        let (at, snapped) = ws.center_target(ws.to_screen(top).unwrap() + egui::vec2(6.0, 4.0)).unwrap();
+        assert!(snapped && at.distance(top) < 1e-6, "{at:?} {snapped}");
+    }
+
+    #[test]
+    fn a_faces_pattern_offers_all_three_turning_arrows() {
+        let (ws, _, _) = faces_pattern();
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.faces.is_some() && t.turn.is_none());
+        assert_eq!(ws.circular_shapes(t).len(), 3);
     }
 }
