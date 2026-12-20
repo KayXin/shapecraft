@@ -61,7 +61,7 @@ impl Workspace {
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
-            // A circular pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
+            // A pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
             // were, in their grey.
             out.push(Overlay::Fill { tris: look.faint.clone(), color: STEP_FAINT });
             let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;

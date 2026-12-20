@@ -67,7 +67,7 @@ pub struct HistoryUi {
 }
 
 /// How a hovered step that took material away is shown (as observed): the faces it made green, what it took a
-/// dark see-through ghost. A circular pattern: its copies green (joined on: only faintly), the bodies it repeated
+/// dark see-through ghost. A pattern: its copies green (joined on: only faintly), the bodies it repeated
 /// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StepLook {
@@ -107,13 +107,13 @@ fn to_triangle(p: glam::DVec3, t: &[glam::DVec3; 3]) -> f64 {
     seg(a, b).min(seg(b, c)).min(seg(c, a))
 }
 
-/// A circular pattern of bodies, by its Result. New Body: the copies green. Union: the copies faint. Subtract:
+/// A pattern of bodies (linear or circular), by its Result. New Body: the copies green. Union: the copies faint. Subtract:
 /// what they cut away a dark ghost, outlined. Intersect: the bodies worked on, as they were, see-through, the
 /// pieces left of them outlined. All but New Body: the bodies repeated green. `None` for any other step, a
 /// pattern of faces, or when the models aren't kept.
-fn circular_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+fn pattern_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
     type Meshes = [std::sync::Arc<shapecraft_kernel::Mesh>];
-    let p = &s.doc.history.get(step)?.entries.iter().find(|e| e.command == "pattern_circular")?.params;
+    let p = &s.doc.history.get(step)?.entries.iter().find(|e| matches!(e.command.as_str(), "pattern_circular" | "pattern"))?.params;
     let copies = s.step_made(step).filter(|m| !m.is_empty())?;
     let sources = s.step_sources(step)?;
     let tris = |ms: &Meshes| -> Vec<[glam::DVec3; 3]> { ms.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect() };
@@ -155,7 +155,7 @@ fn circular_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook
 /// What a step took away, and the faces of its result that lie on that (the ones it made). `None` when it took
 /// nothing away, so the step's whole result is shown.
 pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
-    if let Some(look) = circular_look(s, step) {
+    if let Some(look) = pattern_look(s, step) {
         return Some(look);
     }
     let removed = s.step_removed(step)?;
@@ -277,7 +277,7 @@ impl Workspace {
     }
 }
 
-/// Whether `at` lies on what step `step` shows: the faces it made (a circular pattern: its copies, what it cut and
+/// Whether `at` lies on what step `step` shows: the faces it made (a pattern: its copies, what it cut and
 /// the bodies it worked on too), else its whole result. A step that shows nothing has nothing to be on. What it made is worked out once per step and model, as History's hover does.
 pub(crate) fn on_step(ws: &mut Workspace, step: usize, at: glam::DVec3) -> bool {
     let rev = ws.session.content_revision;
@@ -1943,6 +1943,80 @@ mod look_tests {
     #[test]
     fn a_merged_circular_pattern_looks_like_union() {
         let (mut ws, step) = ring(json!({"merge": true}));
+        ws.history.open = Some(step);
+        refresh(&mut ws);
+        assert!(!look(&ws).faint.is_empty() && look(&ws).gone.is_empty());
+    }
+
+    /// A 4 × 4 × 10 block at x -2..2 patterned once 10 mm along X, its copy (x 8..12) reaching halfway into a
+    /// 20 × 20 × 10 post at x 10..30; `extra` is merged into the pattern's parameters. Returns the pattern's step.
+    fn lane_step(extra: serde_json::Value) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lane");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+        let block = s.doc.bodies[0].id;
+        s.execute("primitive", &json!({"kind": "box", "at": [20, 0, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        let mut p = json!({"items": [block.0], "direction": [1, 0, 0], "spacing": 10, "count": 2});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute("pattern", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        (ws, step)
+    }
+
+    #[test]
+    fn a_linear_pattern_step_looks_its_result() {
+        for (result, faint, gone, was) in [
+            ("new", false, false, false),
+            ("union", true, false, false),
+            ("subtract", false, true, false),
+            ("intersect", false, false, true),
+        ] {
+            let (mut ws, step) = lane_step(json!({"result": result}));
+            ws.history.open = Some(step);
+            refresh(&mut ws);
+            let l = look(&ws);
+            assert!(!l.made.is_empty() && !l.outline.is_empty(), "{result}");
+            assert_eq!(!l.faint.is_empty(), faint, "{result}: faint");
+            assert_eq!(!l.gone.is_empty(), gone, "{result}: gone");
+            assert_eq!(!l.was.is_empty(), was, "{result}: was");
+            if result == "new" {
+                let drawn = [&l.made, &l.faint, &l.was, &l.gone];
+                assert!(drawn.into_iter().flatten().flatten().all(|p| p.x > 2.0), "{result}: the block is left alone");
+            }
+            if result == "subtract" {
+                assert!(l.outline.iter().flatten().any(|p| p.x > 9.0), "the cut is outlined");
+            }
+            // The piece Intersect left of the post (x 10..12, y -2..2) keeps its edges inside the see-through post.
+            if result == "intersect" {
+                let corner = |p: &glam::DVec3| (p.x - 12.0).abs() < 1e-3 && (p.y - 2.0).abs() < 1e-3;
+                assert!(l.outline.iter().flatten().any(corner), "the piece left is outlined");
+            }
+            let (lo, hi) = made_x_range(&ws);
+            if result == "new" {
+                assert!(lo >= 8.0 - 1e-3 && hi <= 12.0 + 1e-3, "{result}: the copy, {lo}..{hi}");
+            } else {
+                assert!(lo >= -2.0 - 1e-3 && hi <= 2.0 + 1e-3, "{result}: only the block, {lo}..{hi}");
+            }
+        }
+    }
+
+    /// A click counts as on the step where any of its look is: the copy joined on, the notch cut, the post as it was.
+    #[test]
+    fn a_click_on_what_a_linear_pattern_changed_is_on_its_step() {
+        for (result, at) in [("union", [8.0, 0.0, 5.0]), ("subtract", [11.0, 2.0, 5.0]), ("intersect", [25.0, 0.0, 10.0])] {
+            let (mut ws, step) = lane_step(json!({"result": result}));
+            assert!(on_step(&mut ws, step, glam::DVec3::from(at)), "{result}");
+            assert!(!on_step(&mut ws, step, glam::DVec3::new(0.0, 0.0, 50.0)), "{result}: nowhere near");
+        }
+    }
+
+    #[test]
+    fn a_merged_linear_pattern_looks_like_union() {
+        let (mut ws, step) = lane_step(json!({"merge": true}));
         ws.history.open = Some(step);
         refresh(&mut ws);
         assert!(!look(&ws).faint.is_empty() && look(&ws).gone.is_empty());
