@@ -813,6 +813,7 @@ impl Workspace {
         // A History step opened on the canvas: Done keeps its edits and closes it.
         if self.tool.opened_step().is_some() {
             self.numeric = None;
+            step_card::sync_circular_step(self);
             self.tool = tools::Tool::Idle;
             self.history.open = None;
             return;

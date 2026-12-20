@@ -1389,6 +1389,8 @@ pub struct CircularPatternTool {
     pub result: &'static str,
     /// The value box is on Quantity (Tab), not on the angle.
     pub count_field: bool,
+    /// The History step it has open on the canvas, and the undo depth when it opened.
+    pub step: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1436,6 +1438,7 @@ impl CircularPatternTool {
             spacing: false,
             result: "new",
             count_field: false,
+            step: None,
         })
     }
 
@@ -1534,11 +1537,7 @@ impl CircularPatternTool {
     /// The whole spread for a typed angle: as is for Total; for Spacing, the step times the gaps (a step that goes
     /// exactly round the circle is a full circle, its copies spread evenly), at most a turn.
     pub fn total_angle(&self, angle: f64) -> f64 {
-        if !self.spacing {
-            return angle;
-        }
-        let n = f64::from(self.count.max(2));
-        if ((angle * n).abs() - 360.0).abs() < 1e-6 { 360f64.copysign(angle) } else { (angle * (n - 1.0)).clamp(-360.0, 360.0) }
+        if self.spacing { spacing_total(angle, self.count) } else { angle }
     }
 
     pub fn request(&self, angle: f64) -> Option<(&'static str, serde_json::Value)> {
@@ -1568,6 +1567,19 @@ impl CircularPatternTool {
         }
         Some(("pattern_circular", v))
     }
+}
+
+/// A circular pattern's whole spread for a Spacing angle: the step times the gaps (a step that goes exactly round the
+/// circle is a full circle, its copies spread evenly), at most a turn.
+pub fn spacing_total(step: f64, count: u32) -> f64 {
+    let n = f64::from(count.max(2));
+    if ((step * n).abs() - 360.0).abs() < 1e-6 { 360f64.copysign(step) } else { (step * (n - 1.0)).clamp(-360.0, 360.0) }
+}
+
+/// The Spacing angle a whole spread makes: a full circle shared by all the copies, a part of one by the gaps.
+pub fn spacing_step(total: f64, count: u32) -> f64 {
+    let n = f64::from(count.max(2));
+    if (total.abs() - 360.0).abs() < 1e-6 { total / n } else { total / (n - 1.0) }
 }
 
 /// Rotate Around Axis: the bodies, the edge, round face or axis they turn around, and the angle.
@@ -1985,18 +1997,20 @@ impl Tool {
             Tool::Extrude(t) => t.step,
             Tool::Fillet(t) => t.step,
             Tool::Shell(t) => t.step,
+            Tool::CircularPattern(t) => t.step,
             _ => None,
         }
     }
 
     /// The History step this tool has open and the parameters a pull changes it with (its distance or draft, a
-    /// fillet's size, a shell's thickness).
+    /// fillet's size, a shell's thickness, a circular pattern's settings).
     pub fn step_edit(&self) -> Option<(usize, serde_json::Value)> {
         let (step, _) = self.opened_step()?;
         let params = match self {
             Tool::Extrude(t) => t.step_params(),
             Tool::Fillet(t) => fillet_request(t, t.radius).1,
             Tool::Shell(t) => t.request(t.thickness).1,
+            Tool::CircularPattern(t) => t.request(t.angle)?.1,
             _ => return None,
         };
         Some((step, params))
