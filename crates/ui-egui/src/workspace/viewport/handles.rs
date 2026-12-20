@@ -49,6 +49,18 @@ impl DraftRing {
 
 impl Workspace {
     /// Screen position and direction (unit, in points) of a tool's arrow handle, and points per mm.
+    /// World length per screen pixel at `p` (at its own depth, unlike `camera.world_per_pixel`, which holds at the
+    /// view's target): a gizmo sized with it keeps one size on screen wherever its centre goes (#202).
+    pub(in crate::workspace) fn world_per_pixel_at(&self, p: DVec3) -> f64 {
+        let wpp = self.camera.world_per_pixel(self.size().y);
+        let k = wpp * 60.0;
+        let (right, _) = self.camera.basis();
+        match (self.to_screen(p), self.to_screen(p + right * k)) {
+            (Some(a), Some(b)) if (b - a).length() > 1e-3 => k / (b - a).length() as f64,
+            _ => wpp,
+        }
+    }
+
     pub(in crate::workspace) fn handle_frame(&self, base: DVec3, dir: DVec3) -> Option<(Pos2, egui::Vec2, f64)> {
         let s0 = self.to_screen(base)?;
         let k = self.camera.world_per_pixel(self.size().y) * 60.0;

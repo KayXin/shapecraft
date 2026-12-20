@@ -232,7 +232,7 @@ impl Workspace {
                 let n = t.frame.axes[a.min(2)];
                 let u = n.any_orthonormal_vector();
                 let v = n.cross(u);
-                let r = self.camera.world_per_pixel(self.size().y) * 270.0;
+                let r = self.world_per_pixel_at(pivot) * 270.0;
                 let pts: Vec<Pos2> = (0..=96)
                     .filter_map(|i| {
                         let t = i as f64 / 96.0 * std::f64::consts::TAU;

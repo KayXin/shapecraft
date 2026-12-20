@@ -787,3 +787,44 @@ fn union_with_a_surface_fails_and_loses_nothing() {
     }
     assert!((volume(&mut s) - 1000.0).abs() < 1e-6);
 }
+
+/// #202: a folder's bodies copied with Move (Copy on): the copies go into "Folder 01 (1)", in the same order, listed
+/// above the original folder; nested folders come along. A body copied on its own from a folder stays out of it.
+#[test]
+fn copying_a_whole_folder_copies_the_folder() {
+    let mut s = session();
+    let mut ids = Vec::new();
+    for x in [0, 30, 60] {
+        ids.push(s.execute("primitive", &json!({"kind": "box", "at": [x, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap().value["body"].as_u64().unwrap());
+    }
+    s.execute("new_folder", &json!({"name": "Inner", "items": [ids[2]]})).unwrap();
+    let inner = s.doc.folders[0].id;
+    s.execute("new_folder", &json!({"name": "Folder 01", "items": [ids[0], ids[1], inner.0]})).unwrap();
+    let outer = s.doc.folders.iter().find(|f| f.name == "Folder 01").unwrap().id;
+    s.execute("translate", &json!({"items": ids, "by": [0, 0, 20], "copy": true})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 6);
+    let copy = s.doc.folders.iter().find(|f| f.name == "Folder 01 (1)").expect("a copy of the folder");
+    assert_eq!(copy.items.len(), 3, "two bodies and the inner folder's copy: {:?}", copy.items);
+    let inner_copy = copy.items.iter().find(|i| s.doc.folder(**i).is_some()).copied().unwrap();
+    assert_eq!(s.doc.folder(inner_copy).unwrap().name, "Inner (1)");
+    assert_eq!(s.doc.folder(inner_copy).unwrap().items.len(), 1);
+    for c in s.doc.folder_items_deep(copy.id) {
+        assert!(s.kernel.bounds(&s.doc.body(c).unwrap().shape).unwrap().min.z > 19.0, "the copies are the moved ones");
+    }
+    assert_eq!(s.doc.folder_items_deep(outer).len(), 3, "the original folder keeps its own bodies");
+    assert!(s.doc.item_key(copy.id) < s.doc.item_key(outer), "listed above the original");
+    // The order inside matches: the copy of the first body sorts where the first body does.
+    let key = s.doc.item_keys();
+    let order = |f: shapecraft_doc::ItemId| {
+        let mut v: Vec<_> = s.doc.folder(f).unwrap().items.iter().filter(|i| s.doc.body(**i).is_some()).copied().collect();
+        v.sort_by(|a, b| key(*a).total_cmp(&key(*b)));
+        v.iter().map(|b| s.kernel.bounds(&s.doc.body(*b).unwrap().shape).unwrap().min.x.round() as i64).collect::<Vec<_>>()
+    };
+    let copy_id = copy.id;
+    assert_eq!(order(outer), order(copy_id));
+
+    // One body of a folder copied: no new folder.
+    let n = s.doc.folders.len();
+    s.execute("translate", &json!({"items": [ids[0]], "by": [0, 40, 0], "copy": true})).unwrap();
+    assert_eq!(s.doc.folders.len(), n);
+}

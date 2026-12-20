@@ -350,11 +350,17 @@ pub(super) fn translate(s: &mut Session, p: &Params) -> Result<Value> {
     let copies = if copy { count_param(s, p, "copies", 1.0)?.clamp(1.0, 500.0) as usize } else { 1 };
     let mut made = Vec::new();
     let mut bodies = Vec::new();
+    // Each round of copies, (original, copy), for the folders copied whole.
+    let mut rounds: Vec<Vec<(ItemId, ItemId)>> = vec![Vec::new(); copies];
     for id in &ids {
         if s.doc.body(*id).is_none() {
             for k in 1..=copies {
                 let step = by * k as f64;
-                made.extend(xform_plane(s, *id, copy, |pl| SketchPlane { origin: pl.origin + step, ..pl })?);
+                let c = xform_plane(s, *id, copy, |pl| SketchPlane { origin: pl.origin + step, ..pl })?;
+                if let (Some(c), Some(r)) = (c, rounds.get_mut(k - 1)) {
+                    r.push((*id, c));
+                }
+                made.extend(c);
             }
             continue;
         }
@@ -365,6 +371,9 @@ pub(super) fn translate(s: &mut Session, p: &Params) -> Result<Value> {
                 let c = add_moved_copy(s, *id, moved)?;
                 made.push(c);
                 bodies.push((*id, c));
+                if let Some(r) = rounds.get_mut(k - 1) {
+                    r.push((*id, c));
+                }
             }
         } else {
             let moved = Moved::of(s, *id, &translation(by), |sh| Ok(s.kernel.translate(sh, by)?))?;
@@ -372,6 +381,9 @@ pub(super) fn translate(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     if copy {
+        for r in &rounds {
+            super::copy_folders(s, r);
+        }
         s.selection = made.iter().map(|&id| item_pick(s, id)).collect();
     }
     freeze_copies(s, p, &bodies)?;
@@ -886,10 +898,13 @@ pub(super) fn rotate(s: &mut Session, p: &Params) -> Result<Value> {
     let mut made = Vec::new();
     let mut bodies = Vec::new();
     let q = glam::DQuat::from_axis_angle(axis.dir.normalize_or(DVec3::Z), angle);
+    let mut pairs = Vec::new();
     for id in &ids {
         if s.doc.body(*id).is_none() {
             let turn = |pl: SketchPlane| SketchPlane { origin: axis.origin + q * (pl.origin - axis.origin), x: q * pl.x, y: q * pl.y };
-            made.extend(xform_plane(s, *id, copy, turn)?);
+            let c = xform_plane(s, *id, copy, turn)?;
+            pairs.extend(c.map(|c| (*id, c)));
+            made.extend(c);
             continue;
         }
         let turned = Moved::of(s, *id, &rotation(axis, angle), |sh| Ok(s.kernel.rotate(sh, axis, angle)?))?;
@@ -897,11 +912,13 @@ pub(super) fn rotate(s: &mut Session, p: &Params) -> Result<Value> {
             let c = add_moved_copy(s, *id, turned)?;
             made.push(c);
             bodies.push((*id, c));
+            pairs.push((*id, c));
         } else {
             put_moved(s, *id, turned)?;
         }
     }
     if copy {
+        super::copy_folders(s, &pairs);
         s.selection = made.iter().map(|&id| item_pick(s, id)).collect();
     }
     freeze_copies(s, p, &bodies)?;

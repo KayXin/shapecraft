@@ -17,7 +17,7 @@ impl Workspace {
     /// reference: short arrows out from the middle, little rotation arcs between them, and a square tab per
     /// plane near the middle (a closed polyline).
     pub(in crate::workspace) fn gizmo_shapes(&self, pivot: DVec3, frame: GizmoFrame) -> Vec<(Handle, Vec<Pos2>)> {
-        let wpp = self.camera.world_per_pixel(self.size().y);
+        let wpp = self.world_per_pixel_at(pivot);
         let axes = match frame.flips {
             Some(s) => [0, 1, 2].map(|k| frame.axes[k] * s[k]),
             None => frame.axes.map(|ax| ax * self.toward_viewer(ax)),
@@ -674,6 +674,31 @@ mod copy_tests {
         pull(&mut ws);
         assert_eq!(min_xs(&ws), [0.0, 40.0, 60.0], "a new copy from the moved copy");
     }
+    /// The gizmo keeps one size on screen wherever its centre goes: near the eye or far behind the view's target,
+    /// in perspective, its arrows come out as long (#202: it grew and shrank as its centre latched onto points).
+    #[test]
+    fn the_gizmo_keeps_its_size_at_any_depth() {
+        let s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Gizmo");
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        assert!(!ws.camera.is_ortho(), "a perspective view");
+        let toward = ws.camera.back() * ws.camera.distance;
+        // The longest-looking arrow (one across the view, not end-on).
+        let len = |ws: &Workspace, pivot: DVec3| {
+            ws.gizmo_shapes(pivot, GizmoFrame::WORLD)
+                .iter()
+                .filter(|(h, _)| matches!(h, Handle::Arrow(_)))
+                .map(|(_, pts)| (pts[1] - pts[0]).length())
+                .fold(0.0, f32::max)
+        };
+        let at = len(&ws, ws.camera.target);
+        assert!(at > 5.0, "{at}");
+        for k in [-3.0, -0.5, 0.5] {
+            let other = len(&ws, ws.camera.target + toward * k);
+            assert!((other / at - 1.0).abs() < 0.02, "at depth {k}: {other} px vs {at} px");
+        }
+    }
+
     /// A hole's wall with Copy on makes a second hole in the same body; the copy stays picked, so the next pull
     /// makes a third from it (#161).
     #[test]

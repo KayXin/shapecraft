@@ -440,6 +440,96 @@ pub fn add_moved_copy(s: &mut Session, of: ItemId, moved: Moved) -> Result<ItemI
     }
 }
 
+/// Copies of every item in a folder go into a copy of that folder ("Folder 01 (1)", listed above the original and
+/// in the same folder as it), nested as the originals are, as the reference does (#202). `pairs` is (original, copy)
+/// for one round of copies; copies of items from folders not copied whole stay where they were put.
+pub fn copy_folders(s: &mut Session, pairs: &[(ItemId, ItemId)]) {
+    let copied: std::collections::HashMap<ItemId, ItemId> = pairs.iter().copied().collect();
+    let full = |doc: &shapecraft_doc::Document, f: ItemId| {
+        let deep = doc.folder_items_deep(f);
+        !deep.is_empty() && deep.iter().all(|i| copied.contains_key(i))
+    };
+    // The top-most folders copied whole.
+    let tops: Vec<ItemId> = s
+        .doc
+        .folders
+        .iter()
+        .map(|f| f.id)
+        .filter(|&f| {
+            if !full(&s.doc, f) {
+                return false;
+            }
+            let mut up = s.doc.folder_of(f);
+            for _ in 0..10_000 {
+                match up {
+                    Some(u) if full(&s.doc, u) => return false,
+                    Some(u) => up = s.doc.folder_of(u),
+                    None => break,
+                }
+            }
+            true
+        })
+        .collect();
+    for top in tops {
+        let parent = s.doc.folder_of(top);
+        let new = clone_folder(s, top, &copied, &full, 0);
+        if let Some(p) = parent.and_then(|p| s.doc.folder_mut(p))
+            && let Some(i) = p.items.iter().position(|i| *i == top)
+        {
+            p.items.insert(i, new);
+        }
+        // Listed just above the original.
+        let key = s.doc.item_key(top);
+        s.doc.set_item_key(new, key - 0.5);
+    }
+}
+
+fn clone_folder(
+    s: &mut Session,
+    folder: ItemId,
+    copied: &std::collections::HashMap<ItemId, ItemId>,
+    full: &impl Fn(&shapecraft_doc::Document, ItemId) -> bool,
+    depth: usize,
+) -> ItemId {
+    let id = s.doc.alloc_id();
+    let Some(src) = s.doc.folder(folder).cloned() else { return id };
+    // Each item's copy, in the originals' order.
+    let mut made = Vec::new();
+    for i in &src.items {
+        if s.doc.folder(*i).is_some() {
+            if depth < 64 && full(&s.doc, *i) {
+                made.push((*i, clone_folder(s, *i, copied, full, depth + 1)));
+            }
+        } else if let Some(&c) = copied.get(i) {
+            for f in &mut s.doc.folders {
+                f.items.retain(|x| *x != c);
+            }
+            made.push((*i, c));
+        }
+    }
+    // Listed in the same order as the originals.
+    let key = s.doc.item_keys();
+    for (i, c) in &made {
+        s.doc.set_item_key(*c, key(*i));
+    }
+    let items = made.into_iter().map(|(_, c)| c).collect();
+    let name = folder_copy_name(&s.doc, &src.name);
+    s.doc.folders.push(shapecraft_doc::Folder { id, name, items, visible: src.visible });
+    id
+}
+
+/// "Folder 01" → "Folder 01 (1)", the first number not taken by another folder.
+fn folder_copy_name(doc: &shapecraft_doc::Document, of: &str) -> String {
+    let base = match of.rsplit_once(" (") {
+        Some((b, n)) if n.strip_suffix(')').is_some_and(|d| d.parse::<u32>().is_ok()) => b,
+        _ => of,
+    };
+    (1..10_000)
+        .map(|i| format!("{base} ({i})"))
+        .find(|n| !doc.folders.iter().any(|f| f.name == *n))
+        .unwrap_or_else(|| format!("{base} (1)"))
+}
+
 /// A body as a shape the kernel can cut: an exact body's own, a mesh body's triangles sewn for the one operation.
 /// `closed` asks for a solid (booleans take only closed meshes).
 pub fn working_shape(s: &Session, id: ItemId, closed: bool) -> Result<Shape> {
