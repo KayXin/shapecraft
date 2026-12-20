@@ -2,6 +2,13 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.24
+**The home screen scrolls when you have lots of projects.**
+### Fixed
+- **Home: projects past the second row can be reached.** Recents and All Projects now scroll with the mouse wheel
+  or trackpad (a finger drag on a touch screen), What's new going up with the page, and stop with the last row in
+  view. Thanks Dichiara on Discord.
+
 ## 0.14.23
 **Align by dragging a point, a rib or groove on curved walls, and a Windows crash fixed.**
 ### New
