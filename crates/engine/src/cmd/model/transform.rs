@@ -679,7 +679,7 @@ fn pattern_combine(
     Ok(json!({ "bodies": [], "targets": targets }))
 }
 
-/// Circular pattern of picked faces: the faces are cut out of their body once as a feature, each copy of what they
+/// Pattern of picked faces: the faces are cut out of their body once as a feature, each copy of what they
 /// add or cut is placed by `place` (copy number `i`, 1..n), and all of it goes back into the same body in one step.
 fn pattern_faces(
     s: &mut Session,
@@ -1086,21 +1086,25 @@ pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
         let maps: Vec<DAffine2> = (1..count as usize).map(|i| DAffine2::from_translation(d * i as f64)).collect();
         return sketch_xform(s, sel, &maps, true, true);
     }
-    let ids = if p.has("items") { p.ids("items")? } else { selected_bodies(s) };
-    if ids.is_empty() {
-        return Err(EngineError::NotAvailable("select bodies to pattern".into()));
-    }
     // Shown on the card only: `spacing` is always the gap between neighbours.
     match p.opt_str("distance_type") {
         None | Some("spacing" | "total") => {}
         Some(other) => return Err(EngineError::BadParams(format!("distance_type is spacing or total, not {other:?}"))),
     }
+    let place = |s: &Session, piece: &Shape, _center: DVec3, i: usize| -> Result<Shape> {
+        Ok(s.kernel.translate(piece, dir * spacing * i as f64)?)
+    };
+    // Moved copies keep facing one way, so they are checked as Uniform ones: each must land clear of the others.
+    if p.has("faces") || (!p.has("items") && s.selection.iter().any(|pk| matches!(pk, Pick::Face { .. }))) {
+        return pattern_faces(s, p, count as usize, true, &place);
+    }
+    let ids = if p.has("items") { p.ids("items")? } else { selected_bodies(s) };
+    if ids.is_empty() {
+        return Err(EngineError::NotAvailable("select bodies to pattern".into()));
+    }
     let op = pattern_op(p)?;
     if let Some(op) = op {
         no_meshes(s, &ids, "A combined pattern")?;
-        let place = |s: &Session, piece: &Shape, _center: DVec3, i: usize| -> Result<Shape> {
-            Ok(s.kernel.translate(piece, dir * spacing * i as f64)?)
-        };
         return pattern_combine(s, p, op, &ids, count as usize, &place);
     }
     let mut made = Vec::new();

@@ -921,6 +921,85 @@ fn uniform_faces_off_the_wall_are_refused() {
     }
 }
 
+/// A 60 x 20 x 10 slab (x -30..30) with a 2 x 10 x 3 rib on top at x -21..-19; returns (body, rib faces, slab volume).
+fn ribbed_slab(s: &mut Session) -> (shapecraft_doc::ItemId, Vec<u32>, f64) {
+    s.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+    let slab = volume(s);
+    s.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+    combine(s, "union");
+    let rib: Vec<u32> = face_centres(s).into_iter().filter(|(_, c)| c.is_some_and(|c| c.z > 10.5)).map(|f| f.0).collect();
+    assert_eq!(rib.len(), 5, "{:?}", face_centres(s));
+    (s.doc.bodies[0].id, rib, slab)
+}
+
+fn row() -> serde_json::Value {
+    json!({"direction": [1, 0, 0], "spacing": 10, "count": 4})
+}
+
+fn row_with(extra: serde_json::Value) -> serde_json::Value {
+    let mut v = row();
+    v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    v
+}
+
+#[test]
+fn faces_pattern_along_a_line_in_one_body() {
+    let mut s = session();
+    let (body, rib, slab) = ribbed_slab(&mut s);
+    let steps = s.doc.history.len();
+    s.execute("pattern", &row_with(json!({"body": body.0, "faces": rib}))).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), slab + 4.0 * 60.0, slab), "{} vs {}", volume(&mut s), slab + 240.0);
+    assert_eq!(s.doc.history.len(), steps + 1);
+}
+
+#[test]
+fn linear_faces_default_to_the_selected_faces() {
+    let mut s = session();
+    let (body, rib, slab) = ribbed_slab(&mut s);
+    s.selection = rib.iter().map(|&face| Pick::Face { body, face }).collect();
+    s.execute("pattern", &row()).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(close(volume(&mut s), slab + 240.0, slab), "{}", volume(&mut s));
+}
+
+#[test]
+fn overlapping_linear_face_copies_are_refused() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_slab(&mut s);
+    let before = volume(&mut s);
+    let e = s.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 1, "count": 4}));
+    assert_eq!(e.unwrap_err().to_string(), REFUSED);
+    assert!((volume(&mut s) - before).abs() < 1e-9);
+}
+
+#[test]
+fn linear_faces_pattern_refusals() {
+    let mut s = session();
+    let (body, rib, _) = ribbed_slab(&mut s);
+    s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    let other = s.doc.bodies[1].id;
+    s.selection = vec![Pick::Face { body, face: rib[0] }, Pick::Face { body: other, face: 0 }];
+    let e = s.execute("pattern", &row()).unwrap_err().to_string();
+    assert!(e.contains("pick faces of one body"), "{e}");
+    let e = s.execute("pattern", &row_with(json!({"body": body.0, "faces": rib, "result": "union"}))).unwrap_err().to_string();
+    assert!(e.contains("Result applies to bodies"), "{e}");
+    let e = s.execute("pattern", &row_with(json!({"items": [other.0], "body": body.0, "faces": rib}))).unwrap_err().to_string();
+    assert!(e.contains("pattern bodies or faces, not both"), "{e}");
+    assert!(s.execute("pattern", &row_with(json!({"body": body.0, "faces": [999]}))).is_err());
+    let e = s.execute("pattern", &row_with(json!({"faces": rib}))).unwrap_err().to_string();
+    assert!(e.contains("faces needs body"), "{e}");
+}
+
+#[test]
+fn the_linear_pattern_command_describes_bodies_and_faces() {
+    let spec = crate::cmd::find("pattern").unwrap();
+    assert!(spec.help.contains("bodies or faces"), "{}", spec.help);
+    for key in ["\"body\"", "\"faces\""] {
+        assert!(spec.params.contains(key), "{key} in {}", spec.params);
+    }
+}
+
 /// A 10 mm tall box on the ground between two corners; its body.
 fn slab(s: &mut Session, lo: [f64; 2], hi: [f64; 2]) -> u64 {
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
