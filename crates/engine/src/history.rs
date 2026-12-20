@@ -77,7 +77,7 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         command: "pattern_circular",
-        name: "Circular Pattern",
+        name: "Pattern - Circular",
         fields: &[f("count", "Count", Count, 2.0), f("angle", "Angle", Angle, 360.0)],
     },
     Feature { command: "split_body", name: "Split Body", fields: &[] },

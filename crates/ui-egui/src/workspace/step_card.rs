@@ -157,8 +157,8 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// A pick row with nothing in it says what to pick.
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
-/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror, Translate and Pattern - Circular carry
-/// the switch their options list had. `None` for other tools.
+/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
+/// options list had; Pattern - Circular lists every setting ([`circular_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -187,9 +187,53 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
-        Tool::CircularPattern(t) if !t.items.is_empty() => ("Pattern - Circular", vec![Row::Switch("Uniform", "option", t.uniform)]),
+        Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
+            "Pattern - Circular",
+            circular_rows(
+                t.items.len(),
+                t.faces.as_ref().map_or(0, |f| f.1.len()),
+                t.about.is_some(),
+                t.spacing,
+                t.angle,
+                t.uniform,
+                i64::from(t.count),
+                t.result,
+            ),
+        ),
         _ => return None,
     })
+}
+
+const ANGLE_TYPES: &[(&str, &str, bool)] = &[("Total", "total", true), ("Spacing", "spacing", true)];
+const ORIENTATION_KINDS: &[(&str, &str, bool)] = &[("Uniform", "uniform", true), ("Rotated", "rotated", true)];
+
+/// The settings of a circular pattern of bodies or faces, as plain values (the running tool's card and a
+/// pattern step's card both list them). The Result row is for bodies only.
+#[allow(clippy::too_many_arguments)]
+fn circular_rows(
+    bodies: usize,
+    faces: usize,
+    has_axis: bool,
+    spacing: bool,
+    angle: f64,
+    uniform: bool,
+    count: i64,
+    result: &str,
+) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Picks("Bodies", "body", bodies),
+        Row::Picks("Faces", "face", faces),
+        Row::Picks("Axis", "axis", usize::from(has_axis)),
+        Row::Choice("Angle Type", "spacing", ANGLE_TYPES[usize::from(spacing)].0, ANGLE_TYPES),
+        Row::Number("Angle", "angle", FieldKind::Angle, angle, None),
+        Row::Choice("Orientation", "orientation", ORIENTATION_KINDS[usize::from(!uniform)].0, ORIENTATION_KINDS),
+        Row::Number("Quantity", "count", FieldKind::Count, count as f64, None),
+    ];
+    if faces == 0 {
+        let lit = RESULTS.iter().position(|r| *r == result).unwrap_or(0);
+        rows.push(Row::Segments("Result", "", &[Icon::Body, Icon::Union, Icon::Subtract, Icon::Intersect], lit, "result", RESULTS));
+    }
+    rows
 }
 
 /// Whether the running tool's ≡ opens an options card ([`options_card`]).
@@ -1527,7 +1571,30 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
         }
         Source::Options => {
             let on = value.as_bool() == Some(true);
-            if let Tool::Boolean(t) = &mut ws.tool {
+            if matches!(ws.tool, Tool::CircularPattern(_)) {
+                let pick = |ws: &mut Workspace, badge, i| ws.badge_pick(badge, i);
+                match (key, value.as_str(), value.as_f64()) {
+                    ("spacing", Some(v), _) => pick(ws, super::badges::Badge::Definition, usize::from(v == "spacing")),
+                    ("orientation", Some(v), _) => pick(ws, super::badges::Badge::Orientation, usize::from(v == "rotated")),
+                    ("result", Some(v), _) => {
+                        if let (Some(r), Tool::CircularPattern(t)) = (RESULTS.iter().find(|r| **r == v), &mut ws.tool) {
+                            t.result = r;
+                        }
+                    }
+                    ("angle", _, Some(v)) if v.is_finite() => {
+                        if let Tool::CircularPattern(t) = &mut ws.tool {
+                            t.angle = v;
+                        }
+                    }
+                    ("count", _, Some(v)) => {
+                        if let (Ok(n), Tool::CircularPattern(t)) = (super::tools::pattern_count(v), &mut ws.tool) {
+                            t.count = n;
+                        }
+                    }
+                    _ => {}
+                }
+                ws.preview = None;
+            } else if let Tool::Boolean(t) = &mut ws.tool {
                 t.keep = match key {
                     "keep_all" if on => 3,
                     "keep_all" => 0,
@@ -3441,5 +3508,57 @@ mod cut_tests {
         assert_eq!((fillet_tool(&ws).chamfer, fillet_tool(&ws).radius), (true, 2.0));
         ws.commit_tool();
         assert_eq!((step_param(&ws, step, "distance"), step_param(&ws, step, "radius")), (Some(2.0), None));
+    }
+    /// A box with the Pattern - Circular tool started on it: the body picked, or one of its faces.
+    fn circular_scene(face: bool) -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Circular card");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        let body = s.doc.bodies[0].id;
+        s.selection = vec![if face { shapecraft_doc::Pick::Face { body, face: 0 } } else { shapecraft_doc::Pick::Body { body } }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::CircularPattern);
+        assert!(matches!(ws.tool, Tool::CircularPattern(_)), "{:?}", ws.tool);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    fn card_labels(ws: &Workspace) -> Vec<&'static str> {
+        let (_, rows) = options_card(ws).expect("a card");
+        rows.iter()
+            .map(|r| match r {
+                Row::Picks(l, ..) | Row::Switch(l, ..) | Row::Segments(l, ..) | Row::Choice(l, ..) | Row::Number(l, ..) | Row::List(l, ..) => *l,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_circular_pattern_card_lists_every_setting() {
+        let ws = circular_scene(false);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Axis", "Angle Type", "Angle", "Orientation", "Quantity", "Result"]);
+    }
+
+    #[test]
+    fn a_faces_pattern_card_has_no_result_row() {
+        let ws = circular_scene(true);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Axis", "Angle Type", "Angle", "Orientation", "Quantity"]);
+    }
+
+    #[test]
+    fn card_choices_drive_the_running_pattern() {
+        let mut ws = circular_scene(false);
+        apply(&mut ws, Source::Options, "spacing", json!("spacing"));
+        apply(&mut ws, Source::Options, "orientation", json!("uniform"));
+        apply(&mut ws, Source::Options, "count", json!(8));
+        apply(&mut ws, Source::Options, "angle", json!(45.0));
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        assert!(t.spacing && t.uniform && t.count == 8 && t.angle == 45.0);
+        for r in ["new", "union", "subtract", "intersect", "subtract"] {
+            apply(&mut ws, Source::Options, "result", json!(r));
+            let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+            assert_eq!(t.result, r);
+        }
     }
 }

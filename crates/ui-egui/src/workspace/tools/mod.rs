@@ -1363,6 +1363,8 @@ pub(crate) fn sketch_line(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
 #[derive(Clone, Debug)]
 pub struct CircularPatternTool {
     pub items: Vec<ItemId>,
+    /// Picked faces of one body repeated on their own (then `items` is empty).
+    pub faces: Option<(ItemId, Vec<u32>)>,
     /// What it goes around: the line a turning arrow was pulled about, or a clicked edge, axis or sketch circle.
     pub about: Option<CircularAxis>,
     /// The turning arrows' directions, and the dot they stand around (dragged elsewhere before the pull).
@@ -1398,15 +1400,28 @@ pub enum CircularAxis {
 
 impl CircularPatternTool {
     pub fn from_selection(s: &Session) -> Option<Self> {
-        let (items, frame, center) = match selected_items_bounds(s) {
-            Some((items, min, max)) => (items, GizmoFrame::WORLD, (min + max) / 2.0),
-            None => {
-                let (frame, center, _) = selected_curves_center(s)?;
-                (Vec::new(), frame, center)
+        let faces = Self::picked_faces(s);
+        let (items, frame, center) = if let Some((body, list)) = &faces {
+            let b = s.doc.body(*body)?;
+            let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+            for f in list {
+                let bb = s.kernel.face(&b.shape, *f).and_then(|face| s.kernel.bounds(&face)).ok()?;
+                min = min.min(bb.min);
+                max = max.max(bb.max);
+            }
+            (Vec::new(), GizmoFrame::WORLD, (min + max) / 2.0)
+        } else {
+            match selected_items_bounds(s) {
+                Some((items, min, max)) => (items, GizmoFrame::WORLD, (min + max) / 2.0),
+                None => {
+                    let (frame, center, _) = selected_curves_center(s)?;
+                    (Vec::new(), frame, center)
+                }
             }
         };
         Some(Self {
             items,
+            faces,
             about: None,
             frame,
             pivot: center,
@@ -1422,6 +1437,23 @@ impl CircularPatternTool {
             result: "new",
             count_field: false,
         })
+    }
+
+    /// The selection when it is only faces, all of one body.
+    fn picked_faces(s: &Session) -> Option<(ItemId, Vec<u32>)> {
+        let mut body = None;
+        let mut faces = Vec::new();
+        for p in &s.selection {
+            let Pick::Face { body: b, face } = *p else { return None };
+            if body.is_some_and(|x| x != b) {
+                return None;
+            }
+            body = Some(b);
+            if !faces.contains(&face) {
+                faces.push(face);
+            }
+        }
+        Some((body?, faces))
     }
 
     /// Goes around `axis` (through the dot); the handle stands along `arm` at 0°.
@@ -1519,13 +1551,21 @@ impl CircularPatternTool {
         };
         v["count"] = json!(self.count);
         v["angle"] = json!(self.total_angle(angle));
-        if self.uniform && !self.items.is_empty() {
+        if self.uniform && (!self.items.is_empty() || self.faces.is_some()) {
             v["orientation"] = json!("uniform");
         }
-        if !self.items.is_empty() && self.result != "new" {
-            v["result"] = json!(self.result);
+        if self.spacing {
+            v["spacing"] = json!(true);
         }
-        with_items(&mut v, &self.items);
+        if let Some((body, faces)) = &self.faces {
+            v["body"] = json!(body.0);
+            v["faces"] = json!(faces);
+        } else {
+            if !self.items.is_empty() && self.result != "new" {
+                v["result"] = json!(self.result);
+            }
+            with_items(&mut v, &self.items);
+        }
         Some(("pattern_circular", v))
     }
 }

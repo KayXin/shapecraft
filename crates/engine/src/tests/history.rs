@@ -692,3 +692,14 @@ fn models_for_an_older_history_dont_replace_valid_ones() {
     assert!(!opened.keep_models(stale), "the older history's models aren't taken");
     assert!(opened.step_result(last).is_some(), "the valid ones stay");
 }
+
+#[test]
+fn circular_pattern_steps_are_named_pattern_circular() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+    let id = s.doc.bodies[0].id;
+    s.execute("pattern_circular", &json!({"items": [id.0], "origin": [-20, 0, 0], "axis": [0, 0, 1], "count": 3})).unwrap();
+    assert_eq!(s.doc.history.last().unwrap().label, "Pattern - Circular 01");
+}
