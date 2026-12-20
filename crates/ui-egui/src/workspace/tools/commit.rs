@@ -219,18 +219,20 @@ impl Workspace {
                 }
             }
             Tool::Pattern(mut t) => {
+                let k = t.active.min(2);
                 if let Some(v) = typed {
-                    t.spacing = v;
+                    t.dirs[k].distance = v;
                 }
                 if t.step.is_some() {
                     // A History step opened on the canvas: what changed goes into the step, and its tool stays.
                     t.dragging = None;
                     self.tool = Tool::Pattern(t);
                     crate::workspace::step_card::sync_linear_step(self);
-                } else if t.spacing.abs() > 1e-9 {
-                    let (id, params) = t.request(t.spacing);
+                } else if t.pulled() {
+                    let (id, params) = t.request(t.dirs[k].distance);
                     if self.run(id, params).is_some() {
                         self.tool = Tool::Idle;
+                        self.session.selection.clear();
                     }
                 }
             }
@@ -533,11 +535,12 @@ impl Workspace {
         let angle = typed.as_deref().and_then(|t| self.eval_angle(t));
         let count = match &mut self.tool {
             Tool::Pattern(t) => {
+                let k = t.active.min(2);
                 if let Some(v) = length {
-                    t.spacing = v;
+                    t.dirs[k].distance = v;
                 }
                 t.count_field = true;
-                t.count
+                t.dirs[k].count
             }
             Tool::CircularPattern(t) => {
                 if let Some(a) = angle {
@@ -559,17 +562,25 @@ impl Workspace {
         if !self.pattern_count_field() {
             return false;
         }
-        let count = self.numeric.take().and_then(|t| self.eval_field(&t, VarKind::Number).ok()).and_then(|v| pattern_count(v).ok());
+        let typed = self.numeric.take().and_then(|t| self.eval_field(&t, VarKind::Number).ok());
+        let count = typed.and_then(|v| pattern_count(v).ok());
+        let mut refused = None;
         match &mut self.tool {
             Tool::Pattern(t) => {
                 t.count_field = false;
-                t.count = count.unwrap_or(t.count);
+                // One direction takes 1 too; the grid's cap says no with its reason.
+                if let Some(n) = typed.and_then(|v| pattern_dir_count(v).ok()) {
+                    refused = t.set_count(t.active, n).err();
+                }
             }
             Tool::CircularPattern(t) => {
                 t.count_field = false;
                 t.count = count.unwrap_or(t.count);
             }
             _ => {}
+        }
+        if let Some(why) = refused {
+            self.toast(why);
         }
         self.numeric_fresh = false;
         self.preview = None;
@@ -588,7 +599,10 @@ impl Workspace {
         let Some(text) = self.numeric.take() else { return false };
         let (length, angle) = (self.eval_typed(&text), self.eval_angle(&text));
         match &mut self.tool {
-            Tool::Pattern(t) => t.spacing = length.unwrap_or(t.spacing),
+            Tool::Pattern(t) => {
+                let d = &mut t.dirs[t.active.min(2)];
+                d.distance = length.unwrap_or(d.distance);
+            }
             Tool::CircularPattern(t) => t.angle = angle.unwrap_or(t.angle).clamp(-360.0, 360.0),
             _ => {}
         }

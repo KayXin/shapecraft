@@ -141,7 +141,7 @@ pub(super) fn distance_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2) {
         }
     };
     let current: u8 = match &ws.tool {
-        Tool::Pattern(_) => ws.pattern_total as u8,
+        Tool::Pattern(t) => t.dirs[t.active.min(2)].total as u8,
         Tool::Fillet(t) => t.chamfer as u8,
         Tool::OffsetFace(t) => match ws.offset_kind(t) {
             K::Offset => 0,
@@ -206,7 +206,7 @@ pub(super) fn distance_menu(ws: &mut Workspace, ui: &mut Ui, at: Pos2) {
         match &mut ws.tool {
             Tool::Pattern(t) => {
                 ws.pattern_total = v == 1;
-                t.total = v == 1;
+                t.dirs[t.active.min(2)].total = v == 1;
             }
             Tool::Fillet(t) => t.chamfer = v == 1,
             _ if round => ws.offset_round = [K::Offset, K::Total, K::Radius, K::Diameter][v as usize],

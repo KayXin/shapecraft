@@ -166,16 +166,16 @@ impl Workspace {
         }
     }
 
-    /// Takes hold of a pattern's arrow. A count typed into Quantity is kept (#96); a typed spacing makes way.
+    /// Takes hold of a pattern's arrow: its direction becomes the active one and the others keep their values. A
+    /// count typed into Quantity is kept (#96); a typed spacing makes way.
     pub(in crate::workspace) fn pull_pattern_arrow(&mut self, axis: usize, at: egui::Pos2) {
         self.take_pattern_count();
         self.numeric = None;
-        if let Tool::Pattern(t) = &mut self.tool {
-            if t.axis != axis {
-                t.spacing = 0.0;
-            }
-            t.axis = axis;
-            t.dragging = Some((at, t.spacing));
+        if let Tool::Pattern(t) = &mut self.tool
+            && axis < t.dirs.len()
+        {
+            t.pull(axis);
+            t.dragging = Some((at, t.dirs[axis].distance));
         }
     }
 
@@ -192,12 +192,12 @@ impl Workspace {
         }
         let Tool::Pattern(t) = &self.tool else { return };
         let (Some((p0, v0)), Some(p)) = (t.dragging, pointer) else { return };
-        let axis = t.axis;
+        let axis = t.active.min(2);
         let sign = self.toward_viewer(frame.axes[axis]);
         let Some((_, sdir, px_per_mm)) = self.handle_frame(pivot, frame.axes[axis] * sign) else { return };
         let v = ((v0 + (p - p0).dot(sdir) as f64 / px_per_mm.max(1e-9) * sign) * 10.0).round() / 10.0;
         if let Tool::Pattern(t) = &mut self.tool {
-            t.spacing = v;
+            t.dirs[axis].distance = v;
             if resp.drag_stopped() {
                 t.dragging = None;
             }

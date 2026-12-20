@@ -170,7 +170,7 @@ impl Workspace {
         match &self.tool {
             Tool::Move(t) if t.items.is_empty() => Some(t.value.abs() > 1e-9 || t.planar.length() > 1e-9),
             Tool::Mirror(_) => Some(false),
-            Tool::Pattern(t) => Some(t.spacing.abs() > 1e-9),
+            Tool::Pattern(t) => Some(t.pulled()),
             Tool::CircularPattern(t) => Some(t.ready()),
             Tool::RotateAxis(t) => Some(t.angle.abs() > 1e-9),
             Tool::Scale(_) => Some(false),

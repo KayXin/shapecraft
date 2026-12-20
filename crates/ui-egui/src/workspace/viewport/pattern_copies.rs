@@ -33,10 +33,12 @@ impl Workspace {
     pub(in crate::workspace) fn copy_places(&self, center: DVec3) -> Vec<DAffine3> {
         match &self.tool {
             Tool::Pattern(t) => {
-                let n = t.count.max(2);
-                let gap = if t.total { t.spacing / f64::from(n - 1) } else { t.spacing };
-                let d = t.frame.axes[t.axis.min(2)];
-                (1..n).map(|i| DAffine3::from_translation(d * gap * f64::from(i))).collect()
+                // The grid, X fastest; a direction that makes no copies counts once.
+                let n = t.dirs.map(|d| if d.makes_copies() { d.count } else { 1 });
+                let step = [0, 1, 2].map(|k| t.frame.axes[k] * t.dirs[k].gap());
+                let cell = |a: u32, b: u32, c: u32| step[0] * f64::from(a) + step[1] * f64::from(b) + step[2] * f64::from(c);
+                let cells = (0..n[2]).flat_map(|c| (0..n[1]).flat_map(move |b| (0..n[0]).map(move |a| (a, b, c))));
+                cells.skip(1).map(|(a, b, c)| DAffine3::from_translation(cell(a, b, c))).collect()
             }
             Tool::CircularPattern(t) => Self::circular_turns(t)
                 .into_iter()
@@ -82,7 +84,7 @@ impl Workspace {
             _ => return None,
         };
         let pulled = match &self.tool {
-            Tool::Pattern(t) => t.step.is_none() && t.spacing.abs() > 1e-9,
+            Tool::Pattern(t) => t.step.is_none() && t.pulled(),
             Tool::CircularPattern(t) => t.step.is_none() && t.turn.is_some() && t.total_angle(t.angle).abs() > 1e-6,
             _ => false,
         };

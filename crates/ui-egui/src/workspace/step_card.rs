@@ -195,7 +195,10 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
         Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",
             // Found when the pattern is made.
-            linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), t.total, t.spacing, i64::from(t.count), t.result, 0),
+            {
+                let d = t.dirs[t.active.min(2)];
+                linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), d.total, d.distance, i64::from(d.count), t.result, 0)
+            },
         ),
         Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
             "Pattern - Circular",
@@ -1746,16 +1749,7 @@ fn linear_drop(ws: &mut Workspace, row: usize, k: usize) {
     let mut base = ws.session.fork();
     base.selection = picks;
     let Some(n) = super::tools::PatternTool::from_selection(&base) else { return };
-    let n = super::tools::PatternTool {
-        frame: t.frame,
-        axis: t.axis,
-        spacing: t.spacing,
-        count: t.count,
-        total: t.total,
-        result: t.result,
-        count_field: t.count_field,
-        ..n
-    };
+    let n = super::tools::PatternTool { frame: t.frame, dirs: t.dirs, active: t.active, result: t.result, count_field: t.count_field, ..n };
     ws.session.selection = base.selection;
     ws.tool = Tool::Pattern(n);
     ws.preview = None;
@@ -1850,13 +1844,13 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
                 match (key, value.as_str(), value.as_f64()) {
                     // As the Distance Type pill does: the distance shown stays, what it spans changes.
                     ("distance_type", Some(v), _) => {
-                        t.total = v == "total";
-                        ws.pattern_total = t.total;
+                        t.dirs[t.active.min(2)].total = v == "total";
+                        ws.pattern_total = v == "total";
                     }
-                    ("distance", _, Some(v)) if v.is_finite() => t.spacing = v,
+                    ("distance", _, Some(v)) if v.is_finite() => t.dirs[t.active.min(2)].distance = v,
                     ("count", _, Some(v)) => {
-                        if let Ok(n) = super::tools::pattern_count(v) {
-                            t.count = n;
+                        if let Err(why) = super::tools::pattern_dir_count(v).and_then(|n| t.set_count(t.active, n)) {
+                            ws.toast(why);
                         }
                     }
                     ("result", Some(v), _) => {
@@ -2636,17 +2630,17 @@ fn linear_step_tool(ws: &mut Workspace, i: usize) {
     let world = super::tools::GizmoFrame::WORLD.axes;
     let sign = match world.iter().position(|a| a.cross(p.direction).length() < 1e-9) {
         Some(k) => {
-            t.axis = k;
+            t.active = k;
             p.direction.dot(world[k]).signum()
         }
         None => {
             let (a, b) = p.direction.any_orthonormal_pair();
-            (t.frame.axes, t.axis) = ([p.direction, a, b], 0);
+            (t.frame.axes, t.active) = ([p.direction, a, b], 0);
             1.0
         }
     };
-    (t.count, t.total, t.result) = (p.count, p.total, p.result);
-    t.spacing = sign * p.shown();
+    t.dirs[t.active] = super::tools::LinearDir { distance: sign * p.shown(), count: p.count, total: p.total };
+    t.result = p.result;
     t.step = Some((i, ws.session.undo_depth()));
     ws.predicted = false;
     ws.tool = Tool::Pattern(t);
@@ -2678,7 +2672,7 @@ fn linear_base(ws: &mut Workspace, i: usize) {
     let all = ws.session.all_steps();
     let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
     let wanted = match &ws.tool {
-        Tool::Pattern(t) => t.request(t.spacing).1,
+        Tool::Pattern(t) => t.request(t.dirs[t.active.min(2)].distance).1,
         _ => Value::Null,
     };
     ws.card.linear_base = Some((i, now, wanted));
@@ -2712,7 +2706,7 @@ pub(super) fn sync_linear_step(ws: &mut Workspace) {
         linear_refresh(ws, i);
         return;
     };
-    let (_, wanted) = t.request(t.spacing);
+    let (_, wanted) = t.request(t.dirs[t.active.min(2)].distance);
     let mut params = serde_json::Map::new();
     for k in LINEAR_KEYS {
         if !same_linear(k, wanted.get(*k), base.get(*k)) {
@@ -4237,7 +4231,7 @@ mod cut_tests {
         let mut ws = linear_faces_scene();
         assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Distance Type", "Distance", "Quantity"]);
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
-        t.spacing = 20.0;
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
         assert!(!ws.badges().iter().any(|(b, _)| *b == super::super::badges::Badge::Result));
     }
 
@@ -4245,11 +4239,11 @@ mod cut_tests {
     fn the_cross_on_a_linear_face_chip_drops_that_face() {
         let mut ws = linear_faces_scene();
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
-        (t.axis, t.spacing, t.count) = (1, 20.0, 4);
+        (t.active, t.dirs[1].distance, t.dirs[1].count) = (1, 20.0, 4);
         linear_drop(&mut ws, 1, 0);
         let t = linear_tool(&ws);
         assert_eq!(t.faces.as_ref().map(|f| f.1.clone()), Some(vec![1]));
-        assert_eq!((t.axis, t.spacing, t.count), (1, 20.0, 4));
+        assert_eq!((t.active, t.dirs[1].distance, t.dirs[1].count), (1, 20.0, 4));
         linear_drop(&mut ws, 1, 0);
         assert_eq!(linear_tool(&ws).faces.as_ref().map(|f| f.1.len()), Some(1));
     }
@@ -4261,12 +4255,26 @@ mod cut_tests {
         apply(&mut ws, Source::Options, "distance", json!(30.0));
         apply(&mut ws, Source::Options, "count", json!(4));
         let Tool::Pattern(t) = &ws.tool else { panic!() };
-        assert!(t.total && t.spacing == 30.0 && t.count == 4, "{t:?}");
+        assert_eq!(t.dirs[0], super::super::tools::LinearDir { distance: 30.0, count: 4, total: true });
         for r in ["new", "union", "subtract", "intersect", "subtract"] {
             apply(&mut ws, Source::Options, "result", json!(r));
             let Tool::Pattern(t) = &ws.tool else { panic!() };
             assert_eq!(t.result, r);
         }
+    }
+
+    /// Distance Type on the running tool: the distance shown stays, the copies move closer under Total.
+    #[test]
+    fn the_running_linear_patterns_distance_type_keeps_the_distance_shown() {
+        let mut ws = linear_scene();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
+        apply(&mut ws, Source::Options, "distance_type", json!("total"));
+        let d = linear_tool(&ws).dirs[0];
+        assert_eq!((d.distance, d.count, d.total, d.gap()), (20.0, 3, true, 10.0));
+        apply(&mut ws, Source::Options, "distance_type", json!("spacing"));
+        let d = linear_tool(&ws).dirs[0];
+        assert_eq!((d.distance, d.total, d.gap()), (20.0, false, 20.0));
     }
 
     #[test]
@@ -4918,7 +4926,7 @@ mod cut_tests {
         assert_eq!(t.faces, Some((body, rib)));
         assert!(t.items.is_empty());
         assert_eq!(t.step.map(|s| s.0), Some(step));
-        assert_eq!(t.spacing, 10.0);
+        assert_eq!(t.dirs[0].distance, 10.0);
     }
 
     #[test]
@@ -4967,9 +4975,9 @@ mod cut_tests {
         ws.open_history_step(step);
         step_tool(&mut ws);
         let t = linear_tool(&ws);
-        assert_eq!((t.count, t.items.len(), t.spacing), (3, 1, 20.0));
+        assert_eq!((t.dirs[0].count, t.items.len(), t.dirs[0].distance), (3, 1, 20.0));
         assert_eq!(t.step.map(|s| s.0), Some(step));
-        assert!(t.frame.axes[t.axis].distance(glam::DVec3::X) < 1e-9, "{:?}", t.frame.axes[t.axis]);
+        assert!(t.frame.axes[t.active].distance(glam::DVec3::X) < 1e-9, "{:?}", t.frame.axes[t.active]);
         assert_eq!(step_labels(&ws, step), ["Bodies", "Faces", "Result", "Distance Type", "Distance", "Quantity"]);
     }
 
@@ -4992,10 +5000,11 @@ mod cut_tests {
         let (mut ws, step) = lane_row(false, json!({}));
         ws.open_history_step(step);
         step_tool(&mut ws);
-        ws.tool = Tool::Pattern(super::super::tools::PatternTool { count: 5, ..linear_tool(&ws) });
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].count = 5;
         sync_linear_step(&mut ws);
         assert_eq!(step_params(&ws, step)["count"], json!(5));
-        assert_eq!(linear_tool(&ws).count, 5, "the tool is built again from the step");
+        assert_eq!(linear_tool(&ws).dirs[0].count, 5, "the tool is built again from the step");
     }
 
     /// Total keeps the span from the first copy to the last: more copies sit closer together.
@@ -5063,8 +5072,8 @@ mod cut_tests {
         let (mut ws, step) = lane_row(false, json!({"direction": [-1, 0, 0]}));
         ws.open_history_step(step);
         step_tool(&mut ws);
-        let t = linear_tool(&ws);
-        ws.tool = Tool::Pattern(super::super::tools::PatternTool { spacing: t.spacing * 1.5, ..t });
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dirs[0].distance *= 1.5;
         sync_linear_step(&mut ws);
         let max_x = ws.session.doc.bodies.iter().filter_map(|b| b.mesh.bounds()).map(|(_, hi)| hi[0]).fold(f32::MIN, f32::max);
         assert_eq!(ws.session.doc.bodies.len(), 3);
@@ -5094,10 +5103,10 @@ mod cut_tests {
         let mut ws = Workspace::new(s, crate::settings::Settings::default());
         ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        (t.axis, t.spacing) = (2, 20.0);
+        (t.active, t.dirs[2].distance, t.dirs[2].count) = (2, 20.0, 3);
         linear_drop(&mut ws, 0, 0);
         let t = linear_tool(&ws);
-        assert_eq!((t.items.len(), t.axis, t.spacing), (1, 2, 20.0));
+        assert_eq!((t.items.len(), t.active, t.dirs[2].distance), (1, 2, 20.0));
     }
 
     #[test]

@@ -981,19 +981,47 @@ pub struct PatternTool {
     pub let_go: Vec<ItemId>,
     pub frame: GizmoFrame,
     pub pivot: DVec3,
-    pub axis: usize,
-    /// How far the arrow was pulled: between neighbours (Spacing) or first to last (Total).
-    pub spacing: f64,
-    pub count: u32,
+    /// The directions along the frame's axes: X, Y and Z for bodies and faces.
+    pub dirs: [LinearDir; 3],
+    /// The direction that takes typing, Tab and the pull: the last one pulled or clicked.
+    pub active: usize,
     pub dragging: Option<(egui::Pos2, f64)>,
-    /// Distance Type "Total" (357): the pulled distance spans all the copies.
-    pub total: bool,
     /// The Result badge's choice for bodies: "new", "union", "subtract" or "intersect".
     pub result: &'static str,
-    /// The value box is on Quantity (Tab or a click on its pill), not on the spacing.
+    /// The value box is on the active direction's Quantity (Tab or a click on its pill), not on its distance.
     pub count_field: bool,
+    /// The dot is being dragged to another spot.
+    pub relocating: bool,
+    /// The dot was dragged: picks no longer centre it.
+    pub relocated: bool,
     /// A History step opened on the canvas (see ExtrudeTool::step).
     pub step: Option<(usize, usize)>,
+}
+
+/// One direction of a linear pattern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearDir {
+    /// The distance as shown: between neighbours (Spacing) or first to last (Total). Its sign is the side.
+    pub distance: f64,
+    /// How many along this direction, the original included.
+    pub count: u32,
+    /// Distance Type "Total" (357): the distance spans all the copies.
+    pub total: bool,
+}
+
+impl LinearDir {
+    /// A direction that repeats nothing: `0 mm`, `1`, Spacing.
+    pub const OFF: Self = Self { distance: 0.0, count: 1, total: false };
+
+    /// The distance between neighbours.
+    pub fn gap(&self) -> f64 {
+        if self.total { self.distance / f64::from(self.count.max(2) - 1) } else { self.distance }
+    }
+
+    /// Copies are made along this direction.
+    pub fn makes_copies(&self) -> bool {
+        self.count > 1 && self.distance.abs() > 1e-9
+    }
 }
 
 /// The most copies a pattern takes (the original counts), as the pattern commands allow.
@@ -1006,6 +1034,17 @@ pub fn pattern_count(v: f64) -> Result<u32, String> {
     }
     if v < 2.0 || v > f64::from(PATTERN_MAX_COUNT) {
         return Err(format!("the quantity must be 2 to {PATTERN_MAX_COUNT}"));
+    }
+    Ok(v as u32)
+}
+
+/// A typed quantity for one direction of a linear pattern: a whole number of 1 to [`PATTERN_MAX_COUNT`].
+pub fn pattern_dir_count(v: f64) -> Result<u32, String> {
+    if !v.is_finite() || (v - v.round()).abs() > 1e-9 {
+        return Err("the quantity must be a whole number".into());
+    }
+    if v < 1.0 || v > f64::from(PATTERN_MAX_COUNT) {
+        return Err(format!("the quantity must be 1 to {PATTERN_MAX_COUNT}"));
     }
     Ok(v as u32)
 }
@@ -2043,7 +2082,7 @@ impl Tool {
             Tool::Fillet(t) => fillet_request(t, t.radius).1,
             Tool::Shell(t) => t.request(t.thickness).1,
             Tool::CircularPattern(t) => t.request(t.angle)?.1,
-            Tool::Pattern(t) => t.request(t.spacing).1,
+            Tool::Pattern(t) => t.request(t.dirs[t.active].distance).1,
             _ => return None,
         };
         Some((step, params))
@@ -2227,7 +2266,7 @@ impl Tool {
             Tool::OffsetFace(_) => ("Offset Face", "Pick faces to push them in or pull them out."),
             Tool::Thread(_) => ("Thread", "Pick a cylindrical face to add a thread to."),
             Tool::Scale(_) => ("Scale (S)", "Pull a handle or type a factor. Drag the center to scale from somewhere else"),
-            Tool::Pattern(t) if t.spacing.abs() > 1e-9 => {
+            Tool::Pattern(t) if t.pulled() => {
                 ("Linear Pattern", "Type the spacing, then Tab (or click Quantity) for how many. Done applies")
             }
             Tool::Pattern(_) => ("Linear Pattern", "Pull an arrow to repeat along it. Click Quantity for how many"),
@@ -2330,7 +2369,11 @@ impl Workspace {
     /// What the open value box's text comes to, or why it doesn't work (a pattern's Quantity must be a whole count).
     pub fn check_typed(&self, text: &str) -> Result<f64, String> {
         let v = self.eval_field(text, self.typed_kind())?;
-        if self.pattern_count_field() { pattern_count(v).map(f64::from) } else { Ok(v) }
+        match &self.tool {
+            _ if !self.pattern_count_field() => Ok(v),
+            Tool::Pattern(t) if !t.on_curves() => pattern_dir_count(v).map(f64::from),
+            _ => pattern_count(v).map(f64::from),
+        }
     }
 
     /// The open value box is a pattern's Quantity.

@@ -1246,35 +1246,125 @@ impl PatternTool {
                 }
             },
         };
+        // Sketch curves repeat along one direction, three to start with.
+        let mut dirs = [LinearDir::OFF; 3];
+        if items.is_empty() && faces.is_none() {
+            dirs[0].count = 3;
+        }
         Some(Self {
             items,
             faces,
             let_go: Vec::new(),
             frame,
             pivot,
-            axis: 0,
-            spacing: 0.0,
-            count: 3,
+            dirs,
+            active: 0,
             dragging: None,
-            total: false,
             result: "new",
             count_field: false,
+            relocating: false,
+            relocated: false,
             step: None,
         })
     }
 
+    /// How many the grid holds, the original included.
+    pub fn product(&self) -> u32 {
+        self.dirs.iter().fold(1u32, |n, d| n.saturating_mul(d.count.max(1)))
+    }
+
+    /// Some direction makes copies.
+    pub fn pulled(&self) -> bool {
+        self.dirs.iter().any(LinearDir::makes_copies)
+    }
+
+    /// The most direction `k` can hold beside the other two.
+    fn room(&self, k: usize) -> u32 {
+        let others = self.dirs.iter().enumerate().filter(|(i, _)| *i != k).fold(1u32, |n, (_, d)| n.saturating_mul(d.count.max(1)));
+        PATTERN_MAX_COUNT / others
+    }
+
+    /// The least a direction's quantity goes to: 1 (nothing that way), or 2 for sketch curves' one direction.
+    pub fn least_count(&self) -> u32 {
+        if self.on_curves() { 2 } else { 1 }
+    }
+
+    /// Sets direction `k`'s quantity, refused when the grid would pass [`PATTERN_MAX_COUNT`].
+    pub fn set_count(&mut self, k: usize, n: u32) -> Result<(), String> {
+        let (room, least) = (self.room(k), self.least_count());
+        let Some(d) = self.dirs.get_mut(k) else { return Err("no such direction".into()) };
+        if !(least..=PATTERN_MAX_COUNT).contains(&n) {
+            return Err(format!("the quantity must be {least} to {PATTERN_MAX_COUNT}"));
+        }
+        if n > room {
+            return Err(format!("a pattern holds at most {PATTERN_MAX_COUNT}, the original included"));
+        }
+        d.count = n;
+        Ok(())
+    }
+
+    /// Takes hold of direction `k`: it becomes the active one, and one that repeated nothing starts at 3, or at
+    /// what still fits the grid.
+    pub fn pull(&mut self, k: usize) {
+        self.activate(k);
+        let room = self.room(k);
+        let Some(d) = self.dirs.get_mut(k) else { return };
+        if d.count <= 1 {
+            d.count = room.clamp(1, 3);
+        }
+    }
+
+    /// Makes direction `k` the active one. Sketch curves repeat along one direction only: it takes the quantity
+    /// and Distance Type along and starts at no distance.
+    pub fn activate(&mut self, k: usize) {
+        let from = self.active.min(2);
+        if k >= self.dirs.len() || k == from {
+            return;
+        }
+        if self.on_curves() {
+            self.dirs[k] = LinearDir { distance: 0.0, ..self.dirs[from] };
+            self.dirs[from] = LinearDir::OFF;
+        }
+        self.active = k;
+    }
+
+    /// One direction in the command's older form, along the frame's axis: sketch curves, a frame turned off the
+    /// world axes, and an opened History step take this.
+    fn single(&self) -> bool {
+        self.on_curves() || self.step.is_some() || self.frame.axes != GizmoFrame::WORLD.axes
+    }
+
+    /// The command for the pattern as it stands, with `pulled` as the active direction's distance.
     pub fn request(&self, pulled: f64) -> (&'static str, serde_json::Value) {
-        let spacing = if self.total { pulled / f64::from(self.count.max(2) - 1) } else { pulled };
-        let d = self.frame.axes[self.axis.min(2)];
-        let mut v = json!({ "direction": [d.x, d.y, d.z], "spacing": spacing, "count": self.count });
+        let mut dirs = self.dirs;
+        let active = self.active.min(2);
+        dirs[active].distance = pulled;
+        let mut v = if self.single() {
+            // The active direction, or the one that makes copies when the active one makes none.
+            let k = if dirs[active].makes_copies() { active } else { dirs.iter().position(LinearDir::makes_copies).unwrap_or(active) };
+            let d = self.frame.axes[k];
+            let mut v = json!({ "direction": [d.x, d.y, d.z], "spacing": dirs[k].gap(), "count": dirs[k].count });
+            if dirs[k].total {
+                v["distance_type"] = json!("total");
+            }
+            v
+        } else {
+            let entry = |d: &LinearDir| {
+                // A quantity with no distance yet repeats nothing.
+                let count = if d.distance.abs() > 1e-9 { d.count } else { 1 };
+                let mut e = json!({ "distance": d.distance, "count": count });
+                if d.total {
+                    e["distance_type"] = json!("total");
+                }
+                e
+            };
+            json!({ "directions": dirs.iter().map(entry).collect::<Vec<_>>(), "pivot": [self.pivot.x, self.pivot.y, self.pivot.z] })
+        };
         if let Some((body, faces)) = &self.faces {
             v["body"] = json!(body.0);
             v["faces"] = json!(faces);
         } else if self.result != "new" && !self.items.is_empty() {
             v["result"] = json!(self.result);
-        }
-        if self.total {
-            v["distance_type"] = json!("total");
         }
         with_items(&mut v, &self.items);
         ("pattern", v)

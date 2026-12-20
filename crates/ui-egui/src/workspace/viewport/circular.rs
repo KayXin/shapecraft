@@ -230,7 +230,7 @@ impl Workspace {
             }
             let body = *body;
             self.session.selection = faces.iter().map(|&face| Pick::Face { body, face }).collect();
-            if t.spacing.abs() < 1e-9
+            if !t.pulled()
                 && let Some(n) = PatternTool::from_selection(&self.session)
             {
                 t.pivot = n.pivot;

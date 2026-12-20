@@ -491,7 +491,7 @@ impl Workspace {
         // others once they'd change something.
         match &self.tool {
             Tool::Boolean(t) => t.op == "union" && !t.targets.is_empty() || t.ready(),
-            Tool::Pattern(t) => t.spacing.abs() > 1e-9,
+            Tool::Pattern(t) => t.pulled(),
             Tool::Translate { to, .. } => to.is_some(),
             Tool::Align { to, .. } => to.is_some(),
             Tool::Move(t) => t.align.is_some(),

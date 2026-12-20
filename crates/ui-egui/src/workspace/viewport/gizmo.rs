@@ -262,13 +262,10 @@ impl Workspace {
             }
             Tool::Pattern(t) => {
                 let Some(Handle::Arrow(a)) = self.gizmo_hit(t.pivot, t.frame, c) else { return false };
-                if let Tool::Pattern(t) = &mut self.tool
-                    && t.axis != a
-                {
-                    t.spacing = 0.0;
-                    t.axis = a;
+                if let Tool::Pattern(t) = &mut self.tool {
+                    t.activate(a);
                 }
-                // Its Spacing and Quantity pills open their own fields (#6); the click only picks the axis.
+                // Its Spacing and Quantity pills open their own fields (#6); the click only picks the direction.
                 return true;
             }
             // The turning arrows and the dot only drag.

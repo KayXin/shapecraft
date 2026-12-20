@@ -630,7 +630,7 @@ impl Workspace {
         // face): the second click takes the whole body in place of the faces, or lets go of a body that was picked.
         let let_go = match &self.tool {
             Tool::CircularPattern(t) if t.turn.is_none() && t.step.is_none() => Some((ToolKind::CircularPattern, t.let_go.clone())),
-            Tool::Pattern(t) if t.spacing.abs() < 1e-9 && t.step.is_none() => Some((ToolKind::Pattern, t.let_go.clone())),
+            Tool::Pattern(t) if !t.pulled() && t.step.is_none() => Some((ToolKind::Pattern, t.let_go.clone())),
             Tool::Await { kind: kind @ (ToolKind::CircularPattern | ToolKind::Pattern), .. } => Some((*kind, Vec::new())),
             _ => None,
         };
@@ -1719,7 +1719,7 @@ impl Workspace {
                 // As for Pattern - Circular: with faces picked, a face of their body joins them or leaves; before the
                 // pull the last one leaving leaves nothing picked. With bodies picked, a face before the pull is taken
                 // in their place.
-                let fresh = t.spacing.abs() < 1e-9;
+                let fresh = !t.pulled();
                 // What an earlier click let go of is only for the double-click that follows it.
                 if let Tool::Pattern(now) = &mut self.tool {
                     now.let_go.clear();
@@ -1740,8 +1740,8 @@ impl Workspace {
                     match crate::workspace::tools::PatternTool::from_selection(&self.session) {
                         Some(n) => {
                             self.tool = Tool::Pattern(crate::workspace::tools::PatternTool {
-                                count: t.count,
-                                total: t.total,
+                                dirs: t.dirs,
+                                active: t.active,
                                 result: t.result,
                                 let_go: t.items,
                                 ..n
@@ -2701,7 +2701,7 @@ mod world_axis_tests {
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body] && t.faces.is_none()), "{:?}", ws.tool);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 5.0;
+        (t.dirs[0].distance, t.dirs[0].count) = (5.0, 3);
         assert!(!ws.double_click(c), "pulled: not taken");
     }
 
@@ -2740,9 +2740,9 @@ mod world_axis_tests {
         assert!(waits(&ws), "{:?}", ws.tool);
         assert!(double(&mut ws, front));
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.count = 5;
+        t.dirs[0].count = 5;
         click(&mut ws, front);
-        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items.is_empty() && t.count == 5), "{:?}", ws.tool);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items.is_empty() && t.dirs[0].count == 5), "{:?}", ws.tool);
         assert_eq!(pattern_faces(&ws), 1);
         assert!(matches!(ws.session.selection[..], [Pick::Face { .. }]));
     }
@@ -3468,8 +3468,7 @@ mod world_axis_tests {
         let mut ws = with_block([5.0, 5.0], [15.0, 15.0], ToolKind::Pattern);
         let before = volume(&ws);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 2);
         let p = empty(&ws);
         ws.click_at(p, false);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
@@ -3644,8 +3643,8 @@ mod world_axis_tests {
     fn an_empty_click_in_a_sketch_makes_the_linear_pattern() {
         let mut ws = sketching(&[], ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        t.dirs[0].distance = 20.0;
+        t.dirs[0].count = 2;
         let p = empty(&ws);
         ws.click_at(p, false);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
@@ -3756,8 +3755,7 @@ mod world_axis_tests {
     fn a_click_on_a_curve_in_a_sketch_does_not_apply_the_tool() {
         let mut ws = sketching(&[("circle", json!({ "center": [30, 10], "radius": 3 }))], ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
-        t.count = 2;
+        (t.dirs[0].distance, t.dirs[0].count) = (20.0, 2);
         click(&mut ws, DVec3::new(30.0, 13.0, 0.0));
         assert!(matches!(ws.tool, Tool::Pattern(_)), "{:?}", ws.tool);
         assert_eq!(curves(&ws), 2);
@@ -5798,7 +5796,7 @@ mod circular_axis_click_tests {
         ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         ws.start_tool(ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        (t.axis, t.spacing, t.count) = (0, 10.0, 2);
+        (t.dirs[0].distance, t.dirs[0].count) = (10.0, 2);
         ws
     }
 
@@ -5860,7 +5858,7 @@ mod circular_axis_click_tests {
         let mut ws = Workspace::new(s, crate::settings::Settings::default());
         ws.start_tool(ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        (t.axis, t.spacing, t.count, t.result) = (0, 10.0, 500, "subtract");
+        (t.dirs[0].distance, t.dirs[0].count, t.result) = (10.0, 500, "subtract");
         let fills: Vec<usize> =
             ws.overlays().iter().filter_map(|o| if let Overlay::Fill { tris, .. } = o { Some(tris.len()) } else { None }).collect();
         assert_eq!(fills, vec![12; 499]);
@@ -5884,7 +5882,7 @@ mod circular_axis_click_tests {
         let mut ws = Workspace::new(s, crate::settings::Settings::default());
         ws.start_tool(ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        t.spacing = 20.0;
+        t.dirs[0].distance = 20.0;
         assert!(!result(&ws), "curves have no Result");
     }
 

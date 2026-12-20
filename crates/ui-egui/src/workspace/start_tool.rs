@@ -419,7 +419,10 @@ impl Workspace {
                 None => self.await_selection(ToolKind::Scale, self.scale_hint()),
             },
             ToolKind::Pattern => {
-                match tools::PatternTool::from_selection(&self.session).map(|t| tools::PatternTool { total: self.pattern_total, ..t }) {
+                let total = self.pattern_total;
+                match tools::PatternTool::from_selection(&self.session)
+                    .map(|t| tools::PatternTool { dirs: t.dirs.map(|d| tools::LinearDir { total, ..d }), ..t })
+                {
                     Some(t) => {
                         self.remember("pattern");
                         self.tool = Tool::Pattern(t);

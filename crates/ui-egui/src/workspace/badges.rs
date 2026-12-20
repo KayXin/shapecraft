@@ -235,7 +235,7 @@ impl Workspace {
             // so it always shows.
             Tool::Pattern(t)
                 if !t.items.is_empty()
-                    && (t.spacing.abs() > 1e-9 || self.numeric.is_some())
+                    && (t.pulled() || self.numeric.is_some())
                     && (t.result != "new" || t.step.is_some() || !self.pattern_reached().is_empty()) =>
             {
                 if let Some(i) = self.badge_current(Badge::Result) {

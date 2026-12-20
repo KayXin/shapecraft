@@ -689,12 +689,13 @@ impl Workspace {
             // blue, with a dashed dimension back to the start, and the pills run on along the axis.
             // Typed text belongs to the spacing, or to Quantity once Tab (or a click on it) moved there.
             let (typed, typed_count) = if t.count_field { (None, typed) } else { (typed, None) };
-            let spacing = typed.and_then(|t| self.eval_typed(t)).unwrap_or(t.spacing);
+            let (axis, dir) = (t.active.min(2), t.dirs[t.active.min(2)]);
+            let spacing = typed.and_then(|t| self.eval_typed(t)).unwrap_or(dir.distance);
             let pulled = spacing.abs() > 1e-9 || t.dragging.is_some();
             let hover = self.cursor.and_then(|c| self.gizmo_hit(t.pivot, t.frame, c));
             let shift = |a: usize| -> egui::Vec2 {
                 match (self.to_screen(t.pivot), self.to_screen(t.pivot + t.frame.axes[a] * spacing)) {
-                    (Some(c0), Some(c1)) if a == t.axis && pulled => c1 - c0,
+                    (Some(c0), Some(c1)) if a == axis && pulled => c1 - c0,
                     _ => egui::Vec2::ZERO,
                 }
             };
@@ -703,10 +704,10 @@ impl Workspace {
                 let Handle::Arrow(a) = h else { continue };
                 let [p0, p1] = pts.as_slice() else { continue };
                 let (p0, p1) = (*p0 + shift(a), *p1 + shift(a));
-                let fill = handle_look::tone(hover == Some(h), a == t.axis && pulled);
+                let fill = handle_look::tone(hover == Some(h), a == axis && pulled);
                 let dir = (p1 - p0).normalized();
                 handle_look::arrow(&painter, p0, p1, fill);
-                if a == t.axis && pulled {
+                if a == axis && pulled {
                     tip_dir = Some((p1, dir, p0));
                 }
             }
@@ -715,10 +716,10 @@ impl Workspace {
                 let many = crate::i18n::tr("Quantity");
                 let quantity = match typed_count {
                     Some(n) => format!("{many}  {n}"),
-                    None => format!("{many}  {}×", t.count),
+                    None => format!("{many}  {}×", dir.count),
                 };
                 let count_pill = ui.scope_id().with("pattern-count-pill");
-                let kind = format!("{} ⌄", crate::i18n::tr(if t.total { "Total" } else { "Spacing" }));
+                let kind = format!("{} ⌄", crate::i18n::tr(if dir.total { "Total" } else { "Spacing" }));
                 let kind = kind.as_str();
                 let value = typed.map(str::to_string).unwrap_or_else(|| format_length(spacing.abs(), units));
                 match tip_dir {
