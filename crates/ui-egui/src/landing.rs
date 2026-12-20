@@ -818,7 +818,7 @@ impl Landing {
             ui.painter().clone()
         } else if !learn {
             // On a computer the page of cards scrolls with the wheel once they don't all fit, the What's new row
-            // going up with it, under the title strip (as the reference's does; the folder tree stays put).
+            // going up with it, under the title strip (the folder tree stays put).
             let page = Rect::from_min_max(pos2(base, content.top() + head), content.max);
             let (wheel, over, dt) =
                 ui.input(|i| (i.smooth_scroll_delta().y, i.pointer.hover_pos().is_some_and(|q| page.contains(q)), i.stable_dt));
@@ -1114,7 +1114,7 @@ impl Landing {
                 self.selected = Some(tile_dir);
             }
         }
-        // How far it scrolls: until the last row of cards is up off the bottom (on a computer with the reference's
+        // How far it scrolls: until the last row of cards is up off the bottom (on a computer with a
         // margin under it, 111 below the last pictures).
         let rows = tiles.len().div_ceil(cols) as f32;
         let end = y + rows * (card_h + 76.0) + if phone { 16.0 } else { 35.0 };
@@ -1256,7 +1256,7 @@ impl Landing {
         }
         if resp.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta);
-            // An up-and-down wheel scrolls the page when it can scroll, as the reference's does; only otherwise
+            // An up-and-down wheel scrolls the page when it can scroll; only otherwise
             // does it move the row along.
             let d = if d.x.abs() > 0.0 {
                 d.x
