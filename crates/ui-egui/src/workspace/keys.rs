@@ -551,7 +551,7 @@ impl Workspace {
                 let mut refused = None;
                 match &mut self.tool {
                     Tool::Pattern(t) => {
-                        let c = t.dirs[t.active.min(2)].count;
+                        let c = t.active_dir().count;
                         let n = if key == Key::Minus { c.saturating_sub(1).max(t.least_count()) } else { c.saturating_add(1) };
                         if n != c {
                             refused = t.set_count(t.active, n).err();
@@ -859,6 +859,20 @@ mod tests {
             tools::LinearDir { distance: 10.0, count: 1, total: false },
             "no room: the distance is still taken"
         );
+    }
+
+    #[test]
+    fn the_active_direction_stays_inside_the_three() {
+        let mut ws = patterning();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.dirs[2].distance, t.active) = (7.0, 9);
+        assert_eq!(t.active_dir().distance, 7.0);
+        t.active_dir_mut().count = 4;
+        assert_eq!(t.dirs[2].count, 4);
+        assert!(ws.tool.step_edit().is_none());
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.step = Some((0, 0));
+        assert_eq!(ws.tool.step_edit().map(|(_, p)| p["directions"][2]["distance"].clone()), Some(serde_json::json!(7.0)));
     }
 
     #[test]

@@ -264,7 +264,7 @@ impl Workspace {
                 let f = t.factor;
                 t.changed(f).then(|| t.request(f))
             }
-            Tool::Pattern(t) => t.pulled().then(|| t.request(t.dirs[t.active.min(2)].distance)),
+            Tool::Pattern(t) => t.pulled().then(|| t.request(t.active_dir().distance)),
             Tool::OffsetEdge(t) => {
                 let d = t.distance;
                 (d.abs() > 1e-9).then(|| t.request(&self.session, d))

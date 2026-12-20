@@ -1268,6 +1268,15 @@ impl PatternTool {
         })
     }
 
+    /// The direction that takes typing, Tab and the Result badge.
+    pub fn active_dir(&self) -> &LinearDir {
+        &self.dirs[self.active.min(2)]
+    }
+
+    pub fn active_dir_mut(&mut self) -> &mut LinearDir {
+        &mut self.dirs[self.active.min(2)]
+    }
+
     /// How many the grid holds, the original included.
     pub fn product(&self) -> u32 {
         self.dirs.iter().fold(1u32, |n, d| n.saturating_mul(d.count.max(1)))

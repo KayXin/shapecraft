@@ -2082,7 +2082,7 @@ impl Tool {
             Tool::Fillet(t) => fillet_request(t, t.radius).1,
             Tool::Shell(t) => t.request(t.thickness).1,
             Tool::CircularPattern(t) => t.request(t.angle)?.1,
-            Tool::Pattern(t) => t.request(t.dirs[t.active].distance).1,
+            Tool::Pattern(t) => t.request(t.active_dir().distance).1,
             _ => return None,
         };
         Some((step, params))

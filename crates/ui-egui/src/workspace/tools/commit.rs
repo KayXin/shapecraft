@@ -600,7 +600,7 @@ impl Workspace {
         let (length, angle) = (self.eval_typed(&text), self.eval_angle(&text));
         match &mut self.tool {
             Tool::Pattern(t) => {
-                let d = &mut t.dirs[t.active.min(2)];
+                let d = t.active_dir_mut();
                 d.distance = length.unwrap_or(d.distance);
             }
             Tool::CircularPattern(t) => t.angle = angle.unwrap_or(t.angle).clamp(-360.0, 360.0),

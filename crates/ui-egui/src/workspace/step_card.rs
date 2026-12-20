@@ -2858,7 +2858,7 @@ fn linear_base(ws: &mut Workspace, i: usize) {
     let all = ws.session.all_steps();
     let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
     let wanted = match &ws.tool {
-        Tool::Pattern(t) => t.request(t.dirs[t.active.min(2)].distance).1,
+        Tool::Pattern(t) => t.request(t.active_dir().distance).1,
         _ => Value::Null,
     };
     ws.card.linear_base = Some((i, now, wanted));
@@ -2893,7 +2893,7 @@ pub(super) fn sync_linear_step(ws: &mut Workspace) {
         linear_refresh(ws, i);
         return;
     };
-    let (_, wanted) = t.request(t.dirs[t.active.min(2)].distance);
+    let (_, wanted) = t.request(t.active_dir().distance);
     let grid = wanted.get("directions").is_some();
     let mut params = serde_json::Map::new();
     for k in if grid { LINEAR_KEYS } else { SINGLE_KEYS } {
