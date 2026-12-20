@@ -827,6 +827,7 @@ fn copying_a_whole_folder_copies_the_folder() {
     let n = s.doc.folders.len();
     s.execute("translate", &json!({"items": [ids[0]], "by": [0, 40, 0], "copy": true})).unwrap();
     assert_eq!(s.doc.folders.len(), n);
+}
 
 /// The first body's faces: (index, centre when the face is planar).
 fn face_centres(s: &mut Session) -> Vec<(u32, Option<glam::DVec3>)> {
