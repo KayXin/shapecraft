@@ -28,12 +28,12 @@ impl Workspace {
                             }
                             self.camera.zoom_at(0.88f64.powf(lines), self.local(c), size);
                         }
-                    } else if modifiers.shift {
+                    } else if self.settings.preset().trackpad.pans(modifiers.shift, modifiers.alt) {
+                        // A two-finger drag pans or orbits as the navigation preset has it (#206).
                         self.anim = None;
                         let (sx, sy) = self.settings.pan_signs();
                         self.camera.pan(-delta.x as f64 * sx, -delta.y as f64 * sy, size.y);
                     } else {
-                        // Two-finger drag on a trackpad orbits.
                         self.anim = None;
                         let (sx, sy) = self.settings.orbit_signs();
                         self.orbit_view(-delta.x as f64 * sx, delta.y as f64 * sy);

@@ -2167,8 +2167,9 @@ pub(crate) fn presets_window(ui: &mut Ui, full: Rect, nav: &mut Option<&'static 
         p.line_segment([pos2(dx + 16.0, lowest), pos2(body.right() - 16.0, lowest)], Stroke::new(1.0, Tokens::chip_border()));
         let ty = lowest + 70.0;
         if ty + 40.0 < body.bottom() {
-            gesture(&p, pos2(col_x(0), ty), NavAction::Pan, None, Some("SHIFT"), true);
-            gesture(&p, pos2(col_x(1), ty), NavAction::Orbit, None, None, true);
+            let (pan, orbit) = preset.trackpad.labels();
+            gesture(&p, pos2(col_x(0), ty), NavAction::Pan, None, pan, true);
+            gesture(&p, pos2(col_x(1), ty), NavAction::Orbit, None, orbit, true);
             gesture(&p, pos2(col_x(2), ty), NavAction::Zoom, None, None, true);
         }
     }

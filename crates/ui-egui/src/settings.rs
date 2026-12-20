@@ -383,6 +383,39 @@ pub struct Preset {
     pub mouse: &'static [Binding],
     /// Holding Space turns a left drag into a pan (Figma's hand tool, #31); a Space tap keeps its own job.
     pub space_pan: bool,
+    /// A two-finger drag on a trackpad (or a Magic Mouse swipe): the keys that make it pan and those that make it
+    /// orbit, as the presets' diagrams show them; `None` is the drag with no key held (#206).
+    pub trackpad: Trackpad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trackpad {
+    /// A two-finger drag orbits; Shift, ⌘ or Option with it pans (the default preset).
+    OrbitsShiftCmdOptionPans,
+    /// A two-finger drag orbits; Shift with it pans.
+    OrbitsShiftPans,
+    /// A two-finger drag pans; Shift with it orbits (Classic, Fusion 360).
+    PansShiftOrbits,
+}
+
+impl Trackpad {
+    /// Whether a two-finger drag with these keys held pans (else it orbits).
+    pub fn pans(self, shift: bool, alt: bool) -> bool {
+        match self {
+            Self::OrbitsShiftCmdOptionPans => shift || alt,
+            Self::OrbitsShiftPans => shift,
+            Self::PansShiftOrbits => !shift,
+        }
+    }
+
+    /// The keys under the Pan and Orbit pictures of the presets' diagram.
+    pub fn labels(self) -> (Option<&'static str>, Option<&'static str>) {
+        match self {
+            Self::OrbitsShiftCmdOptionPans => (Some("SHIFT / CMD / OPTION"), None),
+            Self::OrbitsShiftPans => (Some("SHIFT"), None),
+            Self::PansShiftOrbits => (None, Some("SHIFT")),
+        }
+    }
 }
 
 const fn b(button: Button, mods: Mods, action: NavAction) -> Binding {
@@ -400,6 +433,7 @@ const BLENDER: Preset = Preset {
     recommended: false,
     mouse: &[b(Middle, Mods::None, Orbit), b(Middle, Shift, Pan), b(Middle, Ctrl, Zoom), b(Right, Mods::None, Orbit), b(Right, Shift, Pan)],
     space_pan: false,
+    trackpad: Trackpad::OrbitsShiftPans,
 };
 
 /// The presets in the reference's order. Mouse bindings follow each source app's own conventions (Blender's was
@@ -412,6 +446,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: true,
         mouse: &[b(Right, Mods::None, Orbit), b(Middle, Mods::None, Pan), b(Right, Shift, Pan)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftCmdOptionPans,
     },
     Preset {
         name: "ShapeCraft Classic",
@@ -420,6 +455,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Right, Mods::None, Orbit), b(Middle, Mods::None, Pan)],
         space_pan: false,
+        trackpad: Trackpad::PansShiftOrbits,
     },
     Preset {
         name: "Alias",
@@ -428,6 +464,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Left, AltShift, Orbit), b(Middle, AltShift, Pan), b(Right, AltShift, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "Catia",
@@ -436,6 +473,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Middle, Mods::None, Pan), b(Middle, Ctrl, Orbit), b(Right, Ctrl, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "NX",
@@ -444,6 +482,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Middle, Mods::None, Orbit), b(Middle, Shift, Pan), b(Middle, Ctrl, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     BLENDER,
     Preset {
@@ -453,6 +492,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Right, Mods::None, Orbit), b(Right, Shift, Pan), b(Right, Ctrl, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "Fusion 360",
@@ -461,6 +501,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Middle, Mods::None, Pan), b(Middle, Shift, Orbit)],
         space_pan: false,
+        trackpad: Trackpad::PansShiftOrbits,
     },
     Preset {
         name: "SolidWorks",
@@ -469,6 +510,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Middle, Mods::None, Orbit), b(Middle, Ctrl, Pan), b(Middle, Shift, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "Onshape",
@@ -477,6 +519,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Right, Mods::None, Orbit), b(Middle, Mods::None, Pan)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "Rhino",
@@ -485,6 +528,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Right, Mods::None, Orbit), b(Right, Shift, Pan), b(Right, Ctrl, Zoom)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     Preset {
         name: "SketchUp",
@@ -493,6 +537,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Middle, Mods::None, Orbit), b(Middle, Shift, Pan)],
         space_pan: false,
+        trackpad: Trackpad::OrbitsShiftPans,
     },
     // #31: Figma's hand (Space + drag) and middle-drag pan; the wheel zooms as everywhere. Figma has no orbit, so the
     // right button turns the view.
@@ -503,6 +548,7 @@ pub const PRESETS: &[Preset] = &[
         recommended: false,
         mouse: &[b(Right, Mods::None, Orbit), b(Middle, Mods::None, Pan), b(Right, Shift, Pan)],
         space_pan: true,
+        trackpad: Trackpad::PansShiftOrbits,
     },
 ];
 
@@ -523,6 +569,21 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A two-finger drag as each preset's diagram shows it (#206): Fusion 360 and Classic pan with no key and orbit
+    /// with Shift; the default orbits, and Shift, ⌘ or Option pan; Blender pans with Shift only.
+    #[test]
+    fn trackpad_drags_follow_the_preset() {
+        let preset = |name: &str| Settings { nav_preset: name.into(), ..Settings::default() }.preset().trackpad;
+        for name in ["Fusion 360", "ShapeCraft Classic"] {
+            assert!(preset(name).pans(false, false) && !preset(name).pans(true, false), "{name}");
+        }
+        let d = preset("ShapeCraft Default");
+        assert!(!d.pans(false, false) && d.pans(true, false) && d.pans(false, true));
+        let b = preset("Blender");
+        assert!(!b.pans(false, false) && b.pans(true, false) && !b.pans(false, true));
+        assert_eq!(Settings::default().preset().trackpad, Trackpad::OrbitsShiftPans, "the app's default (Blender) is unchanged");
+    }
 
     #[test]
     fn blender_is_the_default_and_maps_like_the_reference() {
