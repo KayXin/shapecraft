@@ -18,6 +18,10 @@ const UNDO_FLASH_PEAK: f32 = 0.55;
 const UNDO_FLASH_COLOR: Rgba = Rgba(0x9c, 0xc4, 0xff, 255);
 /// A hovered History step's faces: matched to the reference's look (faces × about 0.77 / 0.84 / 0.73).
 const STEP_TINT: Rgba = Rgba(12, 60, 0, 70);
+/// The copies a hovered circular pattern step joined onto other bodies.
+const STEP_FAINT: Rgba = Rgba(12, 60, 0, 20);
+/// How see-through the bodies a hovered Intersect pattern worked on show, as they were before it.
+const STEP_WAS_ALPHA: u8 = 18;
 
 /// Pieces being aligned: see-through teal (as observed).
 pub(super) const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
@@ -57,6 +61,11 @@ impl Workspace {
         {
             out.push(Overlay::Fill { tris: look.gone.clone(), color: Rgba::hex(0x000000).with_alpha(45) });
             out.push(Overlay::Fill { tris: look.made.clone(), color: STEP_TINT });
+            // A circular pattern: copies joined on only faintly green, the bodies an Intersect worked on as they
+            // were, in their grey.
+            out.push(Overlay::Fill { tris: look.faint.clone(), color: STEP_FAINT });
+            let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
+            out.push(Overlay::Fill { tris: look.was.clone(), color: grey.with_alpha(STEP_WAS_ALPHA) });
             out.extend(look.outline.iter().map(|[a, b]| Overlay::Line { a: *a, b: *b, color: Rgba::hex(0x000000), width: 1.0 }));
         } else if let Some((step, _)) = look
             && let Some(meshes) = self.session.step_result(step).or_else(|| self.history.touched_now(step, &self.session.doc))

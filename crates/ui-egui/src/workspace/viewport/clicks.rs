@@ -5495,6 +5495,33 @@ mod circular_axis_click_tests {
         assert_ne!(seen[0], seen[1]);
     }
 
+    /// A Union pattern's History step, open: the patterned block in the step's green, the copies much fainter.
+    #[test]
+    fn a_union_patterns_copies_are_drawn_faint() {
+        use shapecraft_render::Overlay;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ring");
+        s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+        let block = s.doc.bodies[0].id;
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 20, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        let p = json!({"items": [block.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": "union"});
+        s.execute("pattern_circular", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        ws.history.open = Some(step);
+        ws.refresh_step_look(&egui::Context::default());
+        let fills: Vec<(usize, u8)> = ws
+            .overlays()
+            .iter()
+            .filter_map(|o| if let Overlay::Fill { tris, color } = o { Some((tris.len(), color.3)) } else { None })
+            .filter(|(n, _)| *n > 0)
+            .collect();
+        // The block's 12 triangles in the step's green, the three copies' 36 fainter.
+        let alpha = |n: usize| fills.iter().find(|(m, _)| *m == n).map(|(_, a)| *a);
+        assert!(alpha(36).zip(alpha(12)).is_some_and(|(faint, green)| faint < green), "{fills:?}");
+    }
+
     /// A value typed for the angle or the quantity goes into the value field, over the pills.
     #[test]
     fn a_value_typed_on_the_circular_guide_opens_the_value_field() {
