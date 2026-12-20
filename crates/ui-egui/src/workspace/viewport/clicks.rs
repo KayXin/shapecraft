@@ -5265,9 +5265,20 @@ mod circular_axis_click_tests {
     fn the_dot_of_a_faces_pattern_snaps_to_the_origin_and_a_face_center() {
         let (ws, _, _) = faces_pattern();
         let near_origin = ws.to_screen(DVec3::ZERO).unwrap() + egui::vec2(5.0, 3.0);
-        assert_eq!(ws.center_target(near_origin), Some((DVec3::ZERO, true)));
+        // Behind the wall here: the bottom circle's center, which is the origin.
+        let (at, snapped) = ws.center_target(near_origin).unwrap();
+        assert!(snapped && at.length() < 1e-6, "{at:?} {snapped}");
         let top = DVec3::new(0.0, 0.0, 30.0);
         let (at, snapped) = ws.center_target(ws.to_screen(top).unwrap() + egui::vec2(6.0, 4.0)).unwrap();
+        assert!(snapped && at.distance(top) < 1e-6, "{at:?} {snapped}");
+    }
+
+    #[test]
+    fn from_above_the_dot_lands_on_the_top_face_center_not_the_origin_below_it() {
+        let (mut ws, _, _) = faces_pattern();
+        ws.camera = shapecraft_render::Camera::standard(shapecraft_render::StandardView::Top, DVec3::ZERO, 120.0);
+        let top = DVec3::new(0.0, 0.0, 30.0);
+        let (at, snapped) = ws.center_target(ws.to_screen(top).unwrap() + egui::vec2(4.0, 3.0)).unwrap();
         assert!(snapped && at.distance(top) < 1e-6, "{at:?} {snapped}");
     }
 

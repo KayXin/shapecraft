@@ -605,13 +605,17 @@ impl Workspace {
     /// a corner or an edge's middle near it (`true`, as observed), on the model under the pointer, snapping to a
     /// face's center when near it (`true`), else on the ground.
     pub(super) fn relocation_target(&self, p: Pos2) -> Option<(DVec3, bool)> {
-        if self.to_screen(DVec3::ZERO).is_some_and(|s| (s - p).length() < 12.0) {
+        let picked = self.pick_at(p);
+        // The origin, unless the model hides it there: then the face in front of it is meant.
+        let eye = self.camera.eye();
+        let hidden = picked.as_ref().is_some_and(|(_, hit)| hit.distance(eye) + 1e-6 < eye.length());
+        if !hidden && self.to_screen(DVec3::ZERO).is_some_and(|s| (s - p).length() < 12.0) {
             return Some((DVec3::ZERO, true));
         }
         if let Some(k) = self.snap_key_point(p) {
             return Some((k, true));
         }
-        let Some((pick, hit)) = self.pick_at(p) else {
+        let Some((pick, hit)) = picked else {
             // Off the model: where the pointer's ray meets the ground, in front of the camera only.
             let (o, d) = self.camera.ray(self.local(p), self.size());
             let t = -o.z / d.z;
