@@ -768,6 +768,7 @@ impl Workspace {
                 t.overlays(&mut out);
             }
         }
+        self.circular_copy_overlays(&mut out);
         self.section_cap_overlays(&mut out, self.camera.world_per_pixel(self.size().y));
         out
     }
@@ -827,6 +828,13 @@ impl Workspace {
         }
         if let Some((body, _)) = self.growing_face() {
             return vec![(body, Rgba(grey.0, grey.1, grey.2, 150))];
+        }
+        // A running circular pattern set to Intersect: the bodies it works on see-through, the pieces left of them
+        // in the copies' colour.
+        if let Some((_, color)) = self.circular_tinted().filter(|(t, _)| t.result == "intersect") {
+            let shown = self.shown_doc();
+            let worked = self.session.doc.bodies.iter().map(|b| b.id).filter(|b| shown.body(Self::before_id(*b)).is_some());
+            return worked.flat_map(|b| [(Self::before_id(b), Rgba(grey.0, grey.1, grey.2, 45)), (b, color)]).collect();
         }
         // A profile pulled out into a new body: that body in plain grey, a little see-through, so its sketch shows
         // inside it.

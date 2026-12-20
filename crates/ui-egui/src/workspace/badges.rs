@@ -268,7 +268,7 @@ impl Workspace {
                 // New bodies unless a copy reaches another body: only then is there a Result to choose (one chosen
                 // stays on show). An opened step's copies are in the model already, so it always shows.
                 if !t.items.is_empty()
-                    && (t.result != "new" || t.step.is_some() || self.circular_meets_body(t))
+                    && (t.result != "new" || t.step.is_some() || !self.circular_reached(t).is_empty())
                     && let Some(i) = self.badge_current(Badge::Result)
                 {
                     out.push((Badge::Result, Face::Icon(RESULTS[i].2)));
@@ -322,37 +322,6 @@ impl Workspace {
             b.mesh.bounds().is_some_and(|(a, b)| {
                 let (a, b) = (glam::DVec3::from(a.map(f64::from)), glam::DVec3::from(b.map(f64::from)));
                 a.cmple(hi).all() && b.cmpge(lo).all()
-            })
-        })
-    }
-
-    /// Whether a copy of the running circular pattern would reach another visible body, going by their boxes.
-    fn circular_meets_body(&self, t: &super::tools::CircularPatternTool) -> bool {
-        use glam::DVec3;
-        let Some((axis, _)) = t.turn else { return false };
-        let total = t.total_angle(t.angle);
-        let n = t.count.max(2);
-        // As the command spreads them: a full circle shared by all, a part of one ending on the last copy.
-        let step = if (total.abs() - 360.0).abs() < 1e-9 { total / f64::from(n) } else { total / f64::from(n - 1) };
-        let boxed =
-            |b: &shapecraft_doc::Body| b.mesh.bounds().map(|(lo, hi)| (DVec3::from(lo.map(f64::from)), DVec3::from(hi.map(f64::from))));
-        let bodies = &self.session.doc.bodies;
-        let others: Vec<(DVec3, DVec3)> = bodies.iter().filter(|b| b.visible && !t.items.contains(&b.id)).filter_map(boxed).collect();
-        bodies.iter().filter(|b| t.items.contains(&b.id)).filter_map(boxed).any(|(lo, hi)| {
-            let center = (lo + hi) / 2.0;
-            (1..n).any(|i| {
-                let q = glam::DQuat::from_axis_angle(axis, (step * f64::from(i)).to_radians());
-                let (a, b) = if t.uniform {
-                    let by = t.pivot + q * (center - t.pivot) - center;
-                    (lo + by, hi + by)
-                } else {
-                    let corners = (0..8).map(|k| {
-                        let pick = |bit: u32, l: f64, h: f64| if k >> bit & 1 == 0 { l } else { h };
-                        t.pivot + q * (DVec3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z)) - t.pivot)
-                    });
-                    corners.fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(a, b), c| (a.min(c), b.max(c)))
-                };
-                others.iter().any(|(olo, ohi)| olo.cmple(b).all() && a.cmple(*ohi).all())
             })
         })
     }

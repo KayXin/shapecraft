@@ -5447,6 +5447,54 @@ mod circular_axis_click_tests {
         ws
     }
 
+    /// While the tool runs, Subtract and Intersect show their result with the copies drawn over it see-through in
+    /// one colour (red for what is taken away); Intersect also keeps the bodies it works on, whole and see-through,
+    /// around the pieces left. New Body and Union show the result alone.
+    #[test]
+    fn a_running_subtract_or_intersect_pattern_shows_its_result_under_see_through_copies() {
+        use shapecraft_render::Overlay;
+        let fills = |ws: &Workspace| -> Vec<shapecraft_render::Rgba> {
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { color, .. } = o { Some(*color) } else { None }).collect()
+        };
+        let mut seen = Vec::new();
+        for result in ["new", "union", "subtract", "intersect"] {
+            let mut ws = block_pattern(true);
+            let post = ws.session.doc.bodies[1].id;
+            let whole = ws.session.doc.bodies[1].mesh.positions.len();
+            let Tool::CircularPattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            t.result = result;
+            ws.update_preview();
+            assert!(ws.has_live_preview(), "{result}");
+            let shown = ws.shown_doc().body(post).map(|b| b.mesh.positions.len());
+            let piece = ws.shown_doc().body(post).and_then(|b| b.mesh.bounds()).map(|(lo, hi)| hi[0] - lo[0]);
+            let tints = ws.split_tints();
+            let tint = tints.iter().find(|(id, _)| *id == post).map(|(_, c)| c.3);
+            let was = Workspace::before_id(post);
+            let ghost = ws.shown_doc().body(was).map(|b| b.mesh.positions.len());
+            let ghost_tint = tints.iter().find(|(id, _)| *id == was).map(|(_, c)| c.3);
+            let fills = fills(&ws);
+            match result {
+                "new" => assert!(shown == Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                "union" => assert!(shown != Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                _ => {
+                    assert_eq!(fills.len(), 3, "{result}: one per copy");
+                    assert!(fills[0].3 <= 45, "{result}: see-through, {:?}", fills[0]);
+                    if result == "intersect" {
+                        assert_eq!(ghost, Some(whole), "the post whole around its piece");
+                        assert!(piece.is_some_and(|w| w < 5.0), "the piece left is the block's width: {piece:?}");
+                        assert!(ghost_tint.is_some_and(|a| a < 100) && tint.is_some(), "{ghost_tint:?} {tint:?}");
+                    } else {
+                        assert_ne!(shown, Some(whole), "the cut shows");
+                        assert!(ghost.is_none() && tint.is_none(), "{ghost:?} {tint:?}");
+                    }
+                    seen.push(fills[0]);
+                }
+            }
+        }
+        assert!(seen[0].0 > 180 && seen[0].1 < 60 && seen[0].2 < 60, "subtract is red: {:?}", seen[0]);
+        assert_ne!(seen[0], seen[1]);
+    }
+
     /// A value typed for the angle or the quantity goes into the value field, over the pills.
     #[test]
     fn a_value_typed_on_the_circular_guide_opens_the_value_field() {

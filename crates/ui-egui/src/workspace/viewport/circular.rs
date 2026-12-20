@@ -216,6 +216,79 @@ impl Workspace {
         self.preview = None;
     }
 
+    /// The turn of each copy of a pulled pattern, as the command spreads them: a full circle shared by all, a part
+    /// of one ending on the last copy.
+    fn circular_turns(t: &CircularPatternTool) -> Vec<glam::DQuat> {
+        let Some((axis, _)) = t.turn else { return Vec::new() };
+        let total = t.total_angle(t.angle);
+        let n = t.count.max(2);
+        let step = if (total.abs() - 360.0).abs() < 1e-9 { total / f64::from(n) } else { total / f64::from(n - 1) };
+        (1..n).map(|i| glam::DQuat::from_axis_angle(axis, (step * f64::from(i)).to_radians())).collect()
+    }
+
+    /// Where a copy turned by `q` has the point `p` of a body whose box is centred on `center`.
+    fn circular_put(t: &CircularPatternTool, q: glam::DQuat, center: DVec3, p: DVec3) -> DVec3 {
+        if t.uniform { p + t.pivot + q * (center - t.pivot) - center } else { t.pivot + q * (p - t.pivot) }
+    }
+
+    /// The other visible bodies a copy of the running circular pattern would reach, going by their boxes.
+    pub(in crate::workspace) fn circular_reached(&self, t: &CircularPatternTool) -> Vec<ItemId> {
+        let boxed =
+            |b: &shapecraft_doc::Body| b.mesh.bounds().map(|(lo, hi)| (DVec3::from(lo.map(f64::from)), DVec3::from(hi.map(f64::from))));
+        let bodies = &self.session.doc.bodies;
+        let turns = Self::circular_turns(t);
+        let mut copies = Vec::new();
+        for (lo, hi) in bodies.iter().filter(|b| t.items.contains(&b.id)).filter_map(boxed) {
+            let center = (lo + hi) / 2.0;
+            for q in &turns {
+                let corners = (0..8).map(|k| {
+                    let pick = |bit: u32, l: f64, h: f64| if k >> bit & 1 == 0 { l } else { h };
+                    Self::circular_put(t, *q, center, DVec3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z)))
+                });
+                copies.push(corners.fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(a, b), c| (a.min(c), b.max(c))));
+            }
+        }
+        bodies
+            .iter()
+            .filter(|b| b.visible && !t.items.contains(&b.id))
+            .filter(|b| boxed(b).is_some_and(|(lo, hi)| copies.iter().any(|(a, b)| lo.cmple(*b).all() && a.cmple(hi).all())))
+            .map(|b| b.id)
+            .collect()
+    }
+
+    /// A running pattern of bodies, pulled, set to Subtract or Intersect: the copies are drawn see-through over
+    /// the result in the colour given (red for what is taken away).
+    pub(in crate::workspace) fn circular_tinted(&self) -> Option<(&CircularPatternTool, shapecraft_render::Rgba)> {
+        let Tool::CircularPattern(t) = &self.tool else { return None };
+        let color = match t.result {
+            "subtract" => shapecraft_render::Rgba::hex(0xd92027),
+            "intersect" => shapecraft_render::Rgba::hex(0xc9a989),
+            _ => return None,
+        };
+        (t.step.is_none() && t.turn.is_some() && !t.items.is_empty() && t.total_angle(t.angle).abs() > 1e-6).then_some((t, color))
+    }
+
+    pub(super) fn circular_copy_overlays(&self, out: &mut Vec<shapecraft_render::Overlay>) {
+        use shapecraft_render::Overlay;
+        let Some((t, color)) = self.circular_tinted() else { return };
+        let to = |p: &[f32; 3]| DVec3::from(p.map(f64::from));
+        for b in self.session.doc.bodies.iter().filter(|b| t.items.contains(&b.id)) {
+            let Some((lo, hi)) = b.mesh.bounds() else { continue };
+            let center = (to(&lo) + to(&hi)) / 2.0;
+            for q in Self::circular_turns(t) {
+                let put = |p: &[f32; 3]| Self::circular_put(t, q, center, to(p));
+                let corner = |i: &u32| b.mesh.positions.get(*i as usize).map(put);
+                let tris = b.mesh.indices.as_chunks::<3>().0.iter().filter_map(|[i, j, k]| Some([corner(i)?, corner(j)?, corner(k)?]));
+                out.push(Overlay::Fill { tris: tris.collect(), color: color.with_alpha(40) });
+                for line in &b.mesh.edges {
+                    for w in line.windows(2) {
+                        out.push(Overlay::Line { a: put(&w[0]), b: put(&w[1]), color: color.with_alpha(150), width: 1.0 });
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn draw_circular(&self, ui: &Ui, painter: &egui::Painter, t: &CircularPatternTool, typed: Option<&str>) {
         let Some(c) = self.to_screen(t.pivot) else { return };
         if let Some((d, arm)) = t.turn {
