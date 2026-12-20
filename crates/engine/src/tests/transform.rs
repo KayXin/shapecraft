@@ -920,3 +920,124 @@ fn uniform_faces_off_the_wall_are_refused() {
         }
     }
 }
+
+/// A 10 mm tall box on the ground between two corners; its body.
+fn slab(s: &mut Session, lo: [f64; 2], hi: [f64; 2]) -> u64 {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": lo, "opposite": hi})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    s.doc.bodies.last().unwrap().id.0
+}
+
+fn vol(s: &Session, id: u64) -> f64 {
+    s.kernel.mass_props(&s.doc.body(shapecraft_doc::ItemId(id)).unwrap().shape).unwrap().volume
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Three 20 × 20 posts at +X, +Y and −X and a 4 × 4 block standing 2 mm into the first: four copies about Z put
+/// one into the second post, one into the third and one on nothing. (session, [a, b, c, block])
+fn posts() -> (Session, [u64; 4]) {
+    let mut s = session();
+    let a = slab(&mut s, [10.0, -10.0], [30.0, 10.0]);
+    let b = slab(&mut s, [-10.0, 10.0], [10.0, 30.0]);
+    let c = slab(&mut s, [-30.0, -10.0], [-10.0, 10.0]);
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    (s, [a, b, c, block])
+}
+
+fn ring_of(block: u64, result: &str) -> serde_json::Value {
+    json!({"items": [block], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": result})
+}
+
+#[test]
+fn a_combining_circular_pattern_works_on_the_bodies_its_copies_land_on() {
+    let (mut s, [a, b, c, block]) = posts();
+    let out = s.execute("pattern_circular", &ring_of(block, "subtract")).unwrap().value;
+    assert!(near(vol(&s, b), 3920.0) && near(vol(&s, c), 3920.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+    assert_eq!(s.doc.bodies.len(), 4);
+    assert_eq!(out["targets"], json!([b, c]));
+    assert_eq!(out["bodies"], json!([]));
+    // Fewer copies: the bodies are found again.
+    s.execute("edit_step", &json!({"step": s.doc.history.len() - 1, "params": {"count": 2}})).unwrap();
+    assert!(near(vol(&s, b), 4000.0) && near(vol(&s, c), 3920.0), "{} {}", vol(&s, b), vol(&s, c));
+
+    let (mut s, [a, b, c, block]) = posts();
+    s.execute("pattern_circular", &ring_of(block, "union")).unwrap();
+    assert!(near(vol(&s, b), 4080.0) && near(vol(&s, c), 4080.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+
+    let (mut s, [a, b, c, block]) = posts();
+    s.execute("pattern_circular", &ring_of(block, "intersect")).unwrap();
+    assert!(near(vol(&s, b), 80.0) && near(vol(&s, c), 80.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0));
+}
+
+#[test]
+fn a_body_reached_by_several_copies_meets_them_all_at_once() {
+    for (result, expected) in [("intersect", 240.0), ("union", 36240.0)] {
+        let mut s = session();
+        let plate = slab(&mut s, [-30.0, -30.0], [30.0, 30.0]);
+        let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+        s.execute("pattern_circular", &ring_of(block, result)).unwrap();
+        assert!(near(vol(&s, plate), expected), "{result}: {}", vol(&s, plate));
+        assert!(near(vol(&s, block), 160.0));
+    }
+}
+
+#[test]
+fn a_circular_pattern_takes_the_bodies_named_in_from() {
+    let with_from = |block: u64, from: serde_json::Value| {
+        let mut v = ring_of(block, "subtract");
+        v["from"] = from;
+        v
+    };
+    let (mut s, [_, b, c, block]) = posts();
+    let out = s.execute("pattern_circular", &with_from(block, json!([b]))).unwrap().value;
+    assert!(near(vol(&s, b), 3920.0) && near(vol(&s, c), 4000.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert_eq!(out["targets"], json!([b]));
+
+    // Naming only a body no copy reaches is refused: nothing would change.
+    let (mut s, [a, b, c, block]) = posts();
+    let e = s.execute("pattern_circular", &with_from(block, json!([a]))).unwrap_err().to_string();
+    assert!(e.contains("don't touch"), "{e}");
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 4000.0) && near(vol(&s, c), 4000.0));
+
+    for bad in [json!([9999]), json!([]), json!("b")] {
+        assert!(s.execute("pattern_circular", &with_from(block, bad.clone())).is_err(), "{bad}");
+        assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 4000.0) && near(vol(&s, c), 4000.0));
+    }
+
+    let mut s = session();
+    let (body, rib, _) = ribbed_cylinder(&mut s);
+    let faces = json!({"body": body.0, "faces": rib, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6, "from": [body.0]});
+    let e = s.execute("pattern_circular", &faces).unwrap_err().to_string();
+    assert!(e.contains("Result applies to bodies"), "{e}");
+}
+
+#[test]
+fn a_pattern_touching_nothing_combines_with_its_original() {
+    let mut s = session();
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    let out = s.execute("pattern_circular", &ring_of(block, "union")).unwrap().value;
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
+    assert_eq!(out["targets"], json!([block]));
+}
+
+/// Naming the patterned body itself is the same as naming nothing when nothing else is touched: it takes its own
+/// copies.
+#[test]
+fn a_patterned_body_named_in_from_takes_its_own_copies() {
+    let mut s = session();
+    let block = slab(&mut s, [28.0, -2.0], [32.0, 2.0]);
+    let mut ring = ring_of(block, "union");
+    ring["from"] = json!([block]);
+    let out = s.execute("pattern_circular", &ring).unwrap().value;
+    assert_eq!(s.doc.bodies.len(), 1);
+    assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
+    assert_eq!(out["targets"], json!([block]));
+}

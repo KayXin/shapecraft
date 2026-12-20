@@ -1336,10 +1336,6 @@ msgstr "Kliknite na jeden roh a potom na protiľahlý"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "Kliknite na jeden roh a potom na protiľahlý. Veľkosť môžete napísať"
 
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
-msgstr "Kliknite na telesá, ktoré sa majú rezať, potom Hotovo"
-
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -5140,10 +5136,6 @@ msgstr "Vyberte a stlačte. Pri prechode sa zvýrazní, čo ťuknutie vyberie."
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "Vyberte aspoň jeden"
-
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
-msgstr "Vyberte aspoň jedno teleso na rezanie"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"

@@ -1336,7 +1336,7 @@ msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
+msgid "Click the bodies in the view, then Done"
 msgstr ""
 
 #: crates/engine/src/cmd/sketch.rs
@@ -5141,7 +5141,7 @@ msgid "Pick at least one"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
+msgid "Pick at least one body"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
@@ -7508,6 +7508,22 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Subtract From"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Union With"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Intersect With"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies..."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The bodies are found when the pattern is made: open its step to pick them"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/annotate.rs

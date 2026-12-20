@@ -201,6 +201,8 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
                 t.uniform,
                 i64::from(t.count),
                 t.result,
+                // Found when the pattern is made.
+                0,
             ),
         ),
         _ => return None,
@@ -222,6 +224,7 @@ fn circular_rows(
     uniform: bool,
     count: i64,
     result: &str,
+    targets: usize,
 ) -> Vec<Row> {
     let mut rows = vec![
         Row::Picks("Bodies", "body", bodies),
@@ -233,8 +236,19 @@ fn circular_rows(
         Row::Number("Quantity", "count", FieldKind::Count, count as f64, None),
     ];
     if faces == 0 {
-        let lit = RESULTS.iter().position(|r| *r == result).unwrap_or(0);
-        rows.push(Row::Segments("Result", "", &[Icon::Body, Icon::Union, Icon::Subtract, Icon::Intersect], lit, "result", RESULTS));
+        let lit = CIRCULAR_RESULTS.iter().position(|r| *r == result).unwrap_or(0);
+        let name = ["New Body", "Union", "Intersect", "Subtract"][lit];
+        rows.push(Row::Segments(
+            "Result",
+            name,
+            &[Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract],
+            lit,
+            "result",
+            CIRCULAR_RESULTS,
+        ));
+        if let Some(label) = target_label(result) {
+            rows.push(Row::Picks(label, "body", targets));
+        }
     }
     rows
 }
@@ -250,6 +264,7 @@ fn nothing_picked(label: &str) -> &'static str {
         "Guide Curves" => "Select sketch edges...",
         "Path" => "Select edges or curves...",
         "To Object" => "Select a face or a plane...",
+        "Union With" | "Intersect With" | "Subtract From" => "Select bodies...",
         _ => "Select...",
     }
 }
@@ -393,6 +408,23 @@ const SIDES: &[&str] = &["one", "symmetric"];
 /// With ShapeCraft Extras: Two-Sided too.
 const SIDES3: &[&str] = &["one", "symmetric", "two"];
 const RESULTS: &[&str] = &["new", "union", "subtract", "intersect"];
+/// Pattern - Circular's Result row, in its own order.
+const CIRCULAR_RESULTS: &[&str] = &["new", "union", "intersect", "subtract"];
+
+/// The row under a circular pattern's Result that lists the bodies the copies go into (none for New Body).
+fn target_label(result: &str) -> Option<&'static str> {
+    match result {
+        "union" => Some("Union With"),
+        "intersect" => Some("Intersect With"),
+        "subtract" => Some("Subtract From"),
+        _ => None,
+    }
+}
+
+/// A row of bodies a step works on, picked again with Edit... ([`cut_begin`]).
+fn is_target_row(label: &str) -> bool {
+    matches!(label, "Union With" | "Intersect With" | "Subtract From")
+}
 const POSITIONS: &[(&str, &str, bool)] = &[
     ("Auto", "auto", true),
     ("Path Intersection", "intersection", true),
@@ -846,7 +878,18 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let picked =
             |label: &str| step_picks::slots(&step.kind).iter().find(|s| s.label == label).map_or(0, |s| step_picks::picks(step, s).len());
         let angle = if p.spacing { super::tools::spacing_step(p.total, p.count) } else { p.total };
-        let rows = circular_rows(picked("Bodies"), picked("Faces"), p.has_axis, p.spacing, angle, p.uniform, i64::from(p.count), p.result);
+        let targets = cut_list(ws, i).map_or(0, |l| l.len());
+        let rows = circular_rows(
+            picked("Bodies"),
+            picked("Faces"),
+            p.has_axis,
+            p.spacing,
+            angle,
+            p.uniform,
+            i64::from(p.count),
+            p.result,
+            targets,
+        );
         return Some((step.label.clone(), rows, String::new()));
     }
     if step.kind == "shell" {
@@ -1045,6 +1088,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     let mut cut_click: Option<usize> = None;
     let mut edge_click: Option<usize> = None;
     let mut cut_clear: Option<usize> = None;
+    let mut target_off: Option<(usize, usize)> = None;
     let mut slot_click: Option<(usize, Slot)> = None;
     let mut slot_drop: Option<(usize, Slot, usize)> = None;
     // A pick let go of in the running tool's card: which row, which pick.
@@ -1114,7 +1158,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     p.text(pos2(lx, y + 18.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     // Edit... picks the step's regions again in the view; Done applies them.
                     let cut_step = match (&source, *label) {
-                        (Source::Step(i), "Subtract From") => Some(*i),
+                        (Source::Step(i), l) if is_target_row(l) => Some(*i),
                         _ => None,
                     };
                     // A setting with picks of its own (a path, a target, the bodies moved).
@@ -1180,7 +1224,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             _ if slot.is_some() => slot_click = slot,
                             (Source::Tool(_), "To Object") => tool_to = Some(true),
                             (Source::Step(i), "Profile") => profile_click = Some(*i),
-                            (Source::Step(i), "Subtract From") => cut_click = Some(*i),
+                            (Source::Step(i), l) if is_target_row(l) => cut_click = Some(*i),
+                            (_, l) if is_target_row(l) && matches!(ws.tool, Tool::CircularPattern(_)) => {
+                                pick_hint = Some("The bodies are found when the pattern is made: open its step to pick them")
+                            }
                             (_, "Subtract From") => pick_hint = Some("The cut goes into the body the profile rests on"),
                             (Source::Thread(_), _) => pick_hint = Some("Click cylindrical faces in the view to add or remove them"),
                             (Source::Step(_), "Faces to Thread") => {
@@ -1211,7 +1258,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     // One chip for each pick while a few fit, else one for all of them. A fillet's edges and an extrude's
                     // profiles too, each with its own × (as observed).
                     let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
-                    let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own) && count <= 4;
+                    // A circular pattern's bodies to work on, one chip each.
+                    let targets =
+                        !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
+                    let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own || targets) && count <= 4;
                     let picking =
                         slot_editing || extrude_picking || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
@@ -1250,6 +1300,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if off.clicked() {
                             let which = if each { k } else { usize::MAX };
                             match (cut_step, slot) {
+                                (Some(i), _) if targets && each => target_off = Some((i, k)),
                                 (Some(i), _) => cut_clear = Some(i),
                                 (None, Some((i, slot))) => slot_drop = Some((i, slot, which)),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
@@ -1261,7 +1312,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     }
                 }
                 Row::Segments(label, sub, icons_, lit, key, values) => {
-                    let label_sub = if *key == "result" { result_sub.as_str() } else { sub };
+                    let label_sub = if *key == "result" && !result_sub.is_empty() { result_sub.as_str() } else { sub };
                     p.text(pos2(lx, cy - 6.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     p.text(pos2(lx, cy + 8.0), Align2::LEFT_CENTER, tr(label_sub), theme::body(10.0), Tokens::text_dim());
                     let cell = 34.0;
@@ -1503,6 +1554,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     }
     if let Some(i) = cut_clear {
         cut_begin(ws, i, true);
+    }
+    if let Some((i, k)) = target_off {
+        target_drop(ws, i, k);
     }
     if let Some((i, slot, k)) = slot_drop {
         step_picks::drop_one(ws, i, slot, k);
@@ -2057,7 +2111,20 @@ fn cut_begin(ws: &mut Workspace, step: usize, empty: bool) {
     let list = if empty { Vec::new() } else { cut_list(ws, step).unwrap_or_default() };
     ws.session.selection = list.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
     ws.cut_edit = Some((step, list));
-    ws.toast("Click the bodies to cut in the view, then Done");
+    ws.toast("Click the bodies in the view, then Done");
+}
+
+/// The × on one body's chip: the step goes on without that body. The last one can't go (a step needs one): the
+/// picking starts over instead.
+fn target_drop(ws: &mut Workspace, step: usize, k: usize) {
+    let Some(mut list) = cut_list(ws, step).filter(|l| k < l.len()) else { return };
+    list.remove(k);
+    if list.is_empty() {
+        cut_begin(ws, step, true);
+        return;
+    }
+    let ids: Vec<u64> = list.iter().map(|b| b.0).collect();
+    let _ = ws.run("edit_step", json!({ "step": step, "params": { "from": ids } }));
 }
 
 fn cut_done(ws: &mut Workspace, step: usize) {
@@ -2067,7 +2134,7 @@ fn cut_done(ws: &mut Workspace, step: usize) {
     }
     if list.is_empty() {
         ws.cut_edit = Some((s, list));
-        ws.toast("Pick at least one body to cut");
+        ws.toast("Pick at least one body");
         return;
     }
     ws.session.selection.clear();
@@ -4181,6 +4248,109 @@ mod cut_tests {
                 assert!(same_circular(key, a.get(*key), b.get(*key)), "{key}: card {a}, canvas {b}");
             }
         }
+    }
+
+    /// Three 20 × 20 × 10 posts at +X, +Y and −X and a block standing 2 mm into the first, patterned four times
+    /// about Z with `result`: one copy lands in the second post, one in the third. (workspace, step, [a, b, c, block])
+    fn posts(result: &str) -> (Workspace, usize, [ItemId; 4]) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Posts");
+        let mut ids = Vec::new();
+        for (lo, hi) in [([10, -10], [30, 10]), ([-10, 10], [10, 30]), ([-30, -10], [-10, 10]), ([28, -2], [32, 2])] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": lo, "opposite": hi})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            ids.push(s.doc.bodies.last().unwrap().id);
+        }
+        // The last extrude left its cap picked; the pattern is of the block alone.
+        s.selection.clear();
+        let ring = json!({"items": [ids[3].0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": result});
+        s.execute("pattern_circular", &ring).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        (ws, step, [ids[0], ids[1], ids[2], ids[3]])
+    }
+
+    /// With Union, Intersect or Subtract the card names the bodies the copies went into, under a Result row that
+    /// says which it is.
+    #[test]
+    fn a_combining_circular_pattern_card_names_the_bodies_it_works_on() {
+        for (result, label, name) in
+            [("union", "Union With", "Union"), ("intersect", "Intersect With", "Intersect"), ("subtract", "Subtract From", "Subtract")]
+        {
+            let (ws, step, [_, b, c, _]) = posts(result);
+            let (_, rows, _) = step_rows(&ws, step).unwrap();
+            let Some(Row::Segments("Result", sub, icons_, lit, "result", values)) = rows.get(rows.len() - 2) else {
+                panic!("{result}: no Result row before the last")
+            };
+            assert_eq!(*sub, name);
+            assert_eq!(*values, ["new", "union", "intersect", "subtract"]);
+            assert_eq!(*icons_, [Icon::Body, Icon::Union, Icon::Intersect, Icon::Subtract]);
+            assert_eq!(values[*lit], result);
+            assert!(matches!(rows.last(), Some(Row::Picks(l, "body", 2)) if *l == label), "{result}");
+            assert_eq!(cut_list(&ws, step), Some(vec![b, c]));
+        }
+        let (ws, step) = box_ring(6, 360.0);
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows.last(), Some(Row::Segments("Result", "New Body", ..))));
+    }
+
+    /// Edit... on the row picks the bodies again; they stay when the Result changes.
+    #[test]
+    fn a_circular_pattern_card_picks_its_target_bodies() {
+        let (mut ws, step, [_, b, c, _]) = posts("subtract");
+        cut_begin(&mut ws, step, true);
+        cut_done(&mut ws, step);
+        assert!(ws.cut_edit.is_some(), "an empty list is refused");
+        ws.cut_edit.as_mut().unwrap().1.push(b);
+        cut_done(&mut ws, step);
+        assert!(ws.cut_edit.is_none());
+        assert_eq!(cut_list(&ws, step), Some(vec![b]));
+        let volume = |ws: &Workspace, id: ItemId| ws.session.kernel.mass_props(&ws.session.doc.body(id).unwrap().shape).unwrap().volume;
+        assert!((volume(&ws, c) - 4000.0).abs() < 1e-6, "the third post is no longer cut");
+        assert!((volume(&ws, b) - 3920.0).abs() < 1e-6);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["from"], json!([b.0]));
+        apply(&mut ws, Source::Step(step), "result", json!("union"));
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows.last(), Some(Row::Picks("Union With", "body", 1))));
+        assert_eq!(cut_list(&ws, step), Some(vec![b]));
+    }
+
+    /// A pattern that touched no other body lists its own body; Edit... then Done with nothing changed keeps it.
+    #[test]
+    fn confirming_a_lone_patterns_own_body_changes_nothing() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lone");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [28, -2], "opposite": [32, 2]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        let block = s.doc.bodies[0].id;
+        s.selection.clear();
+        s.execute("pattern_circular", &json!({"items": [block.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4, "result": "union"}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        assert_eq!(cut_list(&ws, step), Some(vec![block]));
+        cut_begin(&mut ws, step, false);
+        cut_done(&mut ws, step);
+        let volume = ws.session.kernel.mass_props(&ws.session.doc.body(block).unwrap().shape).unwrap().volume;
+        assert!((volume - 640.0).abs() < 1e-6, "{volume}");
+    }
+
+    /// The × on one body's chip lets go of that body; on the last one it starts the picking over.
+    #[test]
+    fn a_circular_pattern_card_lets_go_of_one_target_body() {
+        let (mut ws, step, [_, b, c, _]) = posts("subtract");
+        target_drop(&mut ws, step, 0);
+        assert_eq!(cut_list(&ws, step), Some(vec![c]));
+        let volume = |ws: &Workspace, id: ItemId| ws.session.kernel.mass_props(&ws.session.doc.body(id).unwrap().shape).unwrap().volume;
+        assert!((volume(&ws, b) - 4000.0).abs() < 1e-6, "the second post is whole again");
+        assert!((volume(&ws, c) - 3920.0).abs() < 1e-6);
+        target_drop(&mut ws, step, 0);
+        assert_eq!(ws.cut_edit, Some((step, Vec::new())));
+        assert!((volume(&ws, c) - 3920.0).abs() < 1e-6, "nothing changes until Done");
     }
 
     /// A step written with the older `"merge": true` reads as Union.

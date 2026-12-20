@@ -1336,10 +1336,6 @@ msgstr "點選一個角，再點選對角"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "點選一個角，再點選對角。輸入可設定尺寸"
 
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Click the bodies to cut in the view, then Done"
-msgstr "點選要切的實體，然後點“完成”"
-
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -5140,10 +5136,6 @@ msgstr "選擇和按壓。懸停會點亮輕點將選中的東西。"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "至少選取一個"
-
-#: crates/ui-egui/src/workspace/step_card.rs
-msgid "Pick at least one body to cut"
-msgstr "至少選擇一個要切的實體"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"

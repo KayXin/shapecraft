@@ -422,7 +422,7 @@ pub(super) fn place_result(
     let Some(op) = op else { return add_body(s, shape) };
     let targets = match on_body {
         Some(b) => vec![b],
-        None => boolean_targets(s, &shape, op)?,
+        None => boolean_targets(s, &shape, op, &[])?,
     };
     combine(s, op, &targets, &shape)
 }
@@ -441,12 +441,12 @@ pub(super) fn combine(s: &mut Session, op: BoolOp, targets: &[ItemId], tool: &Sh
 /// every body the new solid really runs into; Union and Intersect take the one it overlaps most. Bounding boxes
 /// only narrow the search: a shell's box holds everything inside it, and taking the first box hit cut the oldest
 /// body instead of the panel the profile sat on. With no real overlap (a solid that only touches a face), the
-/// first body whose box it touches.
-pub(super) fn boolean_targets(s: &Session, block: &Shape, op: BoolOp) -> Result<Vec<ItemId>> {
+/// first body whose box it touches. The bodies in `skip` are never taken.
+pub(super) fn boolean_targets(s: &Session, block: &Shape, op: BoolOp, skip: &[ItemId]) -> Result<Vec<ItemId>> {
     let bb = s.kernel.bounds(block)?;
     let mut touching = Vec::new();
     // Mesh bodies aren't merged into or cut by a feature: they take part only through the boolean tools.
-    for b in s.doc.bodies.iter().filter(|b| !b.is_mesh()) {
+    for b in s.doc.bodies.iter().filter(|b| !b.is_mesh() && !skip.contains(&b.id)) {
         // Nor can an empty body be a target (#50).
         let Ok(o) = crate::cmd::model::body_box(s, b) else { continue };
         if o.min.cmple(bb.max).all() && bb.min.cmple(o.max).all() {
@@ -479,7 +479,7 @@ pub(super) fn boolean_targets(s: &Session, block: &Shape, op: BoolOp) -> Result<
 }
 
 /// The bodies a command's "from" names, to be joined, cut or intersected: at least one, each an exact body.
-fn explicit_targets(s: &Session, p: &Params) -> Result<Vec<ItemId>> {
+pub(super) fn explicit_targets(s: &Session, p: &Params) -> Result<Vec<ItemId>> {
     let list = p.raw("from").and_then(Value::as_array).ok_or_else(|| EngineError::BadParams("from is a list of body ids".into()))?;
     let mut out: Vec<ItemId> = Vec::new();
     for v in list.iter().take(10_001) {
@@ -651,7 +651,7 @@ pub(super) fn extrude(s: &mut Session, p: &Params) -> Result<Value> {
         (Some(_), _) if p.has("from") => explicit_targets(s, p)?,
         (Some(_), Some(b)) => vec![b],
         (Some(op), None) => {
-            let t = boolean_targets(s, &block, op)?;
+            let t = boolean_targets(s, &block, op, &[])?;
             if t.is_empty() {
                 return Err(EngineError::NotAvailable("the extrusion doesn't touch a body".into()));
             }

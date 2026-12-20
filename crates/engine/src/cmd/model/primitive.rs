@@ -115,7 +115,7 @@ pub(super) fn primitive(s: &mut Session, p: &Params) -> Result<Value> {
     let id = match op {
         None => add_body(s, shape)?,
         Some(op) => {
-            let targets = if p.has("from") { p.ids("from")? } else { boolean_targets(s, &shape, op)? };
+            let targets = if p.has("from") { p.ids("from")? } else { boolean_targets(s, &shape, op, &[])? };
             if targets.is_empty() {
                 return Err(EngineError::NotAvailable("the primitive doesn't touch a body".into()));
             }
