@@ -4,9 +4,10 @@
 use glam::{DAffine2, DVec2, DVec3};
 use serde_json::{Value, json};
 use shapecraft_doc::{Constraint, ItemId, Pick, SketchEntity, SketchPlane};
-use shapecraft_kernel::{Axis, BoolOp, SubShape};
+use shapecraft_kernel::{Axis, BoolOp, Shape, SubShape};
 
 use super::add_body;
+use super::faces::{face_feature, face_target};
 use super::sweep::topo_axis;
 use super::{
     Moved, add_moved, add_moved_copy, body_bounds, face_frame, no_meshes, put_moved, reflection, rotation, scaling, selected_bodies,
@@ -550,6 +551,19 @@ pub(super) fn pattern_circular(s: &mut Session, p: &Params) -> Result<Value> {
         let maps = (1..n).map(|i| sketch_rotation(&pl, axis, step * i as f64)).collect::<Result<Vec<_>>>()?;
         return sketch_xform(s, sel, &maps, true, true);
     }
+    // Where a piece goes for copy `i`: turned with the circle, or (Uniform) only its centre's path around the axis.
+    let place = |s: &Session, piece: &Shape, center: DVec3, i: usize| -> Result<Shape> {
+        let turn = (step * i as f64).to_radians();
+        Ok(if uniform {
+            let q = glam::DQuat::from_axis_angle(axis.dir.normalize(), turn);
+            s.kernel.translate(piece, axis.origin + q * (center - axis.origin) - center)?
+        } else {
+            s.kernel.rotate(piece, axis, turn)?
+        })
+    };
+    if p.has("faces") || (!p.has("items") && s.selection.iter().any(|pk| matches!(pk, Pick::Face { .. }))) {
+        return pattern_faces(s, p, n, uniform, &place);
+    }
     let ids = target_bodies(s, p, "select bodies to pattern")?;
     let op = pattern_op(p)?;
     if op.is_some() {
@@ -579,15 +593,7 @@ pub(super) fn pattern_circular(s: &mut Session, p: &Params) -> Result<Value> {
         let bb = s.kernel.bounds(&original)?;
         let center = (bb.min + bb.max) / 2.0;
         for i in 1..n {
-            let turn = (step * i as f64).to_radians();
-            let copy = if uniform {
-                // Only the position goes round: the centre's path around the axis.
-                let q = glam::DQuat::from_axis_angle(axis.dir.normalize(), turn);
-                let moved = axis.origin + q * (center - axis.origin);
-                s.kernel.translate(&original, moved - center)?
-            } else {
-                s.kernel.rotate(&original, axis, turn)?
-            };
+            let copy = place(s, &original, center, i)?;
             match op {
                 Some(_) => copies.push(copy),
                 None => made.push(add_body(s, copy)?.0),
@@ -599,6 +605,83 @@ pub(super) fn pattern_circular(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     Ok(json!({ "bodies": made }))
+}
+
+/// Circular pattern of picked faces: the faces are cut out of their body once as a feature, each copy of what they
+/// add or cut is placed by `place` (copy number `i`, 1..n), and all of it goes back into the same body in one step.
+fn pattern_faces(
+    s: &mut Session,
+    p: &Params,
+    n: usize,
+    uniform: bool,
+    place: &dyn Fn(&Session, &Shape, DVec3, usize) -> Result<Shape>,
+) -> Result<Value> {
+    if p.has("items") {
+        return Err(EngineError::BadParams("pattern bodies or faces, not both".into()));
+    }
+    if p.has("faces") && !p.has("body") {
+        return Err(EngineError::BadParams("faces needs body".into()));
+    }
+    if pattern_op(p)?.is_some() {
+        return Err(EngineError::BadParams("Result applies to bodies".into()));
+    }
+    if !p.has("body") {
+        let mut owners = s.selection.iter().filter_map(|pk| if let Pick::Face { body, .. } = pk { Some(*body) } else { None });
+        if let Some(first) = owners.next()
+            && owners.any(|b| b != first)
+        {
+            return Err(EngineError::NotAvailable("pick faces of one body".into()));
+        }
+    }
+    let (body, faces) = face_target(s, p, "select the faces to pattern")?;
+    if faces.is_empty() {
+        return Err(EngineError::NotAvailable("select the faces to pattern".into()));
+    }
+    no_meshes(s, &[body], "Patterning faces")?;
+    let shape = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?.shape.clone();
+    let count = s.kernel.face_count(&shape)?;
+    if let Some(f) = faces.iter().find(|f| **f >= count) {
+        return Err(EngineError::BadParams(format!("body {} has no face {f}", body.0)));
+    }
+    let refused = || EngineError::NotAvailable("these faces can't be patterned on their own; pick the whole feature".into());
+    let feature = face_feature(s, &shape, &faces, true).map_err(|_| refused())?;
+    let s_ref: &Session = s;
+    let combine = || -> Result<Shape> {
+        let copies = |piece: &Option<Shape>| -> Result<Vec<Shape>> {
+            let Some(piece) = piece else { return Ok(Vec::new()) };
+            let bb = s_ref.kernel.bounds(piece)?;
+            let center = (bb.min + bb.max) / 2.0;
+            (1..n).map(|i| place(s_ref, piece, center, i)).collect()
+        };
+        let (added, cut) = (copies(&feature.added)?, copies(&feature.cut)?);
+        let mut out = shape.clone();
+        if !added.is_empty() {
+            out = s_ref.kernel.boolean_many(BoolOp::Union, &out, &added)?;
+        }
+        if !cut.is_empty() {
+            out = s_ref.kernel.boolean_many(BoolOp::Subtract, &out, &cut)?;
+        }
+        let volume = |sh: &Shape| s_ref.kernel.mass_props(sh).map(|m| m.volume);
+        let original = volume(&shape)?;
+        let made = volume(&out)?;
+        if made <= 1e-9 * original.abs().max(1.0) || s_ref.kernel.solids(&out)?.len() != 1 {
+            return Err(refused());
+        }
+        // Copies that keep facing one way don't follow the wall: unless each lands clear of the others and of the
+        // body, what they make isn't the feature repeated.
+        if uniform {
+            let size = |piece: &Option<Shape>| piece.as_ref().map_or(Ok(0.0), volume);
+            let expected = original + (n - 1) as f64 * (size(&feature.added)? - size(&feature.cut)?);
+            if (made - expected).abs() > 1e-6 * expected.abs().max(1.0) {
+                return Err(refused());
+            }
+        }
+        Ok(out)
+    };
+    let out = combine().map_err(|_| refused())?;
+    set_body_shape(s, body, out)?;
+    s.selection.clear();
+    Ok(json!({ "body": body.0 }))
 }
 
 /// How a pattern's copies end up (the Result badge): new bodies (None), or combined with the original. "merge": true
