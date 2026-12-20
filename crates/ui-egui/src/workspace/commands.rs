@@ -361,7 +361,7 @@ impl Workspace {
     /// preview or its live step.
     pub(crate) fn turned_from(&self) -> Option<&shapecraft_doc::Document> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.curves || t.items.is_empty() || t.angle == 0.0 {
+        if t.curves || !t.has_picks() || t.angle == 0.0 {
             return None;
         }
         if self.is_live() { self.session.before_last_step() } else { self.has_live_preview().then_some(&self.session.doc) }
@@ -373,7 +373,7 @@ impl Workspace {
         let Tool::RotateAxis(t) = &self.tool else { return None };
         self.turned_from()?;
         Some(if t.copy && t.dragging.is_none() {
-            t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect()
+            t.items().into_iter().map(|body| shapecraft_doc::Pick::Body { body }).collect()
         } else {
             Vec::new()
         })
@@ -469,7 +469,7 @@ impl Workspace {
         let base = match (self.turned_from(), &self.tool) {
             (Some(was), Tool::RotateAxis(t)) if show_uncut && !t.copy => {
                 let mut d = base.into_owned();
-                for id in &t.items {
+                for id in &t.items() {
                     if let Some(old) = was.body(*id) {
                         let mut ghost = old.clone();
                         ghost.id = Self::before_id(*id);

@@ -797,10 +797,10 @@ impl Workspace {
     pub(super) fn rotate_badge_screen(&self) -> Option<Pos2> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
         // Hidden while the handle is held.
-        if t.items.is_empty() || t.dragging.is_some() {
+        if !t.has_picks() || t.dragging.is_some() {
             return None;
         }
-        let at = self.to_screen(t.body_at?)?;
+        let at = self.to_screen(t.picks.first()?.1)?;
         let (Some(handle), Some(foot)) = (t.handle_at(0.0).and_then(|h| self.to_screen(h)), t.foot().and_then(|f| self.to_screen(f)))
         else {
             return Some(at);
@@ -891,7 +891,7 @@ impl Workspace {
             } else {
                 t.let_go_axis();
                 // A turn already applied moved the bodies: measure them where they are now.
-                t.take_bodies(&self.session);
+                t.take_selection(&self.session);
             }
             self.live_step = None;
             self.predicted = false;
@@ -1816,12 +1816,14 @@ impl Workspace {
                 // anything else is a try for the axis.
                 let hit = self.pick_at(c);
                 if !t.curves
-                    && t.items.is_empty()
+                    && !t.has_picks()
                     && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = hit
                 {
                     self.session.selection = vec![Pick::Body { body }];
-                    if t.take_bodies(&self.session) {
-                        t.body_at = hit.map(|(_, at)| at);
+                    if t.take_selection(&self.session)
+                        && let Some(((_, at), first)) = hit.zip(t.picks.first_mut())
+                    {
+                        first.1 = at;
                     }
                     self.tool = Tool::RotateAxis(t);
                     self.preview = None;
@@ -2632,6 +2634,75 @@ mod world_axis_tests {
         assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_none()), "{:?}", ws.tool);
     }
 
+    #[test]
+    fn rotate_starts_with_the_face_edge_and_body_that_were_picked() {
+        let mut ws = two_blocks(ToolKind::RotateAxis, 0);
+        ws.tool = Tool::Idle;
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        ws.session.selection = vec![Pick::Face { body: a, face: 0 }, Pick::Edge { body: a, edge: 0 }, Pick::Body { body: b }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.counts(), [1, 1, 1], "{t:?}");
+        assert!(t.about.is_none() && !t.curves, "{t:?}");
+        assert_eq!(ws.session.selection, t.selection());
+    }
+
+    #[test]
+    fn a_lone_picked_edge_is_what_turns_not_the_axis() {
+        let mut ws = two_blocks(ToolKind::RotateAxis, 0);
+        ws.tool = Tool::Idle;
+        ws.session.selection = vec![Pick::Edge { body: ws.session.doc.bodies[0].id, edge: 0 }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.counts(), [0, 1, 0], "{t:?}");
+        assert!(t.about.is_none(), "{t:?}");
+    }
+
+    #[test]
+    fn rotate_asks_for_faces_edges_and_bodies_under_their_own_names() {
+        use shapecraft_doc::ItemId;
+        let (b1, b2, b3) = (ItemId(1), ItemId(2), ItemId(3));
+        let mut t = crate::workspace::tools::RotateAxisTool {
+            picks: vec![
+                (Pick::Face { body: b1, face: 4 }, DVec3::ZERO),
+                (Pick::Edge { body: b2, edge: 7 }, DVec3::ZERO),
+                (Pick::Body { body: b3 }, DVec3::ZERO),
+            ],
+            about: Some(AxisPick::World(2)),
+            axis: Some((DVec3::ZERO, DVec3::Z)),
+            ..crate::workspace::tools::RotateAxisTool::waiting()
+        };
+        let (id, v) = t.request(20.0).unwrap();
+        assert_eq!(id, "rotate");
+        assert_eq!(v["items"], json!([3]));
+        assert_eq!(v["faces"], json!([{ "body": 1, "faces": [4] }]));
+        assert_eq!(v["edges"], json!([{ "body": 2, "edge": 7 }]));
+        assert_eq!(v["tool"], "axis");
+        t.picks.truncate(1);
+        let (_, v) = t.request(20.0).unwrap();
+        assert!(v.get("items").is_none() && v.get("edges").is_none(), "{v}");
+        assert_eq!(v["faces"], json!([{ "body": 1, "faces": [4] }]));
+    }
+
+    #[test]
+    fn taking_a_body_lets_go_of_its_faces_and_edges() {
+        let ws = two_blocks(ToolKind::RotateAxis, 0);
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        let mut t = crate::workspace::tools::RotateAxisTool {
+            picks: vec![
+                (Pick::Face { body: a, face: 0 }, DVec3::ZERO),
+                (Pick::Face { body: a, face: 1 }, DVec3::ZERO),
+                (Pick::Edge { body: a, edge: 0 }, DVec3::ZERO),
+                (Pick::Face { body: b, face: 2 }, DVec3::ZERO),
+            ],
+            ..crate::workspace::tools::RotateAxisTool::waiting()
+        };
+        t.take_body(&ws.session, a, DVec3::ONE);
+        assert_eq!(t.items(), vec![a]);
+        assert_eq!(t.faces(), vec![(b, vec![2])]);
+        assert!(t.edges().is_empty());
+    }
+
     /// Pattern - Circular started with nothing picked: a click takes the face under it, a double-click the whole
     /// body in its place. Once an arrow is pulled a double-click changes nothing.
     #[test]
@@ -2860,7 +2931,7 @@ mod world_axis_tests {
             assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
             assert!(ws.double_click(c), "{shape}: the second click is taken");
             assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
-            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items == [body] && t.about.is_none()), "{shape}: {:?}", ws.tool);
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items() == [body] && t.about.is_none()), "{shape}: {:?}", ws.tool);
         }
     }
 
@@ -2912,7 +2983,7 @@ mod world_axis_tests {
         ws.session.selection = vec![top, edge];
         ws.predict_tool();
         let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        assert_eq!(t.items, vec![body]);
+        assert_eq!(t.items(), vec![body]);
         assert!(t.axis.is_some());
         t.angle = 90.0;
         assert_eq!(ws.session.selection, vec![Pick::Body { body }, edge]);
@@ -2927,16 +2998,16 @@ mod world_axis_tests {
         assert!(turned.iter().any(|w| (mid - *w).length() < 1e-3), "{b:?}");
     }
 
-    /// A face, or an edge, picked before the tool: the whole body is what turns.
+    /// A face, or an edge, picked before the tool: it is what turns, not its whole body, and it stays picked.
     #[test]
-    fn a_picked_face_or_edge_starts_the_tool_on_its_body() {
+    fn a_picked_face_or_edge_starts_the_tool_turning_just_it() {
         for at in [DVec3::new(5.0, 5.0, 10.0), DVec3::new(10.0, 0.0, 5.0)] {
             let mut ws = block();
-            let body = ws.session.doc.bodies[0].id;
-            ws.session.selection = vec![ws.pick_at(ws.to_screen(at).unwrap()).unwrap().0];
+            let pick = ws.pick_at(ws.to_screen(at).unwrap()).unwrap().0;
+            ws.session.selection = vec![pick];
             ws.start_tool(ToolKind::RotateAxis);
-            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items == [body] && t.about.is_none()), "{:?}", ws.tool);
-            assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.selection() == [pick] && t.about.is_none()), "{:?}", ws.tool);
+            assert_eq!(ws.session.selection, vec![pick]);
         }
     }
 
@@ -2972,11 +3043,11 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(t.items().is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
         click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         let t = turning(&mut ws);
-        assert_eq!(t.items, vec![body]);
+        assert_eq!(t.items(), vec![body]);
         t.angle = 180.0;
         ws.commit_tool();
         assert!((middle(&ws, 0) - DVec3::new(-15.0, -5.0, 5.0)).length() < 1e-3, "{}", middle(&ws, 0));
@@ -2997,9 +3068,9 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::new(0.0, 0.0, 5.0));
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && matches!(t.about, Some(AxisPick::Topo(Pick::SketchEntity { .. }))), "{t:?}");
+        assert!(t.items().is_empty() && matches!(t.about, Some(AxisPick::Topo(Pick::SketchEntity { .. }))), "{t:?}");
         click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
-        assert_eq!(turning(&mut ws).items, vec![body]);
+        assert_eq!(turning(&mut ws).items(), vec![body]);
     }
 
     /// Nothing picked: a click on an edge picks the whole body, it doesn't become the axis.
@@ -3012,7 +3083,7 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, at);
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.about.is_none(), "{t:?}");
+        assert!(t.items() == [body] && t.about.is_none(), "{t:?}");
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
     }
 
@@ -3025,7 +3096,7 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 20.0);
         click(&mut ws, DVec3::new(20.0, 0.0, 5.0));
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(t.items() == [body] && t.about == Some(AxisPick::World(2)), "{t:?}");
     }
 
     /// A body turns around an edge of another body, which stays where it is.
@@ -3054,7 +3125,7 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 20.0);
         click(&mut ws, DVec3::new(2.0, 2.0, 10.0));
         let t = turning(&mut ws);
-        assert!(!t.items.is_empty(), "{t:?}");
+        assert!(!t.items().is_empty(), "{t:?}");
         assert!((t.center - t.foot().unwrap()).length() > 1.0, "{t:?}");
     }
 
@@ -3092,7 +3163,7 @@ mod world_axis_tests {
             }
             let _ = ws.run("select", json!({ "picks": [Pick::Body { body }] }));
             let t = turning(&mut ws);
-            assert_eq!(t.items, vec![body], "axis first {axis_first}");
+            assert_eq!(t.items(), vec![body], "axis first {axis_first}");
             assert_eq!(t.about.is_some(), axis_first);
         }
     }
@@ -3112,7 +3183,7 @@ mod world_axis_tests {
             let about = turning(&mut ws).about;
             assert!(ws.double_click(ws.to_screen(at).unwrap()), "the second click is taken");
             let t = turning(&mut ws);
-            assert_eq!(t.items, vec![body], "axis first {axis_first}");
+            assert_eq!(t.items(), vec![body], "axis first {axis_first}");
             assert_eq!(t.about, about, "axis first {axis_first}");
             assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         }
@@ -3129,7 +3200,7 @@ mod world_axis_tests {
         click(&mut ws, edge);
         assert!(ws.double_click(ws.to_screen(edge).unwrap()), "the second click is taken");
         let t = turning(&mut ws);
-        assert_eq!(t.items, vec![a]);
+        assert_eq!(t.items(), vec![a]);
         assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { body, .. })) if body == b), "{t:?}");
     }
 
@@ -3175,12 +3246,12 @@ mod world_axis_tests {
         click(&mut ws, a_top);
         click(&mut ws, a_top);
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(t.items().is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
         assert!(ws.session.selection.is_empty());
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, a_top)), None);
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(false));
         click(&mut ws, DVec3::new(35.0, 5.0, 10.0));
-        assert_eq!(turning(&mut ws).items, vec![b]);
+        assert_eq!(turning(&mut ws).items(), vec![b]);
     }
 
     /// The target badge lets go of the axis and keeps the body; an edge of another body becomes the new axis.
@@ -3194,7 +3265,7 @@ mod world_axis_tests {
         click(&mut ws, b_top);
         click(&mut ws, DVec3::ZERO);
         let t = turning(&mut ws);
-        assert!(t.about.is_none() && t.axis.is_none() && t.items == [b], "{t:?}");
+        assert!(t.about.is_none() && t.axis.is_none() && t.items() == [b], "{t:?}");
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, b_top)), Some(true));
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), None);
         let edge = DVec3::new(20.0, 0.0, 5.0);
@@ -3219,7 +3290,7 @@ mod world_axis_tests {
         let steps = ws.session.doc.history.len();
         let badge = ws.rotate_badge_screen().unwrap();
         ws.click_at(badge, false);
-        assert!(turning(&mut ws).items.is_empty());
+        assert!(turning(&mut ws).items().is_empty());
         assert!((middle(&ws, 0) - first).length() < 1e-6, "still turned");
         click(&mut ws, first + DVec3::Z * 5.0);
         turning(&mut ws).angle = 90.0;
@@ -3229,19 +3300,20 @@ mod world_axis_tests {
         assert!((middle(&ws, 0) - first).length() < 1e-6, "undo takes back only the second turn: {}", middle(&ws, 0));
     }
 
-    /// Two bodies picked before the tool: one cube badge on top of their middle, which lets both go.
+    /// Two bodies picked before the tool: each one's cube badge sits on top of its middle; the shown one lets both go.
     #[test]
-    fn two_bodies_share_one_cube_badge() {
+    fn two_bodies_each_have_a_cube_badge_on_their_top() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
         ws.session.selection = ws.session.doc.bodies.iter().map(|b| Pick::Body { body: b.id }).collect();
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        let badge = turning(&mut ws).body_at.unwrap();
-        assert!((badge - DVec3::new(25.0, 5.0, 10.0)).length() < 1e-6, "on top of their middle: {badge}");
+        let tops: Vec<DVec3> = turning(&mut ws).picks.iter().map(|p| p.1).collect();
+        assert_eq!(tops, vec![DVec3::new(15.0, 5.0, 10.0), DVec3::new(35.0, 5.0, 10.0)], "on top of each");
+        let badge = tops[0];
         let at = on_screen(&ws, badge);
         assert_eq!(ws.rotate_badge_at(at), Some(true));
         ws.click_at(at, false);
-        assert!(turning(&mut ws).items.is_empty());
+        assert!(turning(&mut ws).items().is_empty());
         assert!(ws.session.selection.is_empty());
     }
 
@@ -3254,7 +3326,7 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let t = turning(&mut ws).clone();
-        let (Some(badge), Some(handle)) = (t.body_at, t.handle_at(0.0)) else { panic!("{t:?}") };
+        let (Some(badge), Some(handle)) = (t.picks.first().map(|p| p.1), t.handle_at(0.0)) else { panic!("{t:?}") };
         assert!((badge - DVec3::new(15.0, 5.0, 10.0)).length() < 1e-6, "{badge}");
         assert!(on_screen(&ws, badge).distance(on_screen(&ws, handle)) > 18.0 + 14.0);
     }
@@ -3268,7 +3340,7 @@ mod world_axis_tests {
         ws.click_at(on_screen(&ws, DVec3::new(20.0, 0.0, 5.0)), true);
         assert!(matches!(ws.session.selection.as_slice(), [Pick::Body { .. }, Pick::Edge { .. }]), "{:?}", ws.session.selection);
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.axis.is_some(), "{t:?}");
+        assert!(t.items() == [body] && t.axis.is_some(), "{t:?}");
     }
 
     /// While a body turns, a see-through copy of it stays where it was.
@@ -3399,9 +3471,9 @@ mod world_axis_tests {
         let moved = middle(&ws, 0);
         ws.click_at(on_screen(&ws, DVec3::ZERO), false);
         let t = turning(&mut ws);
-        assert!(t.axis.is_none() && !t.items.is_empty());
+        assert!(t.axis.is_none() && !t.items().is_empty());
         assert!((t.center - moved).length() < 1e-6, "{} vs {moved}", t.center);
-        assert!(t.body_at.is_some_and(|b| (b - moved).truncate().length() < 1e-6), "{:?}", t.body_at);
+        assert!(t.picks.first().is_some_and(|p| (p.1 - moved).truncate().length() < 1e-6), "{:?}", t.picks);
     }
 
     /// Rotate Sketch Around Axis with its sketch point picked still says to drag or type.
@@ -3430,7 +3502,7 @@ mod world_axis_tests {
         ws.click_at(foot, false);
         assert!(!ws.predicted);
         let t = turning(&mut ws);
-        assert!(t.about.is_none() && t.items == [body], "{t:?}");
+        assert!(t.about.is_none() && t.items() == [body], "{t:?}");
     }
 
     /// A spot near the window's corner where nothing is: no model, origin square, world axis or plane square.

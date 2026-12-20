@@ -877,7 +877,7 @@ impl Workspace {
             && self.turned_from().is_some()
         {
             let plain = Rgba(grey.0, grey.1, grey.2, 255);
-            return t.items.iter().map(|b| (*b, plain)).collect();
+            return t.items().into_iter().map(|b| (b, plain)).collect();
         }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
@@ -904,7 +904,7 @@ impl Workspace {
         {
             let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
             let was = if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) };
-            return t.items.iter().map(|b| (Self::before_id(*b), was)).collect();
+            return t.items().into_iter().map(|b| (Self::before_id(b), was)).collect();
         }
         if let Some(items) = self.align_bodies() {
             return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();
