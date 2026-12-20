@@ -1736,6 +1736,17 @@ fn selected_picks(s: &Session) -> Vec<(Pick, DVec3)> {
     picks
 }
 
+/// What an axis is called on the Rotate Around Axis card: an edge, a round face, a sketch line, or a world or
+/// construction axis.
+pub fn axis_noun(about: &AxisPick) -> &'static str {
+    match about {
+        AxisPick::Topo(Pick::Edge { .. }) => "edge",
+        AxisPick::Topo(Pick::Face { .. }) => "face",
+        AxisPick::Line(_) | AxisPick::Topo(Pick::SketchEntity { .. }) => "line",
+        AxisPick::Topo(_) | AxisPick::World(_) => "axis",
+    }
+}
+
 impl RotateAxisTool {
     /// Bodies to turn, nothing picked yet: the first click picks a body or the axis, the next one the other.
     pub fn waiting() -> Self {

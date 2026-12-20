@@ -811,7 +811,7 @@ impl Workspace {
     /// where each was clicked (or the middle of a body's top), staying put while it turns. One over the handle's
     /// starting spot moves 48 px from it toward the axis, clear of the handle's arrows and of the angle and Copy pills
     /// on its far side.
-    pub(super) fn rotate_badges_screen(&self) -> Vec<Pos2> {
+    pub(in crate::workspace) fn rotate_badges_screen(&self) -> Vec<Pos2> {
         self.rotate_badge_spots().into_iter().flatten().collect()
     }
 
