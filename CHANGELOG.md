@@ -2,6 +2,30 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.25
+**Fuller patterns, Scale on round walls and holes, and faces of several bodies at once.**
+### New
+- **Pattern - Linear goes three ways at once.** Copies repeat along X, Y and Z as a grid, each direction with its
+  own arrow, distance and quantity. Picked faces (a rib, a hole) can be patterned inside their own body, and Union,
+  Subtract and Intersect work on whichever bodies the copies land on. The full card is there, and the step reopens
+  from History. Thanks [@jmtscaff](https://github.com/jmtscaff) (#204).
+- **Pattern - Circular gets the same treatment:** faces as a feature, a full card with Center, Angle Type and
+  Orientation, Results on the bodies the copies land on, and a History step that opens the tool again. Thanks [@jmtscaff](https://github.com/jmtscaff) (#203).
+### Changed
+- **Your trackpad follows your navigation preset.** With Fusion 360 or ShapeCraft Classic picked, a two-finger
+  drag pans and Shift turns it into an orbit; ShapeCraft Default also pans with ⌘ or Option. The preset diagram
+  shows which keys do what. Thanks [@sephthir](https://github.com/sephthir) (#206).
+### Fixed
+- **Scale works on a round wall and on a hole's rim.** Pick a cylinder's wall and Scale makes it wider or narrower
+  about its axis; pick the rim of a hole and that end of the hole grows, the wall tapering to the other end. Both
+  used to be refused. Thanks [@micide0606](https://github.com/micide0606) (#205).
+- **Faces on several bodies move and offset together.** Move/Rotate no longer moves the whole bodies when the
+  picked faces belong to more than one, and Offset Face works on every picked face, not just the first body's.
+  Thanks [@jgjd691995](https://github.com/jgjd691995) (#202).
+- **Copying a folder keeps the folder.** Move or Rotate with Copy on a whole folder puts the copies in a new
+  "Folder 01 (1)" with the same layout. Thanks [@jgjd691995](https://github.com/jgjd691995) (#202).
+- **The Move gizmo stays one size** when its center latches onto a near or far point. Thanks [@jgjd691995](https://github.com/jgjd691995) (#202).
+
 ## 0.14.24
 **The home screen scrolls when you have lots of projects.**
 ### Fixed
