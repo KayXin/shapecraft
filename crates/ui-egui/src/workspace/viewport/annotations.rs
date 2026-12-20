@@ -708,6 +708,8 @@ impl Workspace {
                 *tip = Some((p1, (p1 - p0).normalized(), p0));
             }
             let mut pills = [None; 3];
+            // Where the active direction's field opens: over its blue pill, as Circular's does.
+            let mut field_at = None;
             if let Some(c) = center {
                 handle_look::center(&painter, c, handle_look::dot(), None);
                 for (k, d) in t.dirs.iter().enumerate() {
@@ -731,6 +733,9 @@ impl Workspace {
                         let r0 = axis_pill(&painter, pos2(c.x - 40.0, y), vec2(1.0, 0.0), kind, false);
                         // Its own field (Tab or a click), not a spacing value.
                         let r2 = axis_pill_ex(&painter, pos2(c.x + 40.0, y), vec2(1.0, 0.0), &quantity, true, false);
+                        if on && t.count_field {
+                            field_at = Some(r2.center());
+                        }
                         pills[k] = Some([r0, Rect::NOTHING, r2]);
                         continue;
                     }
@@ -768,6 +773,9 @@ impl Workspace {
                         };
                         at += dir * (half + 6.0);
                     }
+                    if on {
+                        field_at = Some(rects[if t.count_field { 2 } else { 1 }].center());
+                    }
                     pills[k] = Some(rects);
                     // The one Result badge goes with the active direction.
                     if on {
@@ -776,6 +784,9 @@ impl Workspace {
                 }
             }
             super::paint::set_pattern_pills(ui.ctx(), pills);
+            if let (Some(text), Some(at)) = (typed.or(typed_count), field_at) {
+                value_field(&painter, at - vec2(13.0, 0.0), text);
+            }
         }
         // Loft's Result badge sits at its last profile's middle, Sweep's at its profile's.
         let profiles: Vec<shapecraft_doc::Pick> = match &self.tool {

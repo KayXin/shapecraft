@@ -6184,6 +6184,19 @@ mod linear_pattern_canvas_tests {
         assert_eq!(tool(&mut ws).dirs[1].distance, -45.0);
     }
 
+    /// A click on the active direction's Distance or Quantity pill opens the value field over it, as Circular's do.
+    #[test]
+    fn a_click_on_a_pill_opens_the_value_field() {
+        for i in [1, 2] {
+            let (mut ws, ctx, _) = two_pulled();
+            assert!(crate::workspace::viewport::paint::field_rect(&ctx).is_none());
+            let y = pattern_pills(&ctx)[1].unwrap();
+            press(&ctx, &mut ws, y[i].center());
+            let field = crate::workspace::viewport::paint::field_rect(&ctx);
+            assert!(field.is_some_and(|f| f.contains(y[i].center())), "pill {i}: {field:?} over {:?}", y[i]);
+        }
+    }
+
     #[test]
     fn a_click_on_another_directions_kind_pill_opens_its_menu() {
         let (mut ws, ctx, x) = two_pulled();
