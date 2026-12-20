@@ -272,6 +272,12 @@ pub fn on_tablet() -> bool {
     ON_TABLET.with(Cell::get)
 }
 
+/// Tests: draw this thread as the tablet's copy (a touch screen), or not.
+#[cfg(test)]
+pub(crate) fn set_on_tablet_for_test(on: bool) {
+    ON_TABLET.with(|t| t.set(on));
+}
+
 /// What Preferences ▸ Tablet shows about the running host.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
