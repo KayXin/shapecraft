@@ -1677,8 +1677,6 @@ pub struct RotateAxisTool {
     pub curves: bool,
     /// Where the target badge on the axis sits: the click on it, or the origin for a world axis.
     pub axis_at: Option<DVec3>,
-    /// Both halves have been picked once: from then on each badge shows while its half is picked.
-    pub badged: bool,
     /// The History step it has open and the undo depth then.
     pub step: Option<(usize, usize)>,
     /// Clicks go to To Rotate only (the card's To Rotate row is being picked).
@@ -1752,7 +1750,6 @@ impl RotateAxisTool {
             unlinked: false,
             curves: false,
             axis_at: None,
-            badged: false,
             step: None,
             picking_turned: false,
         }
@@ -1869,7 +1866,6 @@ impl RotateAxisTool {
         }
         self.picks = picks;
         self.measure(s);
-        self.badged |= self.axis.is_some();
         true
     }
 
@@ -1986,7 +1982,6 @@ impl RotateAxisTool {
         self.angle = 0.0;
         if self.has_picks() {
             self.arm_off_axis(s);
-            self.badged = true;
         }
     }
 
@@ -2382,9 +2377,11 @@ impl Tool {
                 ("Rotate Around Axis", "Click more curves to turn, then a sketch point to turn them around")
             }
             Tool::RotateAxis(t) if !t.curves && !t.has_picks() && t.about.is_none() => {
-                ("Rotate Around Axis", "Click a body to turn, or an axis to turn it around")
+                ("Rotate Around Axis", "Click bodies, faces or edges to turn, or the axis")
             }
-            Tool::RotateAxis(t) if !t.curves && !t.has_picks() => ("Rotate Around Axis", "Click a body to turn around the axis"),
+            Tool::RotateAxis(t) if !t.curves && !t.has_picks() => {
+                ("Rotate Around Axis", "Click bodies, faces or edges to turn around the axis")
+            }
             Tool::RotateAxis(t) if t.about.is_none() => {
                 ("Rotate Around Axis", "Click a straight or round edge, a round face or an axis to turn around")
             }

@@ -1295,6 +1295,14 @@ msgstr ""
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr ""
