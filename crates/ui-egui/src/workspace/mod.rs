@@ -816,6 +816,7 @@ impl Workspace {
             self.numeric = None;
             step_card::sync_circular_step(self);
             step_card::sync_linear_step(self);
+            step_card::sync_rotate_step(self);
             self.tool = tools::Tool::Idle;
             self.history.open = None;
             return;

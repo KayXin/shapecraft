@@ -31,6 +31,8 @@ pub(super) enum Held {
     Bodies,
     /// One body id.
     Body,
+    /// What Rotate Around Axis turns: whole bodies (`"items"`), faces by body (`"faces"`) and edges (`"edges"`).
+    Turned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +116,26 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         "plane_through_edge" | "plane_on_curve" | "plane_perp_edge" | "axis_along_edge" => EDGE,
         "axis_perp_face" | "axis_cylinder" => FACE,
         _ => &[],
+    }
+}
+
+/// The settings a step's card can pick again: a turn made with Rotate Around Axis has its To Rotate (bodies, faces and
+/// edges) and Axis; any other step those of its kind ([`slots`]).
+pub(super) fn step_slots(h: &HistoryStep) -> &'static [Slot] {
+    const TURNED: &[Slot] = &[Slot { label: "To Rotate", noun: "item", key: "items", held: Held::Turned, optional: false }, AXIS];
+    if h.kind == "rotate" && h.entries.first().is_some_and(|e| shapecraft_engine::history::by_axis_tool(&e.params)) {
+        TURNED
+    } else {
+        slots(&h.kind)
+    }
+}
+
+/// Which chip of To Rotate a pick counts on: 0 faces, 1 edges, 2 bodies (and planes).
+pub(super) fn turned_kind(p: &Pick) -> usize {
+    match p {
+        Pick::Face { .. } => 0,
+        Pick::Edge { .. } => 1,
+        _ => 2,
     }
 }
 
@@ -228,6 +250,16 @@ pub(super) fn picks(step: &HistoryStep, slot: &Slot) -> Vec<Pick> {
             Some(id) => vec![Pick::Body { body: ItemId(id) }],
             None => e.selection.iter().filter_map(Pick::body).take(1).map(|body| Pick::Body { body }).collect(),
         },
+        Held::Turned => {
+            let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+            if ["items", "faces", "edges"].iter().all(|k| given(k).is_none()) {
+                return picks(step, &Slot { held: Held::Bodies, ..*slot });
+            }
+            let bodies = ids(given("items")).into_iter().map(|body| Pick::Body { body });
+            let parts =
+                ["faces", "edges"].into_iter().flat_map(|k| given(k).and_then(Value::as_array).into_iter().flatten().flat_map(entry));
+            bodies.chain(parts).collect()
+        }
     }
 }
 
@@ -241,7 +273,8 @@ fn takes(held: Held, p: Pick) -> Option<Pick> {
         | (Held::Target { .. }, Pick::Face { .. } | Pick::Plane { .. })
         | (Held::Target { bodies: true }, Pick::Body { .. })
         | (Held::Axis, Pick::Edge { .. } | Pick::Face { .. } | Pick::Axis { .. })
-        | (Held::Bodies | Held::Body, Pick::Body { .. }) => Some(p),
+        | (Held::Bodies | Held::Body, Pick::Body { .. })
+        | (Held::Turned, Pick::Body { .. } | Pick::Face { .. } | Pick::Edge { .. }) => Some(p),
         (Held::Bodies | Held::Body, _) => p.body().map(|body| Pick::Body { body }),
         _ => None,
     }
@@ -308,6 +341,24 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
                 m.insert(slot.key.into(), json!(b.0));
             }
         }
+        Held::Turned => {
+            let items: Vec<u64> = picks.iter().filter_map(|p| if let Pick::Body { body } = p { Some(body.0) } else { None }).collect();
+            // Faces grouped by body, the bodies in the order first picked.
+            let mut faces: Vec<(ItemId, Vec<u32>)> = Vec::new();
+            for p in picks {
+                if let Pick::Face { body, face } = *p {
+                    match faces.iter_mut().find(|(b, _)| *b == body) {
+                        Some((_, l)) => l.push(face),
+                        None => faces.push((body, vec![face])),
+                    }
+                }
+            }
+            let faces: Vec<Value> = faces.iter().map(|(b, f)| json!({ "body": b.0, "faces": f })).collect();
+            let edges: Vec<Value> = picks.iter().filter(|p| matches!(p, Pick::Edge { .. })).map(pick_json).collect();
+            m.insert("items".into(), json!(items));
+            m.insert("faces".into(), json!(faces));
+            m.insert("edges".into(), json!(edges));
+        }
     }
     m
 }
@@ -337,6 +388,10 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     let other: &[&str] = match (h.kind.as_str(), slot.key) {
         ("pattern_circular" | "pattern", "faces") => &["items", "result", "merge", "from"],
         ("pattern_circular" | "pattern", "items") => &["body", "faces"],
+        // A Rotate Around Axis turn's axis picked again takes the place of a free one.
+        ("rotate", "about") if h.entries.first().is_some_and(|e| shapecraft_engine::history::by_axis_tool(&e.params)) => {
+            &["origin", "axis"]
+        }
         _ => &[],
     };
     for k in other {
@@ -437,6 +492,30 @@ pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
     let _ = ws.run("edit_step", json!({ "step": step, "params": m }));
 }
 
+/// A To Rotate chip's ×: the step goes on without every pick of that kind ([`turned_kind`]); with nothing left, it is
+/// picked again instead.
+pub(super) fn drop_turned(ws: &mut Workspace, step: usize, slot: Slot, kind: usize) {
+    if let Some(ed) = ws.pick_edit.as_mut() {
+        // Another setting being picked again has the model rolled back for it: the step isn't changed under it.
+        if ed.step != step || ed.slot != slot {
+            return;
+        }
+        ed.picks.retain(|p| turned_kind(p) != kind);
+        let picks = ed.picks.clone();
+        ws.session.selection = picks;
+        return;
+    }
+    let all = ws.session.all_steps();
+    let Some(h) = all.get(step) else { return };
+    let list: Vec<Pick> = picks(h, &slot).into_iter().filter(|p| turned_kind(p) != kind).collect();
+    if list.is_empty() {
+        drop_one(ws, step, slot, usize::MAX);
+        return;
+    }
+    let m = params(&slot, &list);
+    let _ = ws.run("edit_step", json!({ "step": step, "params": m }));
+}
+
 /// The card closed (or a tool started) while picking: put everything back.
 pub(super) fn tend(ws: &mut Workspace) {
     if ws.pick_edit.as_ref().is_some_and(|e| Some(e.step) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
@@ -479,5 +558,38 @@ mod tests {
         assert!(volume(&ws) < before - 1.0, "one more side open");
         let _ = ws.run("undo", json!({}));
         assert!((volume(&ws) - before).abs() < 1e-9);
+    }
+
+    fn rotate_step(params: Value) -> HistoryStep {
+        let entry =
+            shapecraft_doc::LogEntry { command: "rotate".into(), params, selection: Vec::new(), active_sketch: None, refs: Vec::new() };
+        HistoryStep { label: "Rotate 01".into(), kind: "rotate".into(), entries: vec![entry], ..Default::default() }
+    }
+
+    #[test]
+    fn a_turned_slot_reads_and_writes_bodies_faces_and_edges() {
+        let given = json!({"items": [3], "faces": [{"body": 5, "faces": [1, 2]}], "edges": [{"body": 7, "edge": 4}], "tool": "axis"});
+        let h = rotate_step(given.clone());
+        let slot = step_slots(&h)[0];
+        let (b3, b5, b7) = (ItemId(3), ItemId(5), ItemId(7));
+        let want =
+            [Pick::Body { body: b3 }, Pick::Face { body: b5, face: 1 }, Pick::Face { body: b5, face: 2 }, Pick::Edge { body: b7, edge: 4 }];
+        assert_eq!(picks(&h, &slot), want);
+        let m = params(&slot, &want);
+        assert_eq!(m.len(), 3, "{m:?}");
+        for k in ["items", "faces", "edges"] {
+            assert_eq!(m[k], given[k], "{k}");
+        }
+        let m = params(&slot, &[Pick::Body { body: b3 }]);
+        assert_eq!((m["items"].clone(), m["faces"].clone(), m["edges"].clone()), (json!([3]), json!([]), json!([])));
+        assert!(!Held::Turned.single());
+    }
+
+    #[test]
+    fn only_a_turn_by_the_axis_tool_has_the_to_rotate_slot() {
+        let marked = rotate_step(json!({"items": [3], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10, "tool": "axis"}));
+        let plain = rotate_step(json!({"items": [3], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10}));
+        assert_eq!(step_slots(&marked)[0].label, "To Rotate");
+        assert_eq!(step_slots(&plain)[0].label, "Items");
     }
 }

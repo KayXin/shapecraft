@@ -626,7 +626,7 @@ impl Workspace {
         if let Tool::RotateAxis(t) = &self.tool
             && !t.curves
         {
-            if self.predicted {
+            if self.predicted || t.step.is_some() {
                 return true;
             }
             let mut t = t.clone();
@@ -927,6 +927,10 @@ impl Workspace {
         if let Some(badge) = self.rotate_badge_at(c)
             && let Tool::RotateAxis(t) = &mut self.tool
         {
+            // An opened step's picks change only through its card.
+            if t.step.is_some() {
+                return;
+            }
             if let Some(k) = badge
                 && live
             {
@@ -1891,6 +1895,8 @@ impl Workspace {
             }
             // Brought up by the pick itself (faces or bodies plus an edge): a click picks again, as on a bare
             // selection, and what that predicts takes over.
+            // An opened step's picks and axis change only through its card's Edit...
+            Tool::RotateAxis(t) if t.step.is_some() => {}
             Tool::RotateAxis(_) if self.predicted => {
                 self.tool = Tool::Idle;
                 self.click_at(c, shift);
@@ -3752,6 +3758,25 @@ mod world_axis_tests {
         assert_eq!(t.angle, 0.0);
     }
 
+    /// Pulled back to 0°: the turn goes and the picks are the faces of the model as it is again.
+    #[test]
+    fn a_turn_pulled_back_to_nothing_picks_the_faces_as_they_were() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 0.0, 5.0));
+        let picked = turning(&mut ws).selection();
+        let steps = ws.session.doc.history.len();
+        turning(&mut ws).angle = 10.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.history.len(), steps + 1, "the turn applied");
+        assert_ne!(ws.session.selection, picked, "the face has another number after the turn");
+        turning(&mut ws).angle = 0.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.history.len(), steps, "the turn is gone");
+        assert_eq!(ws.session.selection, picked);
+    }
+
     #[test]
     fn a_badge_clicked_after_a_turn_lets_go_of_that_pick_and_keeps_the_rest_where_they_went() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
@@ -5087,6 +5112,54 @@ mod open_step_click_tests {
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert_eq!(ws.history.open, Some(step));
         assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+
+    /// Two 10 mm blocks at x = 0 and 30; the second turned whole and the first's top tilted, 20° about the line along
+    /// Y through (0, 0, 10), with Rotate Around Axis. Its step opened.
+    fn opened_axis_turn() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Open turn clicks");
+        let mut ids = Vec::new();
+        for x in [0, 30] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + 10, 10]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+            ids.push(s.doc.bodies.last().unwrap().id.0);
+        }
+        let b = s.doc.body(shapecraft_doc::ItemId(ids[0])).unwrap();
+        let top = (0..s.kernel.face_count(&b.shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        let turn = json!({"items": [ids[1]], "faces": [{"body": ids[0], "faces": [top]}], "origin": [0, 0, 10], "axis": [0, 1, 0],
+                          "angle": 20, "tool": "axis"});
+        s.execute("rotate", &turn).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some()), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    /// On an opened Rotate Around Axis step, a click on the model or on a cube badge changes neither what turns nor
+    /// the step: only its card's Edit... does.
+    #[test]
+    fn clicks_on_an_opened_rotate_step_leave_its_picks() {
+        let (mut ws, step) = opened_axis_turn();
+        let before = ws.session.all_steps()[step].entries[0].params.clone();
+        let picks = |ws: &Workspace| if let Tool::RotateAxis(t) = &ws.tool { Some(t.selection()) } else { None };
+        let held = picks(&ws);
+        assert_eq!(held.as_ref().map(Vec::len), Some(2));
+        click(&mut ws, DVec3::new(5.0, 0.0, 3.0));
+        assert_eq!(picks(&ws), held, "a click on the model: {:?}", ws.tool);
+        let badge = ws.rotate_badges_screen()[0];
+        ws.click_at(badge, false);
+        assert_eq!(picks(&ws), held, "a click on a badge: {:?}", ws.tool);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params, before);
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step));
     }
 }
 

@@ -229,6 +229,7 @@ impl Workspace {
             Tool::Shell(t) => t.dragging.is_some(),
             Tool::Pattern(t) => t.dragging.is_some(),
             Tool::CircularPattern(t) => t.dragging.is_some(),
+            Tool::RotateAxis(t) => t.dragging.is_some(),
             _ => false,
         };
         if self.tool.opened_step().is_some() && !held {

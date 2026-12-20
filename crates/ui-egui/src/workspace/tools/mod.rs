@@ -1985,7 +1985,8 @@ impl RotateAxisTool {
         self.take_axis(s, AxisPick::World(i), DVec3::ZERO, AXES[i]);
     }
 
-    fn take_axis(&mut self, s: &Session, about: AxisPick, origin: DVec3, dir: DVec3) {
+    /// Takes the line through `origin` along `dir` as the axis, `about` being what it was picked as.
+    pub(crate) fn take_axis(&mut self, s: &Session, about: AxisPick, origin: DVec3, dir: DVec3) {
         let d = dir.normalize_or(DVec3::Z);
         self.about = Some(about);
         self.axis = Some((origin, d));
@@ -2215,6 +2216,7 @@ impl Tool {
             Tool::Shell(t) => t.step,
             Tool::CircularPattern(t) => t.step,
             Tool::Pattern(t) => t.step,
+            Tool::RotateAxis(t) => t.step,
             _ => None,
         }
     }
@@ -2229,6 +2231,7 @@ impl Tool {
             Tool::Shell(t) => t.request(t.thickness).1,
             Tool::CircularPattern(t) => t.request(t.angle)?.1,
             Tool::Pattern(t) => t.request(t.active_dir().distance).1,
+            Tool::RotateAxis(t) => t.request(t.angle)?.1,
             _ => return None,
         };
         Some((step, params))
