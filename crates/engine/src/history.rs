@@ -969,6 +969,8 @@ const REPLAYS_KEPT: usize = 256;
 
 /// The circular pattern's command.
 const CIRCULAR: &str = "pattern_circular";
+/// The linear pattern's command.
+const LINEAR: &str = "pattern";
 
 /// The models after each step, made on another thread by [`Session::models_rebuilt`].
 #[derive(Clone)]
@@ -1296,11 +1298,11 @@ impl Session {
     }
 
     /// The solid the step at `index` made on its own, before it was joined to or cut from anything: an extrude
-    /// that runs through a body, all of its length; a circular pattern's copies (none for a pattern of faces).
+    /// that runs through a body, all of its length; a pattern's copies (none for a pattern of faces).
     /// `None` when the models kept don't fit the history, the step isn't one that makes a solid (extrude, revolve,
-    /// loft, sweep, fill, circular pattern), or running it again fails.
+    /// loft, sweep, fill, pattern), or running it again fails.
     pub fn step_made(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
-        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill", CIRCULAR];
+        const MAKERS: &[&str] = &["extrude", "revolve", "loft", "sweep", "fill", CIRCULAR, LINEAR];
         if !self.kept_fit(index) {
             return None;
         }
@@ -1320,14 +1322,14 @@ impl Session {
         Some(fork.doc.bodies.iter().filter(|b| !before.bodies.iter().any(|o| o.id == b.id)).map(|b| b.mesh.clone()).collect())
     }
 
-    /// The bodies the circular pattern at `index` repeated, as they were right after it: the ones its `items`
-    /// name, else the bodies selected when it ran. None for a pattern of faces. `None` when the models kept don't
-    /// fit the history or the step isn't a circular pattern.
+    /// The bodies the pattern at `index` repeated, as they were right after it: the ones its `items` name, else
+    /// the bodies selected when it ran. None for a pattern of faces or curves. `None` when the models kept don't
+    /// fit the history or the step isn't a pattern.
     pub fn step_sources(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
         if !self.kept_fit(index) {
             return None;
         }
-        let e = self.doc.history[index].entries.iter().find(|e| e.command == CIRCULAR)?;
+        let e = self.doc.history[index].entries.iter().find(|e| e.command == CIRCULAR || e.command == LINEAR)?;
         let ids: Vec<ItemId> = match e.params.get("items").and_then(Value::as_array) {
             Some(items) => items.iter().filter_map(Value::as_u64).map(ItemId).collect(),
             None if e.params.get("faces").is_some() => Vec::new(),
@@ -1367,8 +1369,9 @@ impl Session {
         if index == 0 || index >= steps.len() || self.replayed.len() <= index {
             return None;
         }
-        // (A circular pattern set to join, cut or intersect changes the bodies its copies reach.)
-        if steps[index].entries.iter().any(|e| e.command != CIRCULAR && MOVES.iter().any(|m| e.command.starts_with(m))) {
+        // (A pattern set to join, cut or intersect changes the bodies its copies reach.)
+        let pattern = |c: &str| c == CIRCULAR || c == LINEAR;
+        if steps[index].entries.iter().any(|e| !pattern(&e.command) && MOVES.iter().any(|m| e.command.starts_with(m))) {
             return Some(Vec::new());
         }
         if !self.kept_fit(index) {

@@ -204,7 +204,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Transform/Pattern/Linear",
             shortcut: None,
             help: "Repeat the selected bodies along a direction",
-            params: r#"{"direction": [x,y,z], "spacing": mm, "count": n | "expression" (total, including the original), "items": [ids]?, "result": "new"|"union"|"subtract"|"intersect" ("merge": true = union)}"#,
+            params: r#"{"direction": [x,y,z], "spacing": mm, "count": n | "expression" (total, including the original), "items": [ids]?, "result": "new"|"union"|"subtract"|"intersect" ("merge": true = union), "from": [ids]? (the bodies a union, intersect or subtract works on; default: the ones each copy lands on), "distance_type": "spacing"|"total"? (shown as; spacing stays the gap between neighbours)}"#,
             modifies: true,
             enabled: has_bodies_or_curves,
             run: pattern,

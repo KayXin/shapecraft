@@ -1090,9 +1090,18 @@ pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::NotAvailable("select bodies to pattern".into()));
     }
+    // Shown on the card only: `spacing` is always the gap between neighbours.
+    match p.opt_str("distance_type") {
+        None | Some("spacing" | "total") => {}
+        Some(other) => return Err(EngineError::BadParams(format!("distance_type is spacing or total, not {other:?}"))),
+    }
     let op = pattern_op(p)?;
-    if op.is_some() {
+    if let Some(op) = op {
         no_meshes(s, &ids, "A combined pattern")?;
+        let place = |s: &Session, piece: &Shape, _center: DVec3, i: usize| -> Result<Shape> {
+            Ok(s.kernel.translate(piece, dir * spacing * i as f64)?)
+        };
+        return pattern_combine(s, p, op, &ids, count as usize, &place);
     }
     let mut made = Vec::new();
     for id in &ids {
@@ -1106,17 +1115,9 @@ pub(super) fn pattern(s: &mut Session, p: &Params) -> Result<Value> {
         }
         let b = s.doc.body(*id).ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)))?;
         let original = b.shape.clone();
-        let mut copies = Vec::new();
         for i in 1..count as usize {
             let copy = s.kernel.translate(&original, dir * spacing * i as f64)?;
-            match op {
-                Some(_) => copies.push(copy),
-                None => made.push(add_body(s, copy)?.0),
-            }
-        }
-        if let Some(op) = op {
-            let merged = s.kernel.boolean_many(op, &original, &copies)?;
-            set_body_shape(s, *id, merged)?;
+            made.push(add_body(s, copy)?.0);
         }
     }
     Ok(json!({ "bodies": made }))

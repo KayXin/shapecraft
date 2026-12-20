@@ -1041,3 +1041,74 @@ fn a_patterned_body_named_in_from_takes_its_own_copies() {
     assert!(near(vol(&s, block), 640.0), "{}", vol(&s, block));
     assert_eq!(out["targets"], json!([block]));
 }
+
+/// A 4 × 4 block at the origin and three slabs: copies 15 mm apart along X poke 2 mm into `b` (x 10..15) and `c`
+/// (x 25..30); `a` stands off to +Y where no copy goes. (session, [a, b, c, block])
+fn lane() -> (Session, [u64; 4]) {
+    let mut s = session();
+    let a = slab(&mut s, [-10.0, 20.0], [10.0, 40.0]);
+    let b = slab(&mut s, [10.0, -10.0], [15.0, 10.0]);
+    let c = slab(&mut s, [25.0, -10.0], [30.0, 10.0]);
+    let block = slab(&mut s, [-2.0, -2.0], [2.0, 2.0]);
+    (s, [a, b, c, block])
+}
+
+fn row_of(block: u64, result: &str) -> serde_json::Value {
+    json!({"items": [block], "direction": [1, 0, 0], "spacing": 15, "count": 3, "result": result})
+}
+
+#[test]
+fn a_combining_linear_pattern_works_on_the_bodies_its_copies_land_on() {
+    let (mut s, [a, b, c, block]) = lane();
+    let out = s.execute("pattern", &row_of(block, "subtract")).unwrap().value;
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 920.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+    assert_eq!(s.doc.bodies.len(), 4);
+    assert_eq!(out["targets"], json!([b, c]));
+    assert_eq!(out["bodies"], json!([]));
+    // Fewer copies: the bodies are found again.
+    s.execute("edit_step", &json!({"step": s.doc.history.len() - 1, "params": {"count": 2}})).unwrap();
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 1000.0), "{} {}", vol(&s, b), vol(&s, c));
+
+    let (mut s, [a, b, c, block]) = lane();
+    s.execute("pattern", &row_of(block, "union")).unwrap();
+    assert!(near(vol(&s, b), 1080.0) && near(vol(&s, c), 1080.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, block), 160.0));
+
+    let (mut s, [a, b, c, block]) = lane();
+    s.execute("pattern", &row_of(block, "intersect")).unwrap();
+    assert!(near(vol(&s, b), 80.0) && near(vol(&s, c), 80.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert!(near(vol(&s, a), 4000.0));
+}
+
+#[test]
+fn a_linear_pattern_takes_the_bodies_named_in_from() {
+    let with_from = |block: u64, from: serde_json::Value| {
+        let mut v = row_of(block, "subtract");
+        v["from"] = from;
+        v
+    };
+    let (mut s, [_, b, c, block]) = lane();
+    let out = s.execute("pattern", &with_from(block, json!([b]))).unwrap().value;
+    assert!(near(vol(&s, b), 920.0) && near(vol(&s, c), 1000.0), "{} {}", vol(&s, b), vol(&s, c));
+    assert_eq!(out["targets"], json!([b]));
+
+    // Naming only a body no copy reaches is refused: nothing would change.
+    let (mut s, [a, b, c, block]) = lane();
+    let e = s.execute("pattern", &with_from(block, json!([a]))).unwrap_err().to_string();
+    assert!(e.contains("don't touch"), "{e}");
+    for bad in [json!([9999]), json!([]), json!("b")] {
+        assert!(s.execute("pattern", &with_from(block, bad.clone())).is_err(), "{bad}");
+    }
+    assert!(near(vol(&s, a), 4000.0) && near(vol(&s, b), 1000.0) && near(vol(&s, c), 1000.0));
+}
+
+#[test]
+fn a_linear_patterns_distance_type_is_checked() {
+    for (kind, ok) in [("spacing", true), ("total", true), ("sideways", false)] {
+        let (mut s, [.., block]) = lane();
+        let mut p = row_of(block, "new");
+        p["distance_type"] = json!(kind);
+        assert_eq!(s.execute("pattern", &p).is_ok(), ok, "{kind}");
+    }
+}
