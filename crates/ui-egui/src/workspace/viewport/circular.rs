@@ -36,8 +36,9 @@ impl Workspace {
         };
         let r = self.camera.world_per_pixel(self.size().y) * RADIUS;
         let Some(arm) = t.arm_at(t.angle) else { return Vec::new() };
+        // About 30 px from end to end, seen square on.
         let pts = (-3..=3).filter_map(|i| {
-            let q = glam::DQuat::from_axis_angle(d, f64::from(i) * 0.062);
+            let q = glam::DQuat::from_axis_angle(d, f64::from(i) * 0.085);
             self.to_screen(t.pivot + q * arm * r)
         });
         vec![(0, pts.collect())]
@@ -177,11 +178,8 @@ impl Workspace {
 
     /// A click on a body before the pull takes it into the pattern, or out of it (the last one stays).
     pub(super) fn toggle_patterned(&mut self, body: ItemId) {
-        let mut items = match &self.tool {
-            Tool::Pattern(t) => t.items.clone(),
-            Tool::CircularPattern(t) => t.items.clone(),
-            _ => return,
-        };
+        let Tool::Pattern(t) = &mut self.tool else { return };
+        let mut items = t.items.clone();
         match items.iter().position(|i| *i == body) {
             Some(_) if items.len() == 1 => return,
             Some(k) => {
@@ -190,19 +188,8 @@ impl Workspace {
             None => items.push(body),
         }
         self.session.selection = items.into_iter().map(|body| Pick::Body { body }).collect();
-        match &mut self.tool {
-            Tool::Pattern(t) => {
-                if let Some(n) = PatternTool::from_selection(&self.session) {
-                    *t = PatternTool { count: t.count, total: t.total, result: t.result, ..n };
-                }
-            }
-            Tool::CircularPattern(t) => {
-                if let Some(n) = CircularPatternTool::from_selection(&self.session) {
-                    let (count, uniform, spacing, result) = (t.count, t.uniform, t.spacing, t.result);
-                    *t = CircularPatternTool { count, uniform, spacing, result, ..n };
-                }
-            }
-            _ => {}
+        if let Some(n) = PatternTool::from_selection(&self.session) {
+            *t = PatternTool { count: t.count, total: t.total, result: t.result, ..n };
         }
         self.preview = None;
     }
@@ -278,11 +265,10 @@ impl Workspace {
         let Some(h) = self.circular_shapes(t).first().and_then(|(_, pts)| pts.get(pts.len() / 2).copied()) else { return };
         // The pills run on outward from the handle; nearly end-on they run to the right.
         let dir = if (h - c).length() > 12.0 { (h - c).normalized() } else { vec2(1.0, 0.0) };
-        let (value_typed, count_typed) = if t.count_field { (None, typed) } else { (typed, None) };
         let kind = format!("{} ⌄", crate::i18n::tr(if t.spacing { "Spacing" } else { "Total" }));
-        let value = value_typed.map_or_else(|| format!("{}°", (t.angle * 1e6).round() / 1e6), str::to_string);
+        let value = format!("{}°", (t.angle * 1e6).round() / 1e6);
         let many = crate::i18n::tr("Quantity");
-        let quantity = count_typed.map_or_else(|| format!("{many}  {}×", t.count), |n| format!("{many}  {n}"));
+        let quantity = format!("{many}  {}×", t.count);
         let way = format!("{} ⌄", crate::i18n::tr(if t.uniform { "Uniform" } else { "Rotated" }));
         let badges = self.badges();
         let has = |b: Badge| badges.iter().any(|(x, _)| *x == b);
@@ -292,8 +278,9 @@ impl Workspace {
         }
         let length: f32 = row.iter().map(|(_, s)| pill_half(s) * 2.0 + 6.0).sum();
         let mut at = h + dir * 34.0;
-        at += keep_row_in(self.reachable(), at, at + dir * (length + if has(Badge::Result) { 30.0 } else { 0.0 }), h);
+        at += keep_row_in(self.reachable(), at, at + dir * length, h);
         let mut drawn = Vec::new();
+        let mut field_at = None;
         for (i, text) in &row {
             let half = pill_half(text);
             at += dir * half;
@@ -303,6 +290,9 @@ impl Workspace {
                 _ => false,
             };
             let r = axis_pill_ex(painter, at, dir, text, blue, *i == 1);
+            if blue {
+                field_at = Some(at);
+            }
             match i {
                 0 => drawn.push((Badge::Definition, r)),
                 2 => {
@@ -313,6 +303,11 @@ impl Workspace {
             }
             at += dir * (half + 6.0);
         }
-        crate::workspace::badges::paint_row_after(self, ui, painter, at + dir * 8.0, dir, drawn);
+        // The Result, when there is one to choose, sits on the dot.
+        crate::workspace::badges::paint_row_after(self, ui, painter, c, dir, drawn);
+        // A value being typed, the angle or the quantity, goes into the value field over its pill.
+        if let (Some(typed), Some(at)) = (typed, field_at) {
+            super::paint::value_field(painter, at - vec2(13.0, 0.0), typed);
+        }
     }
 }

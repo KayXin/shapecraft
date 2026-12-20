@@ -1389,6 +1389,8 @@ pub struct CircularPatternTool {
     pub result: &'static str,
     /// The value box is on Quantity (Tab), not on the angle.
     pub count_field: bool,
+    /// The bodies a click just let go of to take a face in their place: a double-click reads them.
+    pub let_go: Vec<ItemId>,
     /// The History step it has open on the canvas, and the undo depth when it opened.
     pub step: Option<(usize, usize)>,
 }
@@ -1443,6 +1445,7 @@ impl CircularPatternTool {
             spacing: false,
             result: "new",
             count_field: false,
+            let_go: Vec::new(),
             step: None,
         })
     }
