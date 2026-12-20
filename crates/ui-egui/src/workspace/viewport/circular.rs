@@ -16,6 +16,12 @@ pub(super) const STEP: f64 = 5.0;
 /// How far from the dot the handle stands, in pixels: where the Move gizmo's turning arrows are.
 const RADIUS: f64 = 58.0;
 
+/// The most triangles the see-through copies of a running pattern are drawn with; past it each copy is its box.
+const COPY_TRIS: usize = 200_000;
+/// A box's sides and edges by corner (bit 0: x, bit 1: y, bit 2: z; set = the high end).
+const BOX_SIDES: [[usize; 4]; 6] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+const BOX_EDGES: [[usize; 2]; 12] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+
 impl Workspace {
     pub(super) fn near_dot(&self, pivot: DVec3, c: Pos2) -> bool {
         self.to_screen(pivot).is_some_and(|s| (s - c).length() < 9.0)
@@ -315,19 +321,32 @@ impl Workspace {
         use shapecraft_render::Overlay;
         let Some((t, color)) = self.circular_tinted() else { return };
         let to = |p: &[f32; 3]| DVec3::from(p.map(f64::from));
-        for b in self.session.doc.bodies.iter().filter(|b| t.items.contains(&b.id)) {
+        let turns = Self::circular_turns(t);
+        let patterned = || self.session.doc.bodies.iter().filter(|b| t.items.contains(&b.id));
+        // ponytail: past the budget every copy is drawn as its box, since the copies are built again each frame;
+        // keep the built copies per tool state if heavy bodies need their real shape here.
+        let boxes = patterned().map(|b| b.mesh.indices.len() / 3).sum::<usize>().saturating_mul(turns.len()) > COPY_TRIS;
+        for b in patterned() {
             let Some((lo, hi)) = b.mesh.bounds() else { continue };
-            let center = (to(&lo) + to(&hi)) / 2.0;
-            for q in Self::circular_turns(t) {
-                let put = |p: &[f32; 3]| Self::circular_put(t, q, center, to(p));
-                let corner = |i: &u32| b.mesh.positions.get(*i as usize).map(put);
-                let tris = b.mesh.indices.as_chunks::<3>().0.iter().filter_map(|[i, j, k]| Some([corner(i)?, corner(j)?, corner(k)?]));
-                out.push(Overlay::Fill { tris: tris.collect(), color: color.with_alpha(40) });
-                for line in &b.mesh.edges {
-                    for w in line.windows(2) {
-                        out.push(Overlay::Line { a: put(&w[0]), b: put(&w[1]), color: color.with_alpha(150), width: 1.0 });
-                    }
-                }
+            let (lo, hi) = (to(&lo), to(&hi));
+            let center = (lo + hi) / 2.0;
+            let (tris, lines): (Vec<[DVec3; 3]>, Vec<[DVec3; 2]>) = if boxes {
+                let c = |k: usize| DVec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), hi, lo);
+                (
+                    BOX_SIDES.iter().flat_map(|[i, j, k, l]| [[c(*i), c(*j), c(*k)], [c(*i), c(*k), c(*l)]]).collect(),
+                    BOX_EDGES.iter().map(|[i, j]| [c(*i), c(*j)]).collect(),
+                )
+            } else {
+                let corner = |i: &u32| b.mesh.positions.get(*i as usize).map(to);
+                (
+                    b.mesh.indices.as_chunks::<3>().0.iter().filter_map(|[i, j, k]| Some([corner(i)?, corner(j)?, corner(k)?])).collect(),
+                    b.mesh.edges.iter().flat_map(|line| line.windows(2).map(|w| [to(&w[0]), to(&w[1])])).collect(),
+                )
+            };
+            for q in &turns {
+                let put = |p: DVec3| Self::circular_put(t, *q, center, p);
+                out.push(Overlay::Fill { tris: tris.iter().map(|tri| tri.map(put)).collect(), color: color.with_alpha(40) });
+                out.extend(lines.iter().map(|[a, b]| Overlay::Line { a: put(*a), b: put(*b), color: color.with_alpha(150), width: 1.0 }));
             }
         }
     }

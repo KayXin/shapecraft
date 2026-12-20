@@ -5585,6 +5585,26 @@ mod circular_axis_click_tests {
         assert_ne!(seen[0], seen[1]);
     }
 
+    /// A body too heavy to draw every copy of: each see-through copy is its box, 12 triangles.
+    #[test]
+    fn a_heavy_patterns_see_through_copies_are_boxes() {
+        use shapecraft_render::Overlay;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Heavy");
+        s.execute("primitive", &json!({"kind": "sphere", "at": [30, 0, 0], "diameter": 4})).unwrap();
+        let ball = s.doc.bodies[0].id;
+        assert!(s.doc.bodies[0].mesh.indices.len() / 3 * 499 > 200_000, "{} triangles", s.doc.bodies[0].mesh.indices.len() / 3);
+        s.selection = vec![Pick::Body { body: ball }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.pivot = DVec3::ZERO;
+        t.set_axis(DVec3::Z, DVec3::X);
+        (t.angle, t.count, t.result) = (360.0, 500, "subtract");
+        let fills: Vec<usize> =
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { tris, .. } = o { Some(tris.len()) } else { None }).collect();
+        assert_eq!(fills, vec![12; 499]);
+    }
+
     /// A Union pattern's History step, open: the patterned block in the step's green, the copies much fainter.
     #[test]
     fn a_union_patterns_copies_are_drawn_faint() {
