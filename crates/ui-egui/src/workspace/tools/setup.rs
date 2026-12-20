@@ -1277,6 +1277,12 @@ impl PatternTool {
         &mut self.dirs[self.active.min(2)]
     }
 
+    /// A value typed for the active direction, on the side it was pulled to: its pills show the distance without
+    /// a sign, so what is typed goes the way the arrow points.
+    pub fn typed_along(&self, v: f64) -> f64 {
+        if self.active_dir().distance < 0.0 { -v } else { v }
+    }
+
     /// How many the grid holds, the original included.
     pub fn product(&self) -> u32 {
         self.dirs.iter().fold(1u32, |n, d| n.saturating_mul(d.count.max(1)))
@@ -1285,6 +1291,11 @@ impl PatternTool {
     /// Some direction makes copies.
     pub fn pulled(&self) -> bool {
         self.dirs.iter().any(LinearDir::makes_copies)
+    }
+
+    /// A typed distance has something to space out: a direction was pulled, or the active one has a quantity.
+    pub fn takes_distance(&self) -> bool {
+        self.pulled() || self.active_dir().count > 1
     }
 
     /// The most direction `k` can hold beside the other two.

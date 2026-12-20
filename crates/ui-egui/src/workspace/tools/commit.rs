@@ -221,7 +221,7 @@ impl Workspace {
             Tool::Pattern(mut t) => {
                 let k = t.active.min(2);
                 if let Some(v) = typed {
-                    t.dirs[k].distance = v;
+                    t.dirs[k].distance = t.typed_along(v);
                 }
                 if t.step.is_some() {
                     // A History step opened on the canvas: what changed goes into the step, and its tool stays.
@@ -537,7 +537,7 @@ impl Workspace {
             Tool::Pattern(t) => {
                 let k = t.active.min(2);
                 if let Some(v) = length {
-                    t.dirs[k].distance = v;
+                    t.dirs[k].distance = t.typed_along(v);
                 }
                 t.count_field = true;
                 t.dirs[k].count
@@ -599,9 +599,11 @@ impl Workspace {
         let Some(text) = self.numeric.take() else { return false };
         let (length, angle) = (self.eval_typed(&text), self.eval_angle(&text));
         match &mut self.tool {
+            // A distance typed before any pull or quantity has nothing to space out: the arrow stays at rest.
+            Tool::Pattern(t) if !t.takes_distance() => {}
             Tool::Pattern(t) => {
-                let d = t.active_dir_mut();
-                d.distance = length.unwrap_or(d.distance);
+                let d = length.map_or(t.active_dir().distance, |v| t.typed_along(v));
+                t.active_dir_mut().distance = d;
             }
             Tool::CircularPattern(t) => t.angle = angle.unwrap_or(t.angle).clamp(-360.0, 360.0),
             _ => {}

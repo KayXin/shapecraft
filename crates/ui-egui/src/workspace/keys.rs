@@ -818,9 +818,11 @@ mod tests {
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
         ws.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert_eq!(ws.session.doc.bodies.len(), 1, "no new body");
-        assert_eq!(linear(&ws).dirs[0].count, 1);
+        assert_eq!(linear(&ws).dirs[0], tools::LinearDir::OFF, "the arrow stays at rest");
+        type_text(&mut ws, "200");
         ws.commit_tool();
         assert_eq!(ws.session.doc.bodies.len(), 1, "Done makes nothing either");
+        assert_eq!(linear(&ws).dirs[0], tools::LinearDir::OFF);
     }
 
     #[test]

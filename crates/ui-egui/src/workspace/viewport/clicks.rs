@@ -6151,6 +6151,39 @@ mod linear_pattern_canvas_tests {
         assert_eq!(ws.numeric.as_deref(), Some("3"));
     }
 
+    /// The active direction's own Distance and Quantity pills open the value field.
+    #[test]
+    fn a_click_on_the_active_directions_pills_opens_them() {
+        let (mut ws, ctx, _) = two_pulled();
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("30"), "distance: {:?}", ws.tool.hint());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (1, false));
+        ws.numeric = None;
+        frame(&ctx, &mut ws, Vec::new());
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[2].center());
+        assert_eq!(ws.numeric.as_deref(), Some("2"), "quantity");
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (1, true));
+    }
+
+    /// A direction pulled the negative way keeps its side when its value is opened and typed: the pills stay
+    /// under the pointer.
+    #[test]
+    fn a_value_typed_for_a_negative_direction_keeps_its_side() {
+        let (mut ws, ctx, _) = two_pulled();
+        tool(&mut ws).dirs[1].distance = -30.0;
+        frame(&ctx, &mut ws, Vec::new());
+        let y = pattern_pills(&ctx)[1].unwrap();
+        press(&ctx, &mut ws, y[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("30"));
+        let now = pattern_pills(&ctx)[1].unwrap();
+        assert!(now[1].center().distance(y[1].center()) < 2.0, "the row jumped: {:?} → {:?}", y[1], now[1]);
+        ws.numeric = Some("45".into());
+        assert!(ws.take_pattern_value());
+        assert_eq!(tool(&mut ws).dirs[1].distance, -45.0);
+    }
+
     #[test]
     fn a_click_on_another_directions_kind_pill_opens_its_menu() {
         let (mut ws, ctx, x) = two_pulled();

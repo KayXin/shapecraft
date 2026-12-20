@@ -116,7 +116,7 @@ impl Workspace {
     /// A linear pattern direction's distance as shown: what is being typed into the active one counts.
     pub(super) fn pattern_distance(&self, t: &PatternTool, k: usize) -> f64 {
         let typed = self.numeric.as_deref().filter(|_| !t.count_field && k == t.active.min(2));
-        typed.and_then(|text| self.eval_typed(text)).or(t.dirs.get(k).map(|d| d.distance)).unwrap_or(0.0)
+        typed.and_then(|text| self.eval_typed(text)).map(|v| t.typed_along(v)).or(t.dirs.get(k).map(|d| d.distance)).unwrap_or(0.0)
     }
 
     /// A linear pattern's arrows as drawn, base then tip: a pulled one sits out at its distance, and pulled to the
