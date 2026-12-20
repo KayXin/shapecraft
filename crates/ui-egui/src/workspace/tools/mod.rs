@@ -912,6 +912,8 @@ impl OffsetKind {
 pub struct OffsetFaceTool {
     pub body: ItemId,
     pub faces: Vec<u32>,
+    /// Picked faces of other bodies, offset with them in the same step (#202).
+    pub more: Vec<(ItemId, Vec<u32>)>,
     pub distance: f64,
     pub anchor: DVec3,
     /// Out of the part, along the first face's normal.
@@ -1033,6 +1035,8 @@ pub struct MoveTool {
     pub items: Vec<ItemId>,
     /// Picked faces of one body, moved on their own (the rest of the body follows); empty otherwise.
     pub faces: Option<(ItemId, Vec<u32>)>,
+    /// Picked faces of other bodies, moved with them in the same step (#202).
+    pub more: Vec<(ItemId, Vec<u32>)>,
     /// One picked straight edge, moved on its own (the faces beside it tilt).
     pub edge: Option<(ItemId, u32)>,
     /// One picked sketch point: it moves in its sketch's plane and the elements that meet there follow.

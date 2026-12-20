@@ -447,7 +447,8 @@ pub(super) fn scale(s: &mut Session, p: &Params) -> Result<Value> {
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
         let shape = b.shape.clone();
         if s.kernel.face_plane(&shape, face)?.is_none() {
-            return Err(EngineError::NotAvailable("only a flat face scales on its own".into()));
+            let center = if p.has("center") { Some(p.vec3("center")?) } else { None };
+            return scale_round_face(s, body, face, factors, center);
         }
         let center = if p.has("center") { p.vec3("center")? } else { s.kernel.measure(&shape, SubShape::Face(face))?.1 };
         let edges = s.kernel.face_edges(&shape, face)?;
@@ -516,6 +517,85 @@ pub(super) fn scale(s: &mut Session, p: &Params) -> Result<Value> {
         }
     }
     Ok(json!({ "scaled": ids.len(), "copies": made.iter().map(|b| b.0).collect::<Vec<_>>() }))
+}
+
+/// One round face (a cylinder's or a cone's wall) scaled on its own, about a point on its axis (default: the middle
+/// of the face, brought onto the axis), as the reference does (#205): its surface grows or shrinks and the faces
+/// beside it stay where they are, so a cylinder's wall scaled 1.2 is 1.2 times as wide at the same height. That's
+/// the wall offset by how far it moves: (factor - 1) times its distance from the center.
+fn scale_round_face(s: &mut Session, body: ItemId, face: u32, factors: DVec3, center: Option<DVec3>) -> Result<Value> {
+    const ROUND: &str = "only flat faces and round walls (cylinders, cones) scale on their own";
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let axis = s.kernel.axis_of(&b.shape, SubShape::Face(face))?.ok_or_else(|| EngineError::NotAvailable(ROUND.into()))?;
+    let dir = axis.dir.normalize_or_zero();
+    let (_, outside) = super::faces::round_face(s, b, face).ok_or_else(|| EngineError::NotAvailable(ROUND.into()))?;
+    // The face's points as (along the axis, from the axis), from its drawn triangles.
+    let m = &b.mesh;
+    let pts: Vec<DVec3> = m
+        .triangle_faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| **f == face)
+        .flat_map(|(t, _)| m.indices.get(t * 3..t * 3 + 3).unwrap_or(&[]).iter())
+        .filter_map(|i| m.positions.get(*i as usize))
+        .map(|q| DVec3::new(f64::from(q[0]), f64::from(q[1]), f64::from(q[2])))
+        .collect();
+    if pts.is_empty() || dir == DVec3::ZERO {
+        return Err(EngineError::NotAvailable(ROUND.into()));
+    }
+    let on_axis = |q: DVec3| axis.origin + dir * (q - axis.origin).dot(dir);
+    let middle = s.kernel.measure(&b.shape, SubShape::Face(face))?.1;
+    let pivot = on_axis(center.unwrap_or(middle));
+    let tr: Vec<(f64, f64)> = pts
+        .iter()
+        .map(|q| {
+            let o = *q - pivot;
+            let along = o.dot(dir);
+            (along, (o - dir * along).length())
+        })
+        .collect();
+    let size = tr.iter().fold(0.0f64, |a, (t, r)| a.max(t.abs()).max(*r)).max(1e-9);
+    if let Some(c) = center
+        && c.distance(pivot) > 1e-6 * size
+    {
+        return Err(EngineError::NotAvailable("a round face scales about a point on its axis".into()));
+    }
+    // The factor across the axis: the same every way across, or the wall would turn oval.
+    let across = if dir.cross(DVec3::X).length() > 0.5 { dir.cross(DVec3::X) } else { dir.cross(DVec3::Y) }.normalize();
+    let (u, v) = (across, dir.cross(across));
+    let (fu, fv) = (u * factors, v * factors);
+    let k = fu.length();
+    let tol = 1e-9 * factors.max_element();
+    if (fv.length() - k).abs() > tol || fu.dot(fv).abs() > tol || fu.dot(dir).abs() > tol || fv.dot(dir).abs() > tol {
+        return Err(EngineError::NotAvailable("a round wall scales the same way all round (one factor across its axis)".into()));
+    }
+    // How far the wall is from the pivot: a cylinder's radius, or a cone's distance from its line.
+    let (lo, hi) = tr.iter().fold(((f64::INFINITY, 0.0), (f64::NEG_INFINITY, 0.0)), |(lo, hi), &(t, r)| {
+        (if t < lo.0 { (t, r) } else { lo }, if t > hi.0 { (t, r) } else { hi })
+    });
+    let cylinder = tr.iter().all(|(_, r)| (r - tr[0].1).abs() < 1e-4 * size);
+    let distance = if cylinder {
+        super::faces::round_face(s, b, face).map_or(tr[0].1, |(r, _)| r)
+    } else {
+        // A cone keeps its shape only when it scales the same along its axis too.
+        if ((factors * dir).length() - k).abs() > tol {
+            return Err(EngineError::NotAvailable("a cone's wall scales the same way in every direction".into()));
+        }
+        let (dt, dr) = (hi.0 - lo.0, hi.1 - lo.1);
+        let len = (dt * dt + dr * dr).sqrt();
+        if len < 1e-9 {
+            return Err(EngineError::NotAvailable(ROUND.into()));
+        }
+        (lo.0 * hi.1 - hi.0 * lo.1).abs() / len
+    };
+    let by = (k - 1.0) * distance * if outside { 1.0 } else { -1.0 };
+    if by.abs() < 1e-12 {
+        return Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }));
+    }
+    let shape = s.kernel.offset_faces(&b.shape, &[face], by)?;
+    set_body_shape(s, body, shape)?;
+    s.selection.clear();
+    Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }))
 }
 
 pub(super) fn pattern_circular(s: &mut Session, p: &Params) -> Result<Value> {

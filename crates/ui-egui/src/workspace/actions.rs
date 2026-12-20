@@ -931,6 +931,122 @@ mod align_then_slide {
         assert!((bb.min.x - 30.0).abs() < 1e-6, "moved 30 mm: {}", bb.min.x);
     }
 
+    /// #205: Scale on one round wall works on that wall (not the whole body), about its axis; on a tube's inner rim
+    /// it widens the hole at the top.
+    #[test]
+    fn scale_takes_a_round_wall_and_a_hole_rim() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Tube"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        let body = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        let wall = (0..s.kernel.face_count(&shape).unwrap())
+            .find(|f| {
+                s.kernel.face_plane(&shape, *f).unwrap().is_none()
+                    && s.kernel.measure(&shape, shapecraft_kernel::SubShape::Face(*f)).unwrap().0 > 4000.0
+            })
+            .unwrap();
+        s.execute("select", &json!({"picks": [{"kind": "face", "body": body.0, "face": wall}]})).unwrap();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Scale);
+        let Tool::Scale(t) = &mut ws.tool else { panic!("Scale, not {:?}", ws.tool.hint()) };
+        assert_eq!(t.face, Some((body, wall)), "the wall itself");
+        assert!(t.pivot.x.abs() < 1e-6 && t.pivot.y.abs() < 1e-6, "on the axis: {:?}", t.pivot);
+        t.factor = 1.2;
+        ws.commit_tool();
+        let bb = shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(body).unwrap()).unwrap();
+        assert!((bb.max.x - 24.0).abs() < 1e-3 && (bb.max.z - 40.0).abs() < 1e-6, "{bb:?}");
+
+        // The inner top rim.
+        ws.session.execute("undo", &json!({})).unwrap();
+        let shape = ws.session.doc.bodies[0].shape.clone();
+        let k = &ws.session.kernel;
+        let rim = (0..k.edge_count(&shape).unwrap())
+            .find(|e| {
+                matches!(k.edge_curve(&shape, *e).unwrap(), shapecraft_kernel::EdgeCurve::Circle { center, radius, .. }
+                    if center.z > 39.9 && (radius - 15.0).abs() < 1e-6)
+            })
+            .unwrap();
+        ws.session.execute("select", &json!({"picks": [{"kind": "edge", "body": body.0, "edge": rim}]})).unwrap();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Scale);
+        let Tool::Scale(t) = &mut ws.tool else { panic!("Scale, not {:?}", ws.tool.hint()) };
+        assert_eq!(t.edge, Some((body, rim)));
+        t.factor = 1.2;
+        ws.commit_tool();
+        let v = ws.session.execute("inspect", &json!({})).unwrap().value["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let pi = std::f64::consts::PI;
+        let want = pi * 400.0 * 40.0 - pi * 40.0 / 3.0 * (225.0 + 270.0 + 324.0);
+        assert!((v / want - 1.0).abs() < 1e-3, "{v} vs {want}");
+    }
+
+    /// #202: walls of two tubes picked: Move/Rotate moves those faces on both bodies (the bodies stay), and Offset
+    /// Face offsets both, each one step.
+    #[test]
+    fn faces_of_two_bodies_move_and_offset_together() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Tubes"), crate::settings::Settings::default());
+        for x in [0, 60] {
+            let s = &mut ws.session;
+            s.execute("primitive", &json!({"kind": "cylinder", "at": [x, 0, 0], "diameter": 40, "height": 40})).unwrap();
+            let id = s.doc.bodies.last().unwrap().id.0;
+            s.execute(
+                "primitive",
+                &json!({"kind": "cylinder", "at": [x, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [id]}),
+            )
+            .unwrap();
+        }
+        let pick_walls = |ws: &mut Workspace| {
+            let s = &mut ws.session;
+            let picks: Vec<_> = (0..2)
+                .map(|i| {
+                    let shape = &s.doc.bodies[i].shape;
+                    let f = (0..s.kernel.face_count(shape).unwrap())
+                        .find(|f| {
+                            s.kernel.face_plane(shape, *f).unwrap().is_none()
+                                && s.kernel.measure(shape, shapecraft_kernel::SubShape::Face(*f)).unwrap().0 > 4000.0
+                        })
+                        .unwrap();
+                    json!({"kind": "face", "body": s.doc.bodies[i].id.0, "face": f})
+                })
+                .collect();
+            s.execute("select", &json!({"picks": picks})).unwrap();
+        };
+        let top = |ws: &Workspace, i: usize| ws.session.kernel.bounds(&ws.session.doc.bodies[i].shape).unwrap();
+        pick_walls(&mut ws);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Move);
+        let Tool::Move(t) = &mut ws.tool else { panic!("the gizmo at once, not {:?}", ws.tool.hint()) };
+        assert!(t.faces.is_some() && t.more.len() == 1 && t.items.is_empty(), "both bodies' faces, no whole bodies");
+        t.handle = tools::Handle::Arrow(2);
+        t.value = 10.0;
+        let undo = ws.session.undo_depth();
+        ws.commit_tool();
+        for i in 0..2 {
+            let bb = top(&ws, i);
+            assert!((bb.max.z - 50.0).abs() < 1e-3 && bb.min.z.abs() < 1e-3, "body {i}'s wall slid up, the body stayed: {bb:?}");
+        }
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step");
+        while ws.session.undo_depth() > undo {
+            ws.session.execute("undo", &json!({})).unwrap();
+        }
+        ws.tool = Tool::Idle;
+
+        pick_walls(&mut ws);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::OffsetFace);
+        let Tool::OffsetFace(t) = &mut ws.tool else { panic!("Offset Face, not {:?}", ws.tool.hint()) };
+        assert_eq!(t.more.len(), 1);
+        t.distance = -2.0;
+        ws.commit_tool();
+        for i in 0..2 {
+            let bb = top(&ws, i);
+            assert!((bb.max.y - 18.0).abs() < 1e-3, "body {i} 36 across: {bb:?}");
+        }
+    }
+
     #[test]
     fn align_shows_its_gizmo_and_slides_in_one_step() {
         let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());

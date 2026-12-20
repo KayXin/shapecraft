@@ -617,6 +617,64 @@ fn scale_on_a_picked_face_tapers_the_body() {
     assert!((bb.max.z - 10.0).abs() < 1e-6 && (bb.max.x - 10.0).abs() < 1e-6, "{bb:?}");
 }
 
+/// #205: a tube (40 across, a 30 hole, 40 tall). Its inner top rim scaled 1.2 grows the hole at the top to 36 and the
+/// inner wall runs straight down to the bottom rim, which stays 30 (as the reference does); its outer wall scaled 1.2
+/// grows to 48 across at the same height, the top and bottom staying where they are.
+#[test]
+fn scale_on_a_hole_rim_and_a_round_wall() {
+    use std::f64::consts::PI;
+    let tube = || {
+        let mut s = session();
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        s
+    };
+    // The inner top rim: the circle 15 across at the top.
+    let mut s = tube();
+    let b = s.doc.bodies[0].id;
+    let shape = s.doc.bodies[0].shape.clone();
+    let rim = (0..s.kernel.edge_count(&shape).unwrap())
+        .find(|e| match s.kernel.edge_curve(&shape, *e).unwrap() {
+            shapecraft_kernel::EdgeCurve::Circle { center, radius, .. } => center.z > 39.9 && (radius - 15.0).abs() < 1e-6,
+            _ => false,
+        })
+        .unwrap();
+    s.execute("select", &json!({"picks": [{"kind": "edge", "body": b.0, "edge": rim}]})).unwrap();
+    s.execute("scale", &json!({"factor": 1.2})).unwrap();
+    // Outer cylinder less a frustum from radius 15 at the bottom to 18 at the top.
+    let want = PI * 400.0 * 40.0 - PI * 40.0 / 3.0 * (225.0 + 15.0 * 18.0 + 324.0);
+    assert!((volume(&mut s) / want - 1.0).abs() < 1e-3, "{} vs {want}", volume(&mut s));
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 20.0).abs() < 1e-3 && (bb.max.z - 40.0).abs() < 1e-6, "{bb:?}");
+
+    // The outer wall, picked alone.
+    let mut s = tube();
+    let b = s.doc.bodies[0].id;
+    let shape = s.doc.bodies[0].shape.clone();
+    let wall = (0..s.kernel.face_count(&shape).unwrap())
+        .find(|f| {
+            s.kernel.face_plane(&shape, *f).unwrap().is_none()
+                && s.kernel.measure(&shape, shapecraft_kernel::SubShape::Face(*f)).unwrap().0 > 2.0 * PI * 19.0 * 40.0
+        })
+        .unwrap();
+    s.execute("select", &json!({"picks": [{"kind": "face", "body": b.0, "face": wall}]})).unwrap();
+    s.execute("scale", &json!({"factor": 1.2})).unwrap();
+    let want = PI * (576.0 - 225.0) * 40.0;
+    assert!((volume(&mut s) / want - 1.0).abs() < 1e-3, "{} vs {want}", volume(&mut s));
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 24.0).abs() < 1e-3 && (bb.max.z - 40.0).abs() < 1e-6 && bb.min.z.abs() < 1e-6, "{bb:?}");
+    assert_eq!(s.doc.history.last().unwrap().label, "Scale 01");
+    // The step's own words do it again (as History replays it).
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("scale", &json!({"body": b.0, "face": wall, "factor": 0.9})).unwrap();
+    let want = PI * (324.0 - 225.0) * 40.0;
+    assert!((volume(&mut s) / want - 1.0).abs() < 1e-3, "{} vs {want}", volume(&mut s));
+}
+
 /// A picked construction plane scales (its shown size), turns about a construction axis, gives an axis through its middle
 /// and is what bodies mirror across, following it when it moves.
 #[test]

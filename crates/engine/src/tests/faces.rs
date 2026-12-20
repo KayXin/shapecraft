@@ -1394,3 +1394,67 @@ fn the_corners_either_side_of_a_tab_fillet_in_one_step_as_one_after_the_other() 
     let (v1, v2) = (volume(&mut apart), volume(&mut together));
     assert!((v1 - v2).abs() < 1e-6 * v1, "{v1} {v2}");
 }
+
+/// #202: faces picked on two bodies (one wall of each of two tubes): Offset Face and Move/Rotate work on the faces of
+/// both bodies in one step, as the reference does, rather than only the first body's (Offset) or the whole bodies
+/// (Move). The step replays from History with both bodies' faces.
+#[test]
+fn face_tools_work_on_faces_of_several_bodies() {
+    use std::f64::consts::PI;
+    let mut s = session();
+    for x in [0, 60] {
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [x, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        let id = s.doc.bodies.last().unwrap().id.0;
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [x, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [id]}),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.doc.bodies.len(), 2);
+    let outer = |s: &Session, i: usize| {
+        let shape = &s.doc.bodies[i].shape;
+        (0..s.kernel.face_count(shape).unwrap())
+            .find(|f| {
+                s.kernel.face_plane(shape, *f).unwrap().is_none()
+                    && s.kernel.measure(shape, shapecraft_kernel::SubShape::Face(*f)).unwrap().0 > 4000.0
+            })
+            .unwrap()
+    };
+    let pick_both = |s: &mut Session| {
+        let picks: Vec<_> = (0..2).map(|i| json!({"kind": "face", "body": s.doc.bodies[i].id.0, "face": outer(s, i)})).collect();
+        s.execute("select", &json!({"picks": picks})).unwrap();
+    };
+    let tube = PI * (400.0 - 225.0) * 40.0;
+    // Offset Face −2 on both walls: both tubes get thinner.
+    pick_both(&mut s);
+    s.execute("offset_face", &json!({"distance": -2})).unwrap();
+    let thin = PI * (324.0 - 225.0) * 40.0;
+    assert!((volume(&mut s) / (2.0 * thin) - 1.0).abs() < 1e-3, "{} vs {}", volume(&mut s), 2.0 * thin);
+    assert_eq!(s.selection.len(), 2, "both moved walls stay picked");
+    assert_eq!(s.doc.history.last().unwrap().kind, "offset_face");
+    // History replays it with both bodies' faces: edit the step to −1.
+    let step = s.all_steps().iter().rposition(|h| h.kind == "offset_face").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"distance": -1}})).unwrap();
+    let thinner = PI * (361.0 - 225.0) * 40.0;
+    assert!((volume(&mut s) / (2.0 * thinner) - 1.0).abs() < 1e-3, "{} vs {}", volume(&mut s), 2.0 * thinner);
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!((volume(&mut s) / (2.0 * tube) - 1.0).abs() < 1e-6);
+
+    // Move/Rotate on both walls, 10 up: the walls slide (each tube's wall now 10 higher) and the bodies stay put.
+    pick_both(&mut s);
+    s.execute("move_faces", &json!({"by": [0, 0, 10]})).unwrap();
+    for i in 0..2 {
+        let bb = s.kernel.bounds(&s.doc.bodies[i].shape).unwrap();
+        assert!((bb.max.z - 50.0).abs() < 1e-3 && bb.min.z.abs() < 1e-3, "body {i}: {bb:?}");
+    }
+    assert_eq!(s.selection.len(), 2);
+    // Named outright, as the step stores it.
+    s.execute("undo", &json!({})).unwrap();
+    let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+    let (fa, fb) = (outer(&s, 0), outer(&s, 1));
+    s.execute("offset_face", &json!({"body": a, "faces": [fa], "more": [{"body": b, "faces": [fb]}], "distance": -2})).unwrap();
+    assert!((volume(&mut s) / (2.0 * thin) - 1.0).abs() < 1e-3);
+    assert!(s.execute("offset_face", &json!({"body": a, "faces": [fa], "more": [{"body": a, "faces": [fa]}], "distance": 1})).is_err());
+}

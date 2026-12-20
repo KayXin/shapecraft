@@ -608,7 +608,7 @@ impl Workspace {
 /// After a live Move of faces or an edge settles, the tool takes the faces or edge the step left picked: the
 /// kernel may have renumbered them.
 fn settle_picks(t: &mut crate::workspace::tools::MoveTool, sel: &[Pick]) {
-    if let Some((body, faces)) = &mut t.faces {
+    for (body, faces) in t.faces.iter_mut().chain(t.more.iter_mut()) {
         let now: Vec<u32> = sel
             .iter()
             .filter_map(|p| match *p {

@@ -526,6 +526,7 @@ impl MoveTool {
             return Some(Self {
                 items: Vec::new(),
                 faces: None,
+                more: Vec::new(),
                 edge: None,
                 point: Some(Box::new(super::PointMove {
                     sketch: *sketch,
@@ -568,6 +569,7 @@ impl MoveTool {
             return Some(Self {
                 items: Vec::new(),
                 faces: None,
+                more: Vec::new(),
                 edge: Some((*body, *edge)),
                 frame: GizmoFrame::WORLD,
                 pivot: (a + z) / 2.0,
@@ -590,6 +592,7 @@ impl MoveTool {
             return Some(Self {
                 items: Vec::new(),
                 faces: None,
+                more: Vec::new(),
                 edge: Some(edge),
                 frame: GizmoFrame::WORLD,
                 pivot,
@@ -607,22 +610,26 @@ impl MoveTool {
                 point: None,
             });
         }
-        // Faces of one body (nothing else picked): they move on their own, the gizmo at their middle. A mesh body has no
-        // faces of its own to move: a click on it moves the whole body (#105).
-        if let Some((body, faces)) = picked_faces(s)
-            && !s.doc.body(body).is_some_and(|b| b.is_mesh())
+        // Faces (nothing else picked), of one body or several: they move on their own, the gizmo at their middle. A
+        // mesh body has no faces of its own to move: a click on it moves the whole body (#105).
+        if let Some(mut groups) = picked_faces(s)
+            && !groups.iter().any(|(body, _)| s.doc.body(*body).is_some_and(|b| b.is_mesh()))
         {
-            let b = s.doc.body(body)?;
             let mut min = DVec3::splat(f64::INFINITY);
             let mut max = DVec3::splat(f64::NEG_INFINITY);
-            for &f in &faces {
-                let bb = s.kernel.face(&b.shape, f).and_then(|face| s.kernel.bounds(&face)).ok()?;
-                min = min.min(bb.min);
-                max = max.max(bb.max);
+            for (body, faces) in &groups {
+                let b = s.doc.body(*body)?;
+                for &f in faces {
+                    let bb = s.kernel.face(&b.shape, f).and_then(|face| s.kernel.bounds(&face)).ok()?;
+                    min = min.min(bb.min);
+                    max = max.max(bb.max);
+                }
             }
+            let first = groups.remove(0);
             return Some(Self {
                 items: Vec::new(),
-                faces: Some((body, faces)),
+                faces: Some(first),
+                more: groups,
                 edge: None,
                 frame: GizmoFrame::WORLD,
                 pivot: (min + max) / 2.0,
@@ -645,6 +652,7 @@ impl MoveTool {
             return Some(Self {
                 items,
                 faces: None,
+                more: Vec::new(),
                 edge: None,
                 frame,
                 pivot,
@@ -684,6 +692,7 @@ impl MoveTool {
         Some(Self {
             items,
             faces: None,
+            more: Vec::new(),
             edge: None,
             frame: GizmoFrame::WORLD,
             pivot: (min + max) / 2.0,
@@ -749,6 +758,9 @@ impl MoveTool {
         if let Some((body, faces)) = &self.faces {
             v["body"] = json!(body.0);
             v["faces"] = json!(faces);
+            if !self.more.is_empty() {
+                v["more"] = more_json(&self.more);
+            }
             if self.copy {
                 v["copy"] = json!(true);
             }
@@ -809,23 +821,28 @@ impl MoveTool {
     }
 }
 
-/// The picked faces when the pick is only faces, all of one body (outside a sketch).
-pub(crate) fn picked_faces(s: &Session) -> Option<(ItemId, Vec<u32>)> {
+/// The picked faces when the pick is only faces (outside a sketch), body by body in the order they were picked:
+/// faces of several bodies move together, each body's on their own (#202).
+pub(crate) fn picked_faces(s: &Session) -> Option<Vec<(ItemId, Vec<u32>)>> {
     if s.active_sketch.is_some() {
         return None;
     }
-    let mut body = None;
-    let mut faces = Vec::new();
+    let mut out: Vec<(ItemId, Vec<u32>)> = Vec::new();
     for p in &s.selection {
         match *p {
-            Pick::Face { body: b, face } if body.is_none_or(|x| x == b) => {
-                body = Some(b);
-                faces.push(face);
-            }
+            Pick::Face { body, face } => match out.iter_mut().find(|(b, _)| *b == body) {
+                Some((_, faces)) => faces.push(face),
+                None => out.push((body, vec![face])),
+            },
             _ => return None,
         }
     }
-    Some((body?, faces))
+    (!out.is_empty()).then_some(out)
+}
+
+/// Faces of the bodies after the first, as the face commands take them ("more").
+pub(crate) fn more_json(more: &[(ItemId, Vec<u32>)]) -> serde_json::Value {
+    json!(more.iter().map(|(b, f)| json!({ "body": b.0, "faces": f })).collect::<Vec<_>>())
 }
 
 fn selected_items_and_center(s: &Session) -> Option<(Vec<ItemId>, DVec3)> {
@@ -874,9 +891,15 @@ pub(super) fn selected_planes_bounds(s: &Session) -> Option<(Vec<ItemId>, DVec3,
 fn picked_flat_face(s: &Session) -> Option<((ItemId, u32), DVec3, [f64; 3])> {
     let [Pick::Face { body, face }] = s.selection.as_slice() else { return None };
     let b = s.doc.body(*body)?;
-    if b.is_mesh() || !matches!(s.kernel.face_plane(&b.shape, *face), Ok(Some(_))) {
+    if b.is_mesh() {
         return None;
     }
+    // A round wall (a cylinder's or a cone's) scales too, about a point on its axis (#205).
+    let axis = match s.kernel.face_plane(&b.shape, *face) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(s.kernel.axis_of(&b.shape, shapecraft_kernel::SubShape::Face(*face)).ok().flatten()?),
+        Err(_) => return None,
+    };
     let m = &b.mesh;
     let pts: Vec<DVec3> = m
         .triangle_faces
@@ -893,6 +916,13 @@ fn picked_flat_face(s: &Session) -> Option<((ItemId, u32), DVec3, [f64; 3])> {
         return None;
     }
     let center = s.kernel.measure(&b.shape, shapecraft_kernel::SubShape::Face(*face)).ok().map(|m| m.1).unwrap_or((min + max) / 2.0);
+    let center = match axis {
+        Some(a) => {
+            let d = a.dir.normalize_or_zero();
+            a.origin + d * (center - a.origin).dot(d)
+        }
+        None => center,
+    };
     Some(((*body, *face), center, ((max - min) / 2.0).max(DVec3::splat(1e-3)).to_array()))
 }
 
@@ -994,17 +1024,21 @@ impl MirrorTool {
 impl OffsetFaceTool {
     /// `at` is where the face was clicked: the arrow sits there, as in the reference (else on the face's middle).
     pub fn from_selection(s: &Session, at: Option<DVec3>) -> Option<Self> {
-        let mut body = None;
-        let mut faces = Vec::new();
+        // Faces of several bodies offset together (#202): the arrow works on the first body's, the rest go along.
+        let mut groups: Vec<(ItemId, Vec<u32>)> = Vec::new();
         for pick in &s.selection {
-            if let Pick::Face { body: b, face } = *pick
-                && body.is_none_or(|x| x == b)
-            {
-                body = Some(b);
-                faces.push(face);
+            if let Pick::Face { body, face } = *pick {
+                match groups.iter_mut().find(|(b, _)| *b == body) {
+                    Some((_, faces)) => faces.push(face),
+                    None => groups.push((body, vec![face])),
+                }
             }
         }
-        let body = body?;
+        if groups.is_empty() {
+            return None;
+        }
+        let (body, faces) = groups.remove(0);
+        let more = groups;
         let b = s.doc.body(body)?;
         // The arrow sits on the face picked last (where the last click was).
         let first = *faces.last()?;
@@ -1056,15 +1090,15 @@ impl OffsetFaceTool {
         };
         let thickness = if flat { opposite_face_distance(&b.mesh, anchor, dir, first) } else { None };
         let fillet = match faces.as_slice() {
-            [f] => shapecraft_engine::history::fillet_step_for(s, body, *f).and_then(|(step, radius, convex)| {
+            [f] if more.is_empty() => shapecraft_engine::history::fillet_step_for(s, body, *f).and_then(|(step, radius, convex)| {
                 Some(FilletFace { step, label: s.doc.history.get(step)?.label.clone(), radius, convex })
             }),
             _ => None,
         };
         // Several faces just offset: a plain "0 mm" pill, no Total / Radius choice. Nor is there a Total where no
         // parallel face lies opposite (a panel's end whose other end is mitred, #162).
-        let kinds = (thickness.is_some() || radius.is_some()) && faces.len() == 1;
-        Some(Self { body, faces, distance: 0.0, anchor, dir, dragging: None, thickness, radius, fillet, kinds, whole: false })
+        let kinds = (thickness.is_some() || radius.is_some()) && faces.len() == 1 && more.is_empty();
+        Some(Self { body, faces, more, distance: 0.0, anchor, dir, dragging: None, thickness, radius, fillet, kinds, whole: false })
     }
 
     /// +1 when pulling out of the part grows the radius (a shaft), -1 when it shrinks it (a hole).
@@ -1115,7 +1149,13 @@ impl OffsetFaceTool {
         match &self.fillet {
             Some(f) if f.radius_after(distance) <= 1e-6 => ("delete_step", json!({ "step": f.step })),
             Some(f) => ("edit_step", json!({ "step": f.step, "params": { "radius": f.radius_after(distance) } })),
-            None => ("offset_face", json!({ "body": self.body.0, "faces": self.faces, "distance": distance })),
+            None => {
+                let mut v = json!({ "body": self.body.0, "faces": self.faces, "distance": distance });
+                if !self.more.is_empty() {
+                    v["more"] = more_json(&self.more);
+                }
+                ("offset_face", v)
+            }
         }
     }
 }
@@ -1804,6 +1844,7 @@ mod tests {
         OffsetFaceTool {
             body: ItemId(1),
             faces: vec![0],
+            more: Vec::new(),
             distance: 0.0,
             anchor,
             dir,

@@ -311,13 +311,47 @@ pub(super) fn face_target(s: &Session, p: &Params, missing: &str) -> Result<(Ite
     Ok((body.ok_or_else(|| EngineError::NotAvailable(missing.into()))?, faces))
 }
 
+/// The picked faces body by body, for the face commands that work across bodies (Offset Face, Move/Rotate on
+/// faces, #202): "body" + "faces", with "more": [{"body", "faces"}, …] for faces of other bodies, or the picked
+/// faces of every body, in the order they were picked.
+pub(super) fn face_targets(s: &Session, p: &Params, missing: &str) -> Result<Vec<(ItemId, Vec<u32>)>> {
+    let mut out: Vec<(ItemId, Vec<u32>)> = Vec::new();
+    if p.has("body") {
+        out.push(face_target(s, p, missing)?);
+        if p.has("more") {
+            let more: Vec<Value> = p.parse("more")?;
+            for m in &more {
+                let mp = Params::new(m);
+                out.push((mp.id("body")?, mp.u32s("faces")?));
+            }
+        }
+    } else {
+        for pick in &s.selection {
+            if let Pick::Face { body, face } = *pick {
+                match out.iter_mut().find(|(b, _)| *b == body) {
+                    Some((_, faces)) => faces.push(face),
+                    None => out.push((body, vec![face])),
+                }
+            }
+        }
+    }
+    out.retain(|(_, faces)| !faces.is_empty());
+    let mut seen = Vec::new();
+    for (body, _) in &out {
+        if seen.contains(body) {
+            return Err(EngineError::BadParams(format!("body {} is named twice", body.0)));
+        }
+        seen.push(*body);
+    }
+    if out.is_empty() {
+        return Err(EngineError::NotAvailable(missing.into()));
+    }
+    Ok(out)
+}
+
 pub(super) fn offset_face(s: &mut Session, p: &Params) -> Result<Value> {
     let distance = p.f64("distance")?;
-    let (body, faces) = face_target(s, p, "select the faces to offset")?;
-    if faces.is_empty() {
-        return Err(EngineError::NotAvailable("select the faces to offset".into()));
-    }
-    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let targets = face_targets(s, p, "select the faces to offset")?;
     // Distance Type: "offset" moves the faces by the distance; "radius" makes round faces that radius.
     let distance = match p.opt_str("distance_type").unwrap_or("offset") {
         "offset" => distance,
@@ -326,26 +360,38 @@ pub(super) fn offset_face(s: &mut Session, p: &Params) -> Result<Value> {
                 return Err(EngineError::BadParams("the radius must be positive".into()));
             }
             let mut by: Option<f64> = None;
-            for &f in &faces {
-                let (r, outside) = round_face(s, b, f).ok_or_else(|| EngineError::NotAvailable("Radius works on round faces".into()))?;
-                let d = if outside { distance - r } else { r - distance };
-                if by.is_some_and(|x| (x - d).abs() > 1e-9) {
-                    return Err(EngineError::NotAvailable("the round faces have different radii".into()));
+            for (body, faces) in &targets {
+                let b = s.doc.body(*body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+                for &f in faces {
+                    let (r, outside) =
+                        round_face(s, b, f).ok_or_else(|| EngineError::NotAvailable("Radius works on round faces".into()))?;
+                    let d = if outside { distance - r } else { r - distance };
+                    if by.is_some_and(|x| (x - d).abs() > 1e-9) {
+                        return Err(EngineError::NotAvailable("the round faces have different radii".into()));
+                    }
+                    by = Some(d);
                 }
-                by = Some(d);
             }
             by.unwrap_or(0.0)
         }
         other => return Err(EngineError::BadParams(format!("distance_type is offset or radius, not {other:?}"))),
     };
+    let first = targets[0].0;
     if distance.abs() < 1e-12 {
-        return Ok(json!({ "body": body.0 }));
+        return Ok(json!({ "body": first.0 }));
     }
-    let marks: Vec<Mark> = face_marks(b, &faces).into_iter().map(|(p, n)| (p + n * distance, n)).collect();
-    let shape = s.kernel.offset_faces(&b.shape, &faces, distance)?;
-    set_body_shape(s, body, shape)?;
-    repick_faces(s, body, &marks);
-    Ok(json!({ "body": body.0 }))
+    // Each body's faces offset in turn, all in this one step; the moved faces stay picked on every body.
+    let mut picks = Vec::new();
+    for (body, faces) in &targets {
+        let b = s.doc.body(*body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+        let marks: Vec<Mark> = face_marks(b, faces).into_iter().map(|(p, n)| (p + n * distance, n)).collect();
+        let shape = s.kernel.offset_faces(&b.shape, faces, distance)?;
+        set_body_shape(s, *body, shape)?;
+        repick_faces(s, *body, &marks);
+        picks.append(&mut s.selection);
+    }
+    s.selection = picks;
+    Ok(json!({ "body": first.0, "bodies": targets.iter().map(|(b, _)| b.0).collect::<Vec<_>>() }))
 }
 
 /// A point inside a face and its outward normal there.
@@ -447,7 +493,7 @@ fn closest_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
 
 /// A cylinder-like face's radius (from the circles and arcs around it) and whether it bulges outwards (a boss,
 /// not a hole).
-fn round_face(s: &Session, b: &shapecraft_doc::Body, face: u32) -> Option<(f64, bool)> {
+pub(super) fn round_face(s: &Session, b: &shapecraft_doc::Body, face: u32) -> Option<(f64, bool)> {
     let axis = s.kernel.axis_of(&b.shape, shapecraft_kernel::SubShape::Face(face)).ok()??;
     let dir = axis.dir.normalize_or_zero();
     let radius = b.mesh.edge_ids.iter().zip(&b.mesh.edge_faces).filter(|(_, fs)| fs.contains(&face)).find_map(|(&e, _)| {
@@ -809,10 +855,20 @@ pub(super) fn move_edge(s: &mut Session, p: &Params) -> Result<Value> {
 /// (the body with those faces removed, against the body as it is) and put back moved. With `copy` the faces stay
 /// where they are and a second set goes to the new place in the same body (a hole's wall makes a second hole, #161).
 pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
-    let (body, faces) = face_target(s, p, "select the faces to move")?;
-    if faces.is_empty() {
-        return Err(EngineError::NotAvailable("select the faces to move".into()));
+    // Faces of several bodies (#202): each body's faces move in turn, all in this one step.
+    let targets = face_targets(s, p, "select the faces to move")?;
+    let mut picks = Vec::new();
+    for (body, faces) in &targets {
+        move_faces_of(s, p, *body, faces)?;
+        picks.append(&mut s.selection);
     }
+    s.selection = picks;
+    Ok(json!({ "body": targets[0].0.0, "bodies": targets.iter().map(|(b, _)| b.0).collect::<Vec<_>>() }))
+}
+
+/// [`move_faces`] on one body's faces.
+fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Result<Value> {
+    let faces = faces.to_vec();
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
     let count = s.kernel.face_count(&b.shape)?;
     if let Some(f) = faces.iter().find(|f| **f >= count) {

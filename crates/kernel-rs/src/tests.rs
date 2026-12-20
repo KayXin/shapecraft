@@ -318,6 +318,22 @@ fn a_rim_moves_scales_and_turns_on_its_own() {
     assert!((vol(&tapered) / (800.0 + cone) - 1.0).abs() < 1e-9, "{}", vol(&tapered));
     // A straight edge isn't a rim; a fold is refused.
     assert!(K.map_edge(&post, top, shapecraft_kernel::DMat3::ZERO, DVec3::ZERO).is_err());
+    // #205: a tube's inner top rim (a hole in the top ring) grown 1.2: the hole widens at the top only, the inner wall
+    // a cone down to the bottom rim; lifted out of its face, it's refused.
+    let outer = K.extrude_circle(DVec3::ZERO, 20.0, DVec3::Z * 40.0).unwrap();
+    let inner = K.extrude_circle(DVec3::ZERO, 15.0, DVec3::Z * 40.0).unwrap();
+    let tube = K.boolean(shapecraft_kernel::BoolOp::Subtract, &outer, &inner).unwrap();
+    let rim = (0..K.edge_count(&tube).unwrap())
+        .find(|e| {
+            matches!(K.edge_curve(&tube, *e).unwrap(), shapecraft_kernel::EdgeCurve::Circle { center, radius, .. }
+                if center.z > 39.9 && (radius - 15.0).abs() < 1e-6)
+        })
+        .unwrap();
+    let top_c = DVec3::new(0.0, 0.0, 40.0);
+    let wider = K.scale_edge(&tube, rim, top_c, DVec3::splat(1.2)).unwrap();
+    let want = pi * 400.0 * 40.0 - pi * 40.0 / 3.0 * (225.0 + 270.0 + 324.0);
+    assert!((vol(&wider) / want - 1.0).abs() < 1e-9, "{} vs {want}", vol(&wider));
+    assert!(K.map_edge(&tube, rim, shapecraft_kernel::DMat3::IDENTITY, DVec3::Z * 5.0).is_err());
 }
 
 #[test]

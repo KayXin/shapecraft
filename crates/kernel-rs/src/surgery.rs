@@ -224,18 +224,18 @@ pub fn map_edge(s: &ArShape, pick: u32, linear: DMat3, offset: DVec3) -> Result<
     if edge.start == edge.end { rim(s, o, linear, offset) } else { straight(s, o, linear, offset) }
 }
 
-const RIM: &str = "the Rust kernel moves a closed edge on its own when it's a circle round a flat face, with a round face beside it";
+const RIM: &str =
+    "the Rust kernel moves a closed edge on its own when it's a circle round a flat face (or a hole in one), with a round face beside it";
 
 fn rim(s: &ArShape, mut o: Opened, lin: DMat3, off: DVec3) -> Result<Shape> {
     let e = o.edges[0];
     let b = &o.brep;
     let around: Vec<usize> = (0..b.faces.len()).filter(|f| b.faces[*f].loops.iter().flatten().any(|x| x.edge == e)).collect();
     let [f1, f2] = around.as_slice() else { return Err(bad(RIM)) };
+    // The cap: a flat face with a loop of this edge alone (its outline, or a hole in it).
     let is_cap = |f: usize| {
         matches!(b.surfaces.get(b.faces[f].surface), Some(Surface::Plane { .. }))
-            && b.faces[f].loops.len() == 1
-            && b.faces[f].loops[0].len() == 1
-            && b.faces[f].loops[0][0].edge == e
+            && b.faces[f].loops.iter().any(|l| l.len() == 1 && l[0].edge == e)
     };
     let (cap, side) = if is_cap(*f1) {
         (*f1, *f2)
@@ -266,11 +266,19 @@ fn rim(s: &ArShape, mut o: Opened, lin: DMat3, off: DVec3) -> Result<Shape> {
         return Err(bad(RIM));
     }
     let yr = nr.cross(xr);
+    // A hole in the cap (a tube's inner rim) when another of its loops reaches outside this circle: the hole scales
+    // in the cap's plane and the rest of the cap stays.
+    let hole = b.faces[cap].loops.iter().filter(|l| !(l.len() == 1 && l[0].edge == e)).flatten().any(|fin| {
+        let ed = &b.edges[fin.edge];
+        [ed.start, ed.end].into_iter().flatten().any(|v| b.vertices[v].distance(cr) > rr * (1.0 + 1e-9))
+    });
     // Which way the side faces: away from the axis when the cap faces away from the far rim (a boss), else toward
-    // it (a hole's wall).
-    let Some(Surface::Plane { normal: cap_n, .. }) = b.surfaces.get(b.faces[cap].surface).cloned() else { return Err(bad(RIM)) };
+    // it (a hole's wall); a hole's rim the other way round.
+    let Some(Surface::Plane { normal: cap_n, origin: cap_o, .. }) = b.surfaces.get(b.faces[cap].surface).cloned() else {
+        return Err(bad(RIM));
+    };
     let cap_out = if b.faces[cap].flip { -cap_n } else { cap_n };
-    let away = cap_out.dot(cr - cf) > 0.0;
+    let away = (cap_out.dot(cr - cf) > 0.0) != hole;
     let map = |p: DVec3| lin * p + off;
     // The new rim.
     let (lx, ly) = (lin * xr, lin * yr);
@@ -333,20 +341,28 @@ fn rim(s: &ArShape, mut o: Opened, lin: DMat3, off: DVec3) -> Result<Shape> {
         }
         _ => !away,
     };
+    if hole {
+        let unit = cap_n.normalize_or_zero();
+        if n2.cross(unit).length() > 1e-9 || (c2 - cap_o).dot(unit).abs() > 1e-9 * size || (p2 - cap_o).dot(unit).abs() > 1e-9 * size {
+            return Err(bad("a hole's rim scales only across its own face"));
+        }
+    }
     // Write it in: the rim's vertex and curve, the cap's plane, the side's surface, the seams' lines.
     let b = &mut o.brep;
     b.vertices[vr] = p2;
     b.curves.push(rim_curve);
     b.edges[e].curve = Some(b.curves.len() - 1);
-    let Some(Surface::Plane { origin, x, .. }) = b.surfaces.get(b.faces[cap].surface).cloned() else { return Err(bad(RIM)) };
-    let cap_normal = lin.inverse().transpose() * cap_n;
-    let x2 = lin * x;
-    b.surfaces.push(Surface::Plane {
-        origin: map(origin),
-        normal: cap_normal.normalize(),
-        x: (x2 - cap_normal.normalize() * x2.dot(cap_normal.normalize())).normalize_or_zero(),
-    });
-    b.faces[cap].surface = b.surfaces.len() - 1;
+    if !hole {
+        let Some(Surface::Plane { origin, x, .. }) = b.surfaces.get(b.faces[cap].surface).cloned() else { return Err(bad(RIM)) };
+        let cap_normal = lin.inverse().transpose() * cap_n;
+        let x2 = lin * x;
+        b.surfaces.push(Surface::Plane {
+            origin: map(origin),
+            normal: cap_normal.normalize(),
+            x: (x2 - cap_normal.normalize() * x2.dot(cap_normal.normalize())).normalize_or_zero(),
+        });
+        b.faces[cap].surface = b.surfaces.len() - 1;
+    }
     b.surfaces.push(side_surface);
     b.faces[side].surface = b.surfaces.len() - 1;
     b.faces[side].flip = side_flip;

@@ -2982,19 +2982,28 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
     TopTools_IndexedMapOfShape around;
     for (const TopoDS_Shape& f : ef.FindFromKey(e)) around.Add(f);
     if (around.Extent() != 2) return fail(cant);
-    // The cap: the flat one whose outer wire is this edge alone.
+    // The cap: the flat one with a loop of this edge alone, its outer loop (a boss's top) or a hole in it (a tube's
+    // inner rim: the hole scales in the face and the face's outer edge stays).
     int cap_i = 0;
-    for (int i = 1; i <= 2; ++i) {
+    TopoDS_Wire hole_w;
+    for (int i = 1; i <= 2 && cap_i == 0; ++i) {
       const TopoDS_Face f = TopoDS::Face(around(i));
       BRepAdaptor_Surface a(f, Standard_False);
       if (a.GetType() != GeomAbs_Plane) continue;
-      TopoDS_Wire w = BRepTools::OuterWire(f);
-      int n = 0;
-      bool has = false;
-      for (TopExp_Explorer x(w, TopAbs_EDGE); x.More(); x.Next(), ++n) has = has || x.Current().IsSame(e);
-      if (has && n == 1) cap_i = i;
+      const TopoDS_Wire outer = BRepTools::OuterWire(f);
+      for (TopExp_Explorer wx(f, TopAbs_WIRE); wx.More(); wx.Next()) {
+        const TopoDS_Wire w = TopoDS::Wire(wx.Current());
+        int n = 0;
+        bool has = false;
+        for (TopExp_Explorer x(w, TopAbs_EDGE); x.More(); x.Next(), ++n) has = has || x.Current().IsSame(e);
+        if (!has || n != 1) continue;
+        cap_i = i;
+        if (!w.IsSame(outer)) hole_w = w;
+        break;
+      }
     }
     if (cap_i == 0) return fail(cant);
+    const bool hole = !hole_w.IsNull();
     const TopoDS_Face cap = TopoDS::Face(around(cap_i));
     const TopoDS_Face side = TopoDS::Face(around(3 - cap_i));
     // The side's far loop: its edges other than the rim and its seams (edges it holds twice).
@@ -3023,20 +3032,45 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
       if (!mod.IsDone() || st->failed()) return TopoDS_Shape();
       return mod.ModifiedShape(x);
     };
-    TopoDS_Shape rim2 = scaled(BRepBuilderAPI_MakeWire(e).Wire());
+    TopoDS_Shape rim2 = scaled(hole ? TopoDS_Shape(hole_w) : TopoDS_Shape(BRepBuilderAPI_MakeWire(e).Wire()));
     if (rim2.IsNull() || rim2.ShapeType() != TopAbs_WIRE) return fail(cant);
     const TopoDS_Wire rim_w = TopoDS::Wire(rim2);
-    BRepAdaptor_Surface cap_s(cap, Standard_False);
-    BRepBuilderAPI_MakeFace mf(rim_w, Standard_True);
-    if (!mf.IsDone()) return fail("the rim isn't flat any more");
-    for (TopExp_Explorer x(cap, TopAbs_WIRE); x.More(); x.Next()) {
-      const TopoDS_Wire w = TopoDS::Wire(x.Current());
-      if (w.IsSame(BRepTools::OuterWire(cap))) continue;
-      TopoDS_Shape h = scaled(w);
-      if (h.IsNull() || h.ShapeType() != TopAbs_WIRE) return fail(cant);
-      mf.Add(TopoDS::Wire(h));
+    TopoDS_Face cap2;
+    if (hole) {
+      // The hole stays in its face: the rest of the face (its outer edge, any other holes) doesn't move.
+      const gp_Pln pln = BRepAdaptor_Surface(cap, Standard_False).Plane();
+      Bnd_Box box;
+      BRepBndLib::Add(cap, box);
+      const double tol = 1e-7 * (1.0 + std::sqrt(box.SquareExtent())) + 1e-7;
+      for (TopExp_Explorer x(rim_w, TopAbs_EDGE); x.More(); x.Next()) {
+        BRepAdaptor_Curve c(TopoDS::Edge(x.Current()));
+        for (int k = 0; k <= 8; ++k)
+          if (pln.Distance(c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 8.0)) > tol)
+            return fail("a hole's rim scales only across its own face");
+      }
+      BRepBuilderAPI_MakeFace mf(BRep_Tool::Surface(cap), BRepTools::OuterWire(cap));
+      if (!mf.IsDone()) return fail(cant);
+      for (TopExp_Explorer x(cap, TopAbs_WIRE); x.More(); x.Next()) {
+        const TopoDS_Wire w = TopoDS::Wire(x.Current());
+        if (w.IsSame(BRepTools::OuterWire(cap))) continue;
+        mf.Add(w.IsSame(hole_w) ? rim_w : w);
+      }
+      cap2 = mf.Face();
+      ShapeFix_Face ff(cap2);
+      ff.Perform();
+      cap2 = ff.Face();
+    } else {
+      BRepBuilderAPI_MakeFace mf(rim_w, Standard_True);
+      if (!mf.IsDone()) return fail("the rim isn't flat any more");
+      for (TopExp_Explorer x(cap, TopAbs_WIRE); x.More(); x.Next()) {
+        const TopoDS_Wire w = TopoDS::Wire(x.Current());
+        if (w.IsSame(BRepTools::OuterWire(cap))) continue;
+        TopoDS_Shape h = scaled(w);
+        if (h.IsNull() || h.ShapeType() != TopAbs_WIRE) return fail(cant);
+        mf.Add(TopoDS::Wire(h));
+      }
+      cap2 = mf.Face();
     }
-    TopoDS_Face cap2 = mf.Face();
     // Face it the way the old cap faced.
     {
       BRepGProp_Face a(cap), b(cap2);
