@@ -7519,6 +7519,10 @@ msgid "Intersect With"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "Angle Type"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
 msgid "Select bodies..."
 msgstr ""
 
