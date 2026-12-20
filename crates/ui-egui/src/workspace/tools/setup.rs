@@ -1229,45 +1229,48 @@ impl ScaleTool {
 }
 
 impl PatternTool {
+    /// Sketch curves are repeated: neither bodies nor faces are picked.
+    pub fn on_curves(&self) -> bool {
+        self.items.is_empty() && self.faces.is_none()
+    }
+
     pub fn from_selection(s: &Session) -> Option<Self> {
-        match selected_items_and_center(s) {
-            Some((items, pivot)) => Some(Self {
-                items,
-                frame: GizmoFrame::WORLD,
-                pivot,
-                axis: 0,
-                spacing: 0.0,
-                count: 3,
-                dragging: None,
-                total: false,
-                result: "new",
-                count_field: false,
-                step: None,
-            }),
-            None => {
-                let (frame, pivot, _) = selected_curves_center(s)?;
-                Some(Self {
-                    items: Vec::new(),
-                    frame,
-                    pivot,
-                    axis: 0,
-                    spacing: 0.0,
-                    count: 3,
-                    dragging: None,
-                    total: false,
-                    result: "new",
-                    count_field: false,
-                    step: None,
-                })
-            }
-        }
+        let faces = super::CircularPatternTool::picked_faces(s);
+        let (items, frame, pivot) = match &faces {
+            Some((body, list)) => (Vec::new(), GizmoFrame::WORLD, super::faces_center(s, *body, list)?),
+            None => match selected_items_and_center(s) {
+                Some((items, pivot)) => (items, GizmoFrame::WORLD, pivot),
+                None => {
+                    let (frame, pivot, _) = selected_curves_center(s)?;
+                    (Vec::new(), frame, pivot)
+                }
+            },
+        };
+        Some(Self {
+            items,
+            faces,
+            let_go: Vec::new(),
+            frame,
+            pivot,
+            axis: 0,
+            spacing: 0.0,
+            count: 3,
+            dragging: None,
+            total: false,
+            result: "new",
+            count_field: false,
+            step: None,
+        })
     }
 
     pub fn request(&self, pulled: f64) -> (&'static str, serde_json::Value) {
         let spacing = if self.total { pulled / f64::from(self.count.max(2) - 1) } else { pulled };
         let d = self.frame.axes[self.axis.min(2)];
         let mut v = json!({ "direction": [d.x, d.y, d.z], "spacing": spacing, "count": self.count });
-        if self.result != "new" && !self.items.is_empty() {
+        if let Some((body, faces)) = &self.faces {
+            v["body"] = json!(body.0);
+            v["faces"] = json!(faces);
+        } else if self.result != "new" && !self.items.is_empty() {
             v["result"] = json!(self.result);
         }
         if self.total {

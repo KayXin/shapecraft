@@ -219,35 +219,29 @@ impl Workspace {
         }
     }
 
-    /// A click on a body before the pull takes it into the pattern, or out of it (the last one stays).
-    pub(super) fn toggle_patterned(&mut self, body: ItemId) {
-        let Tool::Pattern(t) = &mut self.tool else { return };
-        let mut items = t.items.clone();
-        match items.iter().position(|i| *i == body) {
-            Some(_) if items.len() == 1 => return,
-            Some(k) => {
-                items.remove(k);
-            }
-            None => items.push(body),
-        }
-        self.session.selection = items.into_iter().map(|body| Pick::Body { body }).collect();
-        if let Some(n) = PatternTool::from_selection(&self.session) {
-            *t = PatternTool { count: t.count, total: t.total, result: t.result, ..n };
-        }
-        self.preview = None;
-    }
-
     /// With faces picked, a click on another face of their body adds it and on a picked one takes it out (the last
-    /// stays). Before an axis is picked the dot moves to the middle of the faces, as for bodies.
+    /// stays). Before an axis is picked (a linear pattern: before the pull) the dot or arrow moves to the middle of
+    /// the faces, as for bodies.
     pub(super) fn toggle_pattern_face(&mut self, face: u32) {
+        if let Tool::Pattern(t) = &mut self.tool {
+            let Some((body, faces)) = &mut t.faces else { return };
+            if !toggle_face(faces, face) {
+                return;
+            }
+            let body = *body;
+            self.session.selection = faces.iter().map(|&face| Pick::Face { body, face }).collect();
+            if t.spacing.abs() < 1e-9
+                && let Some(n) = PatternTool::from_selection(&self.session)
+            {
+                t.pivot = n.pivot;
+            }
+            self.preview = None;
+            return;
+        }
         let Tool::CircularPattern(t) = &mut self.tool else { return };
         let Some((body, faces)) = &mut t.faces else { return };
-        match faces.iter().position(|f| *f == face) {
-            Some(_) if faces.len() == 1 => return,
-            Some(k) => {
-                faces.remove(k);
-            }
-            None => faces.push(face),
+        if !toggle_face(faces, face) {
+            return;
         }
         let body = *body;
         self.session.selection = faces.iter().map(|&face| Pick::Face { body, face }).collect();
@@ -361,6 +355,21 @@ impl Workspace {
         // A value being typed, the angle or the quantity, goes into the value field over its pill.
         if let (Some(typed), Some(at)) = (typed, field_at) {
             super::paint::value_field(painter, at - vec2(13.0, 0.0), typed);
+        }
+    }
+}
+
+/// Adds `face` to a pattern's faces, or takes it out unless it is the last; false when nothing changed.
+fn toggle_face(faces: &mut Vec<u32>, face: u32) -> bool {
+    match faces.iter().position(|f| *f == face) {
+        Some(_) if faces.len() == 1 => false,
+        Some(k) => {
+            faces.remove(k);
+            true
+        }
+        None => {
+            faces.push(face);
+            true
         }
     }
 }

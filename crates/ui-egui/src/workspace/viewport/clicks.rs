@@ -626,14 +626,15 @@ impl Workspace {
         if matches!(&self.tool, Tool::RotateAxis(t) if !t.curves) {
             return true;
         }
-        // A circular pattern not pulled yet (or waiting again, the first click having taken out its last face): the
-        // second click takes the whole body in place of the faces, or lets go of a body that was picked.
+        // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
+        // face): the second click takes the whole body in place of the faces, or lets go of a body that was picked.
         let let_go = match &self.tool {
-            Tool::CircularPattern(t) if t.turn.is_none() && t.step.is_none() => Some(t.let_go.clone()),
-            Tool::Await { kind: ToolKind::CircularPattern, .. } => Some(Vec::new()),
+            Tool::CircularPattern(t) if t.turn.is_none() && t.step.is_none() => Some((ToolKind::CircularPattern, t.let_go.clone())),
+            Tool::Pattern(t) if t.spacing.abs() < 1e-9 && t.step.is_none() => Some((ToolKind::Pattern, t.let_go.clone())),
+            Tool::Await { kind: kind @ (ToolKind::CircularPattern | ToolKind::Pattern), .. } => Some((*kind, Vec::new())),
             _ => None,
         };
-        if let Some(mut items) = let_go
+        if let Some((kind, mut items)) = let_go
             && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = self.pick_at(c)
         {
             match items.iter().position(|i| *i == body) {
@@ -645,7 +646,7 @@ impl Workspace {
             self.session.selection = items.into_iter().map(|body| Pick::Body { body }).collect();
             self.tool = Tool::Idle;
             self.preview = None;
-            self.start_tool(ToolKind::CircularPattern);
+            self.start_tool(kind);
             return true;
         }
         // Only over what the first click started (a predicted tool waiting for a drag), never a tool in use.
@@ -1712,9 +1713,42 @@ impl Workspace {
                     self.preview = None;
                 }
             }
-            Tool::Pattern(t) if t.spacing.abs() < 1e-9 && !t.items.is_empty() => {
-                if let Some((Pick::Face { body, .. } | Pick::Body { body }, _)) = self.pick_at(c) {
-                    self.toggle_patterned(body);
+            Tool::Pattern(t) if !t.on_curves() => {
+                let Some((Pick::Face { body, face }, _)) = self.pick_at(c) else { return };
+                // As for Pattern - Circular: with faces picked, a face of their body joins them or leaves; before the
+                // pull the last one leaving leaves nothing picked. With bodies picked, a face before the pull is taken
+                // in their place.
+                let fresh = t.spacing.abs() < 1e-9 && t.step.is_none();
+                // What an earlier click let go of is only for the double-click that follows it.
+                if let Tool::Pattern(now) = &mut self.tool {
+                    now.let_go.clear();
+                }
+                if let Some((b, faces)) = &t.faces
+                    && *b == body
+                {
+                    if fresh && faces[..] == [face] {
+                        self.session.selection.clear();
+                        self.tool = Tool::Idle;
+                        self.preview = None;
+                        self.start_tool(ToolKind::Pattern);
+                    } else {
+                        self.toggle_pattern_face(face);
+                    }
+                } else if fresh && !t.items.is_empty() {
+                    let held = std::mem::replace(&mut self.session.selection, vec![Pick::Face { body, face }]);
+                    match crate::workspace::tools::PatternTool::from_selection(&self.session) {
+                        Some(n) => {
+                            self.tool = Tool::Pattern(crate::workspace::tools::PatternTool {
+                                count: t.count,
+                                total: t.total,
+                                result: t.result,
+                                let_go: t.items,
+                                ..n
+                            });
+                            self.preview = None;
+                        }
+                        None => self.session.selection = held,
+                    }
                 }
             }
             // Brought up by the pick itself (faces or bodies plus an edge): a click picks again, as on a bare
@@ -2584,6 +2618,7 @@ mod world_axis_tests {
     fn pattern_faces(ws: &Workspace) -> usize {
         match &ws.tool {
             Tool::CircularPattern(t) => t.faces.as_ref().map_or(0, |f| f.1.len()),
+            Tool::Pattern(t) => t.faces.as_ref().map_or(0, |f| f.1.len()),
             _ => 0,
         }
     }
@@ -2595,7 +2630,7 @@ mod world_axis_tests {
     }
 
     fn waits(ws: &Workspace) -> bool {
-        matches!(ws.tool, Tool::Await { kind: ToolKind::CircularPattern, .. }) && ws.session.selection.is_empty()
+        matches!(ws.tool, Tool::Await { kind: ToolKind::CircularPattern | ToolKind::Pattern, .. }) && ws.session.selection.is_empty()
     }
 
     /// Before the pull a click adds a face or takes it out; taking out the last one leaves nothing picked.
@@ -2642,6 +2677,110 @@ mod world_axis_tests {
         click(&mut ws, top);
         assert!(double(&mut ws, top));
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+    }
+
+    /// The same block with Pattern - Linear waiting for a pick; a point on its front face and one on its top.
+    fn waiting_linear_pattern() -> (Workspace, shapecraft_doc::ItemId, DVec3, DVec3) {
+        let (mut ws, body, front, top) = waiting_pattern();
+        ws.tool = Tool::Idle;
+        ws.start_tool(ToolKind::Pattern);
+        assert!(waits(&ws), "{:?}", ws.tool);
+        (ws, body, front, top)
+    }
+
+    /// Pattern - Linear started with nothing picked: a click takes the face under it, a double-click the whole
+    /// body in its place. Once the arrow is pulled a double-click changes nothing.
+    #[test]
+    fn a_double_click_gives_a_waiting_linear_pattern_the_whole_body() {
+        let (mut ws, body, front, _) = waiting_linear_pattern();
+        click(&mut ws, front);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.is_some() && t.items.is_empty()), "{:?}", ws.tool);
+        let c = ws.to_screen(front).unwrap();
+        assert!(ws.double_click(c), "the second click is taken");
+        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body] && t.faces.is_none()), "{:?}", ws.tool);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.spacing = 5.0;
+        assert!(!ws.double_click(c), "pulled: not taken");
+    }
+
+    /// Before the pull a click adds a face or takes it out; taking out the last one leaves nothing picked.
+    #[test]
+    fn clicks_add_and_remove_linear_pattern_faces_down_to_none() {
+        let (mut ws, _, front, top) = waiting_linear_pattern();
+        click(&mut ws, front);
+        click(&mut ws, top);
+        assert_eq!(pattern_faces(&ws), 2);
+        click(&mut ws, front);
+        assert_eq!(pattern_faces(&ws), 1);
+        click(&mut ws, top);
+        assert!(waits(&ws), "{:?}", ws.tool);
+    }
+
+    /// With faces picked, a double-click lets go of them and takes the whole body.
+    #[test]
+    fn a_double_click_swaps_linear_pattern_faces_for_the_body() {
+        let (mut ws, body, front, top) = waiting_linear_pattern();
+        click(&mut ws, front);
+        click(&mut ws, top);
+        assert!(double(&mut ws, top));
+        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body] && t.faces.is_none()), "{:?}", ws.tool);
+    }
+
+    /// With the body picked, a double-click on it lets go of it; a click on one of its faces takes that face in
+    /// its place, keeping the quantity.
+    #[test]
+    fn a_linear_pattern_body_is_let_go_by_a_double_click_and_replaced_by_a_clicked_face() {
+        let (mut ws, body, front, _) = waiting_linear_pattern();
+        assert!(double(&mut ws, front));
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items == [body]), "{:?}", ws.tool);
+        assert!(double(&mut ws, front));
+        assert!(waits(&ws), "{:?}", ws.tool);
+        assert!(double(&mut ws, front));
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.count = 5;
+        click(&mut ws, front);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.items.is_empty() && t.count == 5), "{:?}", ws.tool);
+        assert_eq!(pattern_faces(&ws), 1);
+        assert!(matches!(ws.session.selection[..], [Pick::Face { .. }]));
+    }
+
+    /// A 10 mm block (x, y 5..15) with nothing picked; its body and the index of its top face.
+    fn block_and_top() -> (Workspace, shapecraft_doc::ItemId, u32) {
+        let ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, 5], "opposite": [15, 15] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("deselect_all", json!({})),
+        ]);
+        let body = ws.session.doc.bodies[0].id;
+        let c = ws.to_screen(DVec3::new(10.0, 10.0, 10.0)).unwrap();
+        let Some((Pick::Face { face, .. }, _)) = ws.pick_at(c) else { panic!("no top face") };
+        (ws, body, face)
+    }
+
+    #[test]
+    fn a_linear_pattern_of_picked_faces_holds_the_faces() {
+        let (mut ws, body, top) = block_and_top();
+        ws.session.selection = vec![Pick::Face { body, face: top }];
+        let t = crate::workspace::tools::PatternTool::from_selection(&ws.session).unwrap();
+        assert_eq!(t.faces, Some((body, vec![top])));
+        assert!(t.items.is_empty() && !t.on_curves());
+        assert!((t.pivot.z - 10.0).abs() < 1e-6, "{:?}", t.pivot);
+    }
+
+    #[test]
+    fn a_linear_pattern_of_faces_sends_body_and_faces_and_no_result() {
+        let (mut ws, body, top) = block_and_top();
+        ws.session.selection = vec![Pick::Face { body, face: top }];
+        let mut t = crate::workspace::tools::PatternTool::from_selection(&ws.session).unwrap();
+        t.result = "union";
+        let (id, v) = t.request(5.0);
+        assert_eq!(id, "pattern");
+        assert_eq!(v["body"], json!(body.0));
+        assert_eq!(v["faces"], json!([top]));
+        assert!(v.get("result").is_none() && v.get("items").is_none(), "{v}");
     }
 
     /// With the tool waiting, a click on any face picks the whole body it turns. A double-click does the same: its second

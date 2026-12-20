@@ -975,6 +975,10 @@ pub struct ScaleTool {
 #[derive(Clone, Debug)]
 pub struct PatternTool {
     pub items: Vec<ItemId>,
+    /// Picked faces of one body repeated on their own (then `items` is empty).
+    pub faces: Option<(ItemId, Vec<u32>)>,
+    /// The bodies a click just let go of to take a face in their place: a double-click reads them.
+    pub let_go: Vec<ItemId>,
     pub frame: GizmoFrame,
     pub pivot: DVec3,
     pub axis: usize,
@@ -1399,6 +1403,18 @@ pub struct CircularPatternTool {
     pub step: Option<(usize, usize)>,
 }
 
+/// The middle of the bounding boxes of `faces` of `body`.
+pub(super) fn faces_center(s: &Session, body: ItemId, faces: &[u32]) -> Option<DVec3> {
+    let b = s.doc.body(body)?;
+    let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for f in faces {
+        let bb = s.kernel.face(&b.shape, *f).and_then(|face| s.kernel.bounds(&face)).ok()?;
+        min = min.min(bb.min);
+        max = max.max(bb.max);
+    }
+    Some((min + max) / 2.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CircularAxis {
     Topo(Pick),
@@ -1415,14 +1431,7 @@ impl CircularPatternTool {
     pub fn from_selection(s: &Session) -> Option<Self> {
         let faces = Self::picked_faces(s);
         let (items, frame, center) = if let Some((body, list)) = &faces {
-            let b = s.doc.body(*body)?;
-            let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
-            for f in list {
-                let bb = s.kernel.face(&b.shape, *f).and_then(|face| s.kernel.bounds(&face)).ok()?;
-                min = min.min(bb.min);
-                max = max.max(bb.max);
-            }
-            (Vec::new(), GizmoFrame::WORLD, (min + max) / 2.0)
+            (Vec::new(), GizmoFrame::WORLD, faces_center(s, *body, list)?)
         } else {
             match selected_items_bounds(s) {
                 Some((items, min, max)) => (items, GizmoFrame::WORLD, (min + max) / 2.0),
@@ -1454,6 +1463,7 @@ impl CircularPatternTool {
             step: None,
         })
     }
+
 
     /// The selection when it is only faces, all of one body.
     fn picked_faces(s: &Session) -> Option<(ItemId, Vec<u32>)> {
