@@ -5,7 +5,7 @@ use glam::DVec3;
 use shapecraft_doc::{ItemId, Pick};
 
 use super::paint::{axis_pill_ex, keep_row_in, pill_half};
-use super::snap::{seg_dist, to_d};
+use super::snap::{SNAP_PX, seg_dist, to_d};
 use crate::theme;
 use crate::workspace::Workspace;
 use crate::workspace::badges::Badge;
@@ -173,6 +173,49 @@ impl Workspace {
             (Some(q), _) => Some((q, true)),
             (None, Some(m)) => Some((m, false)),
             (None, None) => None,
+        }
+    }
+
+    /// While the card's Center is picked: the flat face under the pointer, whose snap points show.
+    pub(super) fn center_face_under(&self, cursor: Pos2) -> Option<(ItemId, u32)> {
+        if !matches!(&self.tool, Tool::CircularPattern(t) if t.picking_center) {
+            return None;
+        }
+        let hits = self.hits_through(cursor);
+        let (nearest, _) = hits.iter().find(|(p, _)| !matches!(p, Pick::Edge { .. } | Pick::Region { .. }))?;
+        let &Pick::Face { body, face } = nearest else { return None };
+        self.align_face_dots(body, face).map(|_| (body, face))
+    }
+
+    /// The snap point of that face a click here takes as the center: the nearest within reach on screen.
+    pub(in crate::workspace) fn center_dot_under(&self, cursor: Pos2) -> Option<DVec3> {
+        let (body, face) = self.center_face_under(cursor)?;
+        let dots = self.align_face_dots(body, face)?;
+        let away = |at: DVec3| self.to_screen(at).map(|p| (f64::from(p.distance(cursor)), at));
+        let near = dots.dots.iter().filter_map(|d| away(d.at)).filter(|(px, _)| *px <= SNAP_PX);
+        near.min_by(|p, q| p.0.total_cmp(&q.0)).map(|(_, at)| at)
+    }
+
+    /// A click while the Center is picked: the point under it becomes the center, the direction stays.
+    pub(in crate::workspace) fn pick_center_at(&mut self, cursor: Pos2) -> bool {
+        let Some(at) = self.center_dot_under(cursor) else { return false };
+        let Tool::CircularPattern(t) = &mut self.tool else { return false };
+        let moved = t.set_center(at);
+        self.preview = None;
+        moved
+    }
+
+    /// The snap points of the face under the pointer while the Center is picked, the one a click would take bigger.
+    pub(super) fn paint_center_dots(&self, painter: &egui::Painter) {
+        if !matches!(&self.tool, Tool::CircularPattern(t) if t.picking_center) {
+            return;
+        }
+        let Some(dots) = self.align_hover.and_then(|(body, face)| self.align_face_dots(body, face)) else { return };
+        let hot = self.cursor.and_then(|c| self.center_dot_under(c));
+        for dot in &dots.dots {
+            if let Some(at) = self.to_screen(dot.at) {
+                super::align_drag::paint_dot(painter, at, dot.kind, hot.is_some_and(|h| h.distance_squared(dot.at) < 1e-12));
+            }
         }
     }
 

@@ -520,6 +520,13 @@ impl Workspace {
         if self.section_pick.take().is_some() {
             return;
         }
+        // A circular pattern's Center being picked: Escape ends the picking, the center stays.
+        if let Tool::CircularPattern(t) = &mut self.tool
+            && t.picking_center
+        {
+            t.picking_center = false;
+            return;
+        }
         // A History step opened on the canvas: Escape is its Cancel (the button says so).
         if self.numeric.is_none() && self.tool.opened_step().is_some() {
             self.ui_action(UiAction::ToolCancel);

@@ -74,7 +74,6 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
     const CIRCULAR: &[Slot] = &[
         Slot { label: "Bodies", noun: "body", key: "items", held: Held::Bodies, optional: true },
         Slot { label: "Faces", noun: "face", key: "faces", held: Held::Faces, optional: true },
-        AXIS,
     ];
     const MOVED: &[Slot] = &[ITEMS];
     const ALIGN: &[Slot] = &[

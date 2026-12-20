@@ -907,6 +907,12 @@ impl Workspace {
             }
             return;
         }
+        // A circular pattern's Center being picked: a click takes the point under it and does nothing else (the
+        // step stays open).
+        if matches!(&self.tool, Tool::CircularPattern(t) if t.picking_center) {
+            self.pick_center_at(c);
+            return;
+        }
         // A History step's card open: a click on the step itself leaves it be; anywhere else keeps its edits and
         // closes the card, then picks as usual.
         if self.open_step_alone()
@@ -5334,6 +5340,90 @@ mod align_stage_tests {
         for _ in 0..3 {
             assert!(Arc::ptr_eq(&ask(grabbed), &first) && Arc::ptr_eq(&ask(target), &second), "found again, not worked out again");
         }
+    }
+
+    /// A 10 × 10 × 10 box on the origin going round Z, its tool picking the center.
+    fn picking_center() -> (egui::Context, Workspace) {
+        let (mut ws, ids) = cubes(&[[0.0, 0.0, 0.0]]);
+        ws.session.selection = vec![Pick::Body { body: ids[0] }];
+        let mut t = crate::workspace::tools::CircularPatternTool::from_selection(&ws.session).unwrap();
+        assert!(t.set_about(&ws.session, crate::workspace::tools::CircularAxis::Free(DVec3::new(30.0, 0.0, 0.0), DVec3::Z)));
+        t.picking_center = true;
+        ws.tool = Tool::CircularPattern(t);
+        (egui::Context::default(), ws)
+    }
+
+    #[test]
+    fn a_click_on_a_faces_point_moves_the_center_and_keeps_the_direction() {
+        let (ctx, mut ws) = picking_center();
+        let corner = DVec3::new(5.0, 5.0, 10.0);
+        let at = ws.to_screen(corner).unwrap();
+        // (The first move only says where the pointer is.)
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+        }
+        assert!(ws.center_dot_under(at).is_some_and(|p| p.distance(corner) < 1e-9), "the corner is the hot point");
+        frame(&ctx, &mut ws, vec![button(at, true)]);
+        frame(&ctx, &mut ws, vec![button(at, false)]);
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        assert!(t.pivot.distance(corner) < 1e-9 && t.turn.unwrap().0 == DVec3::Z && t.picking_center, "{:?}", t.pivot);
+        // Between the points: nothing to take.
+        let off = ws.to_screen(DVec3::new(2.5, 1.0, 10.0)).unwrap();
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(off)]);
+        assert!(!ws.pick_center_at(off));
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        assert!(t.pivot.distance(corner) < 1e-9);
+    }
+
+    #[test]
+    fn a_faces_points_show_only_while_the_center_is_picked() {
+        let (ctx, mut ws) = picking_center();
+        let at = ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+        for _ in 0..2 {
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
+        }
+        assert!(ws.center_face_under(at).is_some() && ws.center_dot_under(at).is_some(), "the face's own center");
+        assert!(ws.align_hover.is_some(), "the face whose points are painted");
+        if let Tool::CircularPattern(t) = &mut ws.tool {
+            t.picking_center = false;
+        }
+        assert!(ws.center_face_under(at).is_none() && !ws.pick_center_at(at));
+    }
+
+    /// An opened step's Center being picked: a click off every point changes nothing and the step stays open, a
+    /// click on a point of the patterned box moves the center there.
+    #[test]
+    fn clicks_while_an_opened_steps_center_is_picked_only_take_points() {
+        let (mut ws, ids) = cubes(&[[25.0, 0.0, 0.0]]);
+        let ring = json!({"items": [ids[0].0], "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 4});
+        ws.session.execute("pattern_circular", &ring).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        crate::workspace::step_card::toggle_center_picking(&mut ws);
+        let click = |ws: &mut Workspace, p: DVec3| {
+            let at = ws.to_screen(p).unwrap();
+            for events in [vec![Event::PointerMoved(at)], vec![Event::PointerMoved(at)], vec![button(at, true)], vec![button(at, false)]] {
+                frame(&ctx, ws, events);
+            }
+            frame(&ctx, ws, Vec::new());
+        };
+        let state = |ws: &Workspace| match &ws.tool {
+            Tool::CircularPattern(t) => (ws.history.open, t.picking_center, (t.pivot * 1e6).round() / 1e6),
+            other => panic!("the step's tool is gone: {:?}", other.hint()),
+        };
+        assert_eq!(state(&ws), (Some(step), true, DVec3::ZERO));
+        // The ground beside the model, then the middle of a side of the box (no point there).
+        for off in [DVec3::new(0.0, -40.0, 0.0), DVec3::new(25.0, -5.0, 3.0)] {
+            click(&mut ws, off);
+            assert_eq!(state(&ws), (Some(step), true, DVec3::ZERO), "{off}");
+        }
+        click(&mut ws, DVec3::new(25.0, 0.0, 10.0));
+        assert_eq!(state(&ws), (Some(step), true, DVec3::new(25.0, 0.0, 10.0)), "the top face's center");
     }
 }
 

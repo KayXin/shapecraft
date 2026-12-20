@@ -229,7 +229,7 @@ fn circular_rows(
     let mut rows = vec![
         Row::Picks("Bodies", "body", bodies),
         Row::Picks("Faces", "face", faces),
-        Row::Picks("Axis", "axis", usize::from(has_axis)),
+        Row::Picks("Center", "point", usize::from(has_axis)),
         Row::Choice("Angle Type", "spacing", ANGLE_TYPES[usize::from(spacing)].0, ANGLE_TYPES),
         Row::Number("Angle", "angle", FieldKind::Angle, angle, None),
         Row::Choice("Orientation", "orientation", ORIENTATION_KINDS[usize::from(!uniform)].0, ORIENTATION_KINDS),
@@ -1090,6 +1090,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     let mut cut_clear: Option<usize> = None;
     let mut target_off: Option<(usize, usize)> = None;
     let mut slot_click: Option<(usize, Slot)> = None;
+    let mut center_click = false;
     let mut slot_drop: Option<(usize, Slot, usize)> = None;
     // A pick let go of in the running tool's card: which row, which pick.
     let mut drop_pick: Option<(usize, usize)> = None;
@@ -1182,8 +1183,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let edge_editing = slot.is_none()
                         && *label == "Edge"
                         && matches!((&source, ws.edge_edit.as_ref()), (Source::Step(i), Some(e)) if e.step == *i);
+                    // An opened circular pattern's Center, picked on the canvas by its tool.
+                    let center_picking = matches!((&source, *label), (Source::Step(_), "Center"))
+                        && matches!(&ws.tool, Tool::CircularPattern(t) if t.picking_center);
                     let editing = slot_editing
                         || edge_editing
+                        || center_picking
                         || match cut_step {
                             Some(i) => ws.cut_edit.as_ref().is_some_and(|(s, _)| *s == i),
                             None if slot.is_some() => false,
@@ -1234,6 +1239,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                                 pick_hint = Some("Pick the faces again: undo the thread and thread them anew")
                             }
                             (Source::Step(i), "Edge") => edge_click = Some(*i),
+                            (Source::Step(_), "Center") => center_click = true,
                             (Source::Step(_), _) => pick_hint = Some("Pick the edges again: open the step's body and fillet them anew"),
                             (Source::Split { .. }, _) => {
                                 pick_hint = Some("Click bodies, faces, planes or sketches in the view to change them")
@@ -1262,8 +1268,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let targets =
                         !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
                     let each = (slot.is_some() || matches!(source, Source::Feature(_) | Source::Options) || own || targets) && count <= 4;
-                    let picking =
-                        slot_editing || extrude_picking || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
+                    let picking = slot_editing
+                        || extrude_picking
+                        || center_picking
+                        || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
                     for k in 0..if each { count } else { 1 } {
@@ -1625,6 +1633,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         };
         ws.tool = tool;
         ws.preview = None;
+    }
+    if center_click {
+        toggle_center_picking(ws);
     }
     if let Some((i, slot)) = slot_click {
         if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
@@ -2479,6 +2490,16 @@ fn circular_base(ws: &mut Workspace, i: usize) {
     ws.card.circular_base = Some((i, now, wanted));
 }
 
+/// An opened circular pattern step's Center row: Edit... starts picking a point for it on the canvas, Done ends that.
+pub(super) fn toggle_center_picking(ws: &mut Workspace) {
+    if let Tool::CircularPattern(t) = &mut ws.tool
+        && t.step.is_some()
+        && t.turn.is_some()
+    {
+        t.picking_center = !t.picking_center;
+    }
+}
+
 /// The opened circular pattern step's tool is built again from the step (after the card, an undo or a refusal
 /// changed it), bodies, faces and axis included; Cancel still goes back to where the step opened.
 fn circular_refresh(ws: &mut Workspace, i: usize) {
@@ -2487,9 +2508,11 @@ fn circular_refresh(ws: &mut Workspace, i: usize) {
     };
     let all = ws.session.all_steps();
     let Some(params) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let picking = matches!(&ws.tool, Tool::CircularPattern(t) if t.picking_center);
     circular_step_tool(ws, i, &params);
     if let Tool::CircularPattern(t) = &mut ws.tool {
         t.step = Some((i, depth));
+        t.picking_center = picking;
     }
     // Built or not, this version of the step is the new starting point.
     circular_base(ws, i);
@@ -3872,13 +3895,13 @@ mod cut_tests {
     #[test]
     fn the_circular_pattern_card_lists_every_setting() {
         let ws = circular_scene(false);
-        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Axis", "Angle Type", "Angle", "Orientation", "Quantity", "Result"]);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity", "Result"]);
     }
 
     #[test]
     fn a_faces_pattern_card_has_no_result_row() {
         let ws = circular_scene(true);
-        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Axis", "Angle Type", "Angle", "Orientation", "Quantity"]);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity"]);
     }
 
     #[test]
@@ -3969,6 +3992,127 @@ mod cut_tests {
         s.selection.clear();
         let step = s.all_steps().len() - 1;
         (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    /// The opened `box_ring` step's tool.
+    fn ring_tool(ws: &Workspace) -> super::super::tools::CircularPatternTool {
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("no pattern tool") };
+        t.clone()
+    }
+
+    #[test]
+    fn a_moved_center_keeps_the_direction() {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let mut t = ring_tool(&ws);
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(t.pivot, glam::DVec3::new(10.0, 0.0, 0.0));
+        assert_eq!(t.turn.unwrap().0, glam::DVec3::Z);
+        assert_eq!(t.about, Some(super::super::tools::CircularAxis::Free(glam::DVec3::new(10.0, 0.0, 0.0), glam::DVec3::Z)));
+        assert_eq!((t.count, t.angle), (4, 360.0), "the settings stay");
+        // Straight below the box's middle (25, 0, 2.5): the arm is still a unit vector square to Z.
+        assert!(t.set_center(glam::DVec3::new(25.0, 0.0, 0.0)));
+        let (d, arm) = t.turn.unwrap();
+        assert!((arm.length() - 1.0).abs() < 1e-9 && arm.dot(d).abs() < 1e-9);
+        assert!(t.request(t.angle).is_some());
+    }
+
+    #[test]
+    fn a_tool_without_an_axis_has_no_center_to_move() {
+        let (mut ws, _) = box_ring(4, 360.0);
+        ws.session.selection = vec![shapecraft_doc::Pick::Body { body: ws.session.doc.bodies[0].id }];
+        let mut t = super::super::tools::CircularPatternTool::from_selection(&ws.session).unwrap();
+        let was = t.pivot;
+        assert!(!t.set_center(glam::DVec3::ONE));
+        assert_eq!(t.pivot, was);
+    }
+
+    /// `box_ring`, its step opened with its tool, picking the center.
+    fn picking_ring() -> (Workspace, usize) {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        toggle_center_picking(&mut ws);
+        (ws, step)
+    }
+
+    fn synced(ws: &mut Workspace) {
+        for _ in 0..3 {
+            sync_circular_step(ws);
+        }
+    }
+
+    #[test]
+    fn a_picked_center_goes_into_the_step_and_picking_stays_on() {
+        let (mut ws, step) = picking_ring();
+        assert!(ring_tool(&ws).picking_center);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        synced(&mut ws);
+        let p = step_params(&ws, step);
+        assert!(same_value(&p["origin"], &json!([10.0, 0.0, 0.0])) && same_value(&p["axis"], &json!([0.0, 0.0, 1.0])), "{p}");
+        assert_eq!(p["count"], json!(4));
+        let t = ring_tool(&ws);
+        assert!(t.picking_center, "the rebuilt tool is still picking");
+        assert_eq!(t.pivot, glam::DVec3::new(10.0, 0.0, 0.0));
+        toggle_center_picking(&mut ws);
+        assert!(!ring_tool(&ws).picking_center);
+    }
+
+    #[test]
+    fn a_center_picked_on_a_pattern_about_an_edge_keeps_the_edges_direction() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "About an edge");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        // An upright edge of the box.
+        let edge = (0..s.kernel.edge_count(&shape).unwrap())
+            .find(|e| s.kernel.axis_of(&shape, shapecraft_kernel::SubShape::Edge(*e)).ok().flatten().is_some_and(|a| a.dir.z.abs() > 0.99))
+            .unwrap();
+        s.execute("pattern_circular", &json!({"items": [body.0], "about": {"body": body.0, "edge": edge}, "count": 4})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        let dir = ring_tool(&ws).turn.unwrap().0;
+        toggle_center_picking(&mut ws);
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::ZERO));
+        synced(&mut ws);
+        let p = step_params(&ws, step);
+        assert!(p.get("about").is_none_or(Value::is_null), "{p}");
+        assert!(same_value(&p["origin"], &json!([0.0, 0.0, 0.0])) && same_value(&p["axis"], &json!(dir.to_array())), "{p}");
+    }
+
+    #[test]
+    fn picking_a_center_without_a_click_leaves_the_step_alone() {
+        let (mut ws, step) = box_ring(4, 360.0);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        sync_circular_step(&mut ws);
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        toggle_center_picking(&mut ws);
+        synced(&mut ws);
+        toggle_center_picking(&mut ws);
+        synced(&mut ws);
+        assert_eq!(step_params(&ws, step), before);
+        assert_eq!(ws.session.undo_depth(), depth);
+    }
+
+    #[test]
+    fn escape_while_picking_a_center_only_ends_the_picking() {
+        let (mut ws, step) = picking_ring();
+        let Tool::CircularPattern(t) = &mut ws.tool else { panic!() };
+        assert!(t.set_center(glam::DVec3::new(10.0, 0.0, 0.0)));
+        synced(&mut ws);
+        ws.escape();
+        let t = ring_tool(&ws);
+        assert!(!t.picking_center && t.step.is_some() && ws.history.open == Some(step));
+        assert!(same_value(&step_params(&ws, step)["origin"], &json!([10.0, 0.0, 0.0])));
     }
 
     /// A Ø40 × 30 cylinder with a 3 × 2 × 20 rib on its +X side: (session, body, rib faces, cylinder volume, rib volume).
@@ -4103,7 +4247,7 @@ mod cut_tests {
             [
                 ("Bodies", Some(0)),
                 ("Faces", Some(rib.len())),
-                ("Axis", Some(1)),
+                ("Center", Some(1)),
                 ("Angle Type", None),
                 ("Angle", None),
                 ("Orientation", None),

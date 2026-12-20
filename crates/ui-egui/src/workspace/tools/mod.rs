@@ -1379,6 +1379,8 @@ pub struct CircularPatternTool {
     /// The dot is being dragged; it sits on a snap point.
     pub relocating: bool,
     pub snapped: bool,
+    /// The card's Center is being picked: a click on a face's snap point moves the dot.
+    pub picking_center: bool,
     pub count: u32,
     pub angle: f64,
     /// Uniform: the copies keep facing the same way (the ≡ menu's Orientation), else they turn with the circle.
@@ -1439,6 +1441,7 @@ impl CircularPatternTool {
             dragging: None,
             relocating: false,
             snapped: false,
+            picking_center: false,
             count: 3,
             angle: 0.0,
             uniform: false,
@@ -1472,6 +1475,15 @@ impl CircularPatternTool {
         let d = axis.normalize_or(DVec3::Z);
         self.about = Some(CircularAxis::Free(self.pivot, d));
         self.turn = Some((d, (arm - d * arm.dot(d)).try_normalize().unwrap_or_else(|| d.any_orthonormal_vector())));
+    }
+
+    /// Moves the dot to `at` and goes on turning about the same direction. Nothing without an axis.
+    pub fn set_center(&mut self, at: DVec3) -> bool {
+        let Some((d, _)) = self.turn else { return false };
+        self.pivot = at;
+        self.snapped = false;
+        self.set_axis(d, self.center - self.pivot);
+        true
     }
 
     /// Goes around a clicked edge, axis or sketch circle: the dot moves onto it, and the copies fill the circle

@@ -829,6 +829,7 @@ impl Workspace {
         }
         if let Tool::CircularPattern(t) = &self.tool {
             self.draw_circular(ui, &painter, t, typed);
+            self.paint_center_dots(&painter);
         }
         if let Tool::Primitive(t) = &self.tool {
             if t.at.is_none() {
