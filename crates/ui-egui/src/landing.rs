@@ -12,7 +12,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, hex, radius};
 use crate::window_chrome;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     GetStarted,
     Tutorials,
@@ -760,6 +760,7 @@ impl Landing {
         // A phone's page scrolls under the title strip: drag anywhere that isn't a card (a card takes taps, the page
         // underneath the drags), or the What's new row sideways.
         let learn = self.search.is_empty() && matches!(self.section, Section::GetStarted | Section::Tutorials);
+        let unclipped = ui.clip_rect();
         let p = if phone {
             // The page runs under the glass buttons (they're drawn over it, last), up to the top of the screen.
             let view = Rect::from_min_max(pos2(content.left(), screen.top()), screen.max);
@@ -814,6 +815,32 @@ impl Landing {
             }
             y = content.top() + chead + 21.0 - self.page.offset;
             ui.set_clip_rect(view);
+            ui.painter().clone()
+        } else if !learn {
+            // On a computer the page of cards scrolls with the wheel once they don't all fit, the What's new row
+            // going up with it, under the title strip (as the reference's does; the folder tree stays put).
+            let page = Rect::from_min_max(pos2(base, content.top() + head), content.max);
+            let (wheel, over, dt) =
+                ui.input(|i| (i.smooth_scroll_delta().y, i.pointer.hover_pos().is_some_and(|q| page.contains(q)), i.stable_dt));
+            if over && wheel != 0.0 {
+                self.page.nudge(-wheel, self.page_max);
+            }
+            // A touch screen (an iPad, a touch laptop) drags it instead, gliding on when let go, as a phone's does:
+            // a card takes taps, the page underneath the drags.
+            if crate::tablet::touch_ui() {
+                let drag = ui.interact(page, ui.scope_id().with("page-scroll"), Sense::drag());
+                if drag.dragged() {
+                    self.page.drag(-drag.drag_delta().y, self.page_max, page.height(), now);
+                }
+                if drag.drag_stopped() {
+                    self.page.release(now);
+                }
+            }
+            if self.page.step(dt, self.page_max) {
+                ui.ctx().request_repaint();
+            }
+            y -= self.page.offset;
+            ui.set_clip_rect(page.intersect(ui.clip_rect()));
             ui.painter().clone()
         } else {
             p
@@ -1087,11 +1114,13 @@ impl Landing {
                 self.selected = Some(tile_dir);
             }
         }
-        if phone {
-            // How far it scrolls: until the last row of cards is up off the bottom.
-            let rows = tiles.len().div_ceil(cols) as f32;
-            let end = y + rows * (card_h + 76.0) + 16.0;
-            self.clamp_scroll(end, full.bottom());
+        // How far it scrolls: until the last row of cards is up off the bottom (on a computer with the reference's
+        // margin under it, 111 below the last pictures).
+        let rows = tiles.len().div_ceil(cols) as f32;
+        let end = y + rows * (card_h + 76.0) + if phone { 16.0 } else { 35.0 };
+        self.clamp_scroll(end, full.bottom());
+        if !phone {
+            ui.set_clip_rect(unclipped);
         }
         if let Some(pane) = pane {
             self.folder_tree(ui, pane);
@@ -1227,7 +1256,15 @@ impl Landing {
         }
         if resp.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta);
-            let d = if d.x.abs() > 0.0 { d.x } else { d.y };
+            // An up-and-down wheel scrolls the page when it can scroll, as the reference's does; only otherwise
+            // does it move the row along.
+            let d = if d.x.abs() > 0.0 {
+                d.x
+            } else if self.page_max > 0.0 {
+                0.0
+            } else {
+                d.y
+            };
             // (Only with wheel input: a nudge stops a glide.)
             if d != 0.0 {
                 self.row.nudge(-d, max);
@@ -2259,6 +2296,89 @@ mod tests {
         for e in crate::whats_new::ENTRIES {
             assert!(super::ART.iter().any(|(n, _)| *n == e.art), "What's new '{}' has no picture '{}' in ART", e.title, e.art);
         }
+    }
+
+    /// Recents and All Projects with more cards than the window holds scroll with the wheel (a finger on a touch
+    /// screen), and stop with the last row in view (they didn't scroll at all before).
+    #[test]
+    fn a_full_page_of_cards_scrolls() {
+        let root = std::env::temp_dir().join(format!("sc-landing-scroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for i in 0..22 {
+            let dir = root.join(format!("P{i}"));
+            assert!(std::fs::create_dir_all(&dir).is_ok());
+            assert!(std::fs::write(dir.join("project.json"), format!("{{\"name\":\"P{i}\"}}")).is_ok());
+        }
+        let ctx = egui::Context::default();
+        let frame = |l: &mut super::Landing, wheel: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(egui::pos2(1000.0, 600.0)));
+            if wheel != 0.0 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, wheel),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = l.ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        for section in [super::Section::Recents, super::Section::All] {
+            let mut l = super::Landing::new(root.clone());
+            l.section = section;
+            for _ in 0..3 {
+                frame(&mut l, 0.0);
+            }
+            assert!(l.page_max > 0.0, "{section:?}: 22 cards don't fit 900 tall, so the page can scroll");
+            for _ in 0..200 {
+                frame(&mut l, -200.0);
+            }
+            for _ in 0..60 {
+                frame(&mut l, 0.0);
+            }
+            assert!(l.page.offset > 0.0, "{section:?}: the wheel scrolled the page");
+            assert!((l.page.offset - l.page_max).abs() < 1.0, "{section:?}: it stops at the end ({} of {})", l.page.offset, l.page_max);
+        }
+        // On a touch screen (not a phone) a finger drags the page up.
+        crate::tablet::set_on_tablet_for_test(true);
+        let mut l = super::Landing::new(root.clone());
+        for _ in 0..3 {
+            frame(&mut l, 0.0);
+        }
+        let touch = |l: &mut super::Landing, at: egui::Pos2, down: Option<bool>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(at));
+            if let Some(pressed) = down {
+                input.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = l.ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        touch(&mut l, egui::pos2(1000.0, 800.0), Some(true));
+        for k in 1..=20 {
+            touch(&mut l, egui::pos2(1000.0, 800.0 - 15.0 * k as f32), None);
+        }
+        touch(&mut l, egui::pos2(1000.0, 500.0), Some(false));
+        crate::tablet::set_on_tablet_for_test(false);
+        assert!(l.page.offset > 100.0, "a finger's drag scrolled the page ({})", l.page.offset);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
