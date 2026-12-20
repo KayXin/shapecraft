@@ -10,7 +10,7 @@ use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, ThreadTool, Tool};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -27,6 +27,8 @@ pub struct CardUi {
     more: bool,
     /// How far a long pop-up list (a thread's sizes) is scrolled, in rows.
     list_scroll: f32,
+    /// How far the settings of a card taller than the window are scrolled, in points.
+    scroll: f32,
     /// The card's title is being dragged: where the card's corner was and how far the pointer has gone.
     drag: Option<(egui::Pos2, egui::Vec2)>,
     /// The tool the card last saw, so Show on Tool Start opens it once per tool.
@@ -45,7 +47,7 @@ impl CardUi {
     /// field comes up focused and empty on the next frame. Only the card's own number keys are taken.
     pub(crate) fn edit(&mut self, key: &str) -> bool {
         const KEYS: &[&str] = &["distance", "radius", "angle", "thickness", "draft", "offset", "length", "count", "spacing"];
-        let Some(k) = KEYS.iter().find(|k| **k == key) else { return false };
+        let Some(k) = KEYS.iter().chain(DIR_KEYS.iter().flat_map(|d| &d[1..])).find(|k| **k == key) else { return false };
         self.editing = Some((k, String::new(), true));
         true
     }
@@ -54,6 +56,8 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
+/// A heading between two panels of settings.
+const SECTION: f32 = 40.0;
 // Frosted: the model shows through a little (s29-014).
 fn card_bg() -> Color32 {
     theme::c(0x2a2727).gamma_multiply(0.94)
@@ -195,10 +199,7 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
         Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",
             // Found when the pattern is made.
-            {
-                let d = t.dirs[t.active.min(2)];
-                linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), d.total, d.distance, i64::from(d.count), t.result, 0)
-            },
+            linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), &t.dirs, t.result, 0),
         ),
         Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
             "Pattern - Circular",
@@ -224,19 +225,44 @@ const ORIENTATION_KINDS: &[(&str, &str, bool)] = &[("Uniform", "uniform", true),
 
 const DISTANCE_TYPES: &[(&str, &str, bool)] = &[("Spacing", "spacing", true), ("Total", "total", true)];
 
+/// The keys of a linear pattern's three directions on its card: Distance Type, Distance and Quantity of each.
+const DIR_KEYS: [[&str; 3]; 3] = [
+    ["distance_type.0", "distance.0", "count.0"],
+    ["distance_type.1", "distance.1", "count.1"],
+    ["distance_type.2", "distance.2", "count.2"],
+];
+
 /// The settings of a linear pattern of bodies or faces, as plain values (the running tool's card and a pattern step's
-/// card both list them): what is patterned and its Result (bodies only) first, then the distance and how many.
-fn linear_rows(bodies: usize, faces: usize, total: bool, distance: f64, count: i64, result: &str, targets: usize) -> Vec<Row> {
+/// card both list them): what is patterned and its Result (bodies only) first, then the distance and how many of
+/// each direction under its own heading.
+fn linear_rows(bodies: usize, faces: usize, dirs: &[LinearDir; 3], result: &str, targets: usize) -> Vec<Row> {
     let mut rows = vec![Row::Picks("Bodies", "body", bodies), Row::Picks("Faces", "face", faces)];
     if faces == 0 {
         rows.extend(result_rows(result, targets));
     }
-    rows.extend([
-        Row::Choice("Distance Type", "distance_type", DISTANCE_TYPES[usize::from(total)].0, DISTANCE_TYPES),
-        Row::Number("Distance", "distance", FieldKind::Length, distance, None),
-        Row::Number("Quantity", "count", FieldKind::Count, count as f64, None),
-    ]);
+    for ((d, [kind, distance, count]), heading) in dirs.iter().zip(DIR_KEYS).zip(["Direction #1", "Direction #2", "Direction #3"]) {
+        rows.extend([
+            Row::Section(heading),
+            Row::Choice("Distance Type", kind, DISTANCE_TYPES[usize::from(d.total)].0, DISTANCE_TYPES),
+            Row::Number("Distance", distance, FieldKind::Length, d.distance, None),
+            Row::Number("Quantity", count, FieldKind::Count, f64::from(d.count), None),
+        ]);
+    }
     rows
+}
+
+/// A card `full` points tall in a window with `room` for it: how tall it is drawn, and how far its settings scroll.
+fn card_fit(full: f32, room: f32) -> (f32, f32) {
+    let height = full.min(room);
+    (height, full - height)
+}
+
+/// A direction's key on the card (`"distance.1"`) as its setting and which direction; any other key as it is.
+fn dir_key(key: &str) -> (&str, Option<usize>) {
+    match key.rsplit_once('.').and_then(|(field, k)| Some((field, k.parse().ok().filter(|k| *k < 3)?))) {
+        Some((field, k)) => (field, Some(k)),
+        None => (key, None),
+    }
 }
 
 /// A pattern's Result row, in its own order, and the bodies it works on under it (none for New Body).
@@ -319,6 +345,18 @@ enum Row {
     Number(&'static str, &'static str, FieldKind, f64, Option<String>),
     /// A choice whose options are worked out (a thread standard's sizes): label, key, shown value, (shown, value).
     List(&'static str, &'static str, String, Vec<(String, String)>),
+    /// A heading over the settings that follow it, which sit in a panel of their own.
+    Section(&'static str),
+}
+
+impl Row {
+    fn height(&self) -> f32 {
+        match self {
+            Row::Picks(..) => 62.0,
+            Row::Section(_) => SECTION,
+            _ => ROW,
+        }
+    }
 }
 
 const HANDS: &[(&str, &str, bool)] = &[("Right Hand", "right", true), ("Left Hand", "left", true)];
@@ -584,6 +622,21 @@ impl LinearStep {
     /// The distance the card and the canvas show: the gap, or (Total) first to last.
     fn shown(&self) -> f64 {
         if self.total { self.spacing * f64::from(self.count.max(2) - 1) } else { self.spacing }
+    }
+
+    /// The world axis the step runs along (the nearest one), and which way along it.
+    fn axis(&self) -> (usize, f64) {
+        let d = self.direction.to_array();
+        let k = (0..3).max_by(|a, b| d[*a].abs().total_cmp(&d[*b].abs())).unwrap_or(0);
+        (k, d[k].signum())
+    }
+
+    /// The card's three directions: the step's own on its axis, nothing along the others.
+    fn dirs(&self) -> [LinearDir; 3] {
+        let (k, sign) = self.axis();
+        let mut dirs = [LinearDir::OFF; 3];
+        dirs[k] = LinearDir { distance: sign * self.shown(), count: self.count, total: self.total };
+        dirs
     }
 }
 
@@ -948,7 +1001,7 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         let picked =
             |label: &str| step_picks::slots(&step.kind).iter().find(|s| s.label == label).map_or(0, |s| step_picks::picks(step, s).len());
         let targets = cut_list(ws, i).map_or(0, |l| l.len());
-        let rows = linear_rows(picked("Bodies"), picked("Faces"), p.total, p.shown(), i64::from(p.count), p.result, targets);
+        let rows = linear_rows(picked("Bodies"), picked("Faces"), &p.dirs(), p.result, targets);
         return Some((step.label.clone(), rows, String::new()));
     }
     if step.kind == "pattern_circular" {
@@ -1147,8 +1200,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
     let units = ws.session.doc.units;
-    let height = bar + 42.0 + 10.0 + rows.iter().map(|r| if matches!(r, Row::Picks(..)) { 62.0 } else { ROW }).sum::<f32>();
     let bounds = ui.ctx().content_rect();
+    // A card taller than the window keeps its title and scrolls its settings.
+    let (height, max_scroll) = card_fit(bar + 42.0 + 10.0 + rows.iter().map(Row::height).sum::<f32>(), bounds.height());
     // Where it was dragged last (kept on screen), else over the foot of the Items sidebar.
     let home = pos2(bounds.left() + 4.0, bounds.bottom() - 5.0 - height);
     let mut corner = ws.settings.card_at.map_or(home, |[x, y]| pos2(x, y));
@@ -1223,17 +1277,43 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             p.galley(pos2(r.left() + 30.0, r.center().y - text.size().y.min(36.0) / 2.0), text, Color32::WHITE);
         }
         let inner = Rect::from_min_max(pos2(rect.left() + 5.0, rect.top() + 42.0 + bar), pos2(rect.right() - 5.0, rect.bottom() - 5.0));
-        p.rect_filled(inner, radius(7), inner_bg());
+        if ui.rect_contains_pointer(rect) {
+            ws.card.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        ws.card.scroll = ws.card.scroll.clamp(0.0, max_scroll);
+        if max_scroll > 0.0 {
+            // A thin bar down the right edge: where the settings in view are among all of them.
+            let seen = inner.height() / (inner.height() + max_scroll);
+            let thumb =
+                Rect::from_min_size(pos2(rect.right() - 4.0, inner.top() + ws.card.scroll * seen), vec2(3.0, inner.height() * seen));
+            p.rect_filled(thumb, radius(2), pill_grey());
+        }
+        // Settings scrolled out of the card are neither drawn nor clicked.
+        ui.set_clip_rect(inner);
+        let p = p.with_clip_rect(inner);
+        // One panel under the settings, or one per run of them between headings.
+        let mut top = inner.top() - ws.card.scroll;
+        for run in rows.split(|r| matches!(r, Row::Section(_))) {
+            let h: f32 = run.iter().map(Row::height).sum();
+            if h > 0.0 {
+                p.rect_filled(Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), h)), radius(7), inner_bg());
+            }
+            top += h + SECTION;
+        }
         let lx = inner.left() + 11.0;
         let rx = inner.right() - 11.0;
-        let mut y = inner.top();
+        let mut y = inner.top() - ws.card.scroll;
         for (n, row) in rows.iter().enumerate() {
-            let h = if matches!(row, Row::Picks(..)) { 62.0 } else { ROW };
+            let h = row.height();
             let cy = y + ROW / 2.0;
-            if n > 0 {
+            // A rule between two settings of a panel.
+            if n > 0 && !matches!(row, Row::Section(_)) && !matches!(rows[n - 1], Row::Section(_)) {
                 p.hline(lx..=rx, y, Stroke::new(1.0, rule()));
             }
             match row {
+                Row::Section(label) => {
+                    p.text(pos2(lx, y + 27.0), Align2::LEFT_CENTER, tr(label), theme::body(11.0), Tokens::text_dim());
+                }
                 Row::Picks(label, noun, count) => {
                     p.text(pos2(lx, y + 18.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
                     // Edit... picks the step's regions again in the view; Done applies them.
@@ -1841,19 +1921,19 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
         Source::Options => {
             let on = value.as_bool() == Some(true);
             if let Tool::Pattern(t) = &mut ws.tool {
-                match (key, value.as_str(), value.as_f64()) {
+                match (dir_key(key), value.as_str(), value.as_f64()) {
                     // As the Distance Type pill does: the distance shown stays, what it spans changes.
-                    ("distance_type", Some(v), _) => {
-                        t.dirs[t.active.min(2)].total = v == "total";
+                    (("distance_type", Some(k)), Some(v), _) => {
+                        t.dirs[k].total = v == "total";
                         ws.pattern_total = v == "total";
                     }
-                    ("distance", _, Some(v)) if v.is_finite() => t.dirs[t.active.min(2)].distance = v,
-                    ("count", _, Some(v)) => {
-                        if let Err(why) = super::tools::pattern_dir_count(v).and_then(|n| t.set_count(t.active, n)) {
+                    (("distance", Some(k)), _, Some(v)) if v.is_finite() => t.dirs[k].distance = v,
+                    (("count", Some(k)), _, Some(v)) => {
+                        if let Err(why) = super::tools::pattern_dir_count(v).and_then(|n| t.set_count(k, n)) {
                             ws.toast(why);
                         }
                     }
-                    ("result", Some(v), _) => {
+                    (("result", None), Some(v), _) => {
                         if let Some(r) = RESULTS.iter().find(|r| **r == v) {
                             t.result = r;
                         }
@@ -2111,12 +2191,20 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
         Source::Step(i) if let Some(p) = step_linear(ws, i) => {
             let mut params = serde_json::Map::new();
             let n = f64::from(p.count.max(2) - 1);
+            let (axis, sign) = p.axis();
+            // Only the step's own direction is kept; the other two have nowhere to go.
+            let key = match dir_key(key) {
+                (key, Some(k)) if k == axis => key,
+                ("result", None) => key,
+                _ => return,
+            };
             match key {
                 "distance_type" => {
                     params.insert(key.into(), json!(if value.as_str() == Some("total") { "total" } else { "spacing" }));
                 }
                 "distance" => match value.as_f64().filter(|v| v.is_finite() && v.abs() > 1e-9) {
                     Some(v) => {
+                        let v = sign * v;
                         params.insert("spacing".into(), json!(if p.total { v / n } else { v }));
                     }
                     None => return,
@@ -4171,7 +4259,8 @@ mod cut_tests {
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
                 | Row::Number(l, ..)
-                | Row::List(l, ..) => *l,
+                | Row::List(l, ..)
+                | Row::Section(l) => *l,
             })
             .collect()
     }
@@ -4207,10 +4296,61 @@ mod cut_tests {
     fn the_linear_pattern_card_lists_every_setting() {
         let mut ws = linear_scene();
         assert_eq!(options_card(&ws).map(|(title, _)| title), Some("Pattern - Linear"));
-        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Result", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
+        // A fresh tool repeats nothing yet, in any direction.
+        let (_, rows) = options_card(&ws).unwrap();
+        let shown: Vec<(&str, String)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Choice(_, k, v, _) => Some((*k, (*v).to_string())),
+                Row::Number(_, k, _, v, _) => Some((*k, v.to_string())),
+                _ => None,
+            })
+            .collect();
+        let fresh = |k: usize| DIR_KEYS[k].into_iter().zip(["Spacing", "0", "1"].map(String::from));
+        assert_eq!(shown, (0..3).flat_map(fresh).collect::<Vec<_>>());
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
         t.result = "subtract";
-        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Result", "Subtract From", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Subtract From",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
     }
 
     /// A box with the Pattern - Linear tool started on two of its faces.
@@ -4229,7 +4369,25 @@ mod cut_tests {
     #[test]
     fn a_linear_card_of_faces_has_no_result() {
         let mut ws = linear_faces_scene();
-        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(
+            card_labels(&ws),
+            [
+                "Bodies",
+                "Faces",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
         (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
         assert!(!ws.badges().iter().any(|(b, _)| *b == super::super::badges::Badge::Result));
@@ -4251,16 +4409,56 @@ mod cut_tests {
     #[test]
     fn card_choices_drive_the_running_linear_pattern() {
         let mut ws = linear_scene();
-        apply(&mut ws, Source::Options, "distance_type", json!("total"));
-        apply(&mut ws, Source::Options, "distance", json!(30.0));
-        apply(&mut ws, Source::Options, "count", json!(4));
+        use super::super::tools::LinearDir;
+        apply(&mut ws, Source::Options, "distance_type.0", json!("total"));
+        apply(&mut ws, Source::Options, "distance.0", json!(30.0));
+        apply(&mut ws, Source::Options, "count.0", json!(4));
+        apply(&mut ws, Source::Options, "distance.1", json!(30.0));
+        apply(&mut ws, Source::Options, "count.1", json!(2));
+        apply(&mut ws, Source::Options, "distance.2", json!(-8.0));
         let Tool::Pattern(t) = &ws.tool else { panic!() };
-        assert_eq!(t.dirs[0], super::super::tools::LinearDir { distance: 30.0, count: 4, total: true });
+        assert_eq!(
+            t.dirs,
+            [
+                LinearDir { distance: 30.0, count: 4, total: true },
+                LinearDir { distance: 30.0, count: 2, total: false },
+                LinearDir { distance: -8.0, count: 1, total: false }
+            ]
+        );
+        assert_eq!(t.active, 0, "a card edit doesn't take hold of its direction");
+        // A direction the card doesn't have changes nothing.
+        apply(&mut ws, Source::Options, "count.3", json!(9));
+        apply(&mut ws, Source::Options, "count", json!(9));
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [4, 2, 1]);
         for r in ["new", "union", "subtract", "intersect", "subtract"] {
             apply(&mut ws, Source::Options, "result", json!(r));
             let Tool::Pattern(t) = &ws.tool else { panic!() };
             assert_eq!(t.result, r);
         }
+    }
+
+    /// The linear card is taller than a small window: it stays inside it, and what is cut off can be scrolled to.
+    #[test]
+    fn a_linear_card_taller_than_the_window_scrolls() {
+        let ws = linear_scene();
+        let (_, rows) = options_card(&ws).unwrap();
+        let full = 52.0 + rows.iter().map(Row::height).sum::<f32>();
+        assert!(full > 700.0, "{full}");
+        assert_eq!(card_fit(full, 700.0), (700.0, full - 700.0));
+        assert_eq!(card_fit(full, 1200.0), (full, 0.0), "a card that fits doesn't scroll");
+    }
+
+    #[test]
+    fn a_card_quantity_past_the_grid_cap_toasts() {
+        let mut ws = linear_scene();
+        apply(&mut ws, Source::Options, "count.0", json!(200));
+        apply(&mut ws, Source::Options, "count.1", json!(3));
+        assert!(ws.toasts.iter().any(|t| t.text.contains("at most 500")), "{:?}", ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [200, 1, 1]);
+        ws.toasts.clear();
+        apply(&mut ws, Source::Options, "count.1", json!(2.5));
+        assert!(ws.toasts.iter().any(|t| t.text.contains("whole number")));
+        assert_eq!(linear_tool(&ws).dirs.map(|d| d.count), [200, 1, 1]);
     }
 
     /// Distance Type on the running tool: the distance shown stays, the copies move closer under Total.
@@ -4269,10 +4467,11 @@ mod cut_tests {
         let mut ws = linear_scene();
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
         (t.dirs[0].distance, t.dirs[0].count) = (20.0, 3);
-        apply(&mut ws, Source::Options, "distance_type", json!("total"));
+        apply(&mut ws, Source::Options, "distance_type.0", json!("total"));
         let d = linear_tool(&ws).dirs[0];
         assert_eq!((d.distance, d.count, d.total, d.gap()), (20.0, 3, true, 10.0));
-        apply(&mut ws, Source::Options, "distance_type", json!("spacing"));
+        assert!(!linear_tool(&ws).dirs[1].total, "the other directions keep their type");
+        apply(&mut ws, Source::Options, "distance_type.0", json!("spacing"));
         let d = linear_tool(&ws).dirs[0];
         assert_eq!((d.distance, d.total, d.gap()), (20.0, false, 20.0));
     }
@@ -4625,7 +4824,12 @@ mod cut_tests {
             .iter()
             .map(|r| match r {
                 Row::Picks(l, _, n) => (*l, Some(*n)),
-                Row::Switch(l, ..) | Row::Segments(l, ..) | Row::Choice(l, ..) | Row::Number(l, ..) | Row::List(l, ..) => (*l, None),
+                Row::Switch(l, ..)
+                | Row::Segments(l, ..)
+                | Row::Choice(l, ..)
+                | Row::Number(l, ..)
+                | Row::List(l, ..)
+                | Row::Section(l) => (*l, None),
             })
             .collect();
         assert_eq!(
@@ -4911,7 +5115,25 @@ mod cut_tests {
     #[test]
     fn a_linear_step_of_faces_lists_its_faces() {
         let (ws, step, _, rib) = rib_row();
-        assert_eq!(step_labels(&ws, step), ["Bodies", "Faces", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(
+            step_labels(&ws, step),
+            [
+                "Bodies",
+                "Faces",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
         let h = &ws.session.all_steps()[step];
         assert_eq!(step_picks::picks(h, &linear_slot("Faces")).len(), rib.len());
         assert!(step_picks::picks(h, &linear_slot("Bodies")).is_empty());
@@ -4963,7 +5185,8 @@ mod cut_tests {
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
                 | Row::Number(l, ..)
-                | Row::List(l, ..) => *l,
+                | Row::List(l, ..)
+                | Row::Section(l) => *l,
             })
             .collect()
     }
@@ -4978,18 +5201,42 @@ mod cut_tests {
         assert_eq!((t.dirs[0].count, t.items.len(), t.dirs[0].distance), (3, 1, 20.0));
         assert_eq!(t.step.map(|s| s.0), Some(step));
         assert!(t.frame.axes[t.active].distance(glam::DVec3::X) < 1e-9, "{:?}", t.frame.axes[t.active]);
-        assert_eq!(step_labels(&ws, step), ["Bodies", "Faces", "Result", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(
+            step_labels(&ws, step),
+            [
+                "Bodies",
+                "Faces",
+                "Result",
+                "Direction #1",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #2",
+                "Distance Type",
+                "Distance",
+                "Quantity",
+                "Direction #3",
+                "Distance Type",
+                "Distance",
+                "Quantity"
+            ]
+        );
     }
 
     #[test]
     fn the_history_card_edits_the_linear_pattern_in_place() {
         let (mut ws, step) = lane_row(false, json!({}));
         ws.open_history_step(step);
-        apply(&mut ws, Source::Step(step), "count", json!(4.0));
+        apply(&mut ws, Source::Step(step), "count.0", json!(4.0));
         assert_eq!(step_params(&ws, step)["count"], json!(4));
         assert_eq!(ws.session.doc.bodies.len(), 4);
-        apply(&mut ws, Source::Step(step), "distance", json!(30.0));
+        apply(&mut ws, Source::Step(step), "distance.0", json!(30.0));
         assert_eq!(step_params(&ws, step)["spacing"], json!(30.0));
+        // The step runs along X: the other directions' rows change nothing.
+        apply(&mut ws, Source::Step(step), "count.1", json!(6.0));
+        apply(&mut ws, Source::Step(step), "distance.2", json!(7.0));
+        assert_eq!((step_params(&ws, step)["count"].clone(), step_params(&ws, step)["spacing"].clone()), (json!(4), json!(30.0)));
+        assert_eq!(card_value(&ws, step, "count.1"), Some(1.0));
         apply(&mut ws, Source::Step(step), "result", json!("union"));
         assert_eq!(step_params(&ws, step)["result"], json!("union"));
         assert_eq!(ws.session.all_steps().iter().filter(|h| h.kind == "pattern").count(), 1);
@@ -5009,15 +5256,23 @@ mod cut_tests {
 
     /// Total keeps the span from the first copy to the last: more copies sit closer together.
     #[test]
-    fn a_card_quantity_on_a_total_linear_pattern_keeps_the_span() {
+    fn a_card_quantity_on_a_total_direction_keeps_its_span() {
         let (mut ws, step) = lane_row(false, json!({"spacing": 10, "count": 4, "distance_type": "total"}));
         ws.open_history_step(step);
-        assert_eq!(card_value(&ws, step, "distance"), Some(30.0));
-        apply(&mut ws, Source::Step(step), "count", json!(7.0));
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(30.0));
+        apply(&mut ws, Source::Step(step), "count.0", json!(7.0));
         assert_eq!(step_params(&ws, step)["spacing"], json!(5.0));
-        assert_eq!(card_value(&ws, step, "distance"), Some(30.0));
-        apply(&mut ws, Source::Step(step), "distance_type", json!("spacing"));
-        assert_eq!(card_value(&ws, step, "distance"), Some(5.0), "the gap shows, the copies stay");
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(30.0));
+        apply(&mut ws, Source::Step(step), "distance_type.0", json!("spacing"));
+        assert_eq!(card_value(&ws, step, "distance.0"), Some(5.0), "the gap shows, the copies stay");
+        // On the running tool, each direction by itself.
+        let mut ws = linear_scene();
+        for (key, v) in [("distance_type.1", json!("total")), ("distance.1", json!(30.0)), ("count.1", json!(4)), ("count.1", json!(7))] {
+            apply(&mut ws, Source::Options, key, v);
+        }
+        let d = linear_tool(&ws).dirs;
+        assert_eq!((d[1].distance, d[1].count, d[1].gap()), (30.0, 7, 5.0));
+        assert_eq!((d[0], d[2]), (super::super::tools::LinearDir::OFF, super::super::tools::LinearDir::OFF));
     }
 
     #[test]
