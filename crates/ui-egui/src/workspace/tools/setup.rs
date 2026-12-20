@@ -1242,6 +1242,7 @@ impl PatternTool {
                 total: false,
                 result: "new",
                 count_field: false,
+                step: None,
             }),
             None => {
                 let (frame, pivot, _) = selected_curves_center(s)?;
@@ -1256,6 +1257,7 @@ impl PatternTool {
                     total: false,
                     result: "new",
                     count_field: false,
+                    step: None,
                 })
             }
         }
@@ -1267,6 +1269,9 @@ impl PatternTool {
         let mut v = json!({ "direction": [d.x, d.y, d.z], "spacing": spacing, "count": self.count });
         if self.result != "new" && !self.items.is_empty() {
             v["result"] = json!(self.result);
+        }
+        if self.total {
+            v["distance_type"] = json!("total");
         }
         with_items(&mut v, &self.items);
         ("pattern", v)

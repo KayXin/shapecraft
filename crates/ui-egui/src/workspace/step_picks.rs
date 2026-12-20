@@ -76,6 +76,7 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         Slot { label: "Faces", noun: "face", key: "faces", held: Held::Faces, optional: true },
     ];
     const MOVED: &[Slot] = &[ITEMS];
+    const LINEAR: &[Slot] = &[slot("Bodies", "body", "items", Held::Bodies)];
     const ALIGN: &[Slot] = &[
         slot("Face to Align", "item", "from", Held::Target { bodies: false }),
         slot("Align To", "item", "to", Held::Target { bodies: false }),
@@ -105,7 +106,8 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         "mirror" => MIRROR,
         "rotate" => ABOUT,
         "pattern_circular" => CIRCULAR,
-        "translate" | "scale" | "pattern" | "split_body" => MOVED,
+        "pattern" => LINEAR,
+        "translate" | "scale" | "split_body" => MOVED,
         "align" => ALIGN,
         "project_edge" => PROJECT,
         "wrap_emboss" => WRAP,

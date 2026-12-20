@@ -82,7 +82,7 @@ impl Workspace {
             _ => return None,
         };
         let pulled = match &self.tool {
-            Tool::Pattern(t) => t.spacing.abs() > 1e-9,
+            Tool::Pattern(t) => t.step.is_none() && t.spacing.abs() > 1e-9,
             Tool::CircularPattern(t) => t.step.is_none() && t.turn.is_some() && t.total_angle(t.angle).abs() > 1e-6,
             _ => false,
         };

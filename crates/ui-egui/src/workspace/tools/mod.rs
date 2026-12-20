@@ -988,6 +988,8 @@ pub struct PatternTool {
     pub result: &'static str,
     /// The value box is on Quantity (Tab or a click on its pill), not on the spacing.
     pub count_field: bool,
+    /// A History step opened on the canvas (see ExtrudeTool::step).
+    pub step: Option<(usize, usize)>,
 }
 
 /// The most copies a pattern takes (the original counts), as the pattern commands allow.
@@ -2018,12 +2020,13 @@ impl Tool {
             Tool::Fillet(t) => t.step,
             Tool::Shell(t) => t.step,
             Tool::CircularPattern(t) => t.step,
+            Tool::Pattern(t) => t.step,
             _ => None,
         }
     }
 
     /// The History step this tool has open and the parameters a pull changes it with (its distance or draft, a
-    /// fillet's size, a shell's thickness, a circular pattern's settings).
+    /// fillet's size, a shell's thickness, a pattern's settings).
     pub fn step_edit(&self) -> Option<(usize, serde_json::Value)> {
         let (step, _) = self.opened_step()?;
         let params = match self {
@@ -2031,6 +2034,7 @@ impl Tool {
             Tool::Fillet(t) => fillet_request(t, t.radius).1,
             Tool::Shell(t) => t.request(t.thickness).1,
             Tool::CircularPattern(t) => t.request(t.angle)?.1,
+            Tool::Pattern(t) => t.request(t.spacing).1,
             _ => return None,
         };
         Some((step, params))

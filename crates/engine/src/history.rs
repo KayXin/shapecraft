@@ -72,7 +72,7 @@ pub const FEATURES: &[Feature] = &[
     Feature { command: "align", name: "Align", fields: &[] },
     Feature {
         command: "pattern",
-        name: "Linear Pattern",
+        name: "Pattern - Linear",
         fields: &[f("count", "Count", Count, 2.0), f("spacing", "Spacing", Length, 10.0)],
     },
     Feature {

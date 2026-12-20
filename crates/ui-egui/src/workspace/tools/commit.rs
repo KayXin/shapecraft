@@ -222,7 +222,12 @@ impl Workspace {
                 if let Some(v) = typed {
                     t.spacing = v;
                 }
-                if t.spacing.abs() > 1e-9 {
+                if t.step.is_some() {
+                    // A History step opened on the canvas: what changed goes into the step, and its tool stays.
+                    t.dragging = None;
+                    self.tool = Tool::Pattern(t);
+                    crate::workspace::step_card::sync_linear_step(self);
+                } else if t.spacing.abs() > 1e-9 {
                     let (id, params) = t.request(t.spacing);
                     if self.run(id, params).is_some() {
                         self.tool = Tool::Idle;
