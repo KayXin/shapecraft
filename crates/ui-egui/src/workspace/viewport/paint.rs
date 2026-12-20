@@ -513,6 +513,16 @@ pub(in crate::workspace) fn value_pills(ctx: &egui::Context) -> Vec<(Rect, Strin
     ctx.data(|d| d.get_temp::<Vec<(Rect, String)>>(egui::Id::unique("sc-value-pills"))).unwrap_or_default()
 }
 
+/// Where Pattern - Linear's pills were last drawn, by direction: its Distance Type, distance and quantity. `None`
+/// for a direction that shows none.
+pub(in crate::workspace) fn pattern_pills(ctx: &egui::Context) -> [Option<[Rect; 3]>; 3] {
+    ctx.data(|d| d.get_temp(egui::Id::unique("sc-pattern-pills"))).unwrap_or_default()
+}
+
+pub(super) fn set_pattern_pills(ctx: &egui::Context, pills: [Option<[Rect; 3]>; 3]) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sc-pattern-pills"), pills));
+}
+
 /// How the value box shows this frame.
 #[derive(Clone, Debug, Default)]
 pub(in crate::workspace) struct FieldState {

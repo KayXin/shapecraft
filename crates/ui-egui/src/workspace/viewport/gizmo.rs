@@ -7,7 +7,7 @@ use shapecraft_doc::Pick;
 
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, GizmoFrame, Handle, Tool};
+use crate::workspace::tools::{AXES, GizmoFrame, Handle, PatternTool, Tool};
 
 /// Below this |cos| between a handle's axis and the view, its arc or tab is edge-on (about 80° and more).
 pub(super) const EDGE_ON: f64 = 0.17;
@@ -111,6 +111,41 @@ impl Workspace {
             }
         }
         best.map(|(_, h)| h)
+    }
+
+    /// A linear pattern direction's distance as shown: what is being typed into the active one counts.
+    pub(super) fn pattern_distance(&self, t: &PatternTool, k: usize) -> f64 {
+        let typed = self.numeric.as_deref().filter(|_| !t.count_field && k == t.active.min(2));
+        typed.and_then(|text| self.eval_typed(text)).or(t.dirs.get(k).map(|d| d.distance)).unwrap_or(0.0)
+    }
+
+    /// A linear pattern's arrows as drawn, base then tip: a pulled one sits out at its distance, and pulled to the
+    /// far side it points the way it went.
+    pub(super) fn pattern_arrows(&self, t: &PatternTool) -> [Option<[Pos2; 2]>; 3] {
+        let mut arrows = [None; 3];
+        let Some(center) = self.to_screen(t.pivot) else { return arrows };
+        for (h, pts) in self.gizmo_shapes(t.pivot, t.frame) {
+            let (Handle::Arrow(a), [p0, p1]) = (h, pts.as_slice()) else { continue };
+            let (Some(slot), Some(axis)) = (arrows.get_mut(a), t.frame.axes.get(a)) else { continue };
+            let live = self.pattern_distance(t, a);
+            let shift = match self.to_screen(t.pivot + *axis * live) {
+                Some(end) if live.abs() > 1e-9 => end - center,
+                _ => egui::Vec2::ZERO,
+            };
+            let (mut p0, mut p1) = (*p0, *p1);
+            if !t.on_curves() && shift.dot(p1 - p0) < 0.0 {
+                (p0, p1) = (center - (p0 - center), center - (p1 - center));
+            }
+            *slot = Some([p0 + shift, p1 + shift]);
+        }
+        arrows
+    }
+
+    /// The arrow of a linear pattern under `p`, where it is drawn.
+    pub(super) fn pattern_hit(&self, t: &PatternTool, p: Pos2) -> Option<usize> {
+        let near = |a: &[Pos2; 2]| Some(seg_dist(to_d(p), to_d(a[0]), to_d(a[1])).0).filter(|d| *d < 10.0);
+        let hits = self.pattern_arrows(t).into_iter().enumerate().filter_map(|(k, a)| Some((near(a.as_ref()?)?, k)));
+        hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, k)| k)
     }
 
     /// The Move gizmo's hover preview, as observed: at rest, an arrow or turning arrow under the pointer shows its
@@ -261,7 +296,7 @@ impl Workspace {
                 }
             }
             Tool::Pattern(t) => {
-                let Some(Handle::Arrow(a)) = self.gizmo_hit(t.pivot, t.frame, c) else { return false };
+                let Some(a) = self.pattern_hit(t, c) else { return false };
                 if let Tool::Pattern(t) = &mut self.tool {
                     t.activate(a);
                 }

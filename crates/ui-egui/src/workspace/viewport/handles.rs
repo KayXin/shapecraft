@@ -11,7 +11,7 @@ use super::paint::arrow_outline;
 use super::paint::pill_number;
 use super::snap::{seg_dist, to_d};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{DRAFT_MAX, Handle, RevolveTool, Target, Tool};
+use crate::workspace::tools::{DRAFT_MAX, RevolveTool, Target, Tool};
 
 /// How far along Section View's arrow its flip button sits, in points.
 pub(super) const SECTION_FLIP: f32 = 92.0;
@@ -184,11 +184,32 @@ impl Workspace {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let (pivot, frame) = (t.pivot, t.frame);
         // Where the button went down: a quick pull is well past the arrow by the time it counts as a drag (#96).
+        // The dot moves the gizmo while the tool runs on bodies or faces; an opened step's stays where it is.
+        let free = t.step.is_none() && !t.on_curves();
         if resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
-            && let Some(Handle::Arrow(a)) = self.gizmo_hit(pivot, frame, p)
         {
-            self.pull_pattern_arrow(a, p);
+            if free && self.near_dot(pivot, p) {
+                self.take_pattern_value();
+                if let Tool::Pattern(t) = &mut self.tool {
+                    t.relocating = true;
+                }
+            } else if let Some(a) = self.pattern_hit(t, p) {
+                self.pull_pattern_arrow(a, p);
+            }
+        }
+        if matches!(&self.tool, Tool::Pattern(t) if t.relocating) {
+            // The arrows keep to their axes wherever the dot lands.
+            let target = pointer.and_then(|p| self.center_target(p));
+            if let Tool::Pattern(t) = &mut self.tool {
+                if let Some((at, _)) = target {
+                    t.pivot = at;
+                }
+                if resp.drag_stopped() {
+                    (t.relocating, t.relocated) = (false, true);
+                }
+            }
+            return;
         }
         let Tool::Pattern(t) = &self.tool else { return };
         let (Some((p0, v0)), Some(p)) = (t.dragging, pointer) else { return };

@@ -16,6 +16,9 @@ use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
 use crate::workspace::tools::{FilletTool, Handle, Tool};
 
+/// How much longer than its pills a linear pattern's dashed line is before they sit on it, in pixels.
+const PATTERN_PILL_ROOM: f32 = 60.0;
+
 impl Workspace {
     /// Dimension labels, handles and the value box, drawn in screen space over the 3D view.
     pub(super) fn draw_annotations(&self, ui: &Ui) {
@@ -685,93 +688,94 @@ impl Workspace {
             }
         }
         if let Tool::Pattern(t) = &self.tool {
-            // As observed (324–326): plain white arrows (no rings or tabs). Pulling one moves it out to the spacing,
-            // blue, with a dashed dimension back to the start, and the pills run on along the axis.
-            // Typed text belongs to the spacing, or to Quantity once Tab (or a click on it) moved there.
+            // Plain white arrows (no rings or tabs), the active direction's blue. A pulled one sits out at its
+            // distance with a dashed dimension back to the start; its pills run along its axis.
+            // Typed text belongs to the active direction's distance, or to its Quantity once Tab (or a click on it)
+            // moved there.
             let (typed, typed_count) = if t.count_field { (None, typed) } else { (typed, None) };
-            let (axis, dir) = (t.active.min(2), t.dirs[t.active.min(2)]);
-            let spacing = typed.and_then(|t| self.eval_typed(t)).unwrap_or(dir.distance);
-            let pulled = spacing.abs() > 1e-9 || t.dragging.is_some();
-            let hover = self.cursor.and_then(|c| self.gizmo_hit(t.pivot, t.frame, c));
-            let shift = |a: usize| -> egui::Vec2 {
-                match (self.to_screen(t.pivot), self.to_screen(t.pivot + t.frame.axes[a] * spacing)) {
-                    (Some(c0), Some(c1)) if a == axis && pulled => c1 - c0,
-                    _ => egui::Vec2::ZERO,
-                }
-            };
-            let mut tip_dir = None;
-            for (h, pts) in self.gizmo_shapes(t.pivot, t.frame) {
-                let Handle::Arrow(a) = h else { continue };
-                let [p0, p1] = pts.as_slice() else { continue };
-                let (p0, p1) = (*p0 + shift(a), *p1 + shift(a));
-                let fill = handle_look::tone(hover == Some(h), a == axis && pulled);
-                let dir = (p1 - p0).normalized();
+            let (active, curves) = (t.active.min(2), t.on_curves());
+            let live = |k: usize| self.pattern_distance(t, k);
+            let out = |k: usize| live(k).abs() > 1e-9 || k == active && t.dragging.is_some();
+            let hover = self.cursor.and_then(|c| self.pattern_hit(t, c));
+            let center = self.to_screen(t.pivot);
+            // Each arrow's tip, the way it points and its base.
+            let mut tips = [None; 3];
+            for ((a, arrow), tip) in self.pattern_arrows(t).into_iter().enumerate().zip(&mut tips) {
+                let Some([p0, p1]) = arrow else { continue };
+                // Sketch curves have one direction: its arrow turns blue with the pull.
+                let fill = handle_look::tone(hover == Some(a), a == active && (!curves || out(a)));
                 handle_look::arrow(&painter, p0, p1, fill);
-                if a == axis && pulled {
-                    tip_dir = Some((p1, dir, p0));
-                }
+                *tip = Some((p1, (p1 - p0).normalized(), p0));
             }
-            if let Some(c) = self.to_screen(t.pivot) {
+            let mut pills = [None; 3];
+            if let Some(c) = center {
                 handle_look::center(&painter, c, handle_look::dot(), None);
-                let many = crate::i18n::tr("Quantity");
-                let quantity = match typed_count {
-                    Some(n) => format!("{many}  {n}"),
-                    None => format!("{many}  {}×", dir.count),
-                };
-                let count_pill = ui.scope_id().with("pattern-count-pill");
-                let kind = format!("{} ⌄", crate::i18n::tr(if dir.total { "Total" } else { "Spacing" }));
-                let kind = kind.as_str();
-                let value = typed.map(str::to_string).unwrap_or_else(|| format_length(spacing.abs(), units));
-                match tip_dir {
-                    Some((tip, dir, base)) => {
-                        let ink = Color32::from_white_alpha(235);
-                        let lp = vec2(-dir.y, dir.x);
-                        let (a, b) = (c + dir * 10.0, base - dir * 6.0);
-                        if (b - a).dot(dir) > 12.0 {
-                            painter.add(egui::Shape::dashed_line(&[a, b], Stroke::new(1.3, ink), 5.0, 4.0));
-                            for (q, d) in [(a, -dir), (b, dir)] {
-                                painter.add(egui::Shape::convex_polygon(
-                                    vec![q, q - d * 10.0 + lp * 4.0, q - d * 10.0 - lp * 4.0],
-                                    ink,
-                                    Stroke::NONE,
-                                ));
-                            }
+                for (k, d) in t.dirs.iter().enumerate() {
+                    if k != active && !d.makes_copies() {
+                        continue;
+                    }
+                    let Some((tip, dir, base)) = tips[k] else { continue };
+                    let (typed, typed_count) = if k == active { (typed, typed_count) } else { (None, None) };
+                    let many = if curves { format!("{}  ", crate::i18n::tr("Quantity")) } else { String::new() };
+                    let quantity = match typed_count {
+                        Some(n) => format!("{many}{n}"),
+                        None => format!("{many}{}×", d.count),
+                    };
+                    let kind = format!("{} ⌄", crate::i18n::tr(if d.total { "Total" } else { "Spacing" }));
+                    let kind = kind.as_str();
+                    let value = typed.map(str::to_string).unwrap_or_else(|| format_length(live(k).abs(), units));
+                    let on = k == active;
+                    if curves && !out(k) {
+                        // Curves before the pull: the Distance Type and Quantity under the dot.
+                        let y = c.y + 70.0;
+                        let r0 = axis_pill(&painter, pos2(c.x - 40.0, y), vec2(1.0, 0.0), kind, false);
+                        // Its own field (Tab or a click), not a spacing value.
+                        let r2 = axis_pill_ex(&painter, pos2(c.x + 40.0, y), vec2(1.0, 0.0), &quantity, true, false);
+                        pills[k] = Some([r0, Rect::NOTHING, r2]);
+                        continue;
+                    }
+                    let ink = Color32::from_white_alpha(235);
+                    let lp = vec2(-dir.y, dir.x);
+                    let (a, b) = (c + dir * 10.0, base - dir * 6.0);
+                    let lead = (b - a).dot(dir);
+                    let lined = d.count > 1 && lead > 12.0;
+                    if lined {
+                        painter.add(egui::Shape::dashed_line(&[a, b], Stroke::new(1.3, ink), 5.0, 4.0));
+                        for (q, way) in [(a, -dir), (b, dir)] {
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![q, q - way * 10.0 + lp * 4.0, q - way * 10.0 - lp * 4.0],
+                                ink,
+                                Stroke::NONE,
+                            ));
                         }
-                        let mut at = tip + dir * 34.0;
-                        // All of it stays where it can be clicked: not under a column or past the window's edge (#96).
-                        let row: f32 =
-                            [kind, value.as_str(), quantity.as_str()].iter().map(|t| super::paint::pill_half(t) * 2.0 + 6.0).sum();
-                        let badges = 12.0 + 23.0 * self.badges().len() as f32;
-                        at += super::paint::keep_row_in(self.reachable(), at, at + dir * (row + badges), tip);
-                        for (i, (text, blue)) in [(kind, false), (value.as_str(), true), (quantity.as_str(), false)].into_iter().enumerate()
-                        {
-                            let half = super::paint::pill_half(text);
-                            at += dir * half;
-                            // The blue edge marks the field being typed into; the spacing stays clickable.
-                            let r = match i {
-                                2 => axis_pill_ex(&painter, at, dir, text, t.count_field, false),
-                                _ => axis_pill_ex(&painter, at, dir, text, blue && !t.count_field, blue),
-                            };
-                            if i == 0 {
-                                ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("pattern-kind-pill"), r));
-                            }
-                            if i == 2 {
-                                ui.ctx().data_mut(|d| d.insert_temp(count_pill, r));
-                            }
-                            at += dir * (half + 6.0);
-                        }
+                    }
+                    let row: f32 = [kind, value.as_str(), quantity.as_str()].iter().map(|t| super::paint::pill_half(t) * 2.0 + 6.0).sum();
+                    // On the dashed line, in its middle, when it is long enough to hold them; else out past the arrow.
+                    let mut at =
+                        if lined && lead >= row + PATTERN_PILL_ROOM { a + dir * ((lead - row + 6.0) / 2.0) } else { tip + dir * 18.0 };
+                    // All of it stays where it can be clicked: not under a column or past the window's edge (#96).
+                    let badges = if on { 12.0 + 23.0 * self.badges().len() as f32 } else { 0.0 };
+                    at += super::paint::keep_row_in(self.reachable(), at, at + dir * (row + badges), tip);
+                    let mut rects = [Rect::NOTHING; 3];
+                    for (i, text) in [kind, value.as_str(), quantity.as_str()].into_iter().enumerate() {
+                        let half = super::paint::pill_half(text);
+                        at += dir * half;
+                        // The blue edge marks the field being typed into; the active distance stays clickable.
+                        rects[i] = match i {
+                            1 => axis_pill_ex(&painter, at, dir, text, on && !t.count_field, on),
+                            2 => axis_pill_ex(&painter, at, dir, text, on && t.count_field, false),
+                            _ => axis_pill_ex(&painter, at, dir, text, false, false),
+                        };
+                        at += dir * (half + 6.0);
+                    }
+                    pills[k] = Some(rects);
+                    // The one Result badge goes with the active direction.
+                    if on {
                         crate::workspace::badges::paint_row(self, ui, &painter, at + dir * 6.0, dir);
                     }
-                    None => {
-                        let y = c.y + 70.0;
-                        let r = axis_pill(&painter, pos2(c.x - 40.0, y), vec2(1.0, 0.0), kind, false);
-                        ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("pattern-kind-pill"), r));
-                        // Its own field (Tab or a click), not a spacing value.
-                        let r = axis_pill_ex(&painter, pos2(c.x + 40.0, y), vec2(1.0, 0.0), &quantity, true, false);
-                        ui.ctx().data_mut(|d| d.insert_temp(count_pill, r));
-                    }
                 }
             }
+            super::paint::set_pattern_pills(ui.ctx(), pills);
         }
         // Loft's Result badge sits at its last profile's middle, Sweep's at its profile's.
         let profiles: Vec<shapecraft_doc::Pick> = match &self.tool {

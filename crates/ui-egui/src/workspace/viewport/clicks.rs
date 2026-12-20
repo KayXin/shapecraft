@@ -103,9 +103,12 @@ impl Workspace {
         if self.badge_click(ui, c) {
             return;
         }
+        // A pill of another direction of a linear pattern makes that direction the active one.
+        if self.other_direction_pill_click(ui, c) {
+            return;
+        }
         // A pattern's Quantity pill opens its own field with the count, selected (#6).
-        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_))
-            && let Some(qr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-count-pill")))
+        if let Some(qr) = self.pattern_pill(ui, 2)
             && qr.expand(3.0).contains(c)
         {
             self.open_pattern_count();
@@ -141,11 +144,8 @@ impl Workspace {
             return;
         }
         // A pattern's open field takes its value with a click anywhere else, and that's all the click does.
-        let on_pill = |id: &str| {
-            let r = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with(id)));
-            r.is_some_and(|r| r.expand(2.0).contains(c))
-        };
-        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) && self.numeric.is_some() && !on_pill("pattern-kind-pill") {
+        let on_kind = self.pattern_pill(ui, 0).is_some_and(|r| r.expand(2.0).contains(c));
+        if matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) && self.numeric.is_some() && !on_kind {
             if self.typed_ok() {
                 self.take_pattern_value();
             }
@@ -228,8 +228,7 @@ impl Workspace {
             return;
         }
         // Linear Pattern's "Spacing ⌄" / "Total ⌄" pill opens its Distance Type menu.
-        if matches!(self.tool, Tool::Pattern(_))
-            && let Some(pr) = ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-kind-pill")))
+        if let Some(pr) = self.pattern_pill(ui, 0)
             && pr.expand(2.0).contains(c)
         {
             self.distance_menu = if self.distance_menu.is_some() { None } else { Some(pos2(pr.right() + 10.0, pr.center().y)) };
@@ -827,6 +826,57 @@ impl Workspace {
             return Some(true);
         }
         (t.axis.is_some() && near(t.axis_at)).then_some(false)
+    }
+
+    /// A running pattern's pill: its Distance Type (0, linear only) or its Quantity (2). A linear pattern's are the
+    /// active direction's.
+    fn pattern_pill(&self, ui: &Ui, i: usize) -> Option<Rect> {
+        match &self.tool {
+            Tool::Pattern(t) => super::paint::pattern_pills(ui.ctx())[t.active.min(2)].and_then(|r| r.get(i).copied()),
+            Tool::CircularPattern(_) if i == 2 => ui.ctx().data(|d| d.get_temp::<Rect>(ui.scope_id().with("pattern-count-pill"))),
+            _ => None,
+        }
+    }
+
+    /// A click on a pill of a linear pattern's direction that isn't the active one: what was being typed goes to
+    /// the direction it was for, the clicked one becomes active, and the pill does what the active one's does (its
+    /// distance or quantity opens in the value field, selected; its Distance Type opens the list).
+    fn other_direction_pill_click(&mut self, ui: &Ui, c: Pos2) -> bool {
+        let Tool::Pattern(t) = &self.tool else { return false };
+        let active = t.active.min(2);
+        let pills = super::paint::pattern_pills(ui.ctx());
+        let hit = pills.iter().enumerate().filter(|(k, _)| *k != active).find_map(|(k, rects)| {
+            let rects = rects.as_ref()?;
+            let i = rects.iter().position(|r| r.expand(3.0).contains(c))?;
+            Some((k, i, rects[i]))
+        });
+        let Some((k, i, rect)) = hit else { return false };
+        // A value that doesn't work keeps its field open, and the click does nothing else.
+        if self.numeric.is_some() && !self.typed_ok() {
+            return true;
+        }
+        self.take_pattern_value();
+        let units = self.session.doc.units;
+        let Tool::Pattern(t) = &mut self.tool else { return false };
+        t.activate(k);
+        let distance = t.dirs[k].distance;
+        match i {
+            0 => {
+                self.distance_menu = Some(pos2(rect.right() + 10.0, rect.center().y));
+                self.popup_opened_at = self.now;
+            }
+            1 => {
+                self.numeric = super::paint::pill_number(&shapecraft_doc::format_length(distance.abs(), units));
+                self.numeric_fresh = self.numeric.is_some();
+                self.numpad_at = Some(c);
+            }
+            _ => {
+                self.open_pattern_count();
+                self.numpad_at = Some(c);
+            }
+        }
+        self.preview = None;
+        true
     }
 
     fn click_at(&mut self, c: Pos2, shift: bool) {
@@ -1744,6 +1794,9 @@ impl Workspace {
                                 active: t.active,
                                 result: t.result,
                                 let_go: t.items,
+                                // A dot that was dragged stays where it was put.
+                                pivot: if t.relocated { t.pivot } else { n.pivot },
+                                relocated: t.relocated,
                                 ..n
                             });
                             self.preview = None;
@@ -5974,5 +6027,254 @@ mod circular_axis_click_tests {
         let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert!(t.faces.is_some() && t.turn.is_none());
         assert_eq!(ws.circular_shapes(t).len(), 3);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod linear_pattern_canvas_tests {
+    use std::sync::Arc;
+
+    use egui::{Event, Pos2, Rect};
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use crate::workspace::tools::{LinearDir, PatternTool, Tool};
+    use crate::workspace::viewport::paint::pattern_pills;
+    use crate::workspace::{ToolKind, Workspace};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn press(ctx: &egui::Context, ws: &mut Workspace, at: Pos2) {
+        frame(ctx, ws, vec![Event::PointerMoved(at)]);
+        frame(ctx, ws, vec![button(at, true)]);
+        frame(ctx, ws, vec![button(at, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    fn drag(ctx: &egui::Context, ws: &mut Workspace, from: Pos2, to: Pos2) {
+        frame(ctx, ws, vec![Event::PointerMoved(from)]);
+        frame(ctx, ws, vec![button(from, true)]);
+        for k in 1..=8 {
+            frame(ctx, ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+        }
+        frame(ctx, ws, vec![button(to, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    fn tool(ws: &mut Workspace) -> &mut PatternTool {
+        match &mut ws.tool {
+            Tool::Pattern(t) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A 10 mm cube standing on the origin, picked and seen from above at an angle.
+    fn cube() -> (Workspace, egui::Context) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Grid");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        s.selection = vec![Pick::Body { body: s.doc.bodies[0].id }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        (ws.camera.target, ws.camera.distance) = (DVec3::new(0.0, 0.0, 5.0), 160.0);
+        (ws.camera.yaw, ws.camera.pitch) = (30f64.to_radians(), 50f64.to_radians());
+        (ws, ctx)
+    }
+
+    /// Pattern - Linear running on the cube.
+    fn running() -> (Workspace, egui::Context) {
+        let (mut ws, ctx) = cube();
+        ws.start_tool(ToolKind::Pattern);
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    /// X pulled to 3 × 20 mm and Y to 2 × 30 mm, Y the active one; X's pills (kind, value, quantity).
+    fn two_pulled() -> (Workspace, egui::Context, [Rect; 3]) {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 3, total: false };
+        t.dirs[1] = LinearDir { distance: 30.0, count: 2, total: false };
+        t.active = 1;
+        frame(&ctx, &mut ws, Vec::new());
+        let pills = pattern_pills(&ctx);
+        assert!(pills[1].is_some() && pills[2].is_none(), "{pills:?}");
+        (ws, ctx, pills[0].unwrap())
+    }
+
+    #[test]
+    fn a_click_on_another_directions_value_pill_activates_it() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (0, false));
+        assert_eq!(ws.numeric.as_deref(), Some("20"));
+        assert!(ws.numeric_fresh);
+    }
+
+    #[test]
+    fn a_click_on_another_directions_pill_takes_what_was_typed() {
+        let (mut ws, ctx, x) = two_pulled();
+        ws.numeric = Some("45".into());
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!((tool(&mut ws).dirs[1].distance, tool(&mut ws).active), (45.0, 0));
+        assert_eq!(ws.numeric.as_deref(), Some("20"));
+    }
+
+    #[test]
+    fn a_click_on_another_directions_pill_keeps_a_value_that_does_not_work() {
+        let (mut ws, ctx, x) = two_pulled();
+        ws.numeric = Some("4 +".into());
+        press(&ctx, &mut ws, x[1].center());
+        assert_eq!(ws.numeric.as_deref(), Some("4 +"));
+        assert!(ws.numeric_error.is_some());
+        assert_eq!((tool(&mut ws).dirs[1].distance, tool(&mut ws).active), (30.0, 1));
+    }
+
+    #[test]
+    fn a_click_on_another_directions_quantity_pill_opens_its_count() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[2].center());
+        assert_eq!((tool(&mut ws).active, tool(&mut ws).count_field), (0, true));
+        assert_eq!(ws.numeric.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_click_on_another_directions_kind_pill_opens_its_menu() {
+        let (mut ws, ctx, x) = two_pulled();
+        press(&ctx, &mut ws, x[0].center());
+        assert_eq!(tool(&mut ws).active, 0);
+        assert!(ws.distance_menu.is_some());
+    }
+
+    /// Before any pull the active direction shows its pills, the others only their arrows.
+    #[test]
+    fn a_fresh_tool_shows_only_the_active_directions_pills() {
+        let (_, ctx) = running();
+        let pills = pattern_pills(&ctx);
+        assert!(pills[0].is_some() && pills[1].is_none() && pills[2].is_none(), "{pills:?}");
+    }
+
+    /// A Subtract over two directions: a see-through copy for every cell of the grid but the original's.
+    #[test]
+    fn see_through_copies_fill_the_whole_grid() {
+        use shapecraft_render::Overlay;
+        let (mut ws, _) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 2, total: false };
+        t.dirs[1] = LinearDir { distance: 30.0, count: 3, total: false };
+        t.result = "subtract";
+        let fills = ws.overlays().iter().filter(|o| matches!(o, Overlay::Fill { .. })).count();
+        assert_eq!(fills, 5);
+    }
+
+    #[test]
+    fn the_dot_drags_the_gizmo_and_stays_put_after() {
+        let (mut ws, ctx) = running();
+        let top = DVec3::new(0.0, 0.0, 10.0);
+        let pivot = tool(&mut ws).pivot;
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(top).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot.distance(top) < 1e-6 && t.relocated && !t.relocating, "{t:?}");
+        // A face in place of the body, then another beside it: the dot stays where it was put.
+        for face in [DVec3::new(0.0, -5.0, 5.0), DVec3::new(5.0, 0.0, 5.0)] {
+            let c = ws.to_screen(face).unwrap();
+            ws.click_at(c, false);
+            let t = tool(&mut ws);
+            assert!(t.faces.is_some() && t.pivot.distance(top) < 1e-6 && t.relocated, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_opened_steps_dot_does_not_drag() {
+        let (mut ws, ctx) = cube();
+        let body = ws.session.doc.bodies[0].id.0;
+        ws.session.execute("pattern", &json!({"items": [body], "direction": [1, 0, 0], "spacing": 20, "count": 2})).unwrap();
+        ws.session.selection.clear();
+        ws.open_history_step(ws.session.all_steps().len() - 1);
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        let pivot = tool(&mut ws).pivot;
+        assert!(tool(&mut ws).step.is_some());
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(DVec3::new(0.0, 0.0, 10.0)).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot == pivot && !t.relocated && !t.relocating, "{t:?}");
+    }
+
+    /// X out at `distance` with Y the active one; the middle of X's arrow at rest and as drawn.
+    fn x_out(distance: f64) -> (Workspace, egui::Context, Pos2, Pos2) {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance, count: 3, total: false };
+        t.active = 1;
+        let (pivot, frame) = (t.pivot, t.frame);
+        frame_(&ctx, &mut ws);
+        let rest = (ws.gizmo_shapes(pivot, frame).into_iter())
+            .find_map(|(h, pts)| (h == crate::workspace::tools::Handle::Arrow(0)).then(|| pts[0] + (pts[1] - pts[0]) / 2.0))
+            .unwrap();
+        let (dot, end) = (ws.to_screen(pivot).unwrap(), ws.to_screen(pivot + DVec3::X * distance).unwrap());
+        // Pulled to the far side it points the other way from the dot.
+        let toward = ws.toward_viewer(DVec3::X) * distance.signum();
+        let drawn = if toward > 0.0 { rest } else { dot - (rest - dot) } + (end - dot);
+        assert!(drawn.distance(rest) > 40.0, "{drawn:?} {rest:?}");
+        (ws, ctx, rest, drawn)
+    }
+
+    fn frame_(ctx: &egui::Context, ws: &mut Workspace) {
+        frame(ctx, ws, Vec::new());
+    }
+
+    #[test]
+    fn a_pulled_arrow_is_taken_hold_of_where_it_is_drawn() {
+        for distance in [20.0, -20.0] {
+            let (mut ws, ctx, rest, drawn) = x_out(distance);
+            let along = (drawn - rest).normalized() * 30.0;
+            drag(&ctx, &mut ws, rest, rest + along);
+            let t = tool(&mut ws);
+            assert_eq!((t.active, t.dirs[0].distance), (1, distance), "its old spot by the dot takes no hold");
+            let (mut ws, ctx, _, drawn) = x_out(distance);
+            drag(&ctx, &mut ws, drawn, drawn + along);
+            let t = tool(&mut ws);
+            assert_eq!(t.active, 0);
+            assert!(t.dirs[0].distance.abs() > distance.abs() + 1.0, "{:?}", t.dirs[0]);
+            assert_eq!(t.dirs[0].distance.signum(), distance.signum());
+            // A click there makes it the active one; a click on its old spot doesn't.
+            let (mut ws, ctx, rest, drawn) = x_out(distance);
+            press(&ctx, &mut ws, rest);
+            assert_eq!(tool(&mut ws).active, 1);
+            press(&ctx, &mut ws, drawn);
+            assert_eq!(tool(&mut ws).active, 0);
+        }
+    }
+
+    #[test]
+    fn the_dot_still_drags_after_a_pull() {
+        let (mut ws, ctx) = running();
+        let t = tool(&mut ws);
+        t.dirs[0] = LinearDir { distance: 20.0, count: 3, total: false };
+        let dirs = t.dirs;
+        let top = DVec3::new(0.0, 0.0, 10.0);
+        let pivot = tool(&mut ws).pivot;
+        let (dot, to) = (ws.to_screen(pivot).unwrap(), ws.to_screen(top).unwrap());
+        drag(&ctx, &mut ws, dot, to);
+        let t = tool(&mut ws);
+        assert!(t.pivot.distance(top) < 1e-6 && t.relocated, "{t:?}");
+        assert_eq!(t.dirs, dirs);
     }
 }
