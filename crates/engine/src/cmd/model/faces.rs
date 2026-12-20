@@ -745,6 +745,19 @@ pub(super) fn project_edge(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "body": body.0 }))
 }
 
+/// Turns a straight or round edge of a body about an axis by `degrees`: the faces round it follow. A zero angle
+/// changes nothing. The selection is left alone.
+pub(super) fn turn_edge(s: &mut Session, body: ItemId, edge: u32, axis: shapecraft_kernel::Axis, degrees: f64) -> Result<()> {
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    if degrees.abs() < 1e-9 {
+        return Ok(());
+    }
+    let rot = glam::DMat3::from_axis_angle(axis.dir.normalize(), degrees.to_radians());
+    let turned = s.kernel.map_edge(&b.shape, edge, rot, axis.origin - rot * axis.origin)?;
+    set_body_shape(s, body, turned)?;
+    Ok(())
+}
+
 /// Moves a straight edge of a body: each flat face beside it turns about its far side to meet the moved edge (a face
 /// the move stays within just stretches). Refused for round edges or faces that aren't flat.
 pub(super) fn move_edge(s: &mut Session, p: &Params) -> Result<Value> {
@@ -764,14 +777,10 @@ pub(super) fn move_edge(s: &mut Session, p: &Params) -> Result<Value> {
         if !origin.is_finite() || !axis.is_finite() || axis.length() < 1e-12 || !angle.is_finite() {
             return Err(EngineError::BadParams("a turn needs a finite origin, axis and angle".into()));
         }
-        let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-        if angle.abs() < 1e-9 {
-            return Ok(json!({ "body": body.0 }));
+        turn_edge(s, body, edge, shapecraft_kernel::Axis::new(origin, axis.normalize()), angle)?;
+        if angle.abs() >= 1e-9 {
+            s.selection.clear();
         }
-        let rot = glam::DMat3::from_axis_angle(axis.normalize(), angle.to_radians());
-        let turned = s.kernel.map_edge(&b.shape, edge, rot, origin - rot * origin)?;
-        set_body_shape(s, body, turned)?;
-        s.selection.clear();
         return Ok(json!({ "body": body.0 }));
     }
     let by = p.vec3("by")?;
@@ -868,13 +877,6 @@ pub(super) fn move_faces(s: &mut Session, p: &Params) -> Result<Value> {
 
 /// [`move_faces`] on one body's faces.
 fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Result<Value> {
-    let faces = faces.to_vec();
-    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    let count = s.kernel.face_count(&b.shape)?;
-    if let Some(f) = faces.iter().find(|f| **f >= count) {
-        return Err(EngineError::BadParams(format!("body {} has no face {f}", body.0)));
-    }
-    let shape = b.shape.clone();
     let by = if p.has("by") { p.vec3("by")? } else { DVec3::ZERO };
     let turn = if p.has("angle") {
         let (origin, dir, angle) = (p.vec3("origin")?, p.vec3("axis")?, p.f64("angle")?);
@@ -885,6 +887,25 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
     } else {
         None
     };
+    shift_faces(s, body, faces, by, turn, p.bool_or("copy", false))
+}
+
+/// Slides and/or turns (`turn`: axis and angle in radians) the given faces of a body: the faces are turned, then slid by `by`.
+/// With `copy` the faces stay and a second set goes to the new place.
+pub(super) fn shift_faces(
+    s: &mut Session,
+    body: ItemId,
+    faces: &[u32],
+    by: DVec3,
+    turn: Option<(shapecraft_kernel::Axis, f64)>,
+    copy: bool,
+) -> Result<Value> {
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let count = s.kernel.face_count(&b.shape)?;
+    if let Some(f) = faces.iter().find(|f| **f >= count) {
+        return Err(EngineError::BadParams(format!("body {} has no face {f}", body.0)));
+    }
+    let shape = b.shape.clone();
     if !by.is_finite() {
         return Err(EngineError::BadParams("by must be finite".into()));
     }
@@ -897,14 +918,13 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
         let (sin, cos) = angle.sin_cos();
         v * cos + d.cross(v) * sin + d * d.dot(v) * (1.0 - cos)
     };
-    let marks: Vec<Mark> = face_marks(b, &faces)
+    let marks: Vec<Mark> = face_marks(b, faces)
         .into_iter()
         .map(|(p, n)| match turn {
             Some(t) => (t.0.origin + spin(p - t.0.origin, t) + by, spin(n, t)),
             None => (p + by, n),
         })
         .collect();
-    let copy = p.bool_or("copy", false);
     // Flat faces on one plane turned about an axis lying in that plane (a face about one of its own edges): the
     // faces tilt onto the turned plane, neighbours following.
     if let Some((axis, angle)) = turn
@@ -913,7 +933,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
     {
         let mut plane = None;
         let mut coplanar = true;
-        for &f in &faces {
+        for &f in faces {
             match (s.kernel.face_plane(&shape, f)?, plane) {
                 (Some(fp), None) => plane = Some((fp.origin, fp.normal.normalize_or_zero())),
                 (Some(fp), Some((o, n))) if fp.normal.normalize_or_zero().dot(n) > 1.0 - 1e-9 && (fp.origin - o).dot(n).abs() < 1e-6 => {}
@@ -928,7 +948,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
             // Rodrigues: n turned by `angle` about d.
             let (sin, cos) = angle.sin_cos();
             let turned = n * cos + d.cross(n) * sin + d * d.dot(n) * (1.0 - cos);
-            if let Ok(Some(moved)) = fit_faces_to_plane(s, &shape, &faces, axis.origin, turned) {
+            if let Ok(Some(moved)) = fit_faces_to_plane(s, &shape, faces, axis.origin, turned) {
                 return moved_faces(s, body, &marks, moved);
             }
         }
@@ -937,7 +957,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
     if turn.is_none() && !copy {
         let mut normal = None;
         let mut flat = true;
-        for &f in &faces {
+        for &f in faces {
             match s.kernel.face_plane(&shape, f)? {
                 Some(fp) if normal.is_none_or(|n: DVec3| n.dot(fp.normal) > 1.0 - 1e-9) => normal = Some(fp.normal),
                 _ => flat = false,
@@ -945,7 +965,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
         }
         if let Some(n) = normal.filter(|_| flat)
             && by.normalize().dot(n).abs() > 1.0 - 1e-9
-            && let Ok(moved) = s.kernel.offset_faces(&shape, &faces, by.dot(n))
+            && let Ok(moved) = s.kernel.offset_faces(&shape, faces, by.dot(n))
         {
             return moved_faces(s, body, &marks, moved);
         }
@@ -953,7 +973,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
     // Slid any other way: the faces go along and the faces around them tilt or bend to meet them, as observed.
     if turn.is_none()
         && !copy
-        && let Ok(moved) = s.kernel.reshape_faces(&shape, &faces, by)
+        && let Ok(moved) = s.kernel.reshape_faces(&shape, faces, by)
     {
         return moved_faces(s, body, &marks, moved);
     }
@@ -967,7 +987,7 @@ fn move_faces_of(s: &mut Session, p: &Params, body: ItemId, faces: &[u32]) -> Re
         }
         Ok(out)
     };
-    let FaceFeature { without, added, cut } = face_feature(s, &shape, &faces, copy)?;
+    let FaceFeature { without, added, cut } = face_feature(s, &shape, faces, copy)?;
     let volume = |s: &Session, sh: &Shape| s.kernel.mass_props(sh).map(|m| m.volume).unwrap_or(0.0);
     let tiny = 1e-9 * volume(s, &shape).abs().max(1.0);
     let mut out = if copy { shape } else { without };
