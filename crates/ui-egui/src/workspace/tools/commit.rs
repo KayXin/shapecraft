@@ -361,6 +361,7 @@ impl Workspace {
                     && self.run(id, params).is_some()
                 {
                     self.tool = Tool::Idle;
+                    self.session.selection.clear();
                 }
             }
             Tool::RotateAxis(mut t) => {

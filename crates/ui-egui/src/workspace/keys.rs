@@ -912,6 +912,23 @@ mod tests {
         assert!(v.get("items").is_none() && v.get("result").is_none(), "{v}");
     }
 
+    /// A Circular Pattern that was made leaves nothing picked.
+    #[test]
+    fn a_made_circular_pattern_leaves_nothing_picked() {
+        let mut ws = patterning();
+        ws.start_tool(super::super::toolbar::ToolKind::CircularPattern);
+        let Tool::CircularPattern(t) = &ws.tool else { panic!() };
+        let body = t.items[0];
+        let n = ws.session.kernel.edge_count(&ws.session.doc.body(body).unwrap().shape).unwrap();
+        let mut t = t.clone();
+        assert!((0..n).any(|e| t.set_about(&ws.session, tools::CircularAxis::Topo(Pick::Edge { body, edge: e }))));
+        ws.tool = Tool::CircularPattern(t);
+        assert!(!ws.session.selection.is_empty());
+        ws.commit_tool();
+        assert!(matches!(ws.tool, Tool::Idle), "the pattern was made: {:?}", ws.tool);
+        assert!(ws.session.selection.is_empty(), "{:?}", ws.session.selection);
+    }
+
     /// Spacing is logged with the step, with the whole spread as the angle.
     #[test]
     fn spacing_is_logged_with_the_pattern() {
