@@ -16,12 +16,6 @@ pub(super) const STEP: f64 = 5.0;
 /// How far from the dot the handle stands, in pixels: where the Move gizmo's turning arrows are.
 const RADIUS: f64 = 58.0;
 
-/// The most triangles the see-through copies of a running pattern are drawn with; past it each copy is its box.
-const COPY_TRIS: usize = 200_000;
-/// A box's sides and edges by corner (bit 0: x, bit 1: y, bit 2: z; set = the high end).
-const BOX_SIDES: [[usize; 4]; 6] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
-const BOX_EDGES: [[usize; 2]; 12] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-
 impl Workspace {
     pub(super) fn near_dot(&self, pivot: DVec3, c: Pos2) -> bool {
         self.to_screen(pivot).is_some_and(|s| (s - c).length() < 9.0)
@@ -267,88 +261,12 @@ impl Workspace {
 
     /// The turn of each copy of a pulled pattern, as the command spreads them: a full circle shared by all, a part
     /// of one ending on the last copy.
-    fn circular_turns(t: &CircularPatternTool) -> Vec<glam::DQuat> {
+    pub(super) fn circular_turns(t: &CircularPatternTool) -> Vec<glam::DQuat> {
         let Some((axis, _)) = t.turn else { return Vec::new() };
         let total = t.total_angle(t.angle);
         let n = t.count.max(2);
         let step = if (total.abs() - 360.0).abs() < 1e-9 { total / f64::from(n) } else { total / f64::from(n - 1) };
         (1..n).map(|i| glam::DQuat::from_axis_angle(axis, (step * f64::from(i)).to_radians())).collect()
-    }
-
-    /// Where a copy turned by `q` has the point `p` of a body whose box is centred on `center`.
-    fn circular_put(t: &CircularPatternTool, q: glam::DQuat, center: DVec3, p: DVec3) -> DVec3 {
-        if t.uniform { p + t.pivot + q * (center - t.pivot) - center } else { t.pivot + q * (p - t.pivot) }
-    }
-
-    /// The other visible bodies a copy of the running circular pattern would reach, going by their boxes.
-    pub(in crate::workspace) fn circular_reached(&self, t: &CircularPatternTool) -> Vec<ItemId> {
-        let boxed =
-            |b: &shapecraft_doc::Body| b.mesh.bounds().map(|(lo, hi)| (DVec3::from(lo.map(f64::from)), DVec3::from(hi.map(f64::from))));
-        let bodies = &self.session.doc.bodies;
-        let turns = Self::circular_turns(t);
-        let mut copies = Vec::new();
-        for (lo, hi) in bodies.iter().filter(|b| t.items.contains(&b.id)).filter_map(boxed) {
-            let center = (lo + hi) / 2.0;
-            for q in &turns {
-                let corners = (0..8).map(|k| {
-                    let pick = |bit: u32, l: f64, h: f64| if k >> bit & 1 == 0 { l } else { h };
-                    Self::circular_put(t, *q, center, DVec3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z)))
-                });
-                copies.push(corners.fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(a, b), c| (a.min(c), b.max(c))));
-            }
-        }
-        bodies
-            .iter()
-            .filter(|b| b.visible && !t.items.contains(&b.id))
-            .filter(|b| boxed(b).is_some_and(|(lo, hi)| copies.iter().any(|(a, b)| lo.cmple(*b).all() && a.cmple(hi).all())))
-            .map(|b| b.id)
-            .collect()
-    }
-
-    /// A running pattern of bodies, pulled, set to Subtract or Intersect: the copies are drawn see-through over
-    /// the result in the colour given (red for what is taken away).
-    pub(in crate::workspace) fn circular_tinted(&self) -> Option<(&CircularPatternTool, shapecraft_render::Rgba)> {
-        let Tool::CircularPattern(t) = &self.tool else { return None };
-        let color = match t.result {
-            "subtract" => shapecraft_render::Rgba::hex(0xd92027),
-            "intersect" => shapecraft_render::Rgba::hex(0xc9a989),
-            _ => return None,
-        };
-        (t.step.is_none() && t.turn.is_some() && !t.items.is_empty() && t.total_angle(t.angle).abs() > 1e-6).then_some((t, color))
-    }
-
-    pub(super) fn circular_copy_overlays(&self, out: &mut Vec<shapecraft_render::Overlay>) {
-        use shapecraft_render::Overlay;
-        let Some((t, color)) = self.circular_tinted() else { return };
-        let to = |p: &[f32; 3]| DVec3::from(p.map(f64::from));
-        let turns = Self::circular_turns(t);
-        let patterned = || self.session.doc.bodies.iter().filter(|b| t.items.contains(&b.id));
-        // ponytail: past the budget every copy is drawn as its box, since the copies are built again each frame;
-        // keep the built copies per tool state if heavy bodies need their real shape here.
-        let boxes = patterned().map(|b| b.mesh.indices.len() / 3).sum::<usize>().saturating_mul(turns.len()) > COPY_TRIS;
-        for b in patterned() {
-            let Some((lo, hi)) = b.mesh.bounds() else { continue };
-            let (lo, hi) = (to(&lo), to(&hi));
-            let center = (lo + hi) / 2.0;
-            let (tris, lines): (Vec<[DVec3; 3]>, Vec<[DVec3; 2]>) = if boxes {
-                let c = |k: usize| DVec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), hi, lo);
-                (
-                    BOX_SIDES.iter().flat_map(|[i, j, k, l]| [[c(*i), c(*j), c(*k)], [c(*i), c(*k), c(*l)]]).collect(),
-                    BOX_EDGES.iter().map(|[i, j]| [c(*i), c(*j)]).collect(),
-                )
-            } else {
-                let corner = |i: &u32| b.mesh.positions.get(*i as usize).map(to);
-                (
-                    b.mesh.indices.as_chunks::<3>().0.iter().filter_map(|[i, j, k]| Some([corner(i)?, corner(j)?, corner(k)?])).collect(),
-                    b.mesh.edges.iter().flat_map(|line| line.windows(2).map(|w| [to(&w[0]), to(&w[1])])).collect(),
-                )
-            };
-            for q in &turns {
-                let put = |p: DVec3| Self::circular_put(t, *q, center, p);
-                out.push(Overlay::Fill { tris: tris.iter().map(|tri| tri.map(put)).collect(), color: color.with_alpha(40) });
-                out.extend(lines.iter().map(|[a, b]| Overlay::Line { a: put(*a), b: put(*b), color: color.with_alpha(150), width: 1.0 }));
-            }
-        }
     }
 
     pub(super) fn draw_circular(&self, ui: &Ui, painter: &egui::Painter, t: &CircularPatternTool, typed: Option<&str>) {

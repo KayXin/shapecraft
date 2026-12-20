@@ -230,8 +230,13 @@ impl Workspace {
                     out.push((Badge::Result, Face::Icon(RESULTS[i].2)));
                 }
             }
-            // After the pull, the pattern's Result badge follows its quantity.
-            Tool::Pattern(t) if t.spacing.abs() > 1e-9 || self.numeric.is_some() => {
+            // After the pull, as for Pattern - Circular: new bodies unless a copy reaches another body; only then is
+            // there a Result to choose (one chosen stays on show).
+            Tool::Pattern(t)
+                if !t.items.is_empty()
+                    && (t.spacing.abs() > 1e-9 || self.numeric.is_some())
+                    && (t.result != "new" || !self.pattern_reached().is_empty()) =>
+            {
                 if let Some(i) = self.badge_current(Badge::Result) {
                     out.push((Badge::Result, Face::Icon(RESULTS[i].2)));
                 }
@@ -268,7 +273,7 @@ impl Workspace {
                 // New bodies unless a copy reaches another body: only then is there a Result to choose (one chosen
                 // stays on show). An opened step's copies are in the model already, so it always shows.
                 if !t.items.is_empty()
-                    && (t.result != "new" || t.step.is_some() || !self.circular_reached(t).is_empty())
+                    && (t.result != "new" || t.step.is_some() || !self.pattern_reached().is_empty())
                     && let Some(i) = self.badge_current(Badge::Result)
                 {
                     out.push((Badge::Result, Face::Icon(RESULTS[i].2)));

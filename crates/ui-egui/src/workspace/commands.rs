@@ -435,9 +435,9 @@ impl Workspace {
             }
             _ => std::borrow::Cow::Borrowed(base),
         };
-        // A circular pattern set to Intersect keeps the bodies it works on, whole and see-through, around the pieces
-        // left of them.
-        let base = match preview.filter(|_| show_uncut && self.circular_tinted().is_some_and(|(t, _)| t.result == "intersect")) {
+        // A pattern set to Intersect keeps the bodies it works on, whole and see-through, around the pieces left of
+        // them.
+        let base = match preview.filter(|_| show_uncut && self.pattern_tinted().is_some_and(|(r, _)| r == "intersect")) {
             Some(pieces) => {
                 let mut d = base.into_owned();
                 for old in &self.session.doc.bodies {

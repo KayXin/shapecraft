@@ -5605,6 +5605,110 @@ mod circular_axis_click_tests {
         assert_eq!(fills, vec![12; 499]);
     }
 
+    /// A 4 × 4 block at the origin with Pattern - Linear pulled 10 mm along X, one copy (x 8..12); `post` puts a
+    /// 20 × 20 post at x 10..30, which the copy reaches halfway.
+    fn lane_pattern(post: bool) -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Lane");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 4, "width": 4, "height": 10})).unwrap();
+        let block = s.doc.bodies[0].id;
+        if post {
+            s.execute("primitive", &json!({"kind": "box", "at": [20, 0, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        }
+        s.selection = vec![Pick::Body { body: block }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.view_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.axis, t.spacing, t.count) = (0, 10.0, 2);
+        ws
+    }
+
+    /// As for Pattern - Circular: Subtract and Intersect show their result under the copy drawn see-through, red for
+    /// what is taken away; Intersect keeps the post whole and see-through around the piece left.
+    #[test]
+    fn a_running_linear_subtract_or_intersect_shows_its_result_under_see_through_copies() {
+        use shapecraft_render::Overlay;
+        let fills = |ws: &Workspace| -> Vec<shapecraft_render::Rgba> {
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { color, .. } = o { Some(*color) } else { None }).collect()
+        };
+        let mut seen = Vec::new();
+        for result in ["new", "union", "subtract", "intersect"] {
+            let mut ws = lane_pattern(true);
+            let post = ws.session.doc.bodies[1].id;
+            let whole = ws.session.doc.bodies[1].mesh.positions.len();
+            let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            t.result = result;
+            ws.update_preview();
+            assert!(ws.has_live_preview(), "{result}");
+            let shown = ws.shown_doc().body(post).map(|b| b.mesh.positions.len());
+            let piece = ws.shown_doc().body(post).and_then(|b| b.mesh.bounds()).map(|(lo, hi)| hi[0] - lo[0]);
+            let tints = ws.split_tints();
+            let tint = tints.iter().find(|(id, _)| *id == post).map(|(_, c)| c.3);
+            let was = Workspace::before_id(post);
+            let ghost = ws.shown_doc().body(was).map(|b| b.mesh.positions.len());
+            let ghost_tint = tints.iter().find(|(id, _)| *id == was).map(|(_, c)| c.3);
+            let fills = fills(&ws);
+            match result {
+                "new" => assert!(shown == Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                "union" => assert!(shown != Some(whole) && fills.is_empty() && tint.is_none(), "{result}"),
+                _ => {
+                    assert_eq!(fills.len(), 1, "{result}: one per copy");
+                    assert!(fills[0].3 <= 45, "{result}: see-through, {:?}", fills[0]);
+                    if result == "intersect" {
+                        assert_eq!(ghost, Some(whole), "the post whole around its piece");
+                        assert!(piece.is_some_and(|w| w < 5.0), "the piece left is narrow: {piece:?}");
+                        assert!(ghost_tint.is_some_and(|a| a < 100) && tint.is_some(), "{ghost_tint:?} {tint:?}");
+                    } else {
+                        assert_ne!(shown, Some(whole), "the cut shows");
+                        assert!(ghost.is_none() && tint.is_none(), "{ghost:?} {tint:?}");
+                    }
+                    seen.push(fills[0]);
+                }
+            }
+        }
+        assert!(seen[0].0 > 180 && seen[0].1 < 60 && seen[0].2 < 60, "subtract is red: {:?}", seen[0]);
+        assert_ne!(seen[0], seen[1]);
+    }
+
+    /// A body too heavy to draw every copy of: each see-through copy is its box, 12 triangles.
+    #[test]
+    fn a_heavy_linear_patterns_see_through_copies_are_boxes() {
+        use shapecraft_render::Overlay;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Heavy");
+        s.execute("primitive", &json!({"kind": "sphere", "at": [0, 0, 0], "diameter": 4})).unwrap();
+        let ball = s.doc.bodies[0].id;
+        s.selection = vec![Pick::Body { body: ball }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.axis, t.spacing, t.count, t.result) = (0, 10.0, 500, "subtract");
+        let fills: Vec<usize> =
+            ws.overlays().iter().filter_map(|o| if let Overlay::Fill { tris, .. } = o { Some(tris.len()) } else { None }).collect();
+        assert_eq!(fills, vec![12; 499]);
+    }
+
+    /// Result shows once a copy reaches another body, or once a Result other than New Body is chosen; never for curves.
+    #[test]
+    fn a_linear_patterns_result_badge_shows_once_a_copy_reaches_a_body() {
+        let result = |ws: &Workspace| ws.badges().iter().any(|(b, _)| *b == crate::workspace::badges::Badge::Result);
+        assert!(!result(&lane_pattern(false)), "nothing reached");
+        assert!(result(&lane_pattern(true)), "the post is reached");
+        let mut ws = lane_pattern(false);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.result = "union";
+        assert!(result(&ws), "a Result chosen stays on show");
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Curve");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [10, 10], "radius": 3})).unwrap();
+        let sketch = s.doc.sketches[0].id;
+        s.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(ToolKind::Pattern);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.spacing = 20.0;
+        assert!(!result(&ws), "curves have no Result");
+    }
+
     /// A Union pattern's History step, open: the patterned block in the step's green, the copies much fainter.
     #[test]
     fn a_union_patterns_copies_are_drawn_faint() {
