@@ -227,6 +227,8 @@ impl Workspace {
             Tool::Extrude(t) => t.dragging.is_some() || t.drafting.is_some(),
             Tool::Fillet(t) => t.dragging.is_some() || t.two.as_ref().is_some_and(|w| w.dragging.is_some()),
             Tool::Shell(t) => t.dragging.is_some(),
+            Tool::Pattern(t) => t.dragging.is_some(),
+            Tool::CircularPattern(t) => t.dragging.is_some(),
             _ => false,
         };
         if self.tool.opened_step().is_some() && !held {

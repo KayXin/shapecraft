@@ -1328,10 +1328,10 @@ impl PatternTool {
         self.active = k;
     }
 
-    /// One direction in the command's older form, along the frame's axis: sketch curves, a frame turned off the
-    /// world axes, and an opened History step take this.
+    /// One direction in the command's older form, along the frame's axis: sketch curves and a frame turned off
+    /// the world axes take this.
     fn single(&self) -> bool {
-        self.on_curves() || self.step.is_some() || self.frame.axes != GizmoFrame::WORLD.axes
+        self.on_curves() || self.frame.axes != GizmoFrame::WORLD.axes
     }
 
     /// The command for the pattern as it stands, with `pulled` as the active direction's distance.

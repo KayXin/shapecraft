@@ -1273,6 +1273,20 @@ fn a_grid_count_a_hair_off_a_whole_number_is_that_number() {
 }
 
 #[test]
+fn a_grid_direction_with_no_distance_adds_nothing() {
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "directions": grid((5.0, 3), (0.0, 4), (0.0, 1))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!(has_centre(&s, [6.0, 1.0, 1.0]) && has_centre(&s, [11.0, 1.0, 1.0]), "{:?}", centres(&s));
+    // Its quantity doesn't count toward the most a pattern makes.
+    let mut s = session();
+    let cube = cube_2(&mut s);
+    s.execute("pattern", &json!({"items": [cube], "directions": grid((5.0, 5), (5.0, 100), (0.0, 500))})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 500);
+}
+
+#[test]
 fn grid_counts_are_checked() {
     let one = json!({"distance": 0, "count": 1});
     let x = |entry: serde_json::Value| json!([entry, one, one]);
@@ -1283,7 +1297,7 @@ fn grid_counts_are_checked() {
         (grid((5.0, 501), (0.0, 1), (0.0, 1)), Some("each direction's quantity must be 1 to 500")),
         (x(json!({"distance": 5, "count": 2.5})), Some("each direction's quantity must be 1 to 500")),
         (x(json!({"distance": 5, "count": -2})), Some("each direction's quantity must be 1 to 500")),
-        (grid((0.0, 2), (0.0, 1), (0.0, 1)), Some("set a distance for a direction with more than one copy")),
+        (grid((0.0, 2), (0.0, 1), (0.0, 1)), Some("more than one copy")),
         (x(json!({"distance": f64::NAN, "count": 2})), Some("'distance'")),
         (x(json!({"distance": "1 / 0", "count": 2})), Some("'distance'")),
         (x(json!({"count": 2})), Some("'distance'")),

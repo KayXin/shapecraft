@@ -1134,9 +1134,8 @@ fn linear_steps(s: &Session, p: &Params) -> Result<Vec<(DVec3, usize)>> {
         let distance = e.f64("distance")?;
         let total = is_total(&e)?;
         let gap = if total && count > 1 { distance / (count - 1) as f64 } else { distance };
-        if count > 1 && gap.abs() < 1e-9 {
-            return Err(EngineError::BadParams("set a distance for a direction with more than one copy".into()));
-        }
+        // With no distance its copies would sit on the original: it adds nothing, whatever its quantity.
+        let count = if gap.abs() < 1e-9 { 1 } else { count };
         steps.push((axis * gap, count));
         cells *= count;
     }
