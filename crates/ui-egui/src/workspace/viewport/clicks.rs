@@ -5661,7 +5661,6 @@ mod align_stage_tests {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod circular_axis_click_tests {
     use super::*;
-    use crate::workspace::tools::CircularAxis;
     use std::sync::Arc;
 
     /// A Ø40 × 30 cylinder with a rib on its +X side, Pattern - Circular started on the rib's faces: (workspace,
