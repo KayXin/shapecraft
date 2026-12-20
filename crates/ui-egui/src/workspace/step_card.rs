@@ -192,10 +192,10 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
-        Tool::Pattern(t) if !t.items.is_empty() => (
+        Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",
             // Found when the pattern is made.
-            linear_rows(t.items.len(), t.total, t.spacing, i64::from(t.count), t.result, 0),
+            linear_rows(t.items.len(), t.faces.as_ref().map_or(0, |f| f.1.len()), t.total, t.spacing, i64::from(t.count), t.result, 0),
         ),
         Tool::CircularPattern(t) if !t.items.is_empty() || t.faces.is_some() => (
             "Pattern - Circular",
@@ -221,11 +221,13 @@ const ORIENTATION_KINDS: &[(&str, &str, bool)] = &[("Uniform", "uniform", true),
 
 const DISTANCE_TYPES: &[(&str, &str, bool)] = &[("Spacing", "spacing", true), ("Total", "total", true)];
 
-/// The settings of a linear pattern of bodies, as plain values (the running tool's card and a pattern step's card
-/// both list them): what is patterned and its Result first, then the distance and how many.
-fn linear_rows(bodies: usize, total: bool, distance: f64, count: i64, result: &str, targets: usize) -> Vec<Row> {
-    let mut rows = vec![Row::Picks("Bodies", "body", bodies)];
-    rows.extend(result_rows(result, targets));
+/// The settings of a linear pattern of bodies or faces, as plain values (the running tool's card and a pattern step's
+/// card both list them): what is patterned and its Result (bodies only) first, then the distance and how many.
+fn linear_rows(bodies: usize, faces: usize, total: bool, distance: f64, count: i64, result: &str, targets: usize) -> Vec<Row> {
+    let mut rows = vec![Row::Picks("Bodies", "body", bodies), Row::Picks("Faces", "face", faces)];
+    if faces == 0 {
+        rows.extend(result_rows(result, targets));
+    }
     rows.extend([
         Row::Choice("Distance Type", "distance_type", DISTANCE_TYPES[usize::from(total)].0, DISTANCE_TYPES),
         Row::Number("Distance", "distance", FieldKind::Length, distance, None),
@@ -940,9 +942,10 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         return Some((step.label.clone(), thread_rows(&step_thread(ws, i)?), String::new()));
     }
     if let Some(p) = step_linear(ws, i) {
-        let bodies = step_picks::slots(&step.kind).iter().map(|s| step_picks::picks(step, s).len()).sum();
+        let picked =
+            |label: &str| step_picks::slots(&step.kind).iter().find(|s| s.label == label).map_or(0, |s| step_picks::picks(step, s).len());
         let targets = cut_list(ws, i).map_or(0, |l| l.len());
-        let rows = linear_rows(bodies, p.total, p.shown(), i64::from(p.count), p.result, targets);
+        let rows = linear_rows(picked("Bodies"), picked("Faces"), p.total, p.shown(), i64::from(p.count), p.result, targets);
         return Some((step.label.clone(), rows, String::new()));
     }
     if step.kind == "pattern_circular" {
@@ -1689,9 +1692,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         }
         if matches!(tool, Tool::Pattern(_)) {
             ws.tool = tool;
-            if row == 0 {
-                linear_drop(ws, k);
-            }
+            linear_drop(ws, row, k);
             return;
         }
         match (&mut tool, row) {
@@ -1729,17 +1730,21 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     }
 }
 
-/// The × on a running Pattern - Linear card's Bodies chip: that body lets go and the other settings stay. The last
-/// body stays, as a click on it on the canvas keeps it.
-fn linear_drop(ws: &mut Workspace, k: usize) {
+/// The × on a running Pattern - Linear card's Bodies (row 0) or Faces (1) chip: that body or face lets go and the
+/// other settings stay. The last one stays, as a click on it on the canvas keeps it.
+fn linear_drop(ws: &mut Workspace, row: usize, k: usize) {
     let Tool::Pattern(t) = &ws.tool else { return };
-    if t.items.len() < 2 || k >= t.items.len() {
+    let mut picks: Vec<shapecraft_doc::Pick> = match (&t.faces, row) {
+        (Some((body, faces)), 1) => faces.iter().map(|&face| shapecraft_doc::Pick::Face { body: *body, face }).collect(),
+        (None, 0) => t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect(),
+        _ => return,
+    };
+    if picks.len() < 2 || k >= picks.len() {
         return;
     }
-    let mut items = t.items.clone();
-    items.remove(k);
+    picks.remove(k);
     let mut base = ws.session.fork();
-    base.selection = items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect();
+    base.selection = picks;
     let Some(n) = super::tools::PatternTool::from_selection(&base) else { return };
     let n = super::tools::PatternTool {
         frame: t.frame,
@@ -2618,7 +2623,7 @@ fn circular_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
     circular_base(ws, i);
 }
 
-/// The opened linear pattern step's tool: on the model before the step, its bodies picked, its arrow along the step's
+/// The opened linear pattern step's tool: on the model before the step, its bodies or faces picked, its arrow along the step's
 /// direction (a world axis when it is one), the distance as the card shows it.
 fn linear_step_tool(ws: &mut Workspace, i: usize) {
     let (Some(p), Some(doc)) = (step_linear(ws, i), ws.session.model_before_rebuilt(i)) else { return };
@@ -2627,7 +2632,7 @@ fn linear_step_tool(ws: &mut Workspace, i: usize) {
     let mut base = ws.session.fork();
     base.doc = doc;
     base.selection = step_picks::slots(&h.kind).iter().flat_map(|s| step_picks::picks(h, s)).collect();
-    let Some(mut t) = super::tools::PatternTool::from_selection(&base).filter(|t| !t.items.is_empty()) else { return };
+    let Some(mut t) = super::tools::PatternTool::from_selection(&base).filter(|t| !t.on_curves()) else { return };
     let world = super::tools::GizmoFrame::WORLD.axes;
     let sign = match world.iter().position(|a| a.cross(p.direction).length() < 1e-9) {
         Some(k) => {
@@ -4208,10 +4213,45 @@ mod cut_tests {
     fn the_linear_pattern_card_lists_every_setting() {
         let mut ws = linear_scene();
         assert_eq!(options_card(&ws).map(|(title, _)| title), Some("Pattern - Linear"));
-        assert_eq!(card_labels(&ws), ["Bodies", "Result", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Result", "Distance Type", "Distance", "Quantity"]);
         let Tool::Pattern(t) = &mut ws.tool else { panic!() };
         t.result = "subtract";
-        assert_eq!(card_labels(&ws), ["Bodies", "Result", "Subtract From", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Result", "Subtract From", "Distance Type", "Distance", "Quantity"]);
+    }
+
+    /// A box with the Pattern - Linear tool started on two of its faces.
+    fn linear_faces_scene() -> Workspace {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Linear faces");
+        s.execute("primitive", &json!({"kind": "box", "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.selection = vec![shapecraft_doc::Pick::Face { body, face: 0 }, shapecraft_doc::Pick::Face { body, face: 1 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.is_some()), "{:?}", ws.tool);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    #[test]
+    fn a_linear_card_of_faces_has_no_result() {
+        let mut ws = linear_faces_scene();
+        assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Distance Type", "Distance", "Quantity"]);
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        t.spacing = 20.0;
+        assert!(!ws.badges().iter().any(|(b, _)| *b == super::super::badges::Badge::Result));
+    }
+
+    #[test]
+    fn the_cross_on_a_linear_face_chip_drops_that_face() {
+        let mut ws = linear_faces_scene();
+        let Tool::Pattern(t) = &mut ws.tool else { panic!() };
+        (t.axis, t.spacing, t.count) = (1, 20.0, 4);
+        linear_drop(&mut ws, 1, 0);
+        let t = linear_tool(&ws);
+        assert_eq!(t.faces.as_ref().map(|f| f.1.clone()), Some(vec![1]));
+        assert_eq!((t.axis, t.spacing, t.count), (1, 20.0, 4));
+        linear_drop(&mut ws, 1, 0);
+        assert_eq!(linear_tool(&ws).faces.as_ref().map(|f| f.1.len()), Some(1));
     }
 
     #[test]
@@ -4825,6 +4865,85 @@ mod cut_tests {
         t.clone()
     }
 
+    fn linear_slot(label: &str) -> Slot {
+        *step_picks::slots("pattern").iter().find(|s| s.label == label).unwrap()
+    }
+
+    /// A 60 x 20 x 10 slab with a 2 x 10 x 3 rib on top at x -21..-19: the session, its body, the rib's faces and
+    /// the slab's volume.
+    fn ribbed_slab() -> (shapecraft_engine::Session, ItemId, Vec<u32>, f64) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Ribbed slab");
+        s.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+        let slab = s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
+        s.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+        let (a, b) = (s.doc.bodies[0].id.0, s.doc.bodies[1].id.0);
+        s.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let v = s.execute("inspect", &json!({})).unwrap().value;
+        let rib: Vec<u32> = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][2].as_f64().is_some_and(|z| z > 10.5))
+            .map(|f| f["face"].as_u64().unwrap() as u32)
+            .collect();
+        assert_eq!(rib.len(), 5);
+        let body = s.doc.bodies[0].id;
+        (s, body, rib, slab)
+    }
+
+    /// The rib repeated twice along X, 10 apart: the workspace and the step.
+    fn rib_row() -> (Workspace, usize, ItemId, Vec<u32>) {
+        let (mut s, body, rib, _) = ribbed_slab();
+        s.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 10, "count": 2})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step, body, rib)
+    }
+
+    #[test]
+    fn a_linear_step_of_faces_lists_its_faces() {
+        let (ws, step, _, rib) = rib_row();
+        assert_eq!(step_labels(&ws, step), ["Bodies", "Faces", "Distance Type", "Distance", "Quantity"]);
+        let h = &ws.session.all_steps()[step];
+        assert_eq!(step_picks::picks(h, &linear_slot("Faces")).len(), rib.len());
+        assert!(step_picks::picks(h, &linear_slot("Bodies")).is_empty());
+    }
+
+    #[test]
+    fn a_linear_step_of_faces_opens_with_its_faces() {
+        let (mut ws, step, body, rib) = rib_row();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = linear_tool(&ws);
+        assert_eq!(t.faces, Some((body, rib)));
+        assert!(t.items.is_empty());
+        assert_eq!(t.step.map(|s| s.0), Some(step));
+        assert_eq!(t.spacing, 10.0);
+    }
+
+    #[test]
+    fn repicking_faces_on_a_linear_step_clears_its_bodies() {
+        let (mut s, body, rib, slab) = ribbed_slab();
+        s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0], "length": 4, "width": 4, "height": 4})).unwrap();
+        let other = s.doc.bodies[1].id;
+        s.execute("pattern", &json!({"items": [other.0], "direction": [1, 0, 0], "spacing": 10, "count": 2, "result": "union"})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_picks::begin(&mut ws, step, linear_slot("Faces"), serde_json::Map::new());
+        for &face in &rib {
+            step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Face { body, face }));
+        }
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert!(ws.session.all_steps()[step].error.is_none(), "{:?}", ws.session.all_steps()[step].error);
+        assert_eq!(p["faces"], json!(rib), "{p}");
+        assert!(p.get("items").is_none() && p.get("result").is_none(), "{p}");
+        let made = ws.session.kernel.mass_props(&ws.session.doc.body(body).unwrap().shape).unwrap().volume;
+        assert!((made - (slab + 2.0 * 60.0)).abs() < 1e-6 * slab, "{made}");
+    }
+
     fn step_labels(ws: &Workspace, step: usize) -> Vec<&'static str> {
         step_rows(ws, step)
             .expect("a card")
@@ -4851,7 +4970,7 @@ mod cut_tests {
         assert_eq!((t.count, t.items.len(), t.spacing), (3, 1, 20.0));
         assert_eq!(t.step.map(|s| s.0), Some(step));
         assert!(t.frame.axes[t.axis].distance(glam::DVec3::X) < 1e-9, "{:?}", t.frame.axes[t.axis]);
-        assert_eq!(step_labels(&ws, step), ["Bodies", "Result", "Distance Type", "Distance", "Quantity"]);
+        assert_eq!(step_labels(&ws, step), ["Bodies", "Faces", "Result", "Distance Type", "Distance", "Quantity"]);
     }
 
     #[test]
@@ -4976,7 +5095,7 @@ mod cut_tests {
         ws.start_tool(crate::workspace::toolbar::ToolKind::Pattern);
         let Tool::Pattern(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
         (t.axis, t.spacing) = (2, 20.0);
-        linear_drop(&mut ws, 0);
+        linear_drop(&mut ws, 0, 0);
         let t = linear_tool(&ws);
         assert_eq!((t.items.len(), t.axis, t.spacing), (1, 2, 20.0));
     }

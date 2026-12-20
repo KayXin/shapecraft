@@ -1464,7 +1464,6 @@ impl CircularPatternTool {
         })
     }
 
-
     /// The selection when it is only faces, all of one body.
     fn picked_faces(s: &Session) -> Option<(ItemId, Vec<u32>)> {
         let mut body = None;

@@ -1713,12 +1713,13 @@ impl Workspace {
                     self.preview = None;
                 }
             }
-            Tool::Pattern(t) if !t.on_curves() => {
+            // An opened step's faces change only through its card's Faces row: the canvas shows the model after it.
+            Tool::Pattern(t) if !t.on_curves() && t.step.is_none() => {
                 let Some((Pick::Face { body, face }, _)) = self.pick_at(c) else { return };
                 // As for Pattern - Circular: with faces picked, a face of their body joins them or leaves; before the
                 // pull the last one leaving leaves nothing picked. With bodies picked, a face before the pull is taken
                 // in their place.
-                let fresh = t.spacing.abs() < 1e-9 && t.step.is_none();
+                let fresh = t.spacing.abs() < 1e-9;
                 // What an earlier click let go of is only for the double-click that follows it.
                 if let Tool::Pattern(now) = &mut self.tool {
                     now.let_go.clear();
@@ -5563,6 +5564,45 @@ mod align_stage_tests {
         }
         click(&mut ws, DVec3::new(25.0, 0.0, 10.0));
         assert_eq!(state(&ws), (Some(step), true, DVec3::new(25.0, 0.0, 10.0)), "the top face's center");
+    }
+
+    /// An opened Linear step of faces, History hidden: a click on another face of the body picks nothing in; its
+    /// faces change only through the card's Faces row.
+    #[test]
+    fn a_click_on_an_opened_linear_faces_step_keeps_its_faces() {
+        let (mut ws, _) = cubes(&[]);
+        ws.session.execute("primitive", &json!({"kind": "box", "length": 60, "width": 20, "height": 10})).unwrap();
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [-20, 0, 10], "length": 2, "width": 10, "height": 3})).unwrap();
+        let (a, b) = (ws.session.doc.bodies[0].id.0, ws.session.doc.bodies[1].id.0);
+        ws.session.execute("union", &json!({"target": a, "tools": [b]})).unwrap();
+        let body = ws.session.doc.bodies[0].id;
+        let v = ws.session.execute("inspect", &json!({})).unwrap().value;
+        let rib: Vec<u32> = v["bodies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["center"][2].as_f64().is_some_and(|z| z > 10.5))
+            .map(|f| f["face"].as_u64().unwrap() as u32)
+            .collect();
+        ws.session.execute("pattern", &json!({"body": body.0, "faces": rib, "direction": [1, 0, 0], "spacing": 10, "count": 2})).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.as_ref().is_some_and(|f| f.1 == rib)), "{:?}", ws.tool.hint());
+        // History hidden: the click reaches the step's tool instead of closing the step.
+        ws.show_history = false;
+        let at = ws.to_screen(DVec3::new(20.0, 0.0, 10.0)).unwrap();
+        ws.click_at(at, false);
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        assert!(matches!(&ws.tool, Tool::Pattern(t) if t.faces.as_ref().is_some_and(|f| f.1 == rib)), "{:?}", ws.tool.hint());
+        let params = &ws.session.all_steps()[step].entries[0].params;
+        assert_eq!(params["faces"], json!(rib), "{params}");
     }
 }
 
