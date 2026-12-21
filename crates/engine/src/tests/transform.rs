@@ -1488,7 +1488,7 @@ fn the_linear_pattern_command_describes_its_directions() {
     }
 }
 
-/// Non-uniform Scale on a tube's round wall, as the reference does it: the outer wall stretched 1.5 along X turns
+/// Non-uniform Scale on a tube's round wall, as observed: the outer wall stretched 1.5 along X turns
 /// into an ellipse 60 × 40 while the hole stays round; the hole's wall stretched 1.2 along X turns oval while the
 /// outside stays round. The height stays.
 #[test]
@@ -1538,7 +1538,7 @@ fn non_uniform_scale_turns_a_round_wall_oval() {
     assert!((bb.max.x - 20.0).abs() < 1e-3 && (bb.max.z - 40.0).abs() < 1e-6, "{bb:?}");
 }
 
-/// A tube's top ring scaled on its own (as the reference does): both rims grow about the ring's middle and both
+/// A tube's top ring scaled on its own (as observed): both rims grow about the ring's middle and both
 /// walls slope to follow; along X only, the ring turns oval and the walls follow it. The ring stays picked.
 #[test]
 fn a_tubes_top_ring_scales() {

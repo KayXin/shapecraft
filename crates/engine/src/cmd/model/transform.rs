@@ -468,7 +468,7 @@ pub(super) fn scale(s: &mut Session, p: &Params) -> Result<Value> {
         let edges = s.kernel.face_edges(&shape, face)?;
         let marks = scaled_marks(b, face, center, factors);
         // A ring (all its edges circles, as a tube's top): the outer rim scales, the holes in it with it, and the
-        // walls beside both follow (as the reference does).
+        // walls beside both follow (as observed).
         let circles: Vec<(u32, f64)> = edges
             .iter()
             .filter_map(|e| match s.kernel.edge_curve(&shape, *e).ok()? {
@@ -623,7 +623,7 @@ fn scale_round_face(s: &mut Session, body: ItemId, face: u32, factors: DVec3, ce
     });
     let cylinder = tr.iter().all(|(_, r)| (r - tr[0].1).abs() < 1e-4 * size);
     if (fv.length() - k).abs() > tol || fu.dot(fv).abs() > tol || fu.dot(dir).abs() > tol || fv.dot(dir).abs() > tol {
-        // Different factors across the axis: a cylinder's wall turns oval (as the reference's Non-uniform Scale does),
+        // Different factors across the axis: a cylinder's wall turns oval (as Non-uniform Scale was observed to do),
         // what's inside it and the faces at its ends staying as they were.
         if !cylinder {
             return Err(EngineError::NotAvailable("a cone's wall scales the same way all round (one factor across its axis)".into()));
