@@ -1681,6 +1681,16 @@ pub struct RotateAxisTool {
     pub step: Option<(usize, usize)>,
     /// Clicks go to To Rotate only (the card's To Rotate row is being picked).
     pub picking_turned: bool,
+    /// The field of the opened step being edited: clicks pick for it, on the model from before the step.
+    pub editing: Option<TurnField>,
+}
+
+/// A field of a Rotate Around Axis step that is picked on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnField {
+    /// To Rotate: what turns.
+    Turned,
+    Axis,
 }
 
 /// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
@@ -1721,17 +1731,22 @@ fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
     bb.0.is_finite().then_some(bb)
 }
 
-/// The bodies, planes, faces and edges picked, each with where its cube badge goes: the middle of a body's top, the
-/// middle of anything else.
+/// Where a pick's cube badge goes: the middle of a body's top, the middle of anything else.
+pub(crate) fn badge_spot(s: &Session, p: Pick) -> Option<DVec3> {
+    let (min, max) = pick_bounds(s, p)?;
+    Some(if matches!(p, Pick::Body { .. }) { top_middle(min, max) } else { (min + max) / 2.0 })
+}
+
+/// The bodies, planes, faces and edges picked, each with where its cube badge goes.
 fn selected_picks(s: &Session) -> Vec<(Pick, DVec3)> {
     let mut picks: Vec<(Pick, DVec3)> = Vec::new();
     for &p in &s.selection {
         if picks.iter().any(|(q, _)| *q == p) {
             continue;
         }
-        let Some((min, max)) = pick_bounds(s, p) else { continue };
-        let at = if matches!(p, Pick::Body { .. }) { top_middle(min, max) } else { (min + max) / 2.0 };
-        picks.push((p, at));
+        if let Some(at) = badge_spot(s, p) {
+            picks.push((p, at));
+        }
     }
     picks
 }
@@ -1763,6 +1778,19 @@ impl RotateAxisTool {
             axis_at: None,
             step: None,
             picking_turned: false,
+            editing: None,
+        }
+    }
+
+    /// Whether `field`'s badges may show: always on the running tool, on an opened step only while it is edited.
+    pub fn shows_badges(&self, field: TurnField) -> bool {
+        self.step.is_none() || self.editing == Some(field)
+    }
+
+    /// The angle starts over, except on an opened step, which keeps its own.
+    fn unturn(&mut self) {
+        if self.step.is_none() {
+            self.angle = 0.0;
         }
     }
 
@@ -1847,7 +1875,7 @@ impl RotateAxisTool {
         if let Some((min, max)) = self.bounds(s) {
             self.center = (min + max) / 2.0;
         }
-        self.angle = 0.0;
+        self.unturn();
         self.dragging = None;
         self.arm_off_axis(s);
     }
@@ -1871,7 +1899,7 @@ impl RotateAxisTool {
     /// The cube badge clicked: what turns lets go, the axis stays.
     pub fn let_go_bodies(&mut self) {
         self.picks.clear();
-        self.angle = 0.0;
+        self.unturn();
         self.dragging = None;
     }
 
@@ -1880,7 +1908,7 @@ impl RotateAxisTool {
         self.about = None;
         self.axis = None;
         self.axis_at = None;
-        self.angle = 0.0;
+        self.unturn();
         self.dragging = None;
     }
 
@@ -1979,7 +2007,7 @@ impl RotateAxisTool {
         self.about = Some(about);
         self.axis = Some((origin, d));
         self.axis_at = Some(origin);
-        self.angle = 0.0;
+        self.unturn();
         if self.has_picks() {
             self.arm_off_axis(s);
         }

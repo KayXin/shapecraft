@@ -398,6 +398,12 @@ impl Workspace {
         self.doc_as_shown(false)
     }
 
+    /// The model from before the opened Rotate Around Axis step, while one of the step's fields is edited: what clicks
+    /// pick from.
+    pub(crate) fn edited_before(&self) -> Option<&shapecraft_engine::Session> {
+        self.card.rotate_before.as_ref().filter(|_| matches!(&self.tool, Tool::RotateAxis(t) if t.editing.is_some()))
+    }
+
     fn doc_as_shown(&self, show_uncut: bool) -> std::borrow::Cow<'_, shapecraft_doc::Document> {
         // The Print workspace shows the bodies posed on the plate (built each frame by print_scene).
         if self.printing
@@ -420,7 +426,8 @@ impl Workspace {
         let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
         // Translate's points snap to the model as it is, never to the items following the pointer.
         let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. }));
-        let base = preview.unwrap_or(&self.session.doc);
+        let before = self.edited_before().filter(|_| !show_uncut).map(|s| &s.doc);
+        let base = before.or(preview).unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
         let base: std::borrow::Cow<'_, shapecraft_doc::Document> = match &self.cut_base {
             Some(before)

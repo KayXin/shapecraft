@@ -14,7 +14,7 @@ use super::paint::{
 use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{FilletTool, Handle, Tool};
+use crate::workspace::tools::{FilletTool, Handle, Tool, TurnField};
 
 /// How much longer than its pills a linear pattern's dashed line is before they sit on it, in pixels.
 const PATTERN_PILL_ROOM: f32 = 60.0;
@@ -377,7 +377,7 @@ impl Workspace {
         }
         // Rotate Around Axis's badges, each from the moment its pick is made: a cube badge per body, face or edge that turns
         // and the target badge on the axis, each staying put while its pick is held; all step aside while the handle is
-        // held.
+        // held. An opened step shows only those of the field being edited.
         if let Tool::RotateAxis(t) = &self.tool
             && !t.curves
             && t.dragging.is_none()
@@ -386,6 +386,7 @@ impl Workspace {
                 body_badge(&painter, c);
             }
             if t.axis.is_some()
+                && t.shows_badges(TurnField::Axis)
                 && let Some(c) = t.axis_at.and_then(|p| self.to_screen(p))
             {
                 target_badge(&painter, c);

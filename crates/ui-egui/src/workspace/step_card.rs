@@ -10,7 +10,7 @@ use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool, TurnField};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -40,8 +40,16 @@ pub struct CardUi {
     circular_base: Option<(usize, Value, Value)>,
     /// The same for an opened linear pattern step.
     linear_base: Option<(usize, Value, Value)>,
-    /// The same for an opened Rotate Around Axis step.
-    rotate_base: Option<(usize, Value, Value)>,
+    /// The same for an opened Rotate Around Axis step, with the model's revision then: what its picks belong to changes
+    /// with the steps before it and with what is hidden.
+    rotate_base: Option<(usize, u64, Value, Value)>,
+    /// The model from before the opened Rotate Around Axis step, which its picks belong to.
+    pub(super) rotate_before: Option<shapecraft_engine::Session>,
+    /// What the opened tool last asked that step to change to. Asked for and still not so, the step can't be that.
+    pub(super) rotate_asked: Option<Value>,
+    /// A face or edge just clicked for that step goes into it at this time ([`super::Workspace::now`]), unless a second
+    /// click takes the whole body first.
+    pub(super) rotate_wait: Option<f64>,
 }
 
 impl CardUi {
@@ -1010,24 +1018,27 @@ fn step_rotate_rows(ws: &Workspace, i: usize, step: &shapecraft_doc::HistoryStep
         Some(ed) => ed.picks.clone(),
         None => step_picks::picks(step, slot),
     };
-    let turned = slots.first().map(picked).unwrap_or_default();
+    let open = if let Tool::RotateAxis(t) = &ws.tool { Some(t).filter(|t| t.step.is_some_and(|(s, _)| s == i)) } else { None };
+    let turned = match open {
+        Some(t) => t.selection(),
+        None => slots.first().map(picked).unwrap_or_default(),
+    };
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
-    let axis = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && slots.get(1) == Some(&ed.slot)) {
-        Some(ed) => match ed.picks.first() {
+    let edited = ws.pick_edit.as_ref().filter(|ed| ed.step == i && slots.get(1) == Some(&ed.slot));
+    let axis = match (open, edited) {
+        (Some(t), _) => t.about.as_ref().map(super::tools::axis_noun),
+        (None, Some(ed)) => match ed.picks.first() {
             Some(a) => Some(axis_noun_of(Some(&step_picks::pick_json(a)))),
             None => ed.line.map(|_| "axis"),
         },
-        None if given("about").is_some() => Some(axis_noun_of(given("about"))),
-        None => (given("origin").is_some() && given("axis").is_some()).then_some("axis"),
+        _ if given("about").is_some() => Some(axis_noun_of(given("about"))),
+        _ => (given("origin").is_some() && given("axis").is_some()).then_some("axis"),
     };
     let field = history::feature("rotate")?.fields.first()?;
     let (mut angle, mut expr) =
         (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string));
     // Its handle held on the canvas: the card shows the pull, as the handle's pill does.
-    if let Tool::RotateAxis(t) = &ws.tool
-        && t.step.is_some_and(|(s, _)| s == i)
-        && t.dragging.is_some()
-    {
+    if let Some(t) = open.filter(|t| t.dragging.is_some()) {
         (angle, expr) = (t.angle, None);
     }
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
@@ -1231,6 +1242,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     sync_circular_step(ws);
     sync_linear_step(ws);
     sync_rotate_step(ws);
+    if !matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some()) {
+        ws.card.rotate_wait = None;
+    }
+    if let Some(at) = ws.card.rotate_wait.filter(|at| *at > ws.now) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at - ws.now));
+    }
     // Show on Tool Start: a card tool that has just started opens its card once.
     // (A tool a pick started counts: the reference lights it as running, s29-010.)
     let tool_name = match &ws.tool {
@@ -1468,7 +1485,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         }
                         _ => None,
                     };
-                    let slot_editing = slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    let axis_editing = *label == "Axis" && matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Axis));
+                    if axis_editing {
+                        beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                    }
+                    let slot_editing =
+                        axis_editing || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
                     // Extrude's To Object and Start Plane: a chip clicked picks again, and a dot beats while picking.
                     let extrude_row = matches!(*label, "To Object" | "Start Plane");
                     let extrude_picking = extrude_row
@@ -1641,8 +1663,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             .map(|s| (*i, *s)),
                         _ => None,
                     };
-                    let editing = slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    let on_canvas = matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Turned));
+                    let editing = on_canvas || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
                     if slot.is_some() {
+                        if on_canvas {
+                            beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        }
                         p.text(
                             pos2(rx, y + 18.0),
                             Align2::RIGHT_CENTER,
@@ -1941,16 +1967,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         target_drop(ws, i, k);
     }
     if let Some((i, slot, k)) = slot_drop {
-        step_picks::drop_one(ws, i, slot, k);
-    }
-    if let Some((i, slot, pick)) = turned_drop {
-        let list = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && ed.slot == slot) {
-            Some(ed) => ed.picks.clone(),
-            None => ws.session.all_steps().get(i).map(|h| step_picks::picks(h, &slot)).unwrap_or_default(),
-        };
-        if let Some(k) = list.iter().position(|p| *p == pick) {
+        if slot.label == "Axis" && rotate_open(ws, i) {
+            rotate_step_axis_off(ws);
+        } else {
             step_picks::drop_one(ws, i, slot, k);
         }
+    }
+    if let Some((i, slot, pick)) = turned_drop {
+        rotate_step_drop(ws, i, slot, pick);
     }
     if let Some((label, k)) = own_drop {
         drop_own(ws, &source, label, k);
@@ -2032,7 +2056,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         toggle_center_picking(ws);
     }
     if let Some((i, slot)) = slot_click {
-        if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
+        if rotate_open(ws, i) {
+            rotate_edit(ws, if slot.label == "Axis" { TurnField::Axis } else { TurnField::Turned });
+        } else if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
             step_picks::end(ws, true);
         } else if ws.pick_edit.is_none() {
             step_picks::begin(ws, i, slot, serde_json::Map::new());
@@ -2150,6 +2176,78 @@ fn rotate_drop(ws: &mut Workspace, pick: Option<Pick>) {
     ws.session.selection = t.selection();
     ws.live_step = None;
     ws.predicted = false;
+    ws.preview = None;
+}
+
+/// Whether step `i` is a Rotate Around Axis one with its tool up on the canvas.
+fn rotate_open(ws: &Workspace, i: usize) -> bool {
+    matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some_and(|(s, _)| s == i))
+}
+
+/// Edit... on a field of an opened Rotate Around Axis step: canvas clicks pick for it, the tool staying up; on the one
+/// being edited (its Done), that ends.
+pub(super) fn rotate_edit(ws: &mut Workspace, field: TurnField) {
+    let Tool::RotateAxis(t) = &ws.tool else { return };
+    if t.step.is_none() {
+        return;
+    }
+    let was = t.editing;
+    if was.is_some() {
+        rotate_edit_end(ws);
+    }
+    if was != Some(field)
+        && let Tool::RotateAxis(t) = &mut ws.tool
+    {
+        t.editing = Some(field);
+        ws.session.selection.clear();
+    }
+}
+
+/// The editing of an opened Rotate Around Axis step's field ends, the step staying open. With nothing picked for it, the
+/// step's own picks come back; so they do when it can't turn those picked.
+pub(super) fn rotate_edit_end(ws: &mut Workspace) {
+    ws.card.rotate_wait = None;
+    let Tool::RotateAxis(t) = &mut ws.tool else { return };
+    t.editing = None;
+    if (!t.has_picks() || t.axis.is_none() || ws.card.rotate_asked.is_some())
+        && let Some((i, _)) = t.step
+    {
+        rotate_refresh(ws, i);
+    }
+}
+
+/// The × on a To Rotate chip of a Rotate Around Axis step's card: the step goes on without that pick. The last one gone,
+/// what turns is picked again.
+pub(super) fn rotate_step_drop(ws: &mut Workspace, i: usize, slot: Slot, pick: Pick) {
+    if rotate_open(ws, i) {
+        let (Some(before), Tool::RotateAxis(t)) = (ws.card.rotate_before.as_ref(), &mut ws.tool) else { return };
+        t.picks.retain(|(p, _)| *p != pick);
+        t.measure(before);
+        if !t.has_picks() {
+            t.editing = Some(TurnField::Turned);
+            ws.session.selection.clear();
+        }
+        ws.card.rotate_wait = None;
+        ws.preview = None;
+        return;
+    }
+    let list = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && ed.slot == slot) {
+        Some(ed) => ed.picks.clone(),
+        None => ws.session.all_steps().get(i).map(|h| step_picks::picks(h, &slot)).unwrap_or_default(),
+    };
+    if let Some(k) = list.iter().position(|p| *p == pick) {
+        step_picks::drop_one(ws, i, slot, k);
+    }
+}
+
+/// The × on the Axis chip of an opened Rotate Around Axis step: its axis lets go and another is picked. The step stays as
+/// it is until then.
+fn rotate_step_axis_off(ws: &mut Workspace) {
+    let Tool::RotateAxis(t) = &mut ws.tool else { return };
+    t.let_go_axis();
+    t.editing = Some(TurnField::Axis);
+    ws.session.selection.clear();
+    ws.card.rotate_wait = None;
     ws.preview = None;
 }
 
@@ -3293,6 +3391,7 @@ fn rotate_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
     let Some(slot) = step_picks::step_slots(h).first() else { return };
     let mut base = ws.session.fork();
     base.doc = doc;
+    shown_as_now(&mut base.doc, &ws.session.doc);
     base.selection = step_picks::picks(h, slot);
     let Some(mut t) = super::tools::RotateAxisTool::from_selection(&base).filter(|t| !t.curves) else { return };
     let point = |k: &str| -> Option<glam::DVec3> {
@@ -3329,7 +3428,26 @@ fn rotate_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
     t.step = Some((i, ws.session.undo_depth()));
     ws.predicted = false;
     ws.tool = Tool::RotateAxis(t);
+    ws.card.rotate_before = Some(base);
     rotate_base(ws, i);
+}
+
+/// Hides and shows what is in `before` as `now` does: only what is on screen can be picked. What `now` hasn't got stays
+/// as it was.
+fn shown_as_now(before: &mut shapecraft_doc::Document, now: &shapecraft_doc::Document) {
+    before.folders.clone_from(&now.folders);
+    for b in &mut before.bodies {
+        b.visible = now.body(b.id).map_or(b.visible, |n| n.visible);
+    }
+    for s in &mut before.sketches {
+        s.visible = now.sketch(s.id).map_or(s.visible, |n| n.visible);
+    }
+    for p in &mut before.planes {
+        p.visible = now.plane(p.id).map_or(p.visible, |n| n.visible);
+    }
+    for a in &mut before.axes {
+        a.visible = now.axis(a.id).map_or(a.visible, |n| n.visible);
+    }
 }
 
 /// The parameters a Rotate Around Axis step is made of (a missing one is the command's default).
@@ -3361,28 +3479,32 @@ fn rotate_base(ws: &mut Workspace, i: usize) {
         Tool::RotateAxis(t) => t.request(t.angle).map_or(Value::Null, |r| r.1),
         _ => Value::Null,
     };
-    ws.card.rotate_base = Some((i, now, wanted));
+    ws.card.rotate_asked = None;
+    ws.card.rotate_base = Some((i, ws.session.content_revision, now, wanted));
 }
 
 /// The opened Rotate Around Axis step's tool is built again from the step (after the card, an undo or a refusal
-/// changed it); Cancel still goes back to where the step opened.
+/// changed it), the field being edited still edited; Cancel still goes back to where the step opened.
 fn rotate_refresh(ws: &mut Workspace, i: usize) {
     let Some((_, depth)) = ws.tool.opened_step().filter(|(s, _)| *s == i && matches!(ws.tool, Tool::RotateAxis(_))) else {
         return;
     };
     let all = ws.session.all_steps();
     let Some(params) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let editing = if let Tool::RotateAxis(t) = &ws.tool { t.editing } else { None };
     rotate_step_tool(ws, i, &params);
     if let Tool::RotateAxis(t) = &mut ws.tool {
         t.step = Some((i, depth));
+        t.editing = editing;
     }
     // Built or not, this version of the step is the new starting point.
     rotate_base(ws, i);
 }
 
 /// An opened Rotate Around Axis step changes as soon as its canvas tool does (the handle let go, the Copy or Link pill,
-/// a typed angle once applied), as [`sync_circular_step`] does for a circular pattern: only the settings the tool
-/// changed go into the step, then the tool is built again from it. Opening a step never changes it.
+/// a pick, a typed angle once applied), as [`sync_circular_step`] does for a circular pattern: only the settings the tool
+/// changed go into the step, then the tool is built again from it. Opening a step never changes it. A pick taken out
+/// stays out though the step can't turn the rest: it stays as it was until the picks work.
 pub(super) fn sync_rotate_step(ws: &mut Workspace) {
     let Tool::RotateAxis(t) = &ws.tool else { return };
     let Some((i, _)) = t.step else { return };
@@ -3391,10 +3513,27 @@ pub(super) fn sync_rotate_step(ws: &mut Workspace) {
     }
     let all = ws.session.all_steps();
     let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
-    let Some((_, _, base)) = ws.card.rotate_base.clone().filter(|(s, seen, _)| *s == i && *seen == now) else {
+    let rev = ws.session.content_revision;
+    let Some((_, seen_rev, seen, base)) = ws.card.rotate_base.clone().filter(|(s, ..)| *s == i) else {
         rotate_refresh(ws, i);
         return;
     };
+    if seen_rev != rev || seen != now {
+        // Changed elsewhere (the angle on the card, say): picks the step doesn't have yet stay, unless its own changed.
+        let waiting = t.editing == Some(TurnField::Turned) && (ws.card.rotate_asked.is_some() || !t.has_picks());
+        let kept =
+            (waiting && ["items", "faces", "edges"].iter().all(|k| same_rotate(k, seen.get(*k), now.get(*k)))).then(|| t.picks.clone());
+        rotate_refresh(ws, i);
+        if let (Some(picks), Tool::RotateAxis(t), Some(before)) = (kept, &mut ws.tool, ws.card.rotate_before.as_ref()) {
+            t.picks = picks;
+            t.measure(before);
+        }
+        return;
+    }
+    if ws.card.rotate_wait.is_some_and(|at| ws.now < at) {
+        return;
+    }
+    ws.card.rotate_wait = None;
     let Some((_, wanted)) = t.request(t.angle) else { return };
     let mut params = serde_json::Map::new();
     for k in ROTATE_KEYS {
@@ -3403,10 +3542,27 @@ pub(super) fn sync_rotate_step(ws: &mut Workspace) {
         }
     }
     if params.is_empty() {
+        ws.card.rotate_asked = None;
         return;
     }
+    let params = Value::Object(params);
+    if ws.card.rotate_asked.as_ref() == Some(&params) {
+        // The step couldn't be that.
+        let own = step_picks::step_slots(&all[i]).first().map(|slot| step_picks::picks(&all[i], slot)).unwrap_or_default();
+        let left = t.selection();
+        if own.iter().all(|p| left.contains(p)) {
+            rotate_refresh(ws, i);
+        } else if let Tool::RotateAxis(t) = &mut ws.tool {
+            t.editing.get_or_insert(TurnField::Turned);
+        }
+        return;
+    }
+    ws.card.rotate_asked = Some(params.clone());
     let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
-    rotate_refresh(ws, i);
+    // (A slow one lands later.)
+    if ws.working.is_none() {
+        sync_rotate_step(ws);
+    }
 }
 
 /// Lets go of one of a fillet's edges or an extrude's profiles (its chip's ×): the step is built again without it, or
@@ -6691,6 +6847,30 @@ mod cut_tests {
         assert_eq!((p["faces"].clone(), p["edges"].clone()), (json!([]), json!([])), "{p}");
         assert_eq!(p["items"].as_array().map(Vec::len), Some(1), "{p}");
         assert!(ws.pick_edit.is_none());
+    }
+
+    #[test]
+    fn a_last_chip_closed_on_an_opened_rotate_step_starts_editing() {
+        let (mut ws, step) = opened_axis_turn(true);
+        let before = step_params(&ws, step);
+        let pick = rotate_tool(&ws).selection()[0];
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        rotate_step_drop(&mut ws, step, slot, pick);
+        sync_rotate_step(&mut ws);
+        assert_eq!(rotate_tool(&ws).editing, Some(TurnField::Turned));
+        assert!(ws.pick_edit.is_none() && !rotate_tool(&ws).has_picks());
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn an_axis_chip_closed_on_an_opened_step_starts_editing_the_axis() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let before = step_params(&ws, step);
+        rotate_step_axis_off(&mut ws);
+        sync_rotate_step(&mut ws);
+        let t = rotate_tool(&ws);
+        assert!(t.editing == Some(TurnField::Axis) && t.about.is_none() && ws.pick_edit.is_none(), "{t:?}");
+        assert_eq!(step_params(&ws, step), before);
     }
 
     #[test]
