@@ -15,6 +15,9 @@ use crate::theme::{self, Tokens, radius};
 /// The step whose parameters are open, and the field being typed into.
 #[derive(Default)]
 pub struct HistoryUi {
+    /// How far the list of steps is scrolled (points), and the most it can be (from the last frame's layout).
+    pub scroll: f32,
+    pub scroll_max: f32,
     pub open: Option<usize>,
     /// The step whose card opened and the undo depth then: Escape takes it back to that.
     pub open_depth: Option<(usize, usize)>,
@@ -781,7 +784,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     let right = r.right() - 10.0;
     let shown = step_filter(ws, busy, ui.ctx());
     let filter = shown.as_ref().and_then(|(_, keep)| keep.clone());
-    divider(&p, if shown.is_some() { 98.5 } else { 66.5 });
+    let rule = if shown.is_some() { 98.5 } else { 66.5 };
+    divider(&p, rule);
     if let Some((kind, _)) = shown {
         // The filter's row, above the rule: #2a3554 in a #38415c edge, a blue filter badge, the
         // title, and Clear on the right.
@@ -835,6 +839,31 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             return;
         }
     }
+    // The steps scroll under the title, search and filter bar once they don't all fit: the wheel (or a trackpad)
+    // over the list moves it, clipped to the list (as Items does). Rows out of view are clipped, their clicks too.
+    let list = Rect::from_min_max(pos2(r.left(), r.top() + rule + 1.0), r.max);
+    let list_top = y;
+    let mut wheel_y = 0.0_f32;
+    ui.input(|i| {
+        for ev in &i.events {
+            if let egui::Event::MouseWheel { delta, unit, modifiers, .. } = ev {
+                if modifiers.command || modifiers.ctrl {
+                    continue; // pinch / ctrl-scroll is a zoom, not a list scroll
+                }
+                wheel_y += if *unit == egui::MouseWheelUnit::Point { delta.y } else { delta.y * ROW_PITCH };
+            }
+        }
+    });
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| list.contains(q));
+    if over && wheel_y != 0.0 && ws.history.scroll_max > 0.0 {
+        ws.history.scroll -= wheel_y;
+    }
+    ws.history.scroll = ws.history.scroll.clamp(0.0, ws.history.scroll_max);
+    let scroll = ws.history.scroll;
+    y -= scroll;
+    let unclipped = ui.clip_rect();
+    ui.set_clip_rect(list.intersect(unclipped));
+    let p = p.with_clip_rect(list.intersect(unclipped));
     let mut hidden = 0usize;
     // A run of steps the filter hides shows as its count, small and dim, where it was.
     // A run of steps the filter hides: its count in the icon column on a dotted rule.
@@ -867,9 +896,6 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             continue;
         }
         hidden_run(&mut hidden, &mut y);
-        if y > r.bottom() - ROW_H {
-            break;
-        }
         let future = i >= past;
         if step.kind == BREAKPOINT {
             let row = Rect::from_min_size(pos2(r.left() + 10.0, y + (ROW_H - BP_H) / 2.0), vec2(r.width() - 20.0, BP_H));
@@ -993,7 +1019,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             let nth = steps.iter().take_while(|(j, _)| *j < i).filter(|(_, s)| s.label == step.label && s.kind == step.kind).count();
             egui::Id::unique(("history-step", &step.label, &step.kind, step.sketch, nth))
         };
-        let (row_top, row_from) = (y, crate::motion::row_begin(ui));
+        // Its place in the whole list (unscrolled), so scrolling never glides.
+        let (row_top, row_from) = (y + scroll, crate::motion::row_begin(ui));
         let open = ws.history.open == Some(i) && !future;
         let lit = sketching.is_some() && step.kind == "sketch" && step.sketch == sketching;
         let dim = future || step.suppressed || busy || ws.history.step_drag == Some(i);
@@ -1303,10 +1330,12 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         let _ = crate::motion::row_end(ui, "history", row_key, row_top, row_from);
     }
     hidden_run(&mut hidden, &mut y);
+    // The most it scrolls: the closing bar and a row's room under the last step stay in reach.
+    ws.history.scroll_max = (y + scroll + ROW_PITCH + 8.0 - list_top - (r.bottom() - list_top)).max(0.0);
     gaps.push((y - 1.0, plain(all_count)));
     drops.push((y - 1.0, all_count, None));
     // The bar that closes the list: there even with nothing in History, dragged up it becomes a breakpoint.
-    if !steps.iter().any(|(_, h)| h.kind == BREAKPOINT) && y <= r.bottom() - ROW_H && !ws.history.bp_drag {
+    if !steps.iter().any(|(_, h)| h.kind == BREAKPOINT) && !ws.history.bp_drag {
         let row = Rect::from_min_size(pos2(r.left() + 10.0, y + (ROW_H - BP_H) / 2.0), vec2(r.width() - 20.0, BP_H));
         breakpoint_row(ws, ui, &p, row, None);
     }
@@ -1316,6 +1345,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     if let Some(from) = ws.history.step_drag {
         drag_step(ws, ui, &p, from, &drops, &group_rows, (r.left(), left, right));
     }
+    ui.set_clip_rect(unclipped);
     // The ⋯ menu, as observed (s14-004).
     if let Some((step, at)) = ws.history.menu {
         let all = ws.session.all_steps();
@@ -2082,5 +2112,62 @@ mod look_tests {
         ws.session.execute("suppress_step", &json!({"step": 3})).unwrap();
         ws.history.open = Some(3);
         assert_eq!(ws.shown_step(), None, "a suppressed step");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod scroll_tests {
+    use super::*;
+    use egui::{Rect, pos2, vec2};
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) {
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 700.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    /// Forty steps don't fit in History: the wheel over the list scrolls it down to the last one and back, and
+    /// stops at both ends (users couldn't reach the later steps of a long project).
+    #[test]
+    fn a_long_history_scrolls() {
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Long");
+        for k in 0..40 {
+            s.execute("primitive", &json!({"kind": "box", "at": [k * 20, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        }
+        s.selection.clear();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        assert!(ws.history.scroll_max > 200.0, "40 rows overflow: {}", ws.history.scroll_max);
+        assert_eq!(ws.history.scroll, 0.0);
+        // Over the History column, near the right edge of the window.
+        let at = pos2(1400.0 - 120.0, 400.0);
+        let wheel = |dy: f32| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, dy),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ]
+        };
+        frame(&ctx, &mut ws, wheel(-120.0));
+        assert!((ws.history.scroll - 120.0).abs() < 1e-3, "scrolled down: {}", ws.history.scroll);
+        for _ in 0..40 {
+            frame(&ctx, &mut ws, wheel(-200.0));
+        }
+        assert_eq!(ws.history.scroll, ws.history.scroll_max, "stops at the last step");
+        for _ in 0..40 {
+            frame(&ctx, &mut ws, wheel(200.0));
+        }
+        assert_eq!(ws.history.scroll, 0.0, "and back at the top");
     }
 }
