@@ -5,7 +5,7 @@
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
-use shapecraft_doc::format_length;
+use shapecraft_doc::{Pick, format_length};
 use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
@@ -58,6 +58,9 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
+/// How many To Rotate chips sit side by side, and how far below one another their lines are.
+const CHIPS_A_LINE: usize = 3;
+const CHIP_LINE: f32 = 20.0;
 /// A heading between two panels of settings.
 const SECTION: f32 = 40.0;
 // Frosted: the model shows through a little (s29-014).
@@ -220,18 +223,16 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
             ),
         ),
         Tool::RotateAxis(t) if !t.curves && t.step.is_none() => {
-            ("Rotate Around Axis", rotate_rows(t.counts(), t.about.as_ref().map(super::tools::axis_noun), t.angle, None, t.copy))
+            ("Rotate Around Axis", rotate_rows(t.selection(), t.about.as_ref().map(super::tools::axis_noun), t.angle, None, t.copy))
         }
         _ => return None,
     })
 }
 
-/// The settings of Rotate Around Axis: what turns (`counts`: faces, edges, bodies), what the axis is, the angle and
-/// Copy.
-fn rotate_rows(counts: [usize; 3], axis: Option<&'static str>, angle: f64, expr: Option<String>, copy: bool) -> Vec<Row> {
-    let [faces, edges, bodies] = counts;
+/// The settings of Rotate Around Axis: what turns, what the axis is, the angle and Copy.
+fn rotate_rows(picks: Vec<Pick>, axis: Option<&'static str>, angle: f64, expr: Option<String>, copy: bool) -> Vec<Row> {
     vec![
-        Row::Chips("To Rotate", vec![("face", faces), ("edge", edges), ("body", bodies)]),
+        Row::Chips("To Rotate", step_picks::turned_order(picks)),
         Row::Picks("Axis", axis.unwrap_or("axis"), usize::from(axis.is_some())),
         Row::Number("Angle", "angle", FieldKind::Angle, angle, expr),
         Row::Switch("Copy", "copy", copy),
@@ -354,9 +355,8 @@ fn tool_picks(tool: &Tool) -> [Vec<shapecraft_doc::Pick>; 2] {
 enum Row {
     /// What the feature was made from: label, what one of them is called, how many.
     Picks(&'static str, &'static str, usize),
-    /// Picks of more than one kind under one label: what one of each kind is called and how many, a chip per kind
-    /// that has any, in order.
-    Chips(&'static str, Vec<(&'static str, usize)>),
+    /// Picks of more than one kind under one label, a chip each, in order.
+    Chips(&'static str, Vec<Pick>),
     /// Label, key, on.
     Switch(&'static str, &'static str, bool),
     /// Label, sub-label, icons, the lit one, the parameter values they stand for.
@@ -373,7 +373,8 @@ enum Row {
 impl Row {
     fn height(&self) -> f32 {
         match self {
-            Row::Picks(..) | Row::Chips(..) => 62.0,
+            Row::Picks(..) => 62.0,
+            Row::Chips(_, picks) => 62.0 + CHIP_LINE * picks.len().div_ceil(CHIPS_A_LINE).saturating_sub(1) as f32,
             Row::Section(_) => SECTION,
             _ => ROW,
         }
@@ -1009,10 +1010,7 @@ fn step_rotate_rows(ws: &Workspace, i: usize, step: &shapecraft_doc::HistoryStep
         Some(ed) => ed.picks.clone(),
         None => step_picks::picks(step, slot),
     };
-    let mut counts = [0; 3];
-    for pick in slots.first().map(picked).unwrap_or_default() {
-        counts[step_picks::turned_kind(&pick)] += 1;
-    }
+    let turned = slots.first().map(picked).unwrap_or_default();
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
     let axis = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && slots.get(1) == Some(&ed.slot)) {
         Some(ed) => match ed.picks.first() {
@@ -1033,7 +1031,7 @@ fn step_rotate_rows(ws: &Workspace, i: usize, step: &shapecraft_doc::HistoryStep
         (angle, expr) = (t.angle, None);
     }
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
-    Some(rotate_rows(counts, axis, angle, expr, copy))
+    Some(rotate_rows(turned, axis, angle, expr, copy))
 }
 
 /// What a turn's axis, as its step keeps it, is called on its chip.
@@ -1361,12 +1359,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     let mut tool_to: Option<bool> = None;
     // A fillet's edge or an extrude's profile let go of by its own ×: the row, which one.
     let mut own_drop: Option<(&'static str, usize)> = None;
-    // The running Rotate Around Axis: a × on a To Rotate chip (which kind) or on the Axis chip (None).
-    let mut rotate_off: Option<Option<usize>> = None;
+    // The running Rotate Around Axis: a × on a To Rotate chip (its pick) or on the Axis chip (None).
+    let mut rotate_off: Option<Option<Pick>> = None;
     // Its To Rotate row (true) or Axis row (false) clicked.
     let mut rotate_row: Option<bool> = None;
-    // A × on a To Rotate chip of a Rotate Around Axis step's card: the step, its slot and which kind.
-    let mut turned_drop: Option<(usize, Slot, usize)> = None;
+    // A × on a To Rotate chip of a Rotate Around Axis step's card: the step, its slot and which pick.
+    let mut turned_drop: Option<(usize, Slot, Pick)> = None;
     // Whether its clicks pick what turns (the To Rotate row's dot beats) or the axis (the Axis row's does).
     let rotate_turned = match &ws.tool {
         Tool::RotateAxis(t) if matches!(source, Source::Options) => Some(t.picking_turned || t.about.is_some() || !t.has_picks()),
@@ -1667,19 +1665,19 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             rotate_row = Some(true);
                         }
                     }
-                    if chips.iter().all(|(_, count)| *count == 0) {
+                    if chips.is_empty() {
                         p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
                     }
-                    // A chip for each kind picked, with how many; its × lets go of them all.
+                    // A chip for each pick; its × lets go of that one.
                     let mut cx = lx;
-                    for (kind, (noun, count)) in chips.iter().enumerate().filter(|(_, (_, count))| *count > 0) {
-                        let text = match (*count, *noun) {
-                            (1, noun) => format!("1 {noun}"),
-                            (m, "body") => format!("{m} bodies"),
-                            (m, noun) => format!("{m} {noun}s"),
-                        };
-                        let g = p.layout_no_wrap(crate::i18n::tr_s(text), theme::strong(10.5), Tokens::text_strong());
-                        let chip = Rect::from_min_size(pos2(cx, y + 39.0), vec2(g.size().x + 27.0, 18.0));
+                    for (k, pick) in chips.iter().enumerate() {
+                        let text = ["1 face", "1 edge", "1 body"][step_picks::turned_kind(pick)];
+                        let g = p.layout_no_wrap(tr(text).into(), theme::strong(10.5), Tokens::text_strong());
+                        if k % CHIPS_A_LINE == 0 {
+                            cx = lx;
+                        }
+                        let top = y + 39.0 + CHIP_LINE * (k / CHIPS_A_LINE) as f32;
+                        let chip = Rect::from_min_size(pos2(cx, top), vec2(g.size().x + 27.0, 18.0));
                         cx = chip.right() + 4.0;
                         p.rect_filled(chip, radius(9), if slot.is_none() || editing { Tokens::accent() } else { theme::c(0x4a4848) });
                         p.galley(pos2(chip.left() + 6.0, chip.center().y - g.size().y / 2.0), g, Tokens::text_strong());
@@ -1687,10 +1685,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         p.circle_filled(xc, 5.0, Color32::from_white_alpha(170));
                         p.text(xc, Align2::CENTER_CENTER, "×", theme::strong(8.0), theme::c(0x4a4848));
                         let off = Rect::from_center_size(xc, vec2(16.0, 16.0));
-                        if ui.interact(off, ui.scope_id().with(("chips-clear", n, kind)), Sense::click()).clicked() {
+                        if ui.interact(off, ui.scope_id().with(("chips-clear", n, k)), Sense::click()).clicked() {
                             match slot {
-                                Some((i, s)) => turned_drop = Some((i, s, kind)),
-                                None => rotate_off = Some(Some(kind)),
+                                Some((i, s)) => turned_drop = Some((i, s, *pick)),
+                                None => rotate_off = Some(Some(*pick)),
                             }
                         }
                     }
@@ -1945,8 +1943,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some((i, slot, k)) = slot_drop {
         step_picks::drop_one(ws, i, slot, k);
     }
-    if let Some((i, slot, kind)) = turned_drop {
-        step_picks::drop_turned(ws, i, slot, kind);
+    if let Some((i, slot, pick)) = turned_drop {
+        let list = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && ed.slot == slot) {
+            Some(ed) => ed.picks.clone(),
+            None => ws.session.all_steps().get(i).map(|h| step_picks::picks(h, &slot)).unwrap_or_default(),
+        };
+        if let Some(k) = list.iter().position(|p| *p == pick) {
+            step_picks::drop_one(ws, i, slot, k);
+        }
     }
     if let Some((label, k)) = own_drop {
         drop_own(ws, &source, label, k);
@@ -2130,19 +2134,19 @@ fn row_clicked(ui: &Ui, n: usize, strip: Rect, dot: egui::Pos2) -> bool {
     label.clicked() || dot.clicked()
 }
 
-/// The × on a running Rotate Around Axis card's chips: a To Rotate chip (`Some(kind)`: 0 faces, 1 edges, 2 bodies)
-/// lets go of every pick of that kind, the Axis chip (`None`) of the axis. A turn already applied stays as its own
-/// step, and what turns is read again where it went first.
-fn rotate_drop(ws: &mut Workspace, kind: Option<usize>) {
+/// The × on a running Rotate Around Axis card's chips: a To Rotate chip (`Some`) lets go of its pick, the Axis chip
+/// (`None`) of the axis. A turn already applied stays as its own step, and what turns is read again where it went.
+fn rotate_drop(ws: &mut Workspace, pick: Option<Pick>) {
+    if let Some(p) = pick {
+        ws.let_go_turned(p);
+        return;
+    }
     let live = ws.is_live();
     let Tool::RotateAxis(t) = &mut ws.tool else { return };
     if live && !t.take_selection(&ws.session) {
         t.let_go_bodies();
     }
-    match kind {
-        Some(k) => t.drop_kind(&ws.session, k),
-        None => t.let_go_axis(),
-    }
+    t.let_go_axis();
     ws.session.selection = t.selection();
     ws.live_step = None;
     ws.predicted = false;
@@ -4809,32 +4813,51 @@ mod cut_tests {
         let (title, rows) = options_card(&ws).expect("a card");
         assert_eq!(title, "Rotate Around Axis");
         assert_eq!(rows.len(), 4);
-        assert!(matches!(&rows[0], Row::Chips("To Rotate", chips) if chips[..] == [("face", 1), ("edge", 1), ("body", 1)]), "To Rotate");
+        assert_eq!(chip_kinds(&rows[0]), [0, 1, 2], "a face, an edge and a body");
         assert!(matches!(rows[1], Row::Picks("Axis", "edge", 1)));
         assert!(matches!(rows[2], Row::Number("Angle", "angle", FieldKind::Angle, v, None) if v == 20.0));
         assert!(matches!(rows[3], Row::Switch("Copy", "copy", false)));
     }
 
+    /// Which kind of pick each To Rotate chip is for, in order (0 a face, 1 an edge, 2 a body).
+    fn chip_kinds(row: &Row) -> Vec<usize> {
+        let Row::Chips("To Rotate", picks) = row else { panic!("not To Rotate") };
+        picks.iter().map(step_picks::turned_kind).collect()
+    }
+
     #[test]
-    fn a_chip_closed_on_the_rotate_card_lets_go_of_that_kind_and_its_badges() {
+    fn to_rotate_grows_a_line_for_every_three_chips() {
+        let body = ItemId(1);
+        let row = |n: u32| Row::Chips("To Rotate", (0..n).map(|face| shapecraft_doc::Pick::Face { body, face }).collect());
+        assert_eq!([0, 1, 3, 4, 7, 40].map(|n| row(n).height()), [62.0, 62.0, 62.0, 82.0, 102.0, 322.0]);
+    }
+
+    #[test]
+    fn a_chip_closed_on_the_rotate_card_lets_go_of_that_pick_only() {
+        use shapecraft_doc::Pick;
         let mut ws = rotate_scene();
+        let picks = rotating(&mut ws).selection();
+        let Pick::Face { body, face } = picks[0] else { panic!("{picks:?}") };
+        let other = Pick::Face { body, face: if face == 0 { 1 } else { 0 } };
+        let session = ws.session.fork();
+        rotating(&mut ws).toggle(&session, other, glam::DVec3::new(15.0, 0.0, 5.0));
+        rotate_drop(&mut ws, Some(picks[0]));
+        assert_eq!(rotating(&mut ws).selection(), [picks[1], picks[2], other]);
+        assert_eq!(ws.session.selection, [picks[1], picks[2], other]);
         assert_eq!(ws.rotate_badges_screen().len(), 3);
-        rotate_drop(&mut ws, Some(1));
-        assert_eq!(rotating(&mut ws).counts(), [1, 0, 1]);
-        assert_eq!(ws.rotate_badges_screen().len(), 2);
-        assert!(!ws.session.selection.iter().any(|p| matches!(p, shapecraft_doc::Pick::Edge { .. })), "{:?}", ws.session.selection);
         // The Axis chip's × lets go of the axis; what turns stays.
         rotate_drop(&mut ws, None);
         let t = rotating(&mut ws);
-        assert!(t.about.is_none() && t.counts() == [1, 0, 1], "{t:?}");
+        assert!(t.about.is_none() && t.counts() == [1, 1, 1], "{t:?}");
     }
 
     #[test]
     fn the_rotate_cards_angle_and_copy_are_the_tools() {
         let mut ws = rotate_scene();
         // The third block turns whole: the first one's top face can't turn on its own.
-        rotate_drop(&mut ws, Some(0));
-        rotate_drop(&mut ws, Some(1));
+        let picks = rotating(&mut ws).selection();
+        rotate_drop(&mut ws, Some(picks[0]));
+        rotate_drop(&mut ws, Some(picks[1]));
         let steps = ws.session.all_steps().len();
         apply(&mut ws, Source::Options, "angle", json!(35.0));
         assert_eq!(rotating(&mut ws).angle, 35.0);
@@ -6521,7 +6544,7 @@ mod cut_tests {
         assert!(label.starts_with("Rotate Around Axis"), "{label}");
         let (title, rows, _) = step_rows(&ws, step).unwrap();
         assert_eq!(title, label);
-        assert!(matches!(&rows[0], Row::Chips("To Rotate", c) if c[..] == [("face", 1), ("edge", 0), ("body", 1)]), "To Rotate");
+        assert_eq!(chip_kinds(&rows[0]), [0, 2], "a face and a body");
         assert!(matches!(&rows[1], Row::Picks("Axis", "axis", 1)), "Axis");
         assert!(matches!(&rows[2], Row::Number("Angle", "angle", _, a, _) if *a == 20.0), "Angle");
         assert!(matches!(&rows[3], Row::Switch("Copy", "copy", false)), "Copy");
@@ -6659,10 +6682,11 @@ mod cut_tests {
     }
 
     #[test]
-    fn a_chip_dropped_on_an_opened_rotate_step_takes_that_kind_out() {
+    fn a_chip_closed_on_a_rotate_step_takes_that_pick_out() {
         let (mut ws, step) = opened_axis_turn(false);
         let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
-        step_picks::drop_turned(&mut ws, step, slot, 0);
+        let k = step_picks::picks(&ws.session.all_steps()[step], &slot).iter().position(|p| step_picks::turned_kind(p) == 0).unwrap();
+        step_picks::drop_one(&mut ws, step, slot, k);
         let p = step_params(&ws, step);
         assert_eq!((p["faces"].clone(), p["edges"].clone()), (json!([]), json!([])), "{p}");
         assert_eq!(p["items"].as_array().map(Vec::len), Some(1), "{p}");
@@ -6675,7 +6699,7 @@ mod cut_tests {
         ws.open_history_step(step);
         let items = step_params(&ws, step)["items"].clone();
         let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
-        step_picks::drop_turned(&mut ws, step, slot, 2);
+        step_picks::drop_one(&mut ws, step, slot, 0);
         assert_eq!(step_params(&ws, ws.pick_edit.as_ref().map_or(step, |e| e.step))["items"], items);
         assert_eq!(ws.pick_edit.as_ref().map(|e| e.slot.label), Some("To Rotate"));
     }
@@ -6736,9 +6760,7 @@ mod cut_tests {
         let (rolled, axis_picks) = ws.pick_edit.as_ref().map(|e| (e.step, e.picks.clone())).unwrap();
         assert_eq!(axis_picks.len(), 1);
         let faces = step_params(&ws, rolled)["faces"].clone();
-        step_picks::drop_turned(&mut ws, rolled, slots[0], 0);
-        // The edges kind as well: the axis being picked is an edge.
-        step_picks::drop_turned(&mut ws, rolled, slots[0], 1);
+        step_picks::drop_one(&mut ws, rolled, slots[0], 0);
         let ed = ws.pick_edit.as_ref().unwrap();
         assert_eq!((ed.slot, &ed.picks), (slots[1], &axis_picks), "the Axis edit is untouched");
         assert_eq!(step_params(&ws, rolled)["faces"], faces);

@@ -924,10 +924,52 @@ impl Workspace {
         true
     }
 
+    /// The running Rotate Around Axis lets go of one pick of what turns. A turn already applied stays as its own step.
+    pub(in crate::workspace) fn let_go_turned(&mut self, gone: Pick) {
+        let live = self.is_live();
+        let Tool::RotateAxis(t) = &mut self.tool else { return };
+        let Some(k) = t.picks.iter().position(|(p, _)| *p == gone) else { return };
+        if live {
+            // After a turn, what turns is read again where it went (faces can be numbered anew), and the pick lets go
+            // there: a face by its place among its body's faces while their count is the same, else all that body's
+            // faces. Edges aren't picked again after a turn.
+            let faces_of = |picks: &[(Pick, DVec3)], b: shapecraft_doc::ItemId| -> Vec<usize> {
+                picks.iter().enumerate().filter(|(_, (p, _))| matches!(p, Pick::Face { body, .. } if *body == b)).map(|(i, _)| i).collect()
+            };
+            let before = match gone {
+                Pick::Face { body, .. } => faces_of(&t.picks, body),
+                _ => Vec::new(),
+            };
+            let place = before.iter().position(|i| *i == k);
+            if !t.take_selection(&self.session) {
+                t.let_go_bodies();
+            }
+            match gone {
+                Pick::Face { body, .. } => {
+                    let now = faces_of(&t.picks, body);
+                    match place.and_then(|s| now.get(s)) {
+                        Some(&i) if now.len() == before.len() => {
+                            t.picks.remove(i);
+                        }
+                        _ => t.picks.retain(|(p, _)| !matches!(p, Pick::Face { body: b, .. } if *b == body)),
+                    }
+                }
+                Pick::Edge { .. } => {}
+                p => t.picks.retain(|(q, _)| *q != p),
+            }
+        } else {
+            t.picks.remove(k);
+        }
+        t.measure(&self.session);
+        self.session.selection = t.selection();
+        self.live_step = None;
+        self.predicted = false;
+        self.preview = None;
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
         // A Rotate Around Axis badge lets go of its half before anything under it is picked; a turn already applied
         // stays as its own step.
-        let live = self.is_live();
         if let Some(badge) = self.rotate_badge_at(c)
             && let Tool::RotateAxis(t) = &mut self.tool
         {
@@ -935,56 +977,14 @@ impl Workspace {
             if t.step.is_some() {
                 return;
             }
-            if let Some(k) = badge
-                && live
-            {
-                // After a turn, what turns is read again where it went (faces can be numbered anew), and the clicked
-                // pick lets go there: a face by its place among its body's faces while their count is the same, else
-                // all that body's faces. Edges aren't picked again after a turn.
-                let faces_of = |picks: &[(Pick, DVec3)], b: shapecraft_doc::ItemId| -> Vec<usize> {
-                    picks
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (p, _))| matches!(p, Pick::Face { body, .. } if *body == b))
-                        .map(|(i, _)| i)
-                        .collect()
-                };
-                let gone = t.picks.get(k).map(|(p, _)| *p);
-                let before = match gone {
-                    Some(Pick::Face { body, .. }) => faces_of(&t.picks, body),
-                    _ => Vec::new(),
-                };
-                let place = before.iter().position(|i| *i == k);
-                if !t.take_selection(&self.session) {
-                    t.let_go_bodies();
-                }
-                match gone {
-                    Some(Pick::Face { body, .. }) => {
-                        let now = faces_of(&t.picks, body);
-                        match place.and_then(|s| now.get(s)) {
-                            Some(&i) if now.len() == before.len() => {
-                                t.picks.remove(i);
-                            }
-                            _ => t.picks.retain(|(p, _)| !matches!(p, Pick::Face { body: b, .. } if *b == body)),
-                        }
-                    }
-                    Some(Pick::Edge { .. }) | None => {}
-                    Some(p) => t.picks.retain(|(q, _)| *q != p),
-                }
-                t.measure(&self.session);
-                self.session.selection = t.selection();
-            } else if let Some(k) = badge {
-                // A cube badge lets go of its one pick.
-                if k < t.picks.len() {
-                    t.picks.remove(k);
-                }
-                t.measure(&self.session);
-                self.session.selection = t.selection();
-            } else {
-                t.let_go_axis();
-                // A turn already applied moved the bodies: measure them where they are now.
-                t.take_selection(&self.session);
+            let gone = badge.and_then(|k| t.picks.get(k)).map(|(p, _)| *p);
+            if let Some(p) = gone {
+                self.let_go_turned(p);
+                return;
             }
+            t.let_go_axis();
+            // A turn already applied moved the bodies: measure them where they are now.
+            t.take_selection(&self.session);
             self.live_step = None;
             self.predicted = false;
             self.preview = None;

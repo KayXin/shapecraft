@@ -131,13 +131,19 @@ pub(super) fn step_slots(h: &HistoryStep) -> &'static [Slot] {
     }
 }
 
-/// Which chip of To Rotate a pick counts on: 0 faces, 1 edges, 2 bodies (and planes).
+/// What a To Rotate pick is: 0 a face, 1 an edge, 2 a body (or plane).
 pub(super) fn turned_kind(p: &Pick) -> usize {
     match p {
         Pick::Face { .. } => 0,
         Pick::Edge { .. } => 1,
         _ => 2,
     }
+}
+
+/// To Rotate's picks in the order of its chips: faces, edges, then bodies.
+pub(super) fn turned_order(mut picks: Vec<Pick>) -> Vec<Pick> {
+    picks.sort_by_key(turned_kind);
+    picks
 }
 
 fn ids(v: Option<&Value>) -> Vec<ItemId> {
@@ -551,30 +557,6 @@ pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
     let _ = ws.run("edit_step", json!({ "step": step, "params": m }));
 }
 
-/// A To Rotate chip's ×: the step goes on without every pick of that kind ([`turned_kind`]); with nothing left, it is
-/// picked again instead.
-pub(super) fn drop_turned(ws: &mut Workspace, step: usize, slot: Slot, kind: usize) {
-    if let Some(ed) = ws.pick_edit.as_mut() {
-        // Another setting being picked again has the model rolled back for it: the step isn't changed under it.
-        if ed.step != step || ed.slot != slot {
-            return;
-        }
-        ed.picks.retain(|p| turned_kind(p) != kind);
-        let picks = ed.picks.clone();
-        ws.session.selection = picks;
-        return;
-    }
-    let all = ws.session.all_steps();
-    let Some(h) = all.get(step) else { return };
-    let list: Vec<Pick> = picks(h, &slot).into_iter().filter(|p| turned_kind(p) != kind).collect();
-    if list.is_empty() {
-        drop_one(ws, step, slot, usize::MAX);
-        return;
-    }
-    let m = params(&slot, &list);
-    let _ = ws.run("edit_step", json!({ "step": step, "params": m }));
-}
-
 /// The card closed (or a tool started) while picking: put everything back.
 pub(super) fn tend(ws: &mut Workspace) {
     if ws.pick_edit.as_ref().is_some_and(|e| Some(e.step) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
@@ -642,6 +624,14 @@ mod tests {
         let m = params(&slot, &[Pick::Body { body: b3 }]);
         assert_eq!((m["items"].clone(), m["faces"].clone(), m["edges"].clone()), (json!([3]), json!([]), json!([])));
         assert!(!Held::Turned.single());
+    }
+
+    #[test]
+    fn chips_go_faces_edges_then_bodies() {
+        let body = ItemId(1);
+        let (f1, f2, e, b) =
+            (Pick::Face { body, face: 1 }, Pick::Face { body, face: 2 }, Pick::Edge { body, edge: 4 }, Pick::Body { body });
+        assert_eq!(turned_order(vec![b, e, f2, f1]), [f2, f1, e, b]);
     }
 
     #[test]

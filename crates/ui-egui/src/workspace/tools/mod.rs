@@ -1802,6 +1802,7 @@ impl RotateAxisTool {
     }
 
     /// How many faces, edges and bodies (planes with them) turn.
+    #[cfg(test)]
     pub fn counts(&self) -> [usize; 3] {
         let mut n = [0; 3];
         for (p, _) in &self.picks {
@@ -1833,19 +1834,6 @@ impl RotateAxisTool {
         if !was_in {
             self.picks.push((whole, at));
         }
-        self.measure(s);
-    }
-
-    /// Lets go of every face (0), edge (1) or body and plane (2).
-    pub fn drop_kind(&mut self, s: &Session, kind: usize) {
-        self.picks.retain(|(p, _)| {
-            let k = match p {
-                Pick::Face { .. } => 0,
-                Pick::Edge { .. } => 1,
-                _ => 2,
-            };
-            k != kind
-        });
         self.measure(s);
     }
 
