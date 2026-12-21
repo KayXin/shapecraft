@@ -864,3 +864,83 @@ fn a_turn_by_the_axis_tool_has_its_own_name_and_count() {
     assert_eq!(labels, ["Rotate 01", "Rotate Around Axis 01", "Rotate 02", "Rotate Around Axis 02"]);
     assert!(turns.iter().all(|h| h.kind == "rotate"));
 }
+
+/// Two 10 mm boxes at x 0..10 and 30..40, and a turn of 20° about the line along Y through (0, 0, 10) with `extra`
+/// merged into its parameters: a function of the boxes and the first one's top face gives it. The second box is
+/// selected when it runs. Returns the turn's step.
+fn axis_turned(extra: impl Fn(u64, u64, u64) -> serde_json::Value) -> (Session, usize) {
+    let mut s = session();
+    for x in [5, 35] {
+        s.execute("primitive", &json!({"kind": "box", "at": [x, 5, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    }
+    let (first, second) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+    let top = top_face(&mut s);
+    let mut p = json!({"origin": [0, 0, 10], "axis": [0, 1, 0], "angle": 20, "tool": "axis"});
+    for (k, v) in extra(first.0, second.0, top).as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    s.selection = vec![Pick::Body { body: second }];
+    s.execute("rotate", &p).unwrap();
+    let step = s.all_steps().len() - 1;
+    (s, step)
+}
+
+/// Where a mesh starts and ends along X and Z.
+fn span_xz(m: &shapecraft_kernel::Mesh) -> [f32; 4] {
+    m.positions
+        .iter()
+        .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |[x0, x1, z0, z1], p| [x0.min(p[0]), x1.max(p[0]), z0.min(p[2]), z1.max(p[2])])
+}
+
+fn assert_span(m: &shapecraft_kernel::Mesh, want: [f32; 4]) {
+    let got = span_xz(m);
+    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{got:?}, not {want:?}");
+}
+
+/// The second box where it stood.
+const BOX_WAS: [f32; 4] = [30.0, 40.0, 0.0, 10.0];
+/// The wedge the first box loses as its top tilts 20° about its edge at x 0: 10 − 10·tan 20° at its thick end.
+const WEDGE_WAS: [f32; 4] = [0.0, 10.0, 6.3603, 10.0];
+
+#[test]
+fn a_turned_body_was_whole_where_it_stood() {
+    // (At 5° the body still overlaps where it was.)
+    for angle in [20, 5] {
+        let (s, step) = axis_turned(|_, second, _| json!({"items": [second], "angle": angle}));
+        let was = s.step_turned_from(step).expect("models kept");
+        assert_eq!(was.len(), 1, "{angle}°");
+        assert_span(&was[0], BOX_WAS);
+    }
+}
+
+#[test]
+fn a_turned_face_left_only_what_moved_away() {
+    let (s, step) = axis_turned(|first, _, top| json!({"faces": [{"body": first, "faces": [top]}]}));
+    let was = s.step_turned_from(step).expect("models kept");
+    assert_eq!(was.len(), 1);
+    assert_span(&was[0], WEDGE_WAS);
+}
+
+#[test]
+fn a_turn_of_a_face_and_a_body_left_both() {
+    let (s, step) = axis_turned(|first, second, top| json!({"items": [second], "faces": [{"body": first, "faces": [top]}]}));
+    let was = s.step_turned_from(step).expect("models kept");
+    assert_eq!(was.len(), 2);
+    assert_span(&was[0], WEDGE_WAS);
+    assert_span(&was[1], BOX_WAS);
+}
+
+#[test]
+fn a_turn_of_the_selection_was_whole_too() {
+    let (s, step) = axis_turned(|_, _, _| json!({}));
+    let was = s.step_turned_from(step).expect("models kept");
+    assert_eq!(was.len(), 1);
+    assert_span(&was[0], BOX_WAS);
+}
+
+#[test]
+fn only_an_axis_tool_turn_has_what_it_left() {
+    let (s, step) = axis_turned(|_, second, _| json!({"items": [second], "tool": null}));
+    assert!(s.step_turned_from(step).is_none(), "another turn");
+    assert!(s.step_turned_from(step - 1).is_none(), "a box");
+}

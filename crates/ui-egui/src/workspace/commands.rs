@@ -359,19 +359,23 @@ impl Workspace {
     }
 
     /// The model before Rotate Around Axis turned its bodies (or turned copies of them), while they're turned by a
-    /// preview or its live step.
+    /// preview or its live step. (An opened History step has none: its look shows what it turned where it was.)
     pub(crate) fn turned_from(&self) -> Option<&shapecraft_doc::Document> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.curves || !t.has_picks() || t.angle == 0.0 {
+        if t.curves || !t.has_picks() || t.angle == 0.0 || t.step.is_some() {
             return None;
         }
         if self.is_live() { self.session.before_last_step() } else { self.has_live_preview().then_some(&self.session.doc) }
     }
 
     /// What shows picked while Rotate Around Axis has turned its bodies: with Copy the bodies it copied (where they
-    /// stay) unless the handle is held, otherwise nothing; the colour is on the ghost where they were.
+    /// stay) unless the handle is held, otherwise nothing; the colour is on the ghost where they were. An opened
+    /// History step shows nothing picked while its handle is held.
     pub(crate) fn turned_shows_picked(&self) -> Option<Vec<shapecraft_doc::Pick>> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
+        if t.step.is_some() && t.dragging.is_some() {
+            return Some(Vec::new());
+        }
         self.turned_from()?;
         Some(if t.copy && t.dragging.is_none() {
             t.items().into_iter().map(|body| shapecraft_doc::Pick::Body { body }).collect()

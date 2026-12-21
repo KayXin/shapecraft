@@ -6411,6 +6411,97 @@ mod cut_tests {
         (ws, step)
     }
 
+    /// The look drawn for `step` while its card is open, or its row hovered.
+    fn step_look_of(ws: &mut Workspace, step: usize, hovered: bool) -> crate::workspace::history::StepLook {
+        ws.show_history = true;
+        ws.history.open = (!hovered).then_some(step);
+        ws.history.hovered = hovered.then_some((step, ws.now));
+        ws.history.removed = None;
+        ws.refresh_step_look(&egui::Context::default());
+        ws.shown_look().filter(|(s, _)| *s == step).map(|(_, l)| l.clone()).unwrap()
+    }
+
+    /// The lowest and highest corner of the ghost points with x over 20 (the turned block), or under (the tilted top).
+    fn ghost_span(look: &crate::workspace::history::StepLook, block: bool) -> (glam::DVec3, glam::DVec3) {
+        let part = look.was.iter().flatten().filter(|p| (p.x > 20.0) == block);
+        part.fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)))
+    }
+
+    fn assert_block_where_it_was(look: &crate::workspace::history::StepLook) {
+        let (lo, hi) = ghost_span(look, true);
+        let near = |a: glam::DVec3, b: [f64; 3]| a.distance(glam::DVec3::from(b)) < 1e-3;
+        assert!(near(lo, [30.0, 0.0, 0.0]) && near(hi, [40.0, 10.0, 10.0]), "{lo}..{hi}");
+    }
+
+    #[test]
+    fn a_rotate_step_shows_what_it_turned_where_it_was() {
+        let (mut ws, step) = axis_turn(false);
+        let l = step_look_of(&mut ws, step, false);
+        assert_block_where_it_was(&l);
+        // Of the block whose top tilted, only the wedge it lost (10 − 10·tan 20° at its thick end).
+        let (lo, hi) = ghost_span(&l, false);
+        assert!((lo.z - 6.3603).abs() < 1e-3 && (hi.z - 10.0).abs() < 1e-3 && (hi.x - 10.0).abs() < 1e-3, "{lo}..{hi}");
+        assert!(!l.made.is_empty() && l.gone.is_empty() && l.faint.is_empty());
+        let corner = glam::DVec3::new(40.0, 0.0, 10.0);
+        assert!(l.outline.iter().flatten().any(|p| p.distance(corner) < 1e-3), "the ghost has its edges");
+        // (The outline shows through everything, so on the turned bodies it would bring out their hidden edges.)
+        let on_ghost = |p: &glam::DVec3| l.was.iter().flatten().any(|q| q.distance(*p) < 1e-3);
+        assert!(l.outline.iter().flatten().all(on_ghost), "only the ghost is outlined");
+    }
+
+    #[test]
+    fn a_hovered_rotate_step_shows_its_look_and_no_tool() {
+        let (mut ws, step) = axis_turn(false);
+        let sizes = |l: crate::workspace::history::StepLook| (l.was.len(), l.made.len(), l.outline.len());
+        let open = sizes(step_look_of(&mut ws, step, false));
+        assert!(open.0 > 0);
+        assert_eq!(sizes(step_look_of(&mut ws, step, true)), open);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(ws.rotate_badges_screen().is_empty());
+    }
+
+    #[test]
+    fn a_rotate_step_that_copies_has_no_ghost() {
+        let (mut ws, step) = axis_turn(true);
+        ws.session.execute("edit_step", &json!({"step": step, "params": {"copy": true}})).unwrap();
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
+    }
+
+    /// A pocket's faces copied a quarter turn round cut a second pocket: nothing left its place, so there's no ghost.
+    #[test]
+    fn a_rotate_step_that_copies_a_pocket_has_no_ghost() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pocket");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let pocket =
+            json!({"kind": "box", "at": [12, 0, 6], "length": 6, "width": 6, "height": 10, "result": "subtract", "from": [body.0]});
+        s.execute("primitive", &pocket).unwrap();
+        let b = s.doc.body(body).unwrap();
+        let faces: Vec<u32> = (0..s.kernel.face_count(&b.shape).unwrap())
+            .filter(|&f| {
+                let bb = s.kernel.bounds(&s.kernel.face(&b.shape, f).unwrap()).unwrap();
+                bb.min.x > 8.0 && bb.max.x < 16.0 && bb.min.y > -4.0 && bb.max.y < 4.0
+            })
+            .collect();
+        assert_eq!(faces.len(), 5, "four walls and the floor");
+        let turn = json!({"faces": [{"body": body.0, "faces": faces}], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 90, "copy": true, "tool": "axis"});
+        s.execute("rotate", &turn).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        assert!(!s.step_turned_from(step).unwrap().is_empty(), "the second pocket took material away");
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
+    }
+
+    #[test]
+    fn a_turn_made_another_way_keeps_the_plain_look() {
+        let (mut ws, step) = plain_turn();
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && l.made.is_empty());
+    }
+
     #[test]
     fn opening_a_rotate_around_axis_step_brings_its_tool_back() {
         let (mut ws, step) = axis_turn(false);
@@ -6473,15 +6564,21 @@ mod cut_tests {
         assert_eq!(t.axis_at, t.foot());
     }
 
-    #[test]
-    fn a_turn_made_another_way_does_not_open_the_tool() {
+    /// A box turned without Rotate Around Axis, and the turn's step.
+    fn plain_turn() -> (Workspace, usize) {
         let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Plain turn");
         s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
         let body = s.doc.bodies[0].id;
         s.execute("rotate", &json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30})).unwrap();
         s.selection.clear();
         let step = s.all_steps().len() - 1;
-        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        (ws, step)
+    }
+
+    #[test]
+    fn a_turn_made_another_way_does_not_open_the_tool() {
+        let (mut ws, step) = plain_turn();
         ws.open_history_step(step);
         step_tool(&mut ws);
         assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
@@ -6506,6 +6603,36 @@ mod cut_tests {
         assert_eq!(step_params(&ws, step)["angle"], json!(45.0));
         assert_eq!(ws.session.all_steps().len(), steps, "the step itself changes");
         assert_eq!(rotate_tool(&ws).angle, 45.0);
+    }
+
+    /// Pulling an opened turn: what turned shows once, where it stood before the step, not where the step had put it.
+    #[test]
+    fn a_held_rotate_step_keeps_one_ghost_at_the_start() {
+        let (mut ws, step) = opened_axis_turn(false);
+        ws.show_history = true;
+        let turned = rotate_tool(&ws).items()[0];
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = Some((0.0, 45.0));
+        t.angle = 45.0;
+        settle(&mut ws);
+        let (of, look) = ws.preview.as_ref().and_then(|p| p.look.as_ref()).unwrap();
+        assert_eq!(*of, step);
+        assert_block_where_it_was(look);
+        assert!(ws.shown_doc().body(Workspace::before_id(turned)).is_none(), "no second ghost");
+        assert!(ws.boolean_ghosts().is_empty());
+    }
+
+    /// A body selected before its turn was opened doesn't light up as it follows the held handle.
+    #[test]
+    fn a_held_rotate_step_shows_nothing_picked() {
+        let (mut ws, _) = opened_axis_turn(false);
+        ws.session.selection = vec![shapecraft_doc::Pick::Body { body: rotate_tool(&ws).items()[0] }];
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = Some((0.0, 45.0));
+        t.angle = 45.0;
+        settle(&mut ws);
+        assert!(ws.has_live_preview());
+        assert!(ws.scene_selection().is_empty(), "{:?}", ws.scene_selection());
     }
 
     #[test]
