@@ -926,6 +926,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             let start = if shapecraft_doc::constraints::share_corner((p0, p1), (q0, q1)) { near } else { q0.midpoint(q1) - dir / 2.0 };
             let (a, b) = if near == q0 { (start, start + dir) } else { (start + dir, start) };
             let turned = SketchEntity::Line { a, b };
+            let drawn = sketch.entities.clone();
             if let Some(slot) = sketch.entities.get_mut(eb as usize) {
                 *slot = turned;
             }
@@ -934,7 +935,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             use shapecraft_doc::constraints::{points, with_point};
             let size = sketch.entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
             let eps = size * 1e-7;
-            for (i, e) in sketch.entities.iter_mut().enumerate() {
+            'joined: for (i, e) in sketch.entities.iter_mut().enumerate() {
                 if i == eb as usize || matches!(e, SketchEntity::Text { .. }) {
                     continue;
                 }
@@ -946,13 +947,13 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
                     } else {
                         continue;
                     };
-                    // A locked element can't come along, and the join can't break.
+                    // A locked element can't come along, and the join can't break: the line goes back as drawn, and
+                    // the solver looks for another way to the angle.
                     if p.distance(to) > eps
                         && sketch.constraints.iter().any(|c| matches!(c, Constraint::Lock { entity } if *entity as usize == i))
                     {
-                        return Err(EngineError::NotAvailable(
-                            "Angle can't be added: it conflicts with the sketch's other constraints".into(),
-                        ));
+                        sketch.entities = drawn;
+                        break 'joined;
                     }
                     if let Some(moved) = with_point(e, k, to) {
                         *e = moved;

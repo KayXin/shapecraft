@@ -2993,24 +2993,69 @@ fn angle_on_a_chained_profile_keeps_its_corners() {
     }
 }
 
-#[test]
-fn angle_refuses_to_move_a_locked_line_joined_at_the_turning_end() {
-    use shapecraft_doc::SketchEntity;
+/// Three lines in a chain, the ones in `locked` held still.
+fn chain_with_locks(locked: &[u32]) -> (Session, shapecraft_doc::ItemId) {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
     let pts = [[0.0, 0.0], [10.0, 0.0], [13.0, 11.0], [30.0, 17.0]];
     for i in 0..3 {
         s.execute("line", &json!({"a": pts[i], "b": pts[i + 1], "hold": true})).unwrap();
     }
+    for i in locked {
+        s.execute("constrain", &json!({"kind": "lock", "entities": [i]})).unwrap();
+    }
     let id = s.active_sketch.unwrap();
-    s.execute("constrain", &json!({"kind": "lock", "entities": [2]})).unwrap();
+    (s, id)
+}
+
+#[test]
+fn an_angle_leaves_a_locked_line_joined_at_the_turning_end_in_place() {
+    let (mut s, id) = chain_with_locks(&[2]);
     let locked = s.doc.sketch(id).unwrap().entities[2].clone();
+    s.execute("constrain", &json!({"kind": "angle", "value": 120, "entities": [0, 1]})).unwrap();
+    let es = &s.doc.sketch(id).unwrap().entities;
+    assert_eq!(es[2], locked);
+    assert!((angle_between(&es[0], &es[1], 120.0) - 120.0).abs() < 1e-4);
+    let (first, turned, held) = (ends_of(&es[0]), ends_of(&es[1]), ends_of(&es[2]));
+    assert!(turned.1.distance(held.0) < 1e-5, "the join to the locked line opened: {turned:?} {held:?}");
+    assert!(first.1.distance(turned.0) < 1e-5, "the corner opened: {first:?} {turned:?}");
+}
+
+#[test]
+fn an_angle_on_a_line_locked_at_both_ends_is_refused() {
+    let (mut s, id) = chain_with_locks(&[0, 2]);
+    let before = s.doc.sketch(id).unwrap().clone();
     let r = s.execute("constrain", &json!({"kind": "angle", "value": 120, "entities": [0, 1]}));
-    assert!(r.is_err(), "the turn would pull the locked line along: {r:?}");
-    let sk = s.doc.sketch(id).unwrap();
-    assert_eq!(sk.entities[2], locked);
-    let (SketchEntity::Line { b, .. }, SketchEntity::Line { a, .. }) = (&sk.entities[1], &sk.entities[2]) else { panic!("not lines") };
-    assert!(b.distance(*a) < 1e-6, "the join to the locked line opened: {b:?} {a:?}");
+    assert!(r.is_err(), "both ends are held, so nothing can turn: {r:?}");
+    let after = s.doc.sketch(id).unwrap();
+    assert_eq!(after.entities, before.entities);
+    assert_eq!(after.constraints, before.constraints);
+}
+
+#[test]
+fn an_angle_between_lines_ending_on_a_locked_line_moves_their_corner() {
+    use glam::DVec2;
+    let (left, right) = (DVec2::ZERO, DVec2::new(60.0, 0.0));
+    // The left side keeps its 45°, so the other two corners are 103° and 32°.
+    let corner = DVec2::from_angle(45f64.to_radians()) * 60.0 * 32f64.to_radians().sin() / 103f64.to_radians().sin();
+    for picked in [[1, 2], [2, 1]] {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        for (a, b) in [([0, 0], [60, 0]), ([0, 0], [30, 30]), ([60, 0], [30, 30])] {
+            s.execute("line", &json!({"a": a, "b": b, "hold": true})).unwrap();
+        }
+        s.execute("constrain", &json!({"kind": "lock", "entities": [0]})).unwrap();
+        s.execute("constrain", &json!({"kind": "angle", "value": 45, "entities": [0, 1]})).unwrap();
+        let id = s.active_sketch.unwrap();
+        let base = s.doc.sketch(id).unwrap().entities[0].clone();
+        s.execute("constrain", &json!({"kind": "angle", "value": 103, "entities": picked})).unwrap();
+        let es = &s.doc.sketch(id).unwrap().entities;
+        assert_eq!(es[0], base);
+        for (side, foot) in [(&es[1], left), (&es[2], right)] {
+            let (a, b) = ends_of(side);
+            assert!(a.distance(foot) < 1e-4 && b.distance(corner) < 1e-4, "{picked:?}: {a} {b}, not {foot} {corner}");
+        }
+    }
 }
 
 fn lock_kinds(s: &Session) -> (usize, usize) {
