@@ -194,7 +194,7 @@ impl Workspace {
     }
 
     /// The sketch column with no plane yet: Offset Edge outside a sketch, or a sketch tool (Offset Edge, Trim, Project)
-    /// waiting for its pick from outside one (s24 matrix).
+    /// waiting for its pick from outside one.
     pub(super) fn sketch_column_no_plane(&self) -> bool {
         self.offsetting_region()
             // Scale on a region outside its sketch, waiting and once pulled.

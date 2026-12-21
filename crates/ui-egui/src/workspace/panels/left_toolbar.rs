@@ -997,9 +997,10 @@ impl crate::workspace::Workspace {
         Some(def)
     }
 
-    /// Whether a click on the running tool's button opens its options now: its button shows ≡.
+    /// Whether a click on the running tool's button opens its options now: its button shows ≡. Not for a History step
+    /// opened on the canvas, whose card belongs to the History sidebar.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        self.card_tool() || !tool_options(self).is_empty()
+        self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
     }
 
     /// The running tool's options open at `at`, or close.
@@ -1344,6 +1345,11 @@ mod tests {
         settle(&mut ws);
         assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
         shows_its_button(&ws, "Extrude");
+        // Its card is the step's, open with History: a click on the button opens nothing more.
+        assert!(!ws.has_options());
+        press(&mut ws, "Extrude");
+        assert!(ws.options_menu.is_none());
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
     }
 
     #[test]
@@ -1504,5 +1510,61 @@ mod tests {
         settle(&mut ws);
         shows_its_button(&ws, "Scale");
         assert!(!ws.has_options() && ws.options_menu.is_none());
+    }
+
+    #[test]
+    fn starting_the_tool_a_pick_brought_up_shows_its_button() {
+        let ws = scene();
+        let body = Pick::Body { body: ws.session.doc.bodies[0].id };
+        let steps = ws.session.all_steps().len();
+        for (pick, kind, label) in [
+            (an_edge(&ws), ToolKind::Fillet, "Fillet"),
+            (flat_face(&ws, glam::DVec3::Z), ToolKind::OffsetFace, "Offset Face"),
+            (body, ToolKind::Move, "Move/Rotate"),
+        ] {
+            let mut ws = scene();
+            ws.session.selection = vec![pick];
+            ws.predict_tool();
+            settle(&mut ws);
+            assert!(ws.predicted && ws.running_tool().is_none(), "{label}: {:?}", ws.tool);
+            ws.start_tool(kind);
+            settle(&mut ws);
+            shows_its_button(&ws, label);
+            assert!(ws.options_menu.is_none(), "{label}");
+            cancels(&mut ws, label, steps);
+        }
+    }
+
+    #[test]
+    fn chamfer_on_a_picked_edge_leaves_the_fillet_size_type_alone() {
+        let mut ws = scene();
+        ws.session.selection = vec![an_edge(&ws)];
+        ws.predict_tool();
+        ws.start_tool(ToolKind::Chamfer);
+        settle(&mut ws);
+        shows_its_button(&ws, "Chamfer");
+        assert!(matches!(&ws.tool, Tool::Fillet(t) if t.chamfer && !t.chordal), "{:?}", ws.tool);
+        assert_eq!(ws.variants.get("Fillet Size Type"), None);
+    }
+
+    #[test]
+    fn midplane_keeps_what_the_tool_before_it_made() {
+        for faces in [false, true] {
+            let mut ws = scene();
+            ws.session.selection = vec![flat_face(&ws, glam::DVec3::Z)];
+            ws.predict_tool();
+            let (body, face) = if let Tool::OffsetFace(t) = &ws.tool { Some((t.body.0, t.faces[0])) } else { None }.unwrap();
+            assert!(ws.run_live("offset_face", json!({"body": body, "faces": [face], "distance": 2}), false));
+            assert!(ws.is_live());
+            let steps = ws.session.all_steps().len();
+            if faces {
+                ws.session.selection = vec![flat_face(&ws, glam::DVec3::X), flat_face(&ws, glam::DVec3::NEG_X)];
+            }
+            ws.ui_action(UiAction::Midplane);
+            settle(&mut ws);
+            shows_its_button(&ws, "Plane - Midplane");
+            assert_eq!(ws.is_live(), faces);
+            cancels(&mut ws, "Midplane", steps);
+        }
     }
 }

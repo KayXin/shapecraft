@@ -871,8 +871,8 @@ pub fn chip(ui: &Ui, anchor: Pos2, def: &ToolDef, left_side: bool, dim: bool) ->
     chip_with(ui, anchor, def, def.sub, left_side, dim, false)
 }
 
-/// Whether a sketch list's running tool shows the ≡ settings glyph (26.200: the tools and Offset Edge, not the
-/// drawing tools).
+/// Whether a sketch list's running tool shows the ≡ settings glyph: the tools and Offset Edge, not the
+/// drawing tools.
 pub fn has_settings_glyph(def: &ToolDef) -> bool {
     use ToolKind as K;
     matches!(def.action, Tool(k) if !matches!(k, K::Line | K::Arc | K::Spline | K::Rectangle | K::Circle | K::Ellipse | K::Polygon | K::Slot | K::Trim | K::Extend | K::Text | K::Sketch))

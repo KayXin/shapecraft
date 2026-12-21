@@ -394,7 +394,7 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                     label: "Plane",
                     items: vec![
                         item("Offset Plane", None, Tool(ToolKind::OffsetPlane), Selection),
-                        item("Midplane", None, Command("midplane"), Selection),
+                        item("Midplane", None, Ui(UiAction::Midplane), InProject),
                         item("Plane Through 3 Points", None, Tool(ToolKind::Plane3), InProject),
                         item("Plane on Curve at Point", None, Tool(ToolKind::PlaneCurve), Selection),
                         item("Plane Perpendicular to Edge at Point", None, Tool(ToolKind::PlanePerpEdge), InProject),
@@ -1173,6 +1173,20 @@ fn shortcut_text(accel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn midplane_starts_the_tool_with_nothing_picked() {
+        fn find(entries: &[Entry]) -> Option<(MenuAction, When)> {
+            entries.iter().find_map(|e| match e {
+                Entry::Item { label: "Midplane", action, when, .. } => Some((*action, *when)),
+                Entry::Sub { items, .. } => find(items),
+                _ => None,
+            })
+        }
+        let (action, when) = tree().iter().find_map(|(_, entries)| find(entries)).unwrap();
+        assert_eq!(action, MenuAction::Ui(UiAction::Midplane));
+        assert!(when.holds(&MenuState { in_project: true, ..Default::default() }));
+    }
 
     #[test]
     fn select_all_is_enabled_while_sketching_with_no_bodies() {

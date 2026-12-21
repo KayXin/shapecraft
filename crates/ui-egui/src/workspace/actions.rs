@@ -353,10 +353,17 @@ impl Workspace {
             }
             UiAction::Screenshot => self.wants_capture = true,
             UiAction::GenerativeRender => self.generative_render(),
+            // A tool still live ends first, keeping what it made: Cancel takes back only the midplane.
+            UiAction::Midplane if self.is_live() && !matches!(self.tool, Tool::Midplane) => {
+                self.end_model_tool();
+                self.ui_action(UiAction::Midplane);
+            }
             // Tool first (fewer than two picked): it waits for the faces, so a face click doesn't start Extrude (#117).
             UiAction::Midplane if self.session.selection.len() < 2 => {
                 self.session.selection.retain(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }));
                 self.predicted = false;
+                self.numeric = None;
+                self.preview = None;
                 self.tool = Tool::MidplanePick;
             }
             UiAction::Midplane => {
@@ -365,6 +372,8 @@ impl Workspace {
                     // The faces stay picked while the new plane waits for Done.
                     self.session.selection = picks;
                     self.predicted = false;
+                    self.numeric = None;
+                    self.preview = None;
                     self.tool = Tool::Midplane;
                 } else if matches!(self.tool, Tool::MidplanePick) {
                     // Two that make no plane: the last one goes, the first stays picked.
