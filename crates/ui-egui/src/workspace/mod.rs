@@ -1277,7 +1277,7 @@ impl Workspace {
         out
     }
 
-    /// A modeling tool you picked yourself that changes the model in place: Cancel shows at the bottom from the
+    /// A modeling tool you picked yourself: Cancel shows at the bottom from the
     /// start (26.200, s11-111).
     pub(super) fn picked_modify_tool(&self) -> bool {
         !self.predicted
@@ -1304,6 +1304,14 @@ impl Workspace {
                     | Tool::Align { .. }
                     | Tool::Onto(_)
                     | Tool::Move(_)
+                    | Tool::Thread(_)
+                    | Tool::Primitive(_)
+                    | Tool::EdgePlane(_)
+                    | Tool::PointPlane { .. }
+                    | Tool::Plane3 { .. }
+                    | Tool::Axis2 { .. }
+                    | Tool::Midplane
+                    | Tool::MidplanePick
             )
     }
 

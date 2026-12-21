@@ -1361,4 +1361,40 @@ mod tests {
         settle(&mut ws);
         assert!(ws.running_tool().is_none());
     }
+
+    /// Cancel is offered once, and takes back the tool and all it made.
+    #[track_caller]
+    fn cancels(ws: &mut Workspace, label: &str, steps: usize) {
+        assert_eq!(ws.seen_bottom.first().map(String::as_str), Some("Cancel"), "{label}: {:?}", ws.seen_bottom);
+        assert_eq!(ws.seen_bottom.iter().filter(|l| *l == "Cancel").count(), 1, "{label}");
+        ws.ui_action(UiAction::ToolCancel);
+        assert!(matches!(ws.tool, Tool::Idle), "{label}: {:?}", ws.tool);
+        assert_eq!(ws.session.all_steps().len(), steps, "{label}");
+    }
+
+    #[test]
+    fn every_modeling_tool_offers_cancel() {
+        let steps = scene().session.all_steps().len();
+        for_every_tool(|ws, case, _| cancels(ws, case.picked, steps));
+        for faces in [false, true] {
+            let mut ws = scene();
+            if faces {
+                ws.session.selection = vec![flat_face(&ws, glam::DVec3::X), flat_face(&ws, glam::DVec3::NEG_X)];
+            }
+            ws.ui_action(UiAction::Midplane);
+            settle(&mut ws);
+            cancels(&mut ws, "Midplane", steps);
+        }
+    }
+
+    #[test]
+    fn cancel_goes_to_the_column_when_preferences_say_so() {
+        let mut ws = scene();
+        ws.settings.confirm_buttons = "Toolbar".into();
+        ws.start_tool(ToolKind::Plane3);
+        settle(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+        shows_its_button(&ws, "Plane Through 3 Points");
+        assert!(ws.seen_column.iter().any(|l| l == "Cancel"), "{:?}", ws.seen_column);
+    }
 }
