@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <functional>
+#include <tuple>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -3006,19 +3007,27 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
     const bool hole = !hole_w.IsNull();
     const TopoDS_Face cap = TopoDS::Face(around(cap_i));
     const TopoDS_Face side = TopoDS::Face(around(3 - cap_i));
-    // The side's far loop: its edges other than the rim and its seams (edges it holds twice).
-    TopTools_MapOfShape taken;
-    TopTools_ListOfShape far_edges;
-    for (TopExp_Explorer x(side, TopAbs_EDGE); x.More(); x.Next()) {
-      const TopoDS_Edge d = TopoDS::Edge(x.Current());
-      if (d.IsSame(e) || BRep_Tool::IsClosed(d, side) || BRep_Tool::Degenerated(d) || !taken.Add(d)) continue;
-      far_edges.Append(d);
-    }
-    BRepBuilderAPI_MakeWire far_wire;
-    if (!far_edges.IsEmpty()) far_wire.Add(far_edges);
-    const int far_n = far_edges.Extent();
-    // A cone up to a point has no far loop: nothing to run the side from.
-    if (far_n == 0 || !far_wire.IsDone() || !BRep_Tool::IsClosed(far_wire.Wire())) return fail(cant);
+    // A side's far loop: its edges other than the rim and its seams (edges it holds twice). None for a cone up to a
+    // point: nothing to run the side from.
+    // (Not "near": MSVC's headers define it away.)
+    auto far_loop = [](const TopoDS_Face& sd, const TopoDS_Edge& rim) -> TopoDS_Wire {
+      TopTools_MapOfShape taken;
+      TopTools_ListOfShape edges;
+      for (TopExp_Explorer x(sd, TopAbs_EDGE); x.More(); x.Next()) {
+        const TopoDS_Edge d = TopoDS::Edge(x.Current());
+        if (d.IsSame(rim) || BRep_Tool::IsClosed(d, sd) || BRep_Tool::Degenerated(d) || !taken.Add(d)) continue;
+        edges.Append(d);
+      }
+      if (edges.IsEmpty()) return TopoDS_Wire();
+      BRepBuilderAPI_MakeWire w;
+      w.Add(edges);
+      if (!w.IsDone() || !BRep_Tool::IsClosed(w.Wire())) return TopoDS_Wire();
+      return w.Wire();
+    };
+    const TopoDS_Wire far_w = far_loop(side, e);
+    if (far_w.IsNull()) return fail(cant);
+    // Walls that follow: (the wall, its far loop, the loop it now runs to).
+    std::vector<std::tuple<TopoDS_Face, TopoDS_Wire, TopoDS_Wire>> walls;
     // The moved rim (and any holes in the cap, which go with it).
     auto scaled = [&](const TopoDS_Shape& x) -> TopoDS_Shape {
       if (similar) {
@@ -3068,6 +3077,20 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
         TopoDS_Shape h = scaled(w);
         if (h.IsNull() || h.ShapeType() != TopAbs_WIRE) return fail(cant);
         mf.Add(TopoDS::Wire(h));
+        // A hole of one closed edge (a tube's top ring): the wall down from it follows too, ruled from its far loop.
+        TopTools_IndexedMapOfShape hole_edges;
+        TopExp::MapShapes(w, TopAbs_EDGE, hole_edges);
+        if (hole_edges.Extent() != 1) continue;
+        const TopoDS_Edge he = TopoDS::Edge(hole_edges(1));
+        if (!ef.Contains(he)) continue;
+        for (const TopoDS_Shape& g : ef.FindFromKey(he)) {
+          if (g.IsSame(cap)) continue;
+          const TopoDS_Face wall = TopoDS::Face(g);
+          const TopoDS_Wire wall_far = far_loop(wall, he);
+          if (wall_far.IsNull()) return fail("a hole's wall has nothing to run from");
+          walls.emplace_back(wall, wall_far, TopoDS::Wire(h));
+          break;
+        }
       }
       cap2 = mf.Face();
     }
@@ -3082,18 +3105,27 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
       b.Normal((u1 + u2) / 2, (v1 + v2) / 2, p, nb);
       if (na.Dot(nb) < 0) cap2.Reverse();
     }
-    // The side, ruled from the far loop to the scaled rim.
-    BRepOffsetAPI_ThruSections ts(Standard_False, Standard_True, 1e-6);
-    ts.AddWire(far_wire.Wire());
-    ts.AddWire(rim_w);
-    ts.CheckCompatibility(Standard_True);
-    ts.Build();
-    if (!ts.IsDone()) return fail("the side couldn't follow the rim");
+    // The side (and any hole's wall), ruled from the far loop to the scaled rim.
+    walls.emplace(walls.begin(), side, far_w, rim_w);
+    TopTools_MapOfShape replaced;
+    replaced.Add(cap);
+    std::vector<TopoDS_Shape> ruled;
+    for (const auto& [wall, from, to] : walls) {
+      BRepOffsetAPI_ThruSections ts(Standard_False, Standard_True, 1e-6);
+      ts.AddWire(from);
+      ts.AddWire(to);
+      ts.CheckCompatibility(Standard_True);
+      ts.Build();
+      if (!ts.IsDone()) return fail("the side couldn't follow the rim");
+      replaced.Add(wall);
+      ruled.push_back(ts.Shape());
+    }
     BRepBuilderAPI_Sewing sew(1e-4);
     for (TopExp_Explorer x(s->shape, TopAbs_FACE); x.More(); x.Next())
-      if (!x.Current().IsSame(cap) && !x.Current().IsSame(side)) sew.Add(x.Current());
+      if (!replaced.Contains(x.Current())) sew.Add(x.Current());
     sew.Add(cap2);
-    for (TopExp_Explorer x(ts.Shape(), TopAbs_FACE); x.More(); x.Next()) sew.Add(x.Current());
+    for (const TopoDS_Shape& r : ruled)
+      for (TopExp_Explorer x(r, TopAbs_FACE); x.More(); x.Next()) sew.Add(x.Current());
     sew.Perform();
     TopoDS_Shape sewn = sew.SewedShape();
     for (TopExp_Explorer x(sewn, TopAbs_SHELL); x.More(); x.Next()) {

@@ -1487,3 +1487,120 @@ fn the_linear_pattern_command_describes_its_directions() {
         assert!(spec.params.contains(key), "{key} in {}", spec.params);
     }
 }
+
+/// Non-uniform Scale on a tube's round wall, as observed: the outer wall stretched 1.5 along X turns
+/// into an ellipse 60 × 40 while the hole stays round; the hole's wall stretched 1.2 along X turns oval while the
+/// outside stays round. The height stays.
+#[test]
+fn non_uniform_scale_turns_a_round_wall_oval() {
+    use std::f64::consts::PI;
+    let tube = || {
+        let mut s = session();
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        s
+    };
+    let wall = |s: &Session, r: f64| {
+        let b = &s.doc.bodies[0];
+        (0..s.kernel.face_count(&b.shape).unwrap())
+            .find(|f| {
+                s.kernel.face_plane(&b.shape, *f).unwrap().is_none() && s.face_radius(b.id, *f).is_some_and(|fr| (fr - r).abs() < 1e-6)
+            })
+            .unwrap()
+    };
+    let mut s = tube();
+    let (b, outer) = (s.doc.bodies[0].id, wall(&s, 20.0));
+    s.execute("scale", &json!({"body": b.0, "face": outer, "factors": [1.5, 1.0, 1.0], "center": [0, 0, 20]})).unwrap();
+    let want = PI * 40.0 * (30.0 * 20.0 - 225.0);
+    assert!((volume(&mut s) / want - 1.0).abs() < 1e-4, "{} vs {want}", volume(&mut s));
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 30.0).abs() < 1e-3 && (bb.max.y - 20.0).abs() < 1e-3, "{bb:?}");
+    assert!(bb.min.z.abs() < 1e-6 && (bb.max.z - 40.0).abs() < 1e-6, "the height stays: {bb:?}");
+    // The stretched wall stays picked (as observed while the step is live).
+    let [Pick::Face { body, face }] = s.selection.as_slice() else { panic!("the wall stays picked: {:?}", s.selection) };
+    let m = &s.doc.body(*body).unwrap().mesh;
+    let far = (m.indices.chunks(3).zip(&m.triangle_faces))
+        .filter(|(_, f)| **f == *face)
+        .flat_map(|(t, _)| t.iter().map(|i| f64::from(m.positions[*i as usize][0])))
+        .fold(0.0f64, f64::max);
+    assert!((far - 30.0).abs() < 1e-2, "the outer wall reaches x 30: {far}");
+
+    let mut s = tube();
+    let (b, inner) = (s.doc.bodies[0].id, wall(&s, 15.0));
+    s.execute("scale", &json!({"body": b.0, "face": inner, "factors": [1.2, 1.0, 1.0], "center": [0, 0, 20]})).unwrap();
+    let want = PI * 40.0 * (400.0 - 18.0 * 15.0);
+    assert!((volume(&mut s) / want - 1.0).abs() < 1e-4, "{} vs {want}", volume(&mut s));
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 20.0).abs() < 1e-3 && (bb.max.z - 40.0).abs() < 1e-6, "{bb:?}");
+}
+
+/// A tube's top ring scaled on its own (as observed): both rims grow about the ring's middle and both
+/// walls slope to follow; along X only, the ring turns oval and the walls follow it. The ring stays picked.
+#[test]
+fn a_tubes_top_ring_scales() {
+    use std::f64::consts::PI;
+    for (f, want) in [
+        ([1.2, 1.2, 1.2], PI * 40.0 / 3.0 * (400.0 + 480.0 + 576.0) - PI * 40.0 / 3.0 * (225.0 + 270.0 + 324.0)),
+        ([1.0, 1.0, 1.0], PI * 40.0 * (400.0 - 225.0)),
+    ] {
+        let mut s = session();
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        let b = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        let top = (0..s.kernel.face_count(&shape).unwrap())
+            .find(|f| s.kernel.face_plane(&shape, *f).unwrap().is_some_and(|pl| pl.origin.z > 39.0))
+            .unwrap();
+        s.execute("scale", &json!({"body": b.0, "face": top, "factors": f})).unwrap();
+        assert!((volume(&mut s) / want - 1.0).abs() < 1e-4, "{f:?}: {} vs {want}", volume(&mut s));
+        assert!(matches!(s.selection.as_slice(), [Pick::Face { .. }]), "the ring stays picked: {:?}", s.selection);
+    }
+    // Along X: the top turns oval (48 across X, 40 across Y), the bottom stays round.
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+    s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}))
+        .unwrap();
+    let b = s.doc.bodies[0].id;
+    let shape = s.doc.bodies[0].shape.clone();
+    let top = (0..s.kernel.face_count(&shape).unwrap())
+        .find(|f| s.kernel.face_plane(&shape, *f).unwrap().is_some_and(|pl| pl.origin.z > 39.0))
+        .unwrap();
+    s.execute("scale", &json!({"body": b.0, "face": top, "factors": [1.2, 1.0, 1.0]})).unwrap();
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 24.0).abs() < 1e-2 && (bb.max.y - 20.0).abs() < 1e-2 && (bb.max.z - 40.0).abs() < 1e-6, "{bb:?}");
+}
+
+/// Non-uniform Scale along a tube wall's own axis (as observed: Z 1.5 on a standing tube's wall): the tube grows
+/// 1.5 times as tall about the wall's middle, the hole with it; 0.5 makes it half as tall. As wide as before.
+#[test]
+fn a_round_wall_stretches_along_its_axis() {
+    use std::f64::consts::PI;
+    for (fz, lo, hi) in [(1.5, -10.0, 50.0), (0.5, 10.0, 30.0)] {
+        let mut s = session();
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        let b = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        let wall = (0..s.kernel.face_count(&shape).unwrap())
+            .find(|f| s.kernel.face_plane(&shape, *f).unwrap().is_none() && s.face_radius(b, *f).is_some_and(|r| (r - 20.0).abs() < 1e-6))
+            .unwrap();
+        s.execute("scale", &json!({"body": b.0, "face": wall, "factors": [1.0, 1.0, fz]})).unwrap();
+        let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+        assert!((bb.min.z - lo).abs() < 1e-3 && (bb.max.z - hi).abs() < 1e-3 && (bb.max.x - 20.0).abs() < 1e-3, "{fz}: {bb:?}");
+        let want = PI * (hi - lo) * (400.0 - 225.0);
+        assert!((volume(&mut s) / want - 1.0).abs() < 1e-4, "{fz}: {} vs {want}", volume(&mut s));
+        assert!(matches!(s.selection.as_slice(), [Pick::Face { .. }]), "the wall stays picked: {:?}", s.selection);
+    }
+}

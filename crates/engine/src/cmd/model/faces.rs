@@ -395,10 +395,10 @@ pub(super) fn offset_face(s: &mut Session, p: &Params) -> Result<Value> {
 }
 
 /// A point inside a face and its outward normal there.
-type Mark = (DVec3, DVec3);
+pub(super) type Mark = (DVec3, DVec3);
 
 /// For each face, the middle of its biggest triangle (well inside the face) and the outward normal there.
-fn face_marks(b: &shapecraft_doc::Body, faces: &[u32]) -> Vec<Mark> {
+pub(super) fn face_marks(b: &shapecraft_doc::Body, faces: &[u32]) -> Vec<Mark> {
     let m = &b.mesh;
     let at = |i: u32| m.positions.get(i as usize).map(|q| DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64));
     faces

@@ -2,6 +2,17 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.27
+**Scale stretches round walls and tube tops.**
+### New
+- **Non-uniform Scale on a round wall.** Pull one handle across a cylinder's wall and it turns oval, the hole and the
+  height staying as they were. Pull the handle along the wall and the whole thing grows taller or shorter about the
+  wall's middle. Follows #205, thanks [@micide0606](https://github.com/micide0606).
+- **A tube's top ring scales.** Pick the flat ring at the top of a tube and Scale widens it (or turns it oval), the
+  inside and outside walls sloping to meet it.
+### Changed
+- **The face you're scaling stays picked** while the step is live, so you can see what you're changing.
+
 ## 0.14.25
 **Fuller patterns, Scale on round walls and holes, faces of several bodies at once, and History scrolls.**
 ### New
