@@ -718,9 +718,18 @@ impl Workspace {
             if head_rows == 2 {
                 let no_plane = self.session.active_sketch.is_none();
                 let defs = [h, toolbar::SKETCH_ROW];
-                if let Some(i) =
-                    toolbar::group_full(ui, pos2(x, y), &defs, &[None, head_sub], &[false, false], &[false, no_plane], labels, "head", None)
-                {
+                if let Some(i) = toolbar::group_full(
+                    ui,
+                    pos2(x, y),
+                    &defs,
+                    &[None, head_sub],
+                    &[false, false],
+                    &[false, no_plane],
+                    labels,
+                    "head",
+                    None,
+                    false,
+                ) {
                     clicked = defs.get(i).copied();
                 }
             } else if toolbar::group_with(ui, pos2(x, y), &[h], &[head_sub], &[false], labels, "head").is_some() {
@@ -729,7 +738,14 @@ impl Workspace {
             y += toolbar::group_height(head_rows) + gap;
         }
         let active: Vec<bool> = tools.iter().map(|d| is_active(self, d)).collect();
-        if let Some(i) = toolbar::group_full(ui, pos2(x, y), &tools, &[], &active, &[], labels, "context", split) {
+        // ≡ on the active button: a sketch's list marks its tools with settings, any other what a click opens.
+        let sketch_list = self.session.active_sketch.is_some() || self.sketch_column_no_plane();
+        let options = self.has_options();
+        let gear = |defs: &[ToolDef], on: &[bool]| {
+            if sketch_list { defs.iter().zip(on).any(|(d, on)| *on && toolbar::has_settings_glyph(d)) } else { options }
+        };
+        let marked = gear(&tools, &active);
+        if let Some(i) = toolbar::group_full(ui, pos2(x, y), &tools, &[], &active, &[], labels, "context", split, marked) {
             clicked = tools.get(i).copied();
             // Clicking a running tool that has variants opens its cascade, as observed.
             if let Some(d) = clicked
@@ -746,11 +762,9 @@ impl Workspace {
             if let Some(d) = clicked
                 && active.get(i).copied().unwrap_or(false)
                 && toolbar::variants(d.label).0.is_empty()
-                && (!tool_options(self).is_empty() || self.card_tool())
+                && options
             {
-                let at = pos2(x + Tokens::tool_button() + 5.0, y + i as f32 * Tokens::tool_pitch());
-                self.options_menu = if self.options_menu.is_some() { None } else { Some(at) };
-                self.popup_opened_at = self.now;
+                self.toggle_options(pos2(x + Tokens::tool_button() + 5.0, y + i as f32 * Tokens::tool_pitch()));
                 clicked = None;
             }
             if let Some(d) = clicked
@@ -767,20 +781,33 @@ impl Workspace {
         }
         y += toolbar::group_height(tools.len()) + if split.is_some() { toolbar::SPLIT_GAP } else { 0.0 } + gap;
         let nothing_selected = self.session.selection.is_empty();
+        let mut running_pressed = None;
         for (k, group) in tail_groups.iter().enumerate() {
             let tail_disabled: Vec<bool> = group.iter().map(|d| d.label == "Delete" && nothing_selected).collect();
             let is_running = running.is_some() && k + 1 == tail_groups.len();
             let trim_on: Vec<bool> = group.iter().map(|d| is_running || is_active(self, d)).collect();
-            if let Some(i) = toolbar::group_full(ui, pos2(x, y), group, &[], &trim_on, &tail_disabled, labels, &format!("tail{k}"), None) {
-                clicked = group.get(i).copied();
-                // The running Replace Face (or Thread) clicked again: its card.
-                if trim_on.get(i).copied().unwrap_or(false) && (matches!(self.tool, Tool::Onto(_)) || self.card_tool()) {
-                    self.options_menu = if self.options_menu.is_some() { None } else { Some(pos2(x, y)) };
-                    self.popup_opened_at = self.now;
-                    clicked = None;
+            let marked = gear(group, &trim_on);
+            if is_running && self.press_label.as_deref() == group.first().map(|d| d.label) {
+                self.press_label = None;
+                running_pressed = Some(y);
+            }
+            if let Some(i) =
+                toolbar::group_full(ui, pos2(x, y), group, &[], &trim_on, &tail_disabled, labels, &format!("tail{k}"), None, marked)
+            {
+                if is_running {
+                    running_pressed = Some(y);
+                } else {
+                    clicked = group.get(i).copied();
                 }
             }
             y += toolbar::group_height(group.len()) + gap;
+        }
+
+        // The running tool's button opens its options, or does nothing: it never starts the tool over.
+        if let Some(y) = running_pressed
+            && options
+        {
+            self.toggle_options(pos2(x + Tokens::tool_button() + 5.0, y));
         }
 
         // `ui.press` from the control channel: the column button with that label, as if clicked.
@@ -793,15 +820,14 @@ impl Workspace {
                 .chain(tail_groups.iter().flatten().copied())
                 .chain(bottom.iter().copied())
                 .find(|d| d.label == label);
-            // Pressed again while it runs, a card tool opens its card, as a click does.
+            // Pressed again while it runs, a tool a pick brought up opens its options, as a click does.
             if let Some(def) = clicked
                 && matches!(def.action, Action::Tool(_))
                 && is_active(self, &def)
-                && self.card_tool()
+                && options
                 && self.session.active_sketch.is_none()
             {
-                self.options_menu = if self.options_menu.is_some() { None } else { Some(self.viewport_rect.left_top()) };
-                self.popup_opened_at = self.now;
+                self.toggle_options(self.viewport_rect.left_top());
                 clicked = None;
             }
         }
@@ -849,11 +875,13 @@ impl Workspace {
             // Ghosted while there's nothing to take back or bring back.
             let (undo_off, redo_off) = self.undo_redo_off();
             let at = pos2(x, top);
-            if toolbar::group_full(ui, at, &[toolbar::UNDO], &[], &[false], &[undo_off], false, "undo", None).is_some() && !undo_off {
+            if toolbar::group_full(ui, at, &[toolbar::UNDO], &[], &[false], &[undo_off], false, "undo", None, false).is_some() && !undo_off
+            {
                 clicked = Some(toolbar::UNDO);
             }
             let at = pos2(x + Tokens::tool_button() + 4.0, top);
-            if toolbar::group_full(ui, at, &[toolbar::REDO], &[], &[false], &[redo_off], false, "redo", None).is_some() && !redo_off {
+            if toolbar::group_full(ui, at, &[toolbar::REDO], &[], &[false], &[redo_off], false, "redo", None, false).is_some() && !redo_off
+            {
                 clicked = Some(toolbar::REDO);
             }
         }
@@ -967,6 +995,17 @@ impl crate::workspace::Workspace {
             _ => {}
         }
         Some(def)
+    }
+
+    /// Whether a click on the running tool's button opens its options now: its button shows ≡.
+    pub(in crate::workspace) fn has_options(&self) -> bool {
+        self.card_tool() || !tool_options(self).is_empty()
+    }
+
+    /// The running tool's options open at `at`, or close.
+    fn toggle_options(&mut self, at: egui::Pos2) {
+        self.options_menu = if self.options_menu.is_some() { None } else { Some(at) };
+        self.popup_opened_at = self.now;
     }
 
     /// Whether the on-screen Undo and Redo have nothing to do: no step to take back or bring back, and (Undo) no
@@ -1214,9 +1253,10 @@ mod tests {
             shows_the_selections_list(&ws);
             let fillet = toolbar::def_for(ToolKind::Fillet).unwrap();
             assert!(is_active(&ws, &fillet), "Fillet is lit in the edge's list");
-            let Tool::Fillet(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            let fillet = if let Tool::Fillet(t) = &ws.tool { Some(t.clone()) } else { None };
+            let mut t = fillet.unwrap();
             (t.radius, t.chamfer) = (2.0, chamfer);
-            let t = t.clone();
+            ws.tool = Tool::Fillet(t.clone());
             ws.apply_fillet(&t);
             assert!(ws.is_live());
             settle(&mut ws);
@@ -1396,5 +1436,73 @@ mod tests {
         assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
         shows_its_button(&ws, "Plane Through 3 Points");
         assert!(ws.seen_column.iter().any(|l| l == "Cancel"), "{:?}", ws.seen_column);
+    }
+
+    /// The running tool's button pressed, as a click does.
+    fn press(ws: &mut Workspace, label: &'static str) {
+        ws.press_label = Some(label.into());
+        settle(ws);
+    }
+
+    #[test]
+    fn a_click_on_the_button_opens_options_exactly_when_it_says_so() {
+        for_every_tool(|ws, case, picked| {
+            let label = if picked { case.picked } else { case.waiting };
+            ws.options_menu = None;
+            settle(ws);
+            let (tool, says) = (std::mem::discriminant(&ws.tool), ws.has_options());
+            let steps = ws.session.all_steps().len();
+            press(ws, label);
+            assert_eq!(ws.options_menu.is_some(), says, "{label}, picked: {picked}");
+            shows_its_button(ws, label);
+            press(ws, label);
+            assert!(ws.options_menu.is_none(), "{label}: pressed again it closes");
+            assert_eq!(std::mem::discriminant(&ws.tool), tool, "{label} goes on");
+            assert_eq!(ws.session.all_steps().len(), steps, "{label}");
+        });
+    }
+
+    #[test]
+    fn which_tools_have_options() {
+        use ToolKind as K;
+        let without = [
+            K::OffsetPlane,
+            K::OffsetFace,
+            K::Scale,
+            K::ScaleNonUniform,
+            K::Align,
+            K::Revolve,
+            K::RotateAxis,
+            K::WrapEmboss,
+            K::Plane3,
+            K::Axis2,
+            K::PlaneEdge,
+            K::PlaneCurve,
+            K::PlanePerpEdge,
+            K::PlaneParFace,
+            // Only once it's placed.
+            K::Primitive,
+        ];
+        for_every_tool(|ws, case, picked| {
+            if picked {
+                assert_eq!(ws.has_options(), !without.contains(&case.kind), "{} picked", case.picked);
+            } else if matches!(ws.tool, Tool::Await { .. }) {
+                assert!(!ws.has_options(), "{} waiting", case.waiting);
+            }
+        });
+    }
+
+    #[test]
+    fn a_new_tool_leaves_no_card_behind() {
+        let mut ws = scene();
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(ToolKind::Pattern);
+        settle(&mut ws);
+        press(&mut ws, "Pattern - Linear");
+        assert!(ws.options_menu.is_some());
+        ws.start_tool(ToolKind::Scale);
+        settle(&mut ws);
+        shows_its_button(&ws, "Scale");
+        assert!(!ws.has_options() && ws.options_menu.is_none());
     }
 }

@@ -323,7 +323,7 @@ impl Workspace {
             for (gi, (first, n)) in groups.iter().enumerate() {
                 let defs: Vec<ToolDef> = (*first..first + n).map(def).collect();
                 let dim: Vec<bool> = (*first..first + n).map(|i| !self.constraint_applies(rows[i].2)).collect();
-                if let Some(k) = toolbar::group_full(ui, pos2(x, y), &defs, &[], &[], &dim, false, &format!("c-group{gi}"), None) {
+                if let Some(k) = toolbar::group_full(ui, pos2(x, y), &defs, &[], &[], &dim, false, &format!("c-group{gi}"), None, false) {
                     clicked = Some(rows[first + k].2);
                 }
                 for (k, d) in defs.iter().enumerate().filter(|_| labels) {

@@ -871,14 +871,14 @@ pub fn chip(ui: &Ui, anchor: Pos2, def: &ToolDef, left_side: bool, dim: bool) ->
     chip_with(ui, anchor, def, def.sub, left_side, dim, false)
 }
 
-/// Like [`chip`], with a sub-label decided at run time (sketch name, selection count).
-/// Whether a running tool's chip shows the ≡ settings glyph (26.200: modeling tools and Offset Edge, not the
+/// Whether a sketch list's running tool shows the ≡ settings glyph (26.200: the tools and Offset Edge, not the
 /// drawing tools).
-fn has_settings_glyph(def: &ToolDef) -> bool {
+pub fn has_settings_glyph(def: &ToolDef) -> bool {
     use ToolKind as K;
     matches!(def.action, Tool(k) if !matches!(k, K::Line | K::Arc | K::Spline | K::Rectangle | K::Circle | K::Ellipse | K::Polygon | K::Slot | K::Trim | K::Extend | K::Text | K::Sketch))
 }
 
+/// Like [`chip`], with a sub-label decided at run time (sketch name, selection count).
 pub fn chip_with(ui: &Ui, anchor: Pos2, def: &ToolDef, sub_text: Option<&str>, left_side: bool, dim: bool, hot: bool) -> Rect {
     chip_full(ui, anchor, def, sub_text, left_side, dim, hot, false)
 }
@@ -1005,10 +1005,11 @@ pub fn group_with(
     chips: bool,
     id: &str,
 ) -> Option<usize> {
-    group_full(ui, top_left, defs, subs, active, &[], chips, id, None)
+    group_full(ui, top_left, defs, subs, active, &[], chips, id, None, false)
 }
 
-/// [`group_with`] plus per-button disabled flags (drawn ghosted, like the reference's idle Delete).
+/// [`group_with`] plus per-button disabled flags (drawn ghosted, like an idle Delete), and whether the active button
+/// shows the ≡ settings glyph (`gear`).
 #[allow(clippy::too_many_arguments)]
 pub fn group_full(
     ui: &mut Ui,
@@ -1020,6 +1021,7 @@ pub fn group_full(
     chips: bool,
     id: &str,
     split: Option<usize>,
+    gear: bool,
 ) -> Option<usize> {
     let disabled_at = |i: usize| disabled.get(i).copied().unwrap_or(false);
     if defs.is_empty() {
@@ -1053,7 +1055,7 @@ pub fn group_full(
         let pointer = ui.input(|inp| inp.pointer.hover_pos());
         let over_chip = chips && pointer.is_some_and(|p| last_chip.is_some_and(|c| c.contains(p)));
         let hovered = resp.hovered() || over_chip;
-        let gear = active.get(i).copied().unwrap_or(false) && has_settings_glyph(def);
+        let gear = gear && active.get(i).copied().unwrap_or(false);
         // Only for Hovered Buttons: the one label under the pointer.
         let chips = chips && (!crate::theme::only_hovered_labels() || hovered);
         let chip_rect = chips.then(|| {
