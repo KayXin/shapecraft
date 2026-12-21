@@ -468,7 +468,7 @@ mod tests {
         // With nothing picked it runs at once, waiting for a body or an axis.
         let mut ws = workspace();
         run_by_id(&mut ws, "rotate");
-        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items.is_empty() && !t.curves), "{:?}", ws.tool);
+        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if !t.has_picks() && !t.curves), "{:?}", ws.tool);
 
         for id in ["move_edge", "move_faces"] {
             assert!(matches!(tool_for(id), Some(ToolKind::Move)), "{id}");

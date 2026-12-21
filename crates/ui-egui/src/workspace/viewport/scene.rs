@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use crate::theme;
 use glam::{DVec2, DVec3};
-use shapecraft_doc::{Pick, SketchEntity};
+use shapecraft_doc::{Document, Pick, SketchEntity};
 use shapecraft_render::{Overlay, Rgba, SceneColors};
 
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::workspace::Workspace;
-use crate::workspace::tools::Tool;
+use crate::workspace::history::{all_edges, triangles};
+use crate::workspace::tools::{Tool, TurnField};
 
 /// Undo / Redo's flash: how long, how far toward its colour at the brightest, and the colour.
 pub(in crate::workspace) const UNDO_FLASH_S: f64 = 0.7;
@@ -25,6 +26,42 @@ const STEP_WAS_ALPHA: u8 = 18;
 
 /// Pieces being aligned: see-through teal (as observed).
 pub(super) const ALIGN_TINT: Rgba = Rgba(84, 178, 214, 150);
+
+/// How see-through what is under the pointer shows on the model from before an opened step.
+const BEFORE_HOVER_ALPHA: u8 = 70;
+
+/// How see-through a face Rotate Around Axis turns stays where it was: as the bodies it turns (their ghosts).
+const TURNED_ALPHA: u8 = 77;
+
+/// A face, edge or body of `doc` drawn over everything in `color`, a face or body with its edges. Nothing for any other pick.
+fn pick_overlays(doc: &Document, p: Pick, color: Rgba) -> Vec<Overlay> {
+    let Some(m) = p.body().and_then(|b| doc.body(b)).map(|b| &b.mesh) else { return Vec::new() };
+    let line = |a, b, width| Overlay::Line { a, b, color: color.with_alpha(255), width };
+    let at = |q: &[f32; 3]| DVec3::from_array(q.map(f64::from));
+    match p {
+        Pick::Body { .. } => {
+            let tris = triangles(m).map(|(_, t)| t).collect();
+            let edges = all_edges(std::slice::from_ref(m)).into_iter().map(|[a, b]| line(a, b, 1.0));
+            std::iter::once(Overlay::Fill { tris, color }).chain(edges).collect()
+        }
+        Pick::Face { face, .. } => {
+            let tris = triangles(m).filter(|(k, _)| m.triangle_faces.get(*k) == Some(&face)).map(|(_, t)| t).collect();
+            let border = m.edges.iter().zip(&m.edge_faces).filter(|(_, f)| f.contains(&face)).flat_map(|(l, _)| l.windows(2));
+            std::iter::once(Overlay::Fill { tris, color }).chain(border.map(|w| line(at(&w[0]), at(&w[1]), 1.0))).collect()
+        }
+        Pick::Edge { edge, .. } => {
+            let points = m.edge_ids.iter().position(|e| *e == edge).and_then(|k| m.edges.get(k));
+            points.into_iter().flat_map(|l| l.windows(2)).map(|w| line(at(&w[0]), at(&w[1]), 3.0)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What Rotate Around Axis turns shows where it was in: grey while the handle is held, teal once let go.
+fn turned_tint(t: &crate::workspace::tools::RotateAxisTool) -> Rgba {
+    let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
+    if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) }
+}
 
 impl Workspace {
     pub(super) fn overlays(&self) -> Vec<Overlay> {
@@ -81,6 +118,27 @@ impl Workspace {
                 }
             }
             out.push(Overlay::Fill { tris, color: STEP_TINT });
+        }
+        // The faces and edges the running Rotate Around Axis turns stay see-through where they were, as its bodies do
+        // (boolean_ghosts).
+        if let Some(was) = self.turned_from()
+            && let Tool::RotateAxis(t) = &self.tool
+            && !t.copy
+        {
+            let parts = t.selection().into_iter().filter(|p| !matches!(p, Pick::Body { .. }));
+            out.extend(parts.flat_map(|p| pick_overlays(was, p, turned_tint(t).with_alpha(TURNED_ALPHA))));
+        }
+        // An opened Rotate Around Axis step's picks being edited: what turns see-through teal where it was before the
+        // step, and what is under the pointer there fainter.
+        if let Some(before) = self.edited_before()
+            && let Tool::RotateAxis(t) = &self.tool
+        {
+            if t.editing == Some(TurnField::Turned) {
+                out.extend(t.selection().into_iter().flat_map(|p| pick_overlays(&before.doc, p, ALIGN_TINT)));
+            }
+            if let Some(p) = self.hover {
+                out.extend(pick_overlays(&before.doc, p, ALIGN_TINT.with_alpha(BEFORE_HOVER_ALPHA)));
+            }
         }
         // Profile ▸ Edit...: the sketch's regions, the picked ones lit.
         if let Some((_, sketch, regions)) = &self.profile_edit
@@ -668,6 +726,14 @@ impl Workspace {
             let axis = crate::workspace::tools::AXES[i] * self.camera.distance * 50.0;
             out.extend([-axis, axis].map(|b| Overlay::Line { a: DVec3::ZERO, b, color: Rgba::hex(0x4fb3ff), width: 2.0 }));
         }
+        // The line a turn's step goes about, while its axis is picked again (a sketch line is lit as selected).
+        if let Some(ed) = self.pick_edit.as_ref().filter(|ed| ed.picks.is_empty())
+            && let Some((at, d)) = ed.line
+            && let Some(d) = d.try_normalize()
+        {
+            let d = d * self.camera.distance * 50.0;
+            out.extend([at - d, at + d].map(|b| Overlay::Line { a: at, b, color: Rgba::hex(0x4fb3ff), width: 2.0 }));
+        }
         // Sketch Mirror over an origin axis (#104): the axis light blue and the picked curves mirrored across the plane
         // through it that stands square to their sketch.
         if let Tool::Mirror(t) = &self.tool
@@ -877,7 +943,7 @@ impl Workspace {
             && self.turned_from().is_some()
         {
             let plain = Rgba(grey.0, grey.1, grey.2, 255);
-            return t.items.iter().map(|b| (*b, plain)).collect();
+            return t.items().into_iter().map(|b| (b, plain)).collect();
         }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
@@ -902,9 +968,7 @@ impl Workspace {
             && !t.copy
             && self.turned_from().is_some()
         {
-            let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
-            let was = if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) };
-            return t.items.iter().map(|b| (Self::before_id(*b), was)).collect();
+            return t.items().into_iter().map(|b| (Self::before_id(b), turned_tint(t))).collect();
         }
         if let Some(items) = self.align_bodies() {
             return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();

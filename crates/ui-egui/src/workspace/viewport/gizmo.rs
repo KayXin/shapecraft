@@ -255,7 +255,7 @@ impl Workspace {
     }
 
     /// The short note a tool's Copy pill leaves when it's pressed.
-    pub(super) fn copy_note(&mut self, on: bool) {
+    pub(in crate::workspace) fn copy_note(&mut self, on: bool) {
         self.toast(if on { "Copy ON" } else { "Copy OFF" });
     }
 

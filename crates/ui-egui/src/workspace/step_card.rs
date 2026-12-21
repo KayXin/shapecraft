@@ -5,12 +5,12 @@
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
-use shapecraft_doc::format_length;
+use shapecraft_doc::{Pick, format_length};
 use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool, TurnField};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -40,6 +40,16 @@ pub struct CardUi {
     circular_base: Option<(usize, Value, Value)>,
     /// The same for an opened linear pattern step.
     linear_base: Option<(usize, Value, Value)>,
+    /// The same for an opened Rotate Around Axis step, with the model's revision then: what its picks belong to changes
+    /// with the steps before it and with what is hidden.
+    rotate_base: Option<(usize, u64, Value, Value)>,
+    /// The model from before the opened Rotate Around Axis step, which its picks belong to.
+    pub(super) rotate_before: Option<shapecraft_engine::Session>,
+    /// What the opened tool last asked that step to change to. Asked for and still not so, the step can't be that.
+    pub(super) rotate_asked: Option<Value>,
+    /// A face or edge just clicked for that step goes into it at this time ([`super::Workspace::now`]), unless a second
+    /// click takes the whole body first.
+    pub(super) rotate_wait: Option<f64>,
 }
 
 impl CardUi {
@@ -56,6 +66,9 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
+/// How many To Rotate chips sit side by side, and how far below one another their lines are.
+const CHIPS_A_LINE: usize = 3;
+const CHIP_LINE: f32 = 20.0;
 /// A heading between two panels of settings.
 const SECTION: f32 = 40.0;
 // Frosted: the model shows through a little (s29-014).
@@ -167,7 +180,8 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
 /// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
-/// options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`], [`circular_rows`]). `None` for other tools.
+/// options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`], [`circular_rows`]),
+/// Rotate Around Axis too ([`rotate_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -216,8 +230,21 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
                 0,
             ),
         ),
+        Tool::RotateAxis(t) if !t.curves && t.step.is_none() => {
+            ("Rotate Around Axis", rotate_rows(t.selection(), t.about.as_ref().map(super::tools::axis_noun), t.angle, None, t.copy))
+        }
         _ => return None,
     })
+}
+
+/// The settings of Rotate Around Axis: what turns, what the axis is, the angle and Copy.
+fn rotate_rows(picks: Vec<Pick>, axis: Option<&'static str>, angle: f64, expr: Option<String>, copy: bool) -> Vec<Row> {
+    vec![
+        Row::Chips("To Rotate", step_picks::turned_order(picks)),
+        Row::Picks("Axis", axis.unwrap_or("axis"), usize::from(axis.is_some())),
+        Row::Number("Angle", "angle", FieldKind::Angle, angle, expr),
+        Row::Switch("Copy", "copy", copy),
+    ]
 }
 
 const ANGLE_TYPES: &[(&str, &str, bool)] = &[("Total", "total", true), ("Spacing", "spacing", true)];
@@ -336,6 +363,8 @@ fn tool_picks(tool: &Tool) -> [Vec<shapecraft_doc::Pick>; 2] {
 enum Row {
     /// What the feature was made from: label, what one of them is called, how many.
     Picks(&'static str, &'static str, usize),
+    /// Picks of more than one kind under one label, a chip each, in order.
+    Chips(&'static str, Vec<Pick>),
     /// Label, key, on.
     Switch(&'static str, &'static str, bool),
     /// Label, sub-label, icons, the lit one, the parameter values they stand for.
@@ -353,6 +382,7 @@ impl Row {
     fn height(&self) -> f32 {
         match self {
             Row::Picks(..) => 62.0,
+            Row::Chips(_, picks) => 62.0 + CHIP_LINE * picks.len().div_ceil(CHIPS_A_LINE).saturating_sub(1) as f32,
             Row::Section(_) => SECTION,
             _ => ROW,
         }
@@ -979,6 +1009,51 @@ fn step_extrude(ws: &Workspace, i: usize) -> Option<Extrude> {
     })
 }
 
+/// A turn made with Rotate Around Axis, as its card lists it: what turns and the axis as the step has them (or as they
+/// are being picked again), the angle (the pull while its handle is held) and Copy.
+fn step_rotate_rows(ws: &Workspace, i: usize, step: &shapecraft_doc::HistoryStep) -> Option<Vec<Row>> {
+    let p = &step.entries.first()?.params;
+    let slots = step_picks::step_slots(step);
+    let picked = |slot: &Slot| match ws.pick_edit.as_ref().filter(|ed| ed.step == i && ed.slot == *slot) {
+        Some(ed) => ed.picks.clone(),
+        None => step_picks::picks(step, slot),
+    };
+    let open = if let Tool::RotateAxis(t) = &ws.tool { Some(t).filter(|t| t.step.is_some_and(|(s, _)| s == i)) } else { None };
+    let turned = match open {
+        Some(t) => t.selection(),
+        None => slots.first().map(picked).unwrap_or_default(),
+    };
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let edited = ws.pick_edit.as_ref().filter(|ed| ed.step == i && slots.get(1) == Some(&ed.slot));
+    let axis = match (open, edited) {
+        (Some(t), _) => t.about.as_ref().map(super::tools::axis_noun),
+        (None, Some(ed)) => match ed.picks.first() {
+            Some(a) => Some(axis_noun_of(Some(&step_picks::pick_json(a)))),
+            None => ed.line.map(|_| "axis"),
+        },
+        _ if given("about").is_some() => Some(axis_noun_of(given("about"))),
+        _ => (given("origin").is_some() && given("axis").is_some()).then_some("axis"),
+    };
+    let field = history::feature("rotate")?.fields.first()?;
+    let (mut angle, mut expr) =
+        (history::value(step, field, &ws.session.doc.variables), history::expression(step, field).map(str::to_string));
+    // Its handle held on the canvas: the card shows the pull, as the handle's pill does.
+    if let Some(t) = open.filter(|t| t.dragging.is_some()) {
+        (angle, expr) = (t.angle, None);
+    }
+    let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
+    Some(rotate_rows(turned, axis, angle, expr, copy))
+}
+
+/// What a turn's axis, as its step keeps it, is called on its chip.
+fn axis_noun_of(about: Option<&Value>) -> &'static str {
+    match about {
+        Some(v) if v.get("edge").is_some() => "edge",
+        Some(v) if v.get("face").is_some() => "face",
+        _ => "axis",
+    }
+}
+
 /// A plain feature step: its number fields.
 fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     let all = ws.session.all_steps();
@@ -1035,6 +1110,9 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         }
         let tangent = e.params.get("tangent_edges").and_then(Value::as_bool) != Some(false);
         return Some((step.label.clone(), chamfer_rows(edges, d1, d2, "distance", tangent), String::new()));
+    }
+    if step.kind == "rotate" && step.entries.first().is_some_and(|e| history::by_axis_tool(&e.params)) {
+        return Some((step.label.clone(), step_rotate_rows(ws, i, step)?, String::new()));
     }
     if matches!(step.kind.as_str(), "loft" | "sweep")
         || step.kind == "fill" && step.entries.first().is_some_and(|e| e.params.get("body").is_none())
@@ -1122,8 +1200,9 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     if let Some(n) = history::profile_count(step) {
         rows.push(Row::Picks("Profile", "face", n));
     }
-    for slot in step_picks::slots(&step.kind) {
-        rows.push(Row::Picks(slot.label, slot.noun, step_picks::picks(step, slot).len()));
+    for slot in step_picks::step_slots(step) {
+        let line = usize::from(step_picks::free_line(step, slot).is_some());
+        rows.push(Row::Picks(slot.label, slot.noun, step_picks::picks(step, slot).len().max(line)));
     }
     for f in feature.fields {
         rows.push(Row::Number(f.label, f.key, f.kind, history::value(step, f, vars), history::expression(step, f).map(str::to_string)));
@@ -1162,6 +1241,13 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     step_tool(ws);
     sync_circular_step(ws);
     sync_linear_step(ws);
+    sync_rotate_step(ws);
+    if !matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some()) {
+        ws.card.rotate_wait = None;
+    }
+    if let Some(at) = ws.card.rotate_wait.filter(|at| *at > ws.now) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at - ws.now));
+    }
     // Show on Tool Start: a card tool that has just started opens its card once.
     // (A tool a pick started counts: the reference lights it as running, s29-010.)
     let tool_name = match &ws.tool {
@@ -1290,6 +1376,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     let mut tool_to: Option<bool> = None;
     // A fillet's edge or an extrude's profile let go of by its own ×: the row, which one.
     let mut own_drop: Option<(&'static str, usize)> = None;
+    // The running Rotate Around Axis: a × on a To Rotate chip (its pick) or on the Axis chip (None).
+    let mut rotate_off: Option<Option<Pick>> = None;
+    // Its To Rotate row (true) or Axis row (false) clicked.
+    let mut rotate_row: Option<bool> = None;
+    // A × on a To Rotate chip of a Rotate Around Axis step's card: the step, its slot and which pick.
+    let mut turned_drop: Option<(usize, Slot, Pick)> = None;
+    // Whether its clicks pick what turns (the To Rotate row's dot beats) or the axis (the Axis row's does).
+    let rotate_turned = match &ws.tool {
+        Tool::RotateAxis(t) if matches!(source, Source::Options) => Some(t.picking_turned || t.about.is_some() || !t.has_picks()),
+        _ => None,
+    };
     egui::Area::new(ui.scope_id().with("step-card")).fixed_pos(card.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(card.size(), Sense::click());
         let p = ui.painter().clone();
@@ -1384,12 +1481,16 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let slot = match &source {
                         Source::Step(i) => {
                             let all = ws.session.all_steps();
-                            let kind = all.get(*i).map_or("", |h| h.kind.as_str());
-                            step_picks::slots(kind).iter().find(|s| s.label == *label).map(|s| (*i, *s))
+                            all.get(*i).and_then(|h| step_picks::step_slots(h).iter().find(|s| s.label == *label)).map(|s| (*i, *s))
                         }
                         _ => None,
                     };
-                    let slot_editing = slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    let axis_editing = *label == "Axis" && matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Axis));
+                    if axis_editing {
+                        beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                    }
+                    let slot_editing =
+                        axis_editing || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
                     // Extrude's To Object and Start Plane: a chip clicked picks again, and a dot beats while picking.
                     let extrude_row = matches!(*label, "To Object" | "Start Plane");
                     let extrude_picking = extrude_row
@@ -1416,7 +1517,19 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     // Split Body's rows are only their chips (s29-027); a running tool's are always being picked, as the dot
                     // at their right says.
                     let editable = !matches!(source, Source::Split { .. } | Source::Feature(_) | Source::Options | Source::Thread(_));
-                    if matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_)) {
+                    // Rotate Around Axis's Axis row: its dot beats while clicks pick the axis, and a click on the row
+                    // has them do so.
+                    let rotate_axis = rotate_turned.filter(|_| *label == "Axis");
+                    if let Some(turned) = rotate_axis {
+                        if turned {
+                            steady_dot(&p, pos2(rx - 6.0, y + 48.0));
+                        } else {
+                            beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        }
+                        if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), pos2(rx - 6.0, y + 48.0)) {
+                            rotate_row = Some(false);
+                        }
+                    } else if matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_)) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 6.5, Tokens::accent().gamma_multiply(0.3));
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
                     }
@@ -1466,7 +1579,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         }
                     }
                     let count = match (cut_step, editing) {
-                        _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.picks.len()),
+                        _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.count()),
                         _ if slot.is_some() => *count,
                         _ if edge_editing => ws.edge_edit.as_ref().map_or(*count, |e| e.edges.len()),
                         (Some(_), true) => ws.cut_edit.as_ref().map_or(*count, |(_, l)| l.len()),
@@ -1529,10 +1642,79 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                                 (Some(i), _) if targets && each => target_off = Some((i, k)),
                                 (Some(i), _) => cut_clear = Some(i),
                                 (None, Some((i, slot))) => slot_drop = Some((i, slot, which)),
+                                _ if rotate_axis.is_some() => rotate_off = Some(None),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
                                 _ if matches!(source, Source::Tool(_)) && *label == "To Object" => tool_to = Some(false),
                                 _ if own && which != usize::MAX => own_drop = Some((*label, which)),
                                 _ => {}
+                            }
+                        }
+                    }
+                }
+                Row::Chips(label, chips) => {
+                    p.text(pos2(lx, y + 18.0), Align2::LEFT_CENTER, tr(label), theme::body(13.0), Tokens::text());
+                    // A step's row: Edit... picks it again in the view, Done applies that.
+                    let slot = match &source {
+                        Source::Step(i) => ws
+                            .session
+                            .all_steps()
+                            .get(*i)
+                            .and_then(|h| step_picks::step_slots(h).iter().find(|s| s.label == *label))
+                            .map(|s| (*i, *s)),
+                        _ => None,
+                    };
+                    let on_canvas = matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Turned));
+                    let editing = on_canvas || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    if slot.is_some() {
+                        if on_canvas {
+                            beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        }
+                        p.text(
+                            pos2(rx, y + 18.0),
+                            Align2::RIGHT_CENTER,
+                            tr(if editing { "Done" } else { "Edit..." }),
+                            theme::body(12.5),
+                            link_blue(),
+                        );
+                        let link = Rect::from_min_max(pos2(rx - 50.0, y + 8.0), pos2(rx, y + 28.0));
+                        if ui.interact(link, ui.scope_id().with(("chips-edit", n)), Sense::click()).clicked() {
+                            slot_click = slot;
+                        }
+                    } else {
+                        let dot = pos2(rx - 6.0, y + 48.0);
+                        match rotate_turned {
+                            Some(true) => beating_dot(ui, &p, dot),
+                            Some(false) => steady_dot(&p, dot),
+                            None => {}
+                        }
+                        if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), dot) {
+                            rotate_row = Some(true);
+                        }
+                    }
+                    if chips.is_empty() {
+                        p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
+                    }
+                    // A chip for each pick; its × lets go of that one.
+                    let mut cx = lx;
+                    for (k, pick) in chips.iter().enumerate() {
+                        let text = ["1 face", "1 edge", "1 body"][step_picks::turned_kind(pick)];
+                        let g = p.layout_no_wrap(tr(text).into(), theme::strong(10.5), Tokens::text_strong());
+                        if k % CHIPS_A_LINE == 0 {
+                            cx = lx;
+                        }
+                        let top = y + 39.0 + CHIP_LINE * (k / CHIPS_A_LINE) as f32;
+                        let chip = Rect::from_min_size(pos2(cx, top), vec2(g.size().x + 27.0, 18.0));
+                        cx = chip.right() + 4.0;
+                        p.rect_filled(chip, radius(9), if slot.is_none() || editing { Tokens::accent() } else { theme::c(0x4a4848) });
+                        p.galley(pos2(chip.left() + 6.0, chip.center().y - g.size().y / 2.0), g, Tokens::text_strong());
+                        let xc = pos2(chip.right() - 9.0, chip.center().y);
+                        p.circle_filled(xc, 5.0, Color32::from_white_alpha(170));
+                        p.text(xc, Align2::CENTER_CENTER, "×", theme::strong(8.0), theme::c(0x4a4848));
+                        let off = Rect::from_center_size(xc, vec2(16.0, 16.0));
+                        if ui.interact(off, ui.scope_id().with(("chips-clear", n, k)), Sense::click()).clicked() {
+                            match slot {
+                                Some((i, s)) => turned_drop = Some((i, s, *pick)),
+                                None => rotate_off = Some(Some(*pick)),
                             }
                         }
                     }
@@ -1569,7 +1751,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     if ui.interact(track, ui.scope_id().with(("card-switch", *key)), Sense::click()).clicked() {
                         if matches!(
                             *key,
-                            "keep" | "flip" | "periodic" | "ruled" | "keep_all" | "keep1" | "keep2" | "option" | "tangent_edges"
+                            "keep" | "flip" | "periodic" | "ruled" | "keep_all" | "keep1" | "keep2" | "option" | "tangent_edges" | "copy"
                         ) {
                             change = Some((key, json!(!*on)));
                         } else {
@@ -1785,7 +1967,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         target_drop(ws, i, k);
     }
     if let Some((i, slot, k)) = slot_drop {
-        step_picks::drop_one(ws, i, slot, k);
+        if slot.label == "Axis" && rotate_open(ws, i) {
+            rotate_step_axis_off(ws);
+        } else {
+            step_picks::drop_one(ws, i, slot, k);
+        }
+    }
+    if let Some((i, slot, pick)) = turned_drop {
+        rotate_step_drop(ws, i, slot, pick);
     }
     if let Some((label, k)) = own_drop {
         drop_own(ws, &source, label, k);
@@ -1857,11 +2046,19 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         ws.tool = tool;
         ws.preview = None;
     }
+    if let Some(kind) = rotate_off {
+        rotate_drop(ws, kind);
+    }
+    if let Some(turned) = rotate_row {
+        rotate_row_click(ws, turned);
+    }
     if center_click {
         toggle_center_picking(ws);
     }
     if let Some((i, slot)) = slot_click {
-        if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
+        if rotate_open(ws, i) {
+            rotate_edit(ws, if slot.label == "Axis" { TurnField::Axis } else { TurnField::Turned });
+        } else if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
             step_picks::end(ws, true);
         } else if ws.pick_edit.is_none() {
             step_picks::begin(ws, i, slot, serde_json::Map::new());
@@ -1940,6 +2137,126 @@ fn circular_drop(ws: &mut Workspace, row: usize, k: usize) {
     }
     ws.tool = Tool::CircularPattern(n);
     ws.preview = None;
+}
+
+/// A halo that swells and fades around a steady core at `at`, 0.4 s a beat: the row being picked.
+fn beating_dot(ui: &Ui, p: &egui::Painter, at: egui::Pos2) {
+    let s = (0.5 - 0.5 * (std::f64::consts::TAU * ui.input(|i| i.time) / 0.4).cos()) as f32;
+    p.circle_filled(at, 5.5 + 2.0 * s, Tokens::accent().gamma_multiply(0.15 + 0.3 * s));
+    p.circle_filled(at, 2.8, Tokens::accent());
+    ui.ctx().request_repaint();
+}
+
+/// The dot of a pick row on a running card that clicks are not picking for.
+fn steady_dot(p: &egui::Painter, at: egui::Pos2) {
+    p.circle_filled(at, 6.5, Tokens::accent().gamma_multiply(0.3));
+    p.circle_filled(at, 2.8, Tokens::accent());
+}
+
+/// Whether row `n`'s label strip or its dot at `dot` was clicked.
+fn row_clicked(ui: &Ui, n: usize, strip: Rect, dot: egui::Pos2) -> bool {
+    let label = ui.interact(strip, ui.scope_id().with(("row-pick", n)), Sense::click());
+    let dot = ui.interact(Rect::from_center_size(dot, vec2(16.0, 16.0)), ui.scope_id().with(("row-dot", n)), Sense::click());
+    label.clicked() || dot.clicked()
+}
+
+/// The × on a running Rotate Around Axis card's chips: a To Rotate chip (`Some`) lets go of its pick, the Axis chip
+/// (`None`) of the axis. A turn already applied stays as its own step, and what turns is read again where it went.
+fn rotate_drop(ws: &mut Workspace, pick: Option<Pick>) {
+    if let Some(p) = pick {
+        ws.let_go_turned(p);
+        return;
+    }
+    let live = ws.is_live();
+    let Tool::RotateAxis(t) = &mut ws.tool else { return };
+    if live && !t.take_selection(&ws.session) {
+        t.let_go_bodies();
+    }
+    t.let_go_axis();
+    ws.session.selection = t.selection();
+    ws.live_step = None;
+    ws.predicted = false;
+    ws.preview = None;
+}
+
+/// Whether step `i` is a Rotate Around Axis one with its tool up on the canvas.
+fn rotate_open(ws: &Workspace, i: usize) -> bool {
+    matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some_and(|(s, _)| s == i))
+}
+
+/// Edit... on a field of an opened Rotate Around Axis step: canvas clicks pick for it, the tool staying up; on the one
+/// being edited (its Done), that ends.
+pub(super) fn rotate_edit(ws: &mut Workspace, field: TurnField) {
+    let Tool::RotateAxis(t) = &ws.tool else { return };
+    if t.step.is_none() {
+        return;
+    }
+    let was = t.editing;
+    if was.is_some() {
+        rotate_edit_end(ws);
+    }
+    if was != Some(field)
+        && let Tool::RotateAxis(t) = &mut ws.tool
+    {
+        t.editing = Some(field);
+        ws.session.selection.clear();
+    }
+}
+
+/// The editing of an opened Rotate Around Axis step's field ends, the step staying open. With nothing picked for it, the
+/// step's own picks come back; so they do when it can't turn those picked.
+pub(super) fn rotate_edit_end(ws: &mut Workspace) {
+    ws.card.rotate_wait = None;
+    let Tool::RotateAxis(t) = &mut ws.tool else { return };
+    t.editing = None;
+    if (!t.has_picks() || t.axis.is_none() || ws.card.rotate_asked.is_some())
+        && let Some((i, _)) = t.step
+    {
+        rotate_refresh(ws, i);
+    }
+}
+
+/// The × on a To Rotate chip of a Rotate Around Axis step's card: the step goes on without that pick. The last one gone,
+/// what turns is picked again.
+pub(super) fn rotate_step_drop(ws: &mut Workspace, i: usize, slot: Slot, pick: Pick) {
+    if rotate_open(ws, i) {
+        let (Some(before), Tool::RotateAxis(t)) = (ws.card.rotate_before.as_ref(), &mut ws.tool) else { return };
+        t.picks.retain(|(p, _)| *p != pick);
+        t.measure(before);
+        if !t.has_picks() {
+            t.editing = Some(TurnField::Turned);
+            ws.session.selection.clear();
+        }
+        ws.card.rotate_wait = None;
+        ws.preview = None;
+        return;
+    }
+    let list = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && ed.slot == slot) {
+        Some(ed) => ed.picks.clone(),
+        None => ws.session.all_steps().get(i).map(|h| step_picks::picks(h, &slot)).unwrap_or_default(),
+    };
+    if let Some(k) = list.iter().position(|p| *p == pick) {
+        step_picks::drop_one(ws, i, slot, k);
+    }
+}
+
+/// The × on the Axis chip of an opened Rotate Around Axis step: its axis lets go and another is picked. The step stays as
+/// it is until then.
+fn rotate_step_axis_off(ws: &mut Workspace) {
+    let Tool::RotateAxis(t) = &mut ws.tool else { return };
+    t.let_go_axis();
+    t.editing = Some(TurnField::Axis);
+    ws.session.selection.clear();
+    ws.card.rotate_wait = None;
+    ws.preview = None;
+}
+
+/// A click on a running Rotate Around Axis card's To Rotate row (`turned`) has canvas clicks pick what turns only,
+/// or stops that when they already do; one on its Axis row stops it.
+fn rotate_row_click(ws: &mut Workspace, turned: bool) {
+    if let Tool::RotateAxis(t) = &mut ws.tool {
+        t.picking_turned = turned && !t.picking_turned;
+    }
 }
 
 fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
@@ -2032,6 +2349,24 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
                     _ => t.keep,
                 };
                 ws.preview = None;
+            } else if let Tool::RotateAxis(t) = &mut ws.tool {
+                match (key, value.as_f64()) {
+                    // As an angle typed on the canvas: the turn applies at once, live, and stays up for more.
+                    ("angle", Some(v)) if v.is_finite() => {
+                        t.angle = v;
+                        ws.numeric = None;
+                        ws.commit_tool();
+                    }
+                    // As the Copy pill.
+                    ("copy", _) => {
+                        t.copy = on;
+                        ws.copy_note(on);
+                        if ws.is_live() {
+                            ws.commit_tool();
+                        }
+                    }
+                    _ => {}
+                }
             } else if key == "option"
                 && options_card(ws).is_some_and(|(_, rows)| rows.iter().any(|r| matches!(r, Row::Switch(_, "option", now) if *now != on)))
             {
@@ -2675,6 +3010,10 @@ fn step_tool(ws: &mut Workspace) {
         linear_step_tool(ws, i);
         return;
     }
+    if h.kind == "rotate" && history::by_axis_tool(&e.params) {
+        rotate_step_tool(ws, i, &e.params);
+        return;
+    }
     if h.kind == "shell" {
         let params = e.params.clone();
         let (Some(body), Some(th), Some(doc)) = (
@@ -3041,6 +3380,189 @@ pub(super) fn sync_circular_step(ws: &mut Workspace) {
     }
     let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
     circular_refresh(ws, i);
+}
+
+/// A turn made with Rotate Around Axis, opened from History: its tool on the model as it was before the step, with the
+/// step's bodies, faces and edges (each with its cube badge), axis, angle and Copy.
+fn rotate_step_tool(ws: &mut Workspace, i: usize, params: &Value) {
+    let Some(doc) = ws.session.model_before_rebuilt(i) else { return };
+    let all = ws.session.all_steps();
+    let Some(h) = all.get(i) else { return };
+    let Some(slot) = step_picks::step_slots(h).first() else { return };
+    let mut base = ws.session.fork();
+    base.doc = doc;
+    shown_as_now(&mut base.doc, &ws.session.doc);
+    base.selection = step_picks::picks(h, slot);
+    let Some(mut t) = super::tools::RotateAxisTool::from_selection(&base).filter(|t| !t.curves) else { return };
+    let point = |k: &str| -> Option<glam::DVec3> {
+        let l: Vec<f64> = params.get(k)?.as_array()?.iter().filter_map(Value::as_f64).collect();
+        let [x, y, z] = l.as_slice() else { return None };
+        Some(glam::DVec3::new(*x, *y, *z)).filter(|v| v.is_finite())
+    };
+    let axis = match params.get("about").filter(|v| !v.is_null()) {
+        Some(a) => step_picks::entry(a).first().is_some_and(|p| t.set_axis(&base, *p)),
+        // A free line (a world axis, or a sketch line as it lay): kept as the line it is, along the world axis it
+        // lies along if any.
+        None => match (point("origin"), point("axis").and_then(glam::DVec3::try_normalize)) {
+            (Some(o), Some(d)) => {
+                let k = super::tools::AXES.iter().position(|a| a.cross(d).length() < 1e-9).unwrap_or(2);
+                t.take_axis(&base, super::tools::AxisPick::World(k), o, d);
+                true
+            }
+            _ => false,
+        },
+    };
+    if !axis {
+        return;
+    }
+    // The target badge where the dashed radius meets the axis.
+    t.axis_at = t.foot().or(t.axis_at);
+    // A typed expression opens at its value.
+    t.angle = history::feature("rotate")
+        .and_then(|f| f.fields.first())
+        .map(|f| history::value(h, f, &ws.session.doc.variables))
+        .filter(|a| a.is_finite())
+        .unwrap_or(0.0);
+    t.copy = params.get("copy").and_then(Value::as_bool) == Some(true);
+    t.unlinked = params.get("linked").and_then(Value::as_bool) == Some(false);
+    t.step = Some((i, ws.session.undo_depth()));
+    ws.predicted = false;
+    ws.tool = Tool::RotateAxis(t);
+    ws.card.rotate_before = Some(base);
+    rotate_base(ws, i);
+}
+
+/// Hides and shows what is in `before` as `now` does: only what is on screen can be picked. What `now` hasn't got stays
+/// as it was.
+fn shown_as_now(before: &mut shapecraft_doc::Document, now: &shapecraft_doc::Document) {
+    before.folders.clone_from(&now.folders);
+    for b in &mut before.bodies {
+        b.visible = now.body(b.id).map_or(b.visible, |n| n.visible);
+    }
+    for s in &mut before.sketches {
+        s.visible = now.sketch(s.id).map_or(s.visible, |n| n.visible);
+    }
+    for p in &mut before.planes {
+        p.visible = now.plane(p.id).map_or(p.visible, |n| n.visible);
+    }
+    for a in &mut before.axes {
+        a.visible = now.axis(a.id).map_or(a.visible, |n| n.visible);
+    }
+}
+
+/// The parameters a Rotate Around Axis step is made of (a missing one is the command's default).
+const ROTATE_KEYS: &[&str] = &["items", "faces", "edges", "about", "origin", "axis", "angle", "copy", "linked"];
+
+/// Whether two Rotate Around Axis steps' `key` are the same: defaults and empty lists count as left out, numbers as
+/// numbers.
+fn same_rotate(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    let norm = |v: Option<&Value>| -> Option<Value> {
+        let v = v.filter(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))?;
+        let default = match key {
+            "copy" => json!(false),
+            "linked" => json!(true),
+            _ => Value::Null,
+        };
+        (!same_value(v, &default)).then(|| v.clone())
+    };
+    match (norm(a), norm(b)) {
+        (Some(a), Some(b)) => same_value(&a, &b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// Notes the step's parameters and what the opened tool asks for now, as the point later changes are measured from.
+fn rotate_base(ws: &mut Workspace, i: usize) {
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let wanted = match &ws.tool {
+        Tool::RotateAxis(t) => t.request(t.angle).map_or(Value::Null, |r| r.1),
+        _ => Value::Null,
+    };
+    ws.card.rotate_asked = None;
+    ws.card.rotate_base = Some((i, ws.session.content_revision, now, wanted));
+}
+
+/// The opened Rotate Around Axis step's tool is built again from the step (after the card, an undo or a refusal
+/// changed it), the field being edited still edited; Cancel still goes back to where the step opened.
+fn rotate_refresh(ws: &mut Workspace, i: usize) {
+    let Some((_, depth)) = ws.tool.opened_step().filter(|(s, _)| *s == i && matches!(ws.tool, Tool::RotateAxis(_))) else {
+        return;
+    };
+    let all = ws.session.all_steps();
+    let Some(params) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let editing = if let Tool::RotateAxis(t) = &ws.tool { t.editing } else { None };
+    rotate_step_tool(ws, i, &params);
+    if let Tool::RotateAxis(t) = &mut ws.tool {
+        t.step = Some((i, depth));
+        t.editing = editing;
+    }
+    // Built or not, this version of the step is the new starting point.
+    rotate_base(ws, i);
+}
+
+/// An opened Rotate Around Axis step changes as soon as its canvas tool does (the handle let go, the Copy or Link pill,
+/// a pick, a typed angle once applied), as [`sync_circular_step`] does for a circular pattern: only the settings the tool
+/// changed go into the step, then the tool is built again from it. Opening a step never changes it. A pick taken out
+/// stays out though the step can't turn the rest: it stays as it was until the picks work.
+pub(super) fn sync_rotate_step(ws: &mut Workspace) {
+    let Tool::RotateAxis(t) = &ws.tool else { return };
+    let Some((i, _)) = t.step else { return };
+    if ws.working.is_some() || t.dragging.is_some() || ws.numeric.is_some() {
+        return;
+    }
+    let all = ws.session.all_steps();
+    let Some(now) = all.get(i).and_then(|h| h.entries.first()).map(|e| e.params.clone()) else { return };
+    let rev = ws.session.content_revision;
+    let Some((_, seen_rev, seen, base)) = ws.card.rotate_base.clone().filter(|(s, ..)| *s == i) else {
+        rotate_refresh(ws, i);
+        return;
+    };
+    if seen_rev != rev || seen != now {
+        // Changed elsewhere (the angle on the card, say): picks the step doesn't have yet stay, unless its own changed.
+        let waiting = t.editing == Some(TurnField::Turned) && (ws.card.rotate_asked.is_some() || !t.has_picks());
+        let kept =
+            (waiting && ["items", "faces", "edges"].iter().all(|k| same_rotate(k, seen.get(*k), now.get(*k)))).then(|| t.picks.clone());
+        rotate_refresh(ws, i);
+        if let (Some(picks), Tool::RotateAxis(t), Some(before)) = (kept, &mut ws.tool, ws.card.rotate_before.as_ref()) {
+            t.picks = picks;
+            t.measure(before);
+        }
+        return;
+    }
+    if ws.card.rotate_wait.is_some_and(|at| ws.now < at) {
+        return;
+    }
+    ws.card.rotate_wait = None;
+    let Some((_, wanted)) = t.request(t.angle) else { return };
+    let mut params = serde_json::Map::new();
+    for k in ROTATE_KEYS {
+        if !same_rotate(k, wanted.get(*k), base.get(*k)) {
+            params.insert((*k).into(), wanted.get(*k).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if params.is_empty() {
+        ws.card.rotate_asked = None;
+        return;
+    }
+    let params = Value::Object(params);
+    if ws.card.rotate_asked.as_ref() == Some(&params) {
+        // The step couldn't be that.
+        let own = step_picks::step_slots(&all[i]).first().map(|slot| step_picks::picks(&all[i], slot)).unwrap_or_default();
+        let left = t.selection();
+        if own.iter().all(|p| left.contains(p)) {
+            rotate_refresh(ws, i);
+        } else if let Tool::RotateAxis(t) = &mut ws.tool {
+            t.editing.get_or_insert(TurnField::Turned);
+        }
+        return;
+    }
+    ws.card.rotate_asked = Some(params.clone());
+    let _ = ws.run("edit_step", json!({ "step": i, "params": params }));
+    // (A slow one lands later.)
+    if ws.working.is_none() {
+        sync_rotate_step(ws);
+    }
 }
 
 /// Lets go of one of a fillet's edges or an extrude's profiles (its chip's ×): the step is built again without it, or
@@ -4378,6 +4900,7 @@ mod cut_tests {
         rows.iter()
             .map(|r| match r {
                 Row::Picks(l, ..)
+                | Row::Chips(l, _)
                 | Row::Switch(l, ..)
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
@@ -4398,6 +4921,128 @@ mod cut_tests {
     fn a_faces_pattern_card_has_no_result_row() {
         let ws = circular_scene(true);
         assert_eq!(card_labels(&ws), ["Bodies", "Faces", "Center", "Angle Type", "Angle", "Orientation", "Quantity"]);
+    }
+
+    /// Three blocks 10 high on XY, drawn once so model points have a place on screen, with Rotate Around Axis turning
+    /// the first one's top face, the second one's upright front edge and the third block whole, around the first
+    /// one's upright front edge; its card open.
+    fn rotate_scene() -> Workspace {
+        use glam::DVec3;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Rotate card");
+        for x in [10.0, 30.0, 50.0] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0.0], "opposite": [x + 10.0, 10.0]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+        }
+        s.selection.clear();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        let at = |ws: &Workspace, p: DVec3| ws.pick_at(ws.to_screen(p).unwrap()).unwrap().0;
+        let face = at(&ws, DVec3::new(15.0, 5.0, 10.0));
+        let edge = at(&ws, DVec3::new(40.0, 0.0, 5.0));
+        let axis = at(&ws, DVec3::new(20.0, 0.0, 5.0));
+        assert!(matches!(face, shapecraft_doc::Pick::Face { .. }) && matches!(edge, shapecraft_doc::Pick::Edge { .. }));
+        let body = ws.session.doc.bodies[2].id;
+        ws.session.selection = vec![face, edge, shapecraft_doc::Pick::Body { body }];
+        ws.start_tool(crate::workspace::toolbar::ToolKind::RotateAxis);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert!(t.set_axis(&ws.session, axis), "{axis:?}");
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    fn rotating(ws: &mut Workspace) -> &mut super::super::tools::RotateAxisTool {
+        match &mut ws.tool {
+            Tool::RotateAxis(t) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_rotate_card_lists_what_turns_the_axis_the_angle_and_copy() {
+        let mut ws = rotate_scene();
+        rotating(&mut ws).angle = 20.0;
+        let (title, rows) = options_card(&ws).expect("a card");
+        assert_eq!(title, "Rotate Around Axis");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(chip_kinds(&rows[0]), [0, 1, 2], "a face, an edge and a body");
+        assert!(matches!(rows[1], Row::Picks("Axis", "edge", 1)));
+        assert!(matches!(rows[2], Row::Number("Angle", "angle", FieldKind::Angle, v, None) if v == 20.0));
+        assert!(matches!(rows[3], Row::Switch("Copy", "copy", false)));
+    }
+
+    /// Which kind of pick each To Rotate chip is for, in order (0 a face, 1 an edge, 2 a body).
+    fn chip_kinds(row: &Row) -> Vec<usize> {
+        let Row::Chips("To Rotate", picks) = row else { panic!("not To Rotate") };
+        picks.iter().map(step_picks::turned_kind).collect()
+    }
+
+    #[test]
+    fn to_rotate_grows_a_line_for_every_three_chips() {
+        let body = ItemId(1);
+        let row = |n: u32| Row::Chips("To Rotate", (0..n).map(|face| shapecraft_doc::Pick::Face { body, face }).collect());
+        assert_eq!([0, 1, 3, 4, 7, 40].map(|n| row(n).height()), [62.0, 62.0, 62.0, 82.0, 102.0, 322.0]);
+    }
+
+    #[test]
+    fn a_chip_closed_on_the_rotate_card_lets_go_of_that_pick_only() {
+        use shapecraft_doc::Pick;
+        let mut ws = rotate_scene();
+        let picks = rotating(&mut ws).selection();
+        let Pick::Face { body, face } = picks[0] else { panic!("{picks:?}") };
+        let other = Pick::Face { body, face: if face == 0 { 1 } else { 0 } };
+        let session = ws.session.fork();
+        rotating(&mut ws).toggle(&session, other, glam::DVec3::new(15.0, 0.0, 5.0));
+        rotate_drop(&mut ws, Some(picks[0]));
+        assert_eq!(rotating(&mut ws).selection(), [picks[1], picks[2], other]);
+        assert_eq!(ws.session.selection, [picks[1], picks[2], other]);
+        assert_eq!(ws.rotate_badges_screen().len(), 3);
+        // The Axis chip's × lets go of the axis; what turns stays.
+        rotate_drop(&mut ws, None);
+        let t = rotating(&mut ws);
+        assert!(t.about.is_none() && t.counts() == [1, 1, 1], "{t:?}");
+    }
+
+    #[test]
+    fn the_rotate_cards_angle_and_copy_are_the_tools() {
+        let mut ws = rotate_scene();
+        // The third block turns whole: the first one's top face can't turn on its own.
+        let picks = rotating(&mut ws).selection();
+        rotate_drop(&mut ws, Some(picks[0]));
+        rotate_drop(&mut ws, Some(picks[1]));
+        let steps = ws.session.all_steps().len();
+        apply(&mut ws, Source::Options, "angle", json!(35.0));
+        assert_eq!(rotating(&mut ws).angle, 35.0);
+        let all = ws.session.all_steps();
+        assert_eq!(all.len(), steps + 1);
+        let last = &all[steps].entries[0];
+        assert_eq!((last.command.as_str(), last.params["angle"].as_f64()), ("rotate", Some(35.0)));
+        apply(&mut ws, Source::Options, "copy", json!(true));
+        assert!(rotating(&mut ws).copy);
+        assert!(ws.session.all_steps()[steps].entries[0].params["copy"].as_bool() == Some(true), "the live turn copies");
+        for copy in [false, true] {
+            rotating(&mut ws).copy = copy;
+            let (_, rows) = options_card(&ws).unwrap();
+            assert!(matches!(rows[3], Row::Switch("Copy", "copy", on) if on == copy));
+        }
+    }
+
+    /// A click on the To Rotate row has canvas clicks pick what turns only, and another one ends that; a click on
+    /// the Axis row ends it too.
+    #[test]
+    fn the_rotate_cards_rows_choose_what_clicks_pick() {
+        let mut ws = rotate_scene();
+        rotate_row_click(&mut ws, true);
+        assert!(rotating(&mut ws).picking_turned);
+        rotate_row_click(&mut ws, true);
+        assert!(!rotating(&mut ws).picking_turned);
+        rotate_row_click(&mut ws, true);
+        rotate_row_click(&mut ws, false);
+        assert!(!rotating(&mut ws).picking_turned);
     }
 
     /// A box with the Pattern - Linear tool started on it, the body picked.
@@ -4947,7 +5592,8 @@ mod cut_tests {
             .iter()
             .map(|r| match r {
                 Row::Picks(l, _, n) => (*l, Some(*n)),
-                Row::Switch(l, ..)
+                Row::Chips(l, _)
+                | Row::Switch(l, ..)
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
                 | Row::Number(l, ..)
@@ -5506,6 +6152,7 @@ mod cut_tests {
             .iter()
             .map(|r| match r {
                 Row::Picks(l, ..)
+                | Row::Chips(l, _)
                 | Row::Switch(l, ..)
                 | Row::Segments(l, ..)
                 | Row::Choice(l, ..)
@@ -5903,5 +6550,610 @@ mod cut_tests {
             "{:?}",
             ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
         );
+    }
+
+    /// Two 10 mm blocks at x = 0 and 30 and one turn made with Rotate Around Axis, 20° about the line along Y through
+    /// (0, 0, 10) (the first block's top left edge): the second block whole and, unless `body_only`, the first block's
+    /// top, which tilts about that edge. Returns the workspace and the step.
+    fn axis_turn(body_only: bool) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Axis turn");
+        let mut ids = Vec::new();
+        for x in [0.0, 30.0] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + 10.0, 10]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+            ids.push(s.doc.bodies.last().unwrap().id.0);
+        }
+        let b = s.doc.body(ItemId(ids[0])).unwrap();
+        let top = (0..s.kernel.face_count(&b.shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        let mut p = json!({"items": [ids[1]], "origin": [0, 0, 10], "axis": [0, 1, 0], "angle": 20, "copy": false, "tool": "axis"});
+        if !body_only {
+            p["faces"] = json!([{"body": ids[0], "faces": [top]}]);
+        }
+        s.execute("rotate", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        assert!(s.all_steps()[step].error.is_none());
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    fn rotate_tool(ws: &Workspace) -> super::super::tools::RotateAxisTool {
+        if let Tool::RotateAxis(t) = &ws.tool { Some(t.clone()) } else { None }.unwrap()
+    }
+
+    fn opened_axis_turn(body_only: bool) -> (Workspace, usize) {
+        let (mut ws, step) = axis_turn(body_only);
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        (ws, step)
+    }
+
+    /// The look drawn for `step` while its card is open, or its row hovered.
+    fn step_look_of(ws: &mut Workspace, step: usize, hovered: bool) -> crate::workspace::history::StepLook {
+        ws.show_history = true;
+        ws.history.open = (!hovered).then_some(step);
+        ws.history.hovered = hovered.then_some((step, ws.now));
+        ws.history.removed = None;
+        ws.refresh_step_look(&egui::Context::default());
+        ws.shown_look().filter(|(s, _)| *s == step).map(|(_, l)| l.clone()).unwrap()
+    }
+
+    /// The lowest and highest corner of the ghost points with x over 20 (the turned block), or under (the tilted top).
+    fn ghost_span(look: &crate::workspace::history::StepLook, block: bool) -> (glam::DVec3, glam::DVec3) {
+        let part = look.was.iter().flatten().filter(|p| (p.x > 20.0) == block);
+        part.fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)))
+    }
+
+    fn assert_block_where_it_was(look: &crate::workspace::history::StepLook) {
+        let (lo, hi) = ghost_span(look, true);
+        let near = |a: glam::DVec3, b: [f64; 3]| a.distance(glam::DVec3::from(b)) < 1e-3;
+        assert!(near(lo, [30.0, 0.0, 0.0]) && near(hi, [40.0, 10.0, 10.0]), "{lo}..{hi}");
+    }
+
+    #[test]
+    fn a_rotate_step_shows_what_it_turned_where_it_was() {
+        let (mut ws, step) = axis_turn(false);
+        let l = step_look_of(&mut ws, step, false);
+        assert_block_where_it_was(&l);
+        // Of the block whose top tilted, only the wedge it lost (10 − 10·tan 20° at its thick end).
+        let (lo, hi) = ghost_span(&l, false);
+        assert!((lo.z - 6.3603).abs() < 1e-3 && (hi.z - 10.0).abs() < 1e-3 && (hi.x - 10.0).abs() < 1e-3, "{lo}..{hi}");
+        assert!(!l.made.is_empty() && l.gone.is_empty() && l.faint.is_empty());
+        let corner = glam::DVec3::new(40.0, 0.0, 10.0);
+        assert!(l.outline.iter().flatten().any(|p| p.distance(corner) < 1e-3), "the ghost has its edges");
+        // (The outline shows through everything, so on the turned bodies it would bring out their hidden edges.)
+        let on_ghost = |p: &glam::DVec3| l.was.iter().flatten().any(|q| q.distance(*p) < 1e-3);
+        assert!(l.outline.iter().flatten().all(on_ghost), "only the ghost is outlined");
+    }
+
+    #[test]
+    fn a_hovered_rotate_step_shows_its_look_and_no_tool() {
+        let (mut ws, step) = axis_turn(false);
+        let sizes = |l: crate::workspace::history::StepLook| (l.was.len(), l.made.len(), l.outline.len());
+        let open = sizes(step_look_of(&mut ws, step, false));
+        assert!(open.0 > 0);
+        assert_eq!(sizes(step_look_of(&mut ws, step, true)), open);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert!(ws.rotate_badges_screen().is_empty());
+    }
+
+    #[test]
+    fn a_rotate_step_that_copies_has_no_ghost() {
+        let (mut ws, step) = axis_turn(true);
+        ws.session.execute("edit_step", &json!({"step": step, "params": {"copy": true}})).unwrap();
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
+    }
+
+    /// A pocket's faces copied a quarter turn round cut a second pocket: nothing left its place, so there's no ghost.
+    #[test]
+    fn a_rotate_step_that_copies_a_pocket_has_no_ghost() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Pocket");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let pocket =
+            json!({"kind": "box", "at": [12, 0, 6], "length": 6, "width": 6, "height": 10, "result": "subtract", "from": [body.0]});
+        s.execute("primitive", &pocket).unwrap();
+        let b = s.doc.body(body).unwrap();
+        let faces: Vec<u32> = (0..s.kernel.face_count(&b.shape).unwrap())
+            .filter(|&f| {
+                let bb = s.kernel.bounds(&s.kernel.face(&b.shape, f).unwrap()).unwrap();
+                bb.min.x > 8.0 && bb.max.x < 16.0 && bb.min.y > -4.0 && bb.max.y < 4.0
+            })
+            .collect();
+        assert_eq!(faces.len(), 5, "four walls and the floor");
+        let turn = json!({"faces": [{"body": body.0, "faces": faces}], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 90, "copy": true, "tool": "axis"});
+        s.execute("rotate", &turn).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        assert!(!s.step_turned_from(step).unwrap().is_empty(), "the second pocket took material away");
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
+    }
+
+    #[test]
+    fn a_turn_made_another_way_keeps_the_plain_look() {
+        let (mut ws, step) = plain_turn();
+        let l = step_look_of(&mut ws, step, false);
+        assert!(l.was.is_empty() && l.made.is_empty());
+    }
+
+    #[test]
+    fn opening_a_rotate_around_axis_step_brings_its_tool_back() {
+        let (mut ws, step) = axis_turn(false);
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        let t = rotate_tool(&ws);
+        assert_eq!(t.counts(), [1, 0, 1]);
+        assert_eq!(t.angle, 20.0);
+        assert!(!t.copy && t.axis.is_some());
+        assert_eq!(ws.tool.opened_step().map(|s| s.0), Some(step));
+        for _ in 0..3 {
+            sync_rotate_step(&mut ws);
+        }
+        assert_eq!((step_params(&ws, step), ws.session.undo_depth()), (before, depth), "opening changes nothing");
+        let label = ws.session.all_steps()[step].label.clone();
+        assert!(label.starts_with("Rotate Around Axis"), "{label}");
+        let (title, rows, _) = step_rows(&ws, step).unwrap();
+        assert_eq!(title, label);
+        assert_eq!(chip_kinds(&rows[0]), [0, 2], "a face and a body");
+        assert!(matches!(&rows[1], Row::Picks("Axis", "axis", 1)), "Axis");
+        assert!(matches!(&rows[2], Row::Number("Angle", "angle", _, a, _) if *a == 20.0), "Angle");
+        assert!(matches!(&rows[3], Row::Switch("Copy", "copy", false)), "Copy");
+    }
+
+    /// A turn whose angle is an expression over a variable: the card and the handle show its value, the card its
+    /// expression, and opening it changes nothing.
+    #[test]
+    fn a_rotate_around_axis_angle_typed_as_an_expression_opens_at_its_value() {
+        let (mut ws, step) = axis_turn(true);
+        ws.session.execute("set_variable", &json!({"name": "a", "value": "15"})).unwrap();
+        ws.session.execute("edit_step", &json!({"step": step, "params": {"angle": "a * 2"}})).unwrap();
+        let (before, depth) = (step_params(&ws, step), ws.session.undo_depth());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert_eq!(rotate_tool(&ws).angle, 30.0, "the handle opens at the value");
+        for _ in 0..3 {
+            sync_rotate_step(&mut ws);
+        }
+        assert_eq!((step_params(&ws, step), ws.session.undo_depth()), (before, depth), "opening changes nothing");
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(
+            matches!(&rows[2], Row::Number("Angle", "angle", _, a, Some(e)) if *a == 30.0 && e == "a * 2"),
+            "the card shows the value and the expression"
+        );
+        // Copy turned on leaves the angle's expression as it is.
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.copy = true;
+        sync_rotate_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["copy"], json!(true));
+        assert_eq!(step_params(&ws, step)["angle"], json!("a * 2"));
+    }
+
+    /// The target badge sits where the dashed radius meets the axis.
+    #[test]
+    fn an_opened_rotate_step_puts_its_target_badge_at_the_foot_of_the_radius() {
+        let (ws, _) = opened_axis_turn(false);
+        let t = rotate_tool(&ws);
+        assert!(t.foot().is_some());
+        assert_eq!(t.axis_at, t.foot());
+    }
+
+    /// A box turned without Rotate Around Axis, and the turn's step.
+    fn plain_turn() -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Plain turn");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("rotate", &json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        (ws, step)
+    }
+
+    #[test]
+    fn a_turn_made_another_way_does_not_open_the_tool() {
+        let (mut ws, step) = plain_turn();
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        let label = &ws.session.all_steps()[step].label;
+        assert!(label.starts_with("Rotate 0"), "{label}");
+    }
+
+    #[test]
+    fn an_opened_rotate_step_shows_a_pull_live_and_changes_on_release() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let steps = ws.session.all_steps().len();
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = Some((0.0, 45.0));
+        t.angle = 45.0;
+        settle(&mut ws);
+        assert!(ws.preview.as_ref().is_some_and(|p| p.key.starts_with("edit_step") && p.doc.is_some()), "the pull shows");
+        sync_rotate_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["angle"], json!(20), "nothing changes while held");
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = None;
+        sync_rotate_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["angle"], json!(45.0));
+        assert_eq!(ws.session.all_steps().len(), steps, "the step itself changes");
+        assert_eq!(rotate_tool(&ws).angle, 45.0);
+    }
+
+    /// Pulling an opened turn: what turned shows once, where it stood before the step, not where the step had put it.
+    #[test]
+    fn a_held_rotate_step_keeps_one_ghost_at_the_start() {
+        let (mut ws, step) = opened_axis_turn(false);
+        ws.show_history = true;
+        let turned = rotate_tool(&ws).items()[0];
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = Some((0.0, 45.0));
+        t.angle = 45.0;
+        settle(&mut ws);
+        let (of, look) = ws.preview.as_ref().and_then(|p| p.look.as_ref()).unwrap();
+        assert_eq!(*of, step);
+        assert_block_where_it_was(look);
+        assert!(ws.shown_doc().body(Workspace::before_id(turned)).is_none(), "no second ghost");
+        assert!(ws.boolean_ghosts().is_empty());
+    }
+
+    /// A body selected before its turn was opened doesn't light up as it follows the held handle.
+    #[test]
+    fn a_held_rotate_step_shows_nothing_picked() {
+        let (mut ws, _) = opened_axis_turn(false);
+        ws.session.selection = vec![shapecraft_doc::Pick::Body { body: rotate_tool(&ws).items()[0] }];
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.dragging = Some((0.0, 45.0));
+        t.angle = 45.0;
+        settle(&mut ws);
+        assert!(ws.has_live_preview());
+        assert!(ws.scene_selection().is_empty(), "{:?}", ws.scene_selection());
+    }
+
+    #[test]
+    fn a_value_typed_on_an_opened_rotate_step_waits_for_enter() {
+        let (mut ws, step) = opened_axis_turn(false);
+        ws.numeric = Some("60".into());
+        sync_rotate_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["angle"], json!(20));
+        ws.commit_tool();
+        assert_eq!(step_params(&ws, step)["angle"], json!(60.0));
+        assert_eq!(ws.tool.opened_step().map(|s| s.0), Some(step), "its tool stays");
+    }
+
+    #[test]
+    fn cancel_puts_an_opened_rotate_step_back() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 45.0;
+        sync_rotate_step(&mut ws);
+        assert_eq!(step_params(&ws, step)["angle"], json!(45.0));
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        assert_eq!(step_params(&ws, step)["angle"], json!(20));
+        assert!(matches!(ws.tool, Tool::Idle));
+    }
+
+    #[test]
+    fn a_chip_closed_on_a_rotate_step_takes_that_pick_out() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        let k = step_picks::picks(&ws.session.all_steps()[step], &slot).iter().position(|p| step_picks::turned_kind(p) == 0).unwrap();
+        step_picks::drop_one(&mut ws, step, slot, k);
+        let p = step_params(&ws, step);
+        assert_eq!((p["faces"].clone(), p["edges"].clone()), (json!([]), json!([])), "{p}");
+        assert_eq!(p["items"].as_array().map(Vec::len), Some(1), "{p}");
+        assert!(ws.pick_edit.is_none());
+    }
+
+    #[test]
+    fn a_last_chip_closed_on_an_opened_rotate_step_starts_editing() {
+        let (mut ws, step) = opened_axis_turn(true);
+        let before = step_params(&ws, step);
+        let pick = rotate_tool(&ws).selection()[0];
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        rotate_step_drop(&mut ws, step, slot, pick);
+        sync_rotate_step(&mut ws);
+        assert_eq!(rotate_tool(&ws).editing, Some(TurnField::Turned));
+        assert!(ws.pick_edit.is_none() && !rotate_tool(&ws).has_picks());
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn an_axis_chip_closed_on_an_opened_step_starts_editing_the_axis() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let before = step_params(&ws, step);
+        rotate_step_axis_off(&mut ws);
+        sync_rotate_step(&mut ws);
+        let t = rotate_tool(&ws);
+        assert!(t.editing == Some(TurnField::Axis) && t.about.is_none() && ws.pick_edit.is_none(), "{t:?}");
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn the_last_chip_dropped_starts_picking_again() {
+        let (mut ws, step) = axis_turn(true);
+        ws.open_history_step(step);
+        let items = step_params(&ws, step)["items"].clone();
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        step_picks::drop_one(&mut ws, step, slot, 0);
+        assert_eq!(step_params(&ws, ws.pick_edit.as_ref().map_or(step, |e| e.step))["items"], items);
+        assert_eq!(ws.pick_edit.as_ref().map(|e| e.slot.label), Some("To Rotate"));
+    }
+
+    #[test]
+    fn to_rotate_picked_again_applies_on_done() {
+        let (mut ws, step) = opened_axis_turn(false);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        let face = ws.pick_edit.as_ref().and_then(|e| e.picks.iter().copied().find(|p| matches!(p, shapecraft_doc::Pick::Face { .. })));
+        step_picks::click(&mut ws, face);
+        let rolled = ws.pick_edit.as_ref().unwrap().step;
+        assert_eq!(step_params(&ws, rolled)["faces"].as_array().map(Vec::len), Some(1), "nothing changes before Done");
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!((p["faces"].clone(), p["items"].as_array().map(Vec::len)), (json!([]), Some(1)), "{p}");
+        assert!(ws.session.all_steps()[step].error.is_none());
+        sync_rotate_step(&mut ws);
+        assert_eq!(rotate_tool(&ws).counts(), [0, 0, 1], "the tool is built again from the step");
+    }
+
+    /// The face-and-body turn of [`axis_turn`], made about the first block's top left edge itself (`"about"`).
+    fn edge_axis_turn() -> (Workspace, usize) {
+        let (ws, step) = axis_turn(false);
+        let mut s = ws.session;
+        let mut p = step_params_of(&s, step);
+        let body = p["faces"][0]["body"].as_u64().unwrap();
+        let m = &s.doc.body(ItemId(body)).unwrap().mesh;
+        let edge = m
+            .edges
+            .iter()
+            .zip(&m.edge_ids)
+            .find(|(l, _)| l.iter().all(|q| q[0].abs() < 1e-6 && (q[2] - 10.0).abs() < 1e-6))
+            .map(|(_, e)| *e)
+            .unwrap();
+        let _ = s.execute("undo", &json!({})).unwrap();
+        for k in ["origin", "axis"] {
+            p.as_object_mut().unwrap().remove(k);
+        }
+        p["about"] = json!({"body": body, "edge": edge});
+        s.execute("rotate", &p).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        assert!(s.all_steps()[step].error.is_none());
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    fn step_params_of(s: &shapecraft_engine::Session, step: usize) -> Value {
+        s.all_steps()[step].entries[0].params.clone()
+    }
+
+    #[test]
+    fn a_chip_closed_while_the_axis_is_picked_again_leaves_both_alone() {
+        let (mut ws, step) = edge_axis_turn();
+        ws.open_history_step(step);
+        let slots = step_picks::step_slots(&ws.session.all_steps()[step]);
+        step_picks::begin(&mut ws, step, slots[1], serde_json::Map::new());
+        let (rolled, axis_picks) = ws.pick_edit.as_ref().map(|e| (e.step, e.picks.clone())).unwrap();
+        assert_eq!(axis_picks.len(), 1);
+        let faces = step_params(&ws, rolled)["faces"].clone();
+        step_picks::drop_one(&mut ws, rolled, slots[0], 0);
+        let ed = ws.pick_edit.as_ref().unwrap();
+        assert_eq!((ed.slot, &ed.picks), (slots[1], &axis_picks), "the Axis edit is untouched");
+        assert_eq!(step_params(&ws, rolled)["faces"], faces);
+    }
+
+    #[test]
+    fn an_unmarked_turns_axis_picked_again_keeps_its_line() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Plain turn axis");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("rotate", &json!({"items": [body.0], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        let axis = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(&mut ws, step, axis, serde_json::Map::new());
+        let edge = ws.session.doc.body(body).unwrap().mesh.edge_ids[0];
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Edge { body, edge }));
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!((p["origin"].clone(), p["axis"].clone()), (json!([0, 0, 0]), json!([0, 0, 1])), "{p}");
+        assert_eq!(p["about"], json!({"body": body.0, "edge": edge}), "{p}");
+    }
+
+    /// A step's `origin` and `axis`, if it has both.
+    fn line_of(p: &Value) -> Option<[[f64; 3]; 2]> {
+        Some([serde_json::from_value(p.get("origin")?.clone()).ok()?, serde_json::from_value(p.get("axis")?.clone()).ok()?])
+    }
+
+    /// Starts Axis ▸ Edit... on the step.
+    fn pick_axis_again(ws: &mut Workspace, step: usize) {
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(ws, step, slot, serde_json::Map::new());
+    }
+
+    /// The Axis row's noun and count on the step's card.
+    fn axis_row(ws: &Workspace, step: usize) -> Option<(&'static str, usize)> {
+        let (_, rows, _) = step_rows(ws, step)?;
+        rows.iter().find_map(|r| if let Row::Picks("Axis", noun, n) = r { Some((*noun, *n)) } else { None })
+    }
+
+    #[test]
+    fn a_turn_about_an_edge_takes_an_origin_axis() {
+        let (mut ws, step) = edge_axis_turn();
+        // The whole block only: its other one's top can't turn about Z on its own.
+        let _ = ws.run("edit_step", json!({"step": step, "params": {"faces": null}}));
+        let before = step_params(&ws, step);
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 2);
+        let rolled = ws.pick_edit.as_ref().unwrap().step;
+        assert_eq!(axis_row(&ws, rolled), Some(("axis", 1)));
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_none());
+        let p = step_params(&ws, step);
+        assert_eq!(p.get("about"), None, "{p}");
+        assert_eq!(line_of(&p), Some([[0.0; 3], [0.0, 0.0, 1.0]]), "{p}");
+        assert!(ws.session.all_steps()[step].error.is_none());
+        let _ = ws.run("undo", json!({}));
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn a_turn_about_a_line_takes_an_edge() {
+        let (mut ws, step) = axis_turn(false);
+        let body = step_params(&ws, step)["faces"][0]["body"].as_u64().unwrap();
+        pick_axis_again(&mut ws, step);
+        let m = &ws.session.doc.body(ItemId(body)).unwrap().mesh;
+        let edge = m
+            .edges
+            .iter()
+            .zip(&m.edge_ids)
+            .find(|(l, _)| l.iter().all(|q| q[0].abs() < 1e-6 && (q[2] - 10.0).abs() < 1e-6))
+            .map(|(_, e)| *e)
+            .unwrap();
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Edge { body: ItemId(body), edge }));
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!(p["about"], json!({"body": body, "edge": edge}), "{p}");
+        assert!(p.get("origin").is_none() && p.get("axis").is_none(), "{p}");
+    }
+
+    #[test]
+    fn a_turn_about_a_line_opens_with_it_and_done_keeps_it() {
+        let (mut ws, step) = axis_turn(false);
+        pick_axis_again(&mut ws, step);
+        let ed = ws.pick_edit.as_ref().unwrap();
+        assert_eq!((ed.line, ed.count()), (Some((glam::DVec3::Z * 10.0, glam::DVec3::Y)), 1));
+        assert_eq!(axis_row(&ws, ed.step), Some(("axis", 1)));
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_none());
+        let p = step_params(&ws, step);
+        assert_eq!(line_of(&p), Some([[0.0, 0.0, 10.0], [0.0, 1.0, 0.0]]), "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn a_turn_takes_a_sketch_line_as_its_axis() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Turn about a line");
+        s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+        s.execute("line", &json!({"a": [20, 0], "b": [20, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        s.active_sketch = None;
+        s.execute("primitive", &json!({"kind": "box", "at": [40, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id.0;
+        s.execute("rotate", &json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30, "tool": "axis"})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        pick_axis_again(&mut ws, step);
+        let line = shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 };
+        step_picks::click(&mut ws, Some(line));
+        assert_eq!(ws.session.selection, [line]);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 1);
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        let [o, d] = line_of(&p).unwrap();
+        assert!((glam::DVec3::from(o) - glam::DVec3::X * 20.0).length() < 1e-9, "{p}");
+        assert!((d[2].abs() - 1.0).abs() < 1e-9, "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn the_same_axis_clicked_again_lets_go() {
+        let (mut ws, step) = edge_axis_turn();
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 0);
+        assert!(ws.pick_edit.as_ref().unwrap().picks.is_empty() && ws.session.selection.is_empty());
+        step_picks::take_world_axis(&mut ws, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0);
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_some(), "nothing picked keeps picking");
+    }
+
+    #[test]
+    fn an_origin_axis_dropped_from_its_chip_is_picked_again() {
+        let (mut ws, step) = axis_turn(true);
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::drop_one(&mut ws, step, slot, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0);
+        step_picks::take_world_axis(&mut ws, 0);
+        let rolled = ws.pick_edit.as_ref().unwrap().step;
+        step_picks::drop_one(&mut ws, rolled, slot, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0, "dropped while picking");
+        step_picks::take_world_axis(&mut ws, 0);
+        step_picks::end(&mut ws, true);
+        assert_eq!(line_of(&step_params(&ws, step)), Some([[0.0; 3], [1.0, 0.0, 0.0]]));
+    }
+
+    /// Closing a chip of one row while another is picked again changes neither.
+    #[test]
+    fn a_chip_closed_on_another_row_leaves_the_pick_alone() {
+        let (mut ws, step) = axis_turn(true);
+        ws.open_history_step(step);
+        let slots = step_picks::step_slots(&ws.session.all_steps()[step]);
+        for (picking, closed) in [(slots[1], slots[0]), (slots[0], slots[1])] {
+            step_picks::begin(&mut ws, step, picking, serde_json::Map::new());
+            let ed = ws.pick_edit.clone().unwrap();
+            step_picks::drop_one(&mut ws, ed.step, closed, 0);
+            let now = ws.pick_edit.as_ref().unwrap();
+            assert_eq!((&now.picks, now.line), (&ed.picks, ed.line), "{}", picking.label);
+            ws.escape();
+        }
+    }
+
+    #[test]
+    fn escape_leaves_the_axis_as_it_was() {
+        let (mut ws, step) = edge_axis_turn();
+        let before = step_params(&ws, step);
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 2);
+        ws.escape();
+        assert!(ws.pick_edit.is_none());
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn a_plain_turn_takes_an_origin_axis() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Plain turn");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id.0;
+        s.execute("rotate", &json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert_eq!(axis_row(&ws, step), Some(("axis", 1)));
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 0);
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!(line_of(&p), Some([[0.0; 3], [1.0, 0.0, 0.0]]), "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn a_revolves_axis_edit_takes_no_free_line() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Revolve axis");
+        s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [5, 0], "opposite": [10, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "angle": 360}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        assert_eq!(slot.label, "Axis");
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        step_picks::take_world_axis(&mut ws, 0);
+        let ed = ws.pick_edit.as_ref().unwrap();
+        assert_eq!((ed.line, ed.count()), (None, 0));
     }
 }

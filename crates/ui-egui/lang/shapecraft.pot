@@ -111,6 +111,10 @@ msgstr ""
 msgid "1 item"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr ""
@@ -1293,6 +1297,14 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click any piece of a curve between crossings to cut it away."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
@@ -8130,6 +8142,10 @@ msgstr ""
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs

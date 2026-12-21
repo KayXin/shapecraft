@@ -403,6 +403,7 @@ fn move_and_rotate_copies() {
     assert!(matches!(s.selection[..], [Pick::Body { .. }]));
     s.execute("rotate", &json!({"items": [id], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 45, "copy": true})).unwrap();
     assert_eq!(s.doc.bodies.len(), 3);
+    assert!(matches!(s.selection[..], [Pick::Body { .. }]));
 }
 
 #[test]
@@ -1603,4 +1604,236 @@ fn a_round_wall_stretches_along_its_axis() {
         assert!((volume(&mut s) / want - 1.0).abs() < 1e-4, "{fz}: {} vs {want}", volume(&mut s));
         assert!(matches!(s.selection.as_slice(), [Pick::Face { .. }]), "the wall stays picked: {:?}", s.selection);
     }
+}
+
+/// Three 10 mm blocks at x = 0, 30, 60: their ids, the top face of the middle one and a vertical edge of the last.
+fn three_blocks() -> (Session, [u64; 3], u32, u32) {
+    let mut s = session();
+    let mut ids = [0u64; 3];
+    for (i, x) in [0.0, 30.0, 60.0].into_iter().enumerate() {
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + 10.0, 10]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+        ids[i] = s.doc.bodies.last().unwrap().id.0;
+    }
+    let top = {
+        let b = s.doc.body(shapecraft_doc::ItemId(ids[1])).unwrap();
+        let n = s.kernel.face_count(&b.shape).unwrap();
+        (0..n).find(|&f| s.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99)).unwrap()
+    };
+    let edge = {
+        let m = &s.doc.body(shapecraft_doc::ItemId(ids[2])).unwrap().mesh;
+        m.edges
+            .iter()
+            .zip(&m.edge_ids)
+            .find(|(l, _)| l.iter().all(|p| (p[0] - 60.0).abs() < 1e-6 && (p[1] - 10.0).abs() < 1e-6))
+            .map(|(_, e)| *e)
+            .unwrap()
+    };
+    (s, ids, top, edge)
+}
+
+fn box_and_volume(s: &mut Session, id: u64) -> (Vec<f64>, Vec<f64>, f64) {
+    let v = s.execute("inspect", &json!({})).unwrap().value;
+    let b = v["bodies"].as_array().unwrap().iter().find(|b| b["id"].as_u64() == Some(id)).unwrap().clone();
+    let get = |k: &str| (0..3).map(|i| b["bounds"][k][i].as_f64().unwrap()).collect::<Vec<f64>>();
+    (get("min"), get("max"), b["volume_mm3"].as_f64().unwrap())
+}
+
+fn assert_same_body(a: &mut Session, b: &mut Session, id: u64, tol: f64) {
+    let (x, y) = (box_and_volume(a, id), box_and_volume(b, id));
+    for i in 0..3 {
+        assert!((x.0[i] - y.0[i]).abs() < tol && (x.1[i] - y.1[i]).abs() < tol, "{x:?} vs {y:?}");
+    }
+    assert!((x.2 - y.2).abs() < tol, "{x:?} vs {y:?}");
+}
+
+const Z_AXIS: [f64; 3] = [0.0, 0.0, 1.0];
+
+#[test]
+fn rotate_turns_faces_like_move_faces() {
+    let (mut s, ids, top, _) = three_blocks();
+    let (mut twin, ..) = three_blocks();
+    s.execute("rotate", &json!({"faces": [{"body": ids[1], "faces": [top]}], "origin": [30, 0, 10], "axis": [0, 1, 0], "angle": -20}))
+        .unwrap();
+    twin.execute("move_faces", &json!({"body": ids[1], "faces": [top], "origin": [30, 0, 10], "axis": [0, 1, 0], "angle": -20})).unwrap();
+    assert_same_body(&mut s, &mut twin, ids[1], 1e-6);
+    assert!(box_and_volume(&mut s, ids[1]).1[2] > 10.0 + 1e-6, "the top tilted");
+}
+
+#[test]
+fn rotate_copies_a_holes_wall_like_move_faces() {
+    // A flat plate's faces can't be copied alone; a through hole's wall can: a second hole is cut.
+    let make = || {
+        let mut s = session();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [40, 40]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+        let body = s.doc.bodies[0].id;
+        let top = (0..s.kernel.face_count(&s.doc.bodies[0].shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&s.doc.bodies[0].shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        s.execute("sketch", &json!({"body": body.0, "face": top})).unwrap();
+        s.execute("circle", &json!({"center": [10, 0], "radius": 4})).unwrap();
+        let sk = s.active_sketch.unwrap();
+        let inner = s.doc.sketch(sk).unwrap().regions().iter().min_by(|a, b| a.area.total_cmp(&b.area)).map(|r| r.index).unwrap();
+        s.execute("extrude", &json!({"sketch": sk.0, "region": inner, "distance": -10})).unwrap();
+        let wall = (0..s.kernel.face_count(&s.doc.bodies[0].shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&s.doc.bodies[0].shape, f).unwrap().is_none())
+            .unwrap();
+        (s, body.0, wall)
+    };
+    let (mut s, body, wall) = make();
+    let (mut twin, ..) = make();
+    let before = box_and_volume(&mut s, body).2;
+    s.execute(
+        "rotate",
+        &json!({"faces": [{"body": body, "faces": [wall]}], "origin": [20, 20, 0], "axis": Z_AXIS, "angle": 90, "copy": true}),
+    )
+    .unwrap();
+    twin.execute("move_faces", &json!({"body": body, "faces": [wall], "origin": [20, 20, 0], "axis": Z_AXIS, "angle": 90, "copy": true}))
+        .unwrap();
+    assert_same_body(&mut s, &mut twin, body, 1e-6);
+    assert!(box_and_volume(&mut s, body).2 < before - 1.0, "a second hole is cut");
+}
+
+#[test]
+fn rotate_turns_an_edge_like_move_edge() {
+    let (mut s, ids, _, e) = three_blocks();
+    let (mut twin, ..) = three_blocks();
+    s.execute("rotate", &json!({"edges": [{"body": ids[2], "edge": e}], "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 10})).unwrap();
+    twin.execute("move_edge", &json!({"body": ids[2], "edge": e, "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 10})).unwrap();
+    assert_same_body(&mut s, &mut twin, ids[2], 1e-6);
+    assert!(box_and_volume(&mut s, ids[2]).0 != vec![60.0, 0.0, 0.0], "the body changed");
+}
+
+#[test]
+fn a_body_a_face_and_an_edge_turn_as_one_step() {
+    let (mut s, ids, top, e) = three_blocks();
+    let before: Vec<_> = ids.iter().map(|&i| box_and_volume(&mut s, i)).collect();
+    let steps = s.doc.history.len();
+    s.execute(
+        "rotate",
+        &json!({"items": [ids[0]], "faces": [{"body": ids[1], "faces": [top]}], "edges": [{"body": ids[2], "edge": e}],
+                "origin": [0, 0, 10], "axis": [0, 1, 0], "angle": 15, "tool": "rotate"}),
+    )
+    .unwrap();
+    assert_eq!(s.doc.history.len(), steps + 1);
+    for (i, &id) in ids.iter().enumerate() {
+        assert!(box_and_volume(&mut s, id).1 != before[i].1, "body {i} changed");
+    }
+    // The whole body, then the re-picked faces.
+    assert!(matches!(s.selection.first(), Some(Pick::Body { .. })) || s.selection.iter().any(|p| matches!(p, Pick::Face { .. })));
+    s.execute("undo", &json!({})).unwrap();
+    for (i, &id) in ids.iter().enumerate() {
+        let after = box_and_volume(&mut s, id);
+        for k in 0..3 {
+            assert!((after.0[k] - before[i].0[k]).abs() < 1e-9 && (after.1[k] - before[i].1[k]).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn a_face_of_a_body_turned_whole_is_ignored() {
+    let (mut s, ids, ..) = three_blocks();
+    let (mut twin, ..) = three_blocks();
+    s.execute(
+        "rotate",
+        &json!({"items": [ids[0]], "faces": [{"body": ids[0], "faces": [0]}], "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 30}),
+    )
+    .unwrap();
+    twin.execute("rotate", &json!({"items": [ids[0]], "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 30})).unwrap();
+    assert_same_body(&mut s, &mut twin, ids[0], 1e-9);
+}
+
+#[test]
+fn a_mixed_turn_that_fails_changes_nothing() {
+    let (mut s, ids, top, e) = three_blocks();
+    let at = json!({"origin": [0, 0, 0], "axis": Z_AXIS, "angle": 30});
+    let cases = [
+        json!({"items": [ids[0]], "edges": [{"body": ids[2], "edge": e}], "copy": true}),
+        json!({"items": [ids[0]], "faces": [{"body": ids[1], "faces": [999]}]}),
+        json!({"items": [ids[0]], "edges": [{"body": ids[2], "edge": 999}]}),
+        json!({"faces": [{"body": ids[1], "faces": [top]}], "edges": [{"body": ids[1], "edge": e}]}),
+        json!({"items": [ids[0]], "faces": [{"body": 9999, "faces": [0]}]}),
+        json!({"items": [ids[0]], "faces": [{"body": ids[1], "faces": [top]}], "origin": [0, 0, 0], "axis": [0, 0, 0], "angle": 30}),
+        json!({"items": [ids[0]], "faces": [{"body": ids[1]}]}),
+    ];
+    let steps = s.doc.history.len();
+    let a = box_and_volume(&mut s, ids[0]);
+    for mut c in cases {
+        for (k, v) in at.as_object().unwrap() {
+            c.as_object_mut().unwrap().entry(k.clone()).or_insert(v.clone());
+        }
+        assert!(s.execute("rotate", &c).is_err(), "{c}");
+        assert_eq!(s.doc.history.len(), steps, "{c}");
+        assert_eq!(box_and_volume(&mut s, ids[0]).1, a.1, "{c}");
+    }
+}
+
+#[test]
+fn a_bodys_face_entries_turn_together_and_its_edges_one_at_a_time() {
+    // Two entries for one body (naming the same face twice) turn as the one merged entry.
+    let (mut s, ids, ..) = three_blocks();
+    let n = s.kernel.face_count(&s.doc.body(shapecraft_doc::ItemId(ids[1])).unwrap().shape).unwrap();
+    let (mut twin, ..) = three_blocks();
+    let at = json!({"origin": [30, 0, 10], "axis": [0, 1, 0], "angle": -20});
+    let top = {
+        let b = s.doc.body(shapecraft_doc::ItemId(ids[1])).unwrap();
+        (0..n).find(|&f| s.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99)).unwrap()
+    };
+    let mut split = at.clone();
+    split["faces"] = json!([{"body": ids[1], "faces": [top]}, {"body": ids[1], "faces": [top]}]);
+    let mut merged = at.clone();
+    merged["faces"] = json!([{"body": ids[1], "faces": [top]}]);
+    s.execute("rotate", &split).unwrap();
+    twin.execute("rotate", &merged).unwrap();
+    assert_same_body(&mut s, &mut twin, ids[1], 1e-9);
+    // Two edges of one body: refused, nothing changes.
+    let (mut s, ids, _, e) = three_blocks();
+    let other = {
+        let m = &s.doc.body(shapecraft_doc::ItemId(ids[2])).unwrap().mesh;
+        m.edge_ids.iter().copied().find(|x| *x != e).unwrap()
+    };
+    let (steps, before) = (s.doc.history.len(), box_and_volume(&mut s, ids[2]));
+    for second in [other, e] {
+        let r = s.execute(
+            "rotate",
+            &json!({"edges": [{"body": ids[2], "edge": e}, {"body": ids[2], "edge": second}], "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 10}),
+        );
+        assert!(r.is_err());
+        assert_eq!(s.doc.history.len(), steps);
+        assert_eq!(box_and_volume(&mut s, ids[2]), before);
+    }
+}
+
+#[test]
+fn rotate_with_faces_turns_the_faces_while_sketch_curves_are_selected() {
+    let (mut s, ids, top, _) = three_blocks();
+    let (mut twin, ..) = three_blocks();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [100, 0], "b": [100, 20]})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    let line = s.doc.sketch(sk).unwrap().entities[0].outline();
+    s.selection = vec![Pick::SketchEntity { sketch: sk, entity: 0 }];
+    let at = json!({"faces": [{"body": ids[1], "faces": [top]}], "origin": [30, 0, 10], "axis": [0, 1, 0], "angle": -20});
+    s.execute("rotate", &at).unwrap();
+    twin.execute("rotate", &at).unwrap();
+    assert_same_body(&mut s, &mut twin, ids[1], 1e-6);
+    assert_eq!(s.doc.sketch(sk).unwrap().entities[0].outline(), line, "the sketch line stays put");
+}
+
+#[test]
+fn a_turn_refused_at_run_time_leaves_the_listed_bodies_alone() {
+    // A flat top turned about the vertical axis can't be turned on its own.
+    let (mut s, ids, top, _) = three_blocks();
+    let steps = s.doc.history.len();
+    let a = box_and_volume(&mut s, ids[0]);
+    let r = s.execute(
+        "rotate",
+        &json!({"items": [ids[0]], "faces": [{"body": ids[1], "faces": [top]}], "origin": [0, 0, 0], "axis": Z_AXIS, "angle": 30}),
+    );
+    assert!(r.is_err());
+    assert_eq!(s.doc.history.len(), steps);
+    assert_eq!(box_and_volume(&mut s, ids[0]), a);
 }

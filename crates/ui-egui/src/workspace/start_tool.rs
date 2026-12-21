@@ -443,9 +443,9 @@ impl Workspace {
             ToolKind::RotateAxis => match tools::RotateAxisTool::from_selection(&self.session) {
                 Some(t) => {
                     self.remember("rotate");
-                    // A picked face or edge stands for its body, which is what turns: that is what shows picked.
-                    if self.session.selection.iter().any(|p| p.body().is_some()) {
-                        self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
+                    // A picked face or edge turns as itself: what turns is what shows picked.
+                    if t.has_picks() {
+                        self.session.selection = t.selection();
                     }
                     self.tool = Tool::RotateAxis(t);
                 }
@@ -765,7 +765,7 @@ impl Workspace {
         // axis), and show picked whole. The edge stays picked: a selection without it would predict Move/Rotate.
         if let Some(t) = tools::RotateAxisTool::items_and_axis(&self.session) {
             let edges = self.session.selection.iter().filter(|p| matches!(p, Pick::Edge { .. })).copied();
-            self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).chain(edges).collect::<Vec<_>>();
+            self.session.selection = t.selection().into_iter().chain(edges).collect::<Vec<_>>();
             self.tool = Tool::RotateAxis(t);
             self.predicted = true;
             return;
@@ -798,9 +798,9 @@ impl Workspace {
         // Rotate Around Axis waiting for what turns takes the bodies picked (in Items, say).
         if let Tool::RotateAxis(t) = &mut self.tool
             && !t.curves
-            && t.items.is_empty()
+            && !t.has_picks()
         {
-            t.take_bodies(&self.session);
+            t.take_selection(&self.session);
             return;
         }
         if self.predicted {

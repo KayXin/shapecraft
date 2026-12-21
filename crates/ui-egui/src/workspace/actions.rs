@@ -48,12 +48,21 @@ impl Workspace {
                     if drawing && !matches!(self.tool, Tool::Line { .. }) && self.tool.without_pending().is_some() {
                         return;
                     }
-                    if !drawing || self.tool.without_pending().is_some() {
+                    // A turn's step whose picks are being edited stays up and follows what is taken back.
+                    let editing = self.edited_before().is_some();
+                    if (!drawing && !editing) || self.tool.without_pending().is_some() {
                         self.tool = Tool::Idle;
                     }
                     self.numeric = None;
                 }
                 let _ = self.run(id, json!({}));
+                // Unless the step itself went.
+                if self.edited_before().is_some()
+                    && let Some((i, _)) = self.tool.opened_step()
+                    && self.session.all_steps().get(i).is_none_or(|h| h.kind != "rotate")
+                {
+                    self.tool = Tool::Idle;
+                }
                 if self.predicted && self.session.selection != before {
                     self.repredict();
                 }
@@ -536,6 +545,11 @@ impl Workspace {
             && t.picking_center
         {
             t.picking_center = false;
+            return;
+        }
+        // The same for the field of an opened Rotate Around Axis step being edited: the step stays open.
+        if self.numeric.is_none() && matches!(&self.tool, Tool::RotateAxis(t) if t.editing.is_some()) {
+            super::step_card::rotate_edit_end(self);
             return;
         }
         // A History step opened on the canvas: Escape is its Cancel (the button says so).
