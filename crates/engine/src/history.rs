@@ -255,17 +255,7 @@ impl Session {
             && open.is_some()
             && params.get("items").is_none()
             && !entry.selection.is_empty()
-            && entry.selection.iter().all(|p| {
-                matches!(
-                    p,
-                    Pick::SketchEntity { .. }
-                        | Pick::Region { .. }
-                        | Pick::Sketch { .. }
-                        | Pick::SketchPoint { .. }
-                        | Pick::SketchOrigin { .. }
-                        | Pick::SketchCenter { .. }
-                )
-            });
+            && entry.selection.iter().all(in_a_sketch);
         let sketch = if (feat.is_none() || sketch_edit) && !quiet { open } else { None };
         if let Some(sk) = sketch {
             // Only the latest step grows: replaying in a different order could hand out different ids.
@@ -724,11 +714,17 @@ impl Session {
     }
 
     /// The models kept after the steps before the open sketch's, and one more for its own step: the document as it
-    /// stands, with the bodies as they are at the sketch. `None` when the models before it aren't kept.
+    /// stands, with the bodies as they are at the sketch. `None` when the models before it aren't kept, or
+    /// when the step did more than change its sketch.
     fn kept_with_open_sketch(&self) -> Option<Vec<Replayed>> {
         let n = self.doc.history.len();
-        let step = self.doc.history.last()?;
-        // (`doc.bodies` are the ones after every step. A sketch step makes no bodies, so they're the ones before it.)
+        // (A body hidden or moved with the sketch open is a step of its own after the sketch's.)
+        let step = self.doc.history.last().filter(|h| h.kind == "sketch" && h.sketch == self.active_sketch)?;
+        // `doc.bodies` are the ones after every step. While the step only changed its sketch, the bodies at it are
+        // the ones before it; a body deleted or a primitive added with the sketch open is in its step too.
+        if !step.entries.iter().all(only_sketches) {
+            return None;
+        }
         let bodies = if n == 1 { Vec::new() } else { self.model_before(n - 1)?.bodies };
         let mut kept: Vec<Replayed> = self.replayed.iter().take(n - 1).cloned().collect();
         let key = step_key(kept.last().map_or_else(|| replay_root(&self.doc), |r| r.key), step);
@@ -1035,6 +1031,29 @@ pub(crate) struct Replayed {
     active_sketch: Option<ItemId>,
     error: Option<String>,
     ids: u64,
+}
+
+/// Whether the pick is a sketch or part of one.
+fn in_a_sketch(p: &Pick) -> bool {
+    matches!(
+        p,
+        Pick::SketchEntity { .. }
+            | Pick::Region { .. }
+            | Pick::Sketch { .. }
+            | Pick::SketchPoint { .. }
+            | Pick::SketchOrigin { .. }
+            | Pick::SketchCenter { .. }
+    )
+}
+
+/// Whether a command logged in a sketch's step changed sketches only: a sketching command, or Delete, Move, Rotate,
+/// Scale, Mirror or a Pattern run on picked curves.
+fn only_sketches(e: &LogEntry) -> bool {
+    crate::cmd::is_sketching(&e.command)
+        || (matches!(e.command.as_str(), "delete" | "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular")
+            && e.params.get("items").is_none()
+            && !e.selection.is_empty()
+            && e.selection.iter().all(in_a_sketch))
 }
 
 /// What a rebuild starts from, hashed: the settings every step sees.

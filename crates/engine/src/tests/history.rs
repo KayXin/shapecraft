@@ -230,6 +230,61 @@ fn bodies_shown_while_a_past_sketch_is_edited_are_the_ones_leaving_it_makes() {
     assert!((volume(&mut s) - shown).abs() < 1e-6);
 }
 
+/// A block, then a second sketch with its own extrusion: the session, the block's id and the second sketch's step.
+fn two_parts() -> (Session, shapecraft_doc::ItemId, usize) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    let base = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": base.0, "region": 0, "distance": 10})).unwrap();
+    let block = s.doc.bodies[0].id;
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [40, 0], "opposite": [60, 20]})).unwrap();
+    let second = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": second.0, "region": 0, "distance": 5})).unwrap();
+    let step = s.doc.history.iter().rposition(|h| h.kind == "sketch").unwrap();
+    (s, block, step)
+}
+
+#[test]
+fn a_body_deleted_while_a_past_sketch_is_open_is_gone_from_the_bodies_shown() {
+    let (mut s, block, step) = two_parts();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+    s.execute("circle", &json!({"center": [50, 10], "radius": 2})).unwrap();
+    s.execute("delete", &json!({"items": [block.0]})).unwrap();
+    assert!(s.doc.body(block).is_none(), "right after the delete");
+    s.execute("circle", &json!({"center": [45, 5], "radius": 1})).unwrap();
+    assert!(s.doc.body(block).is_none(), "and after the next change to the sketch");
+}
+
+#[test]
+fn a_primitive_added_while_a_past_sketch_is_open_is_among_the_bodies_shown() {
+    let (mut s, _, step) = two_parts();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+    s.execute("circle", &json!({"center": [50, 10], "radius": 2})).unwrap();
+    s.execute("primitive", &json!({"kind": "box", "at": [100, 0, 0]})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    s.execute("circle", &json!({"center": [45, 5], "radius": 1})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3, "after the next change to the sketch");
+}
+
+#[test]
+fn a_body_hidden_while_a_past_sketch_is_open_is_shown_hidden() {
+    let (mut s, block, step) = two_parts();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+    s.execute("show_hide", &json!({"items": [block.0], "visible": false})).unwrap();
+    assert_eq!(s.doc.body(block).map(|b| b.visible), Some(false));
+}
+
+#[test]
+fn a_body_moved_while_a_past_sketch_is_open_is_shown_moved() {
+    let (mut s, block, step) = two_parts();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+    s.execute("translate", &json!({"items": [block.0], "by": [0, 0, 30]})).unwrap();
+    let top = s.doc.body(block).and_then(|b| b.mesh.bounds()).map(|b| b.1[2].round());
+    assert_eq!(top, Some(40.0));
+}
+
 #[test]
 fn deleting_a_history_step_rebuilds_without_it() {
     let mut s = session();
