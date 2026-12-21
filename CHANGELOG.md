@@ -3,7 +3,7 @@
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
 ## 0.14.25
-**Fuller patterns, Scale on round walls and holes, and faces of several bodies at once.**
+**Fuller patterns, Scale on round walls and holes, faces of several bodies at once, and History scrolls.**
 ### New
 - **Pattern - Linear goes three ways at once.** Copies repeat along X, Y and Z as a grid, each direction with its
   own arrow, distance and quantity. Picked faces (a rib, a hole) can be patterned inside their own body, and Union,
@@ -11,11 +11,15 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
   from History. Thanks [@jmtscaff](https://github.com/jmtscaff) (#204).
 - **Pattern - Circular gets the same treatment:** faces as a feature, a full card with Center, Angle Type and
   Orientation, Results on the bodies the copies land on, and a History step that opens the tool again. Thanks [@jmtscaff](https://github.com/jmtscaff) (#203).
+- **The ShapeCraft Discord, a click away.** A Discord button at the top right of the home screen and a ShapeCraft
+  Discord entry in the Help menu take you straight to the community for quick help.
 ### Changed
 - **Your trackpad follows your navigation preset.** With Fusion 360 or ShapeCraft Classic picked, a two-finger
   drag pans and Shift turns it into an orbit; ShapeCraft Default also pans with ⌘ or Option. The preset diagram
   shows which keys do what. Thanks [@sephthir](https://github.com/sephthir) (#206).
 ### Fixed
+- **History scrolls.** A long project's steps past the bottom of the History panel can now be reached with the
+  mouse wheel or trackpad.
 - **Scale works on a round wall and on a hole's rim.** Pick a cylinder's wall and Scale makes it wider or narrower
   about its axis; pick the rim of a hole and that end of the hole grows, the wall tapering to the other end. Both
   used to be refused. Thanks [@micide0606](https://github.com/micide0606) (#205).
