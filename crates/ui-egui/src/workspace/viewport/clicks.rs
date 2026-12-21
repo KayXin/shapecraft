@@ -839,7 +839,7 @@ impl Workspace {
     /// Where Rotate Around Axis's cube badges are drawn, one per body, face or edge that turns, in the order picked:
     /// where each was clicked (or the middle of a body's top), staying put while it turns. One over the handle's
     /// starting spot moves 48 px from it toward the axis, clear of the handle's arrows and of the angle and Copy pills
-    /// on its far side.
+    /// on its far side. (On an opened step it is the handle where the step's angle has it that they keep clear of.)
     pub(in crate::workspace) fn rotate_badges_screen(&self) -> Vec<Pos2> {
         self.rotate_badge_spots().into_iter().flatten().collect()
     }
@@ -851,7 +851,8 @@ impl Workspace {
         if t.dragging.is_some() || !t.shows_badges(TurnField::Turned) {
             return Vec::new();
         }
-        let handle = t.handle_at(0.0).and_then(|h| self.to_screen(h));
+        let turned = if t.step.is_some() { t.angle } else { 0.0 };
+        let handle = t.handle_at(turned).and_then(|h| self.to_screen(h));
         let foot = t.foot().and_then(|f| self.to_screen(f));
         const CLEAR: f32 = 48.0;
         t.picks
@@ -3778,6 +3779,74 @@ mod world_axis_tests {
         assert!(ws.pick_doc().body(Workspace::before_id(body)).is_none(), "clicks go through the ghost");
     }
 
+    /// Faces and edges that turn stay see-through where they were, as a body does: grey while the handle is held, teal
+    /// once let go. A copy leaves them where they are, so there's nothing to show.
+    #[test]
+    fn turning_faces_and_edges_stay_see_through_where_they_were() {
+        use shapecraft_render::Overlay;
+        // A small block on a cylinder's side, and a box.
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Turn");
+        for p in [
+            json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 15}),
+            json!({"kind": "box", "at": [20, 0, 9], "length": 6, "width": 5, "height": 6, "result": "union"}),
+            json!({"kind": "box", "at": [45, 0, 0], "length": 18, "width": 18, "height": 15}),
+        ] {
+            s.execute("primitive", &p).unwrap();
+        }
+        let (part, block) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        let mesh = s.doc.bodies[1].mesh.clone();
+        let upright = |l: &[[f32; 3]]| l.iter().all(|p| p[0] > 53.9 && p[1] > 8.9);
+        let edge = mesh.edge_ids[mesh.edges.iter().position(|l| upright(l)).unwrap()];
+        let faces = [2, 3, 5, 6].map(|face| Pick::Face { body: part, face }).to_vec();
+        // Each with where all of it was.
+        for (picks, angle, lo, hi) in [
+            (faces, 60.0, DVec3::new(19.0, -2.5, 9.0), DVec3::new(23.0, 2.5, 15.0)),
+            (vec![Pick::Edge { body: block, edge }], 2.0, DVec3::new(54.0, 9.0, 0.0), DVec3::new(54.0, 9.0, 15.0)),
+        ] {
+            let session = s.fork();
+            let mut ws = Workspace::new(session, crate::settings::Settings::default());
+            ws.session.selection = picks.clone();
+            ws.start_tool(ToolKind::RotateAxis);
+            let t = turning(&mut ws);
+            assert_eq!(t.selection(), picks);
+            t.about = Some(crate::workspace::tools::AxisPick::World(2));
+            t.axis = Some((DVec3::ZERO, DVec3::Z));
+            // The colours of the faces and lines drawn all within where the picks were, and the box around them.
+            let ghost = |ws: &Workspace| {
+                let within = |p: &DVec3| p.cmpge(lo - 0.6).all() && p.cmple(hi + 0.6).all();
+                let (mut colours, mut points) = (Vec::new(), Vec::new());
+                for o in ws.overlays() {
+                    let (color, p) = match o {
+                        Overlay::Fill { tris, color } => (color, tris.into_flattened()),
+                        Overlay::Line { a, b, color, .. } => (color, vec![a, b]),
+                        _ => continue,
+                    };
+                    if !p.is_empty() && p.iter().all(within) {
+                        colours.push(color);
+                        points.extend(p);
+                    }
+                }
+                let far = points.iter().copied().reduce(DVec3::max);
+                (colours, far.is_some_and(|p| p.distance(hi) < 1e-3))
+            };
+            assert!(ghost(&ws).0.is_empty(), "nothing has turned yet");
+            turning(&mut ws).angle = angle;
+            turning(&mut ws).dragging = Some((0.0, angle));
+            ws.cursor = None;
+            ws.update_preview();
+            assert!(ws.has_live_preview(), "{:?}", ws.preview.as_ref().and_then(|p| p.error.clone()));
+            let (held, whole) = ghost(&ws);
+            assert!(whole && held.iter().all(|c| c.2.abs_diff(c.0) < 16), "grey while dragging: {held:?}");
+            turning(&mut ws).dragging = None;
+            ws.commit_tool();
+            assert!(ws.is_live());
+            let (rest, whole) = ghost(&ws);
+            assert!(whole && rest.iter().all(|c| c.2 > c.0 + 60), "teal at rest: {rest:?}");
+            turning(&mut ws).copy = true;
+            assert!(ghost(&ws).0.is_empty(), "a copy leaves them where they are");
+        }
+    }
+
     /// The cube badge stays where the body was while it turns, and is clicked where it is drawn.
     #[test]
     fn the_cube_badge_stays_where_the_body_was() {
@@ -5211,6 +5280,7 @@ mod open_step_click_tests {
     use shapecraft_doc::Pick;
 
     use super::super::in_app::{frame, pass};
+    use super::super::scene::ALIGN_TINT;
     use crate::workspace::Workspace;
     use crate::workspace::step_card::{rotate_edit, rotate_edit_end, rotate_step_drop};
     use crate::workspace::tools::{ExtrudeTool, Tool, TurnField};
@@ -5655,6 +5725,78 @@ mod open_step_click_tests {
         }
     }
 
+    /// The teal shapes drawn over the model: how see-through each is, and its lowest and highest corner.
+    fn teal(ws: &Workspace) -> Vec<(u8, DVec3, DVec3)> {
+        let shape = |o| match o {
+            shapecraft_render::Overlay::Fill { tris, color } if color.with_alpha(0) == ALIGN_TINT.with_alpha(0) => {
+                let (lo, hi) =
+                    tris.iter().flatten().fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+                Some((color.3, lo.round(), hi.round()))
+            }
+            _ => None,
+        };
+        ws.overlays().into_iter().filter_map(shape).collect()
+    }
+
+    /// The turned block and the tilted top, where they were.
+    fn originals() -> Vec<(u8, DVec3, DVec3)> {
+        let a = ALIGN_TINT.3;
+        vec![(a, DVec3::new(30.0, 0.0, 0.0), DVec3::new(40.0, 10.0, 10.0)), (a, DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 10.0, 10.0))]
+    }
+
+    #[test]
+    fn editing_to_rotate_lights_the_picks_where_they_were() {
+        let (mut ws, step, ctx) = editing_turned();
+        assert_eq!(ws.shown_look().map(|(s, _)| s), None);
+        assert_eq!(teal(&ws), originals());
+        rotate_edit_end(&mut ws);
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(ws.shown_look().map(|(s, _)| s), Some(step));
+        assert!(teal(&ws).is_empty());
+    }
+
+    #[test]
+    fn a_held_handle_while_editing_shows_no_ghost() {
+        let (mut ws, _, ctx) = editing_turned();
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.dragging, t.angle) = (Some((0.0, 45.0)), 45.0);
+        for _ in 0..50 {
+            pass(&ctx, &mut ws, 0.0);
+            if ws.has_live_preview() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ws.has_live_preview());
+        assert!(ws.shown_look().is_none());
+        assert_eq!(teal(&ws), originals());
+    }
+
+    #[test]
+    fn hover_while_editing_lights_the_original() {
+        let (mut ws, ..) = editing_turned();
+        ws.cursor = ws.to_screen(DVec3::new(5.0, 5.0, 10.0));
+        ws.update_hover();
+        assert!(matches!(ws.hover, Some(Pick::Face { .. })), "{:?}", ws.hover);
+        assert_eq!(ws.scene_hover(), None);
+        let mut want = originals();
+        want.push((70, DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 10.0, 10.0)));
+        assert_eq!(teal(&ws), want);
+    }
+
+    /// The badge stays on its face where the handle started, the handle itself having gone on to the step's angle.
+    #[test]
+    fn an_opened_steps_badge_only_makes_way_for_the_handle_where_it_is() {
+        let (mut ws, _, ctx) = editing_turned();
+        click_badge(&mut ws, BODY);
+        pass(&ctx, &mut ws, 0.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 90.0;
+        assert_eq!(t.center.round(), DVec3::new(5.0, 5.0, 10.0), "the handle starts on the face's middle");
+        let on_face = ws.to_screen(DVec3::new(5.0, 5.0, 10.0)).unwrap();
+        assert!(ws.rotate_badges_screen()[0].distance(on_face) < 1.0);
+    }
+
     #[test]
     fn undo_past_the_turn_puts_its_tool_away() {
         let (mut ws, step, ctx) = editing_turned();
@@ -5682,6 +5824,16 @@ mod open_step_click_tests {
         ws.run("show_hide", json!({"items": [first.0], "visible": true})).unwrap();
         pass(&ctx, &mut ws, 0.0);
         assert_eq!(under(&ws), Some(first));
+    }
+
+    #[test]
+    fn a_change_to_an_earlier_step_shows_in_the_picks_being_edited() {
+        let (mut ws, _, ctx) = editing_turned();
+        let block = ws.session.all_steps().iter().rposition(|h| h.kind == "extrude").unwrap();
+        ws.run("edit_step", json!({"step": block, "params": {"distance": 25}})).unwrap();
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(teal(&ws)[0].2, DVec3::new(40.0, 10.0, 25.0));
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Turned));
     }
 
     #[test]

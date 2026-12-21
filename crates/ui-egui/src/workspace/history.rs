@@ -85,7 +85,7 @@ pub(crate) struct StepLook {
     pub outline: Vec<[glam::DVec3; 2]>,
 }
 
-fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
+pub(in crate::workspace) fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
     let at = |i: u32| m.positions.get(i as usize).map(|p| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
     m.indices.as_chunks::<3>().0.iter().enumerate().filter_map(move |(k, t)| Some((k, [at(t[0])?, at(t[1])?, at(t[2])?])))
 }
@@ -117,7 +117,7 @@ fn all_triangles(ms: &Meshes) -> Vec<[glam::DVec3; 3]> {
     ms.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect()
 }
 
-fn all_edges(ms: &Meshes) -> Vec<[glam::DVec3; 2]> {
+pub(in crate::workspace) fn all_edges(ms: &Meshes) -> Vec<[glam::DVec3; 2]> {
     let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
     ms.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect()
 }
@@ -213,7 +213,8 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
 
 impl Workspace {
     /// The History step whose look the view shows: the one under the pointer, else the one open (its card, or its
-    /// handles on the canvas) while History shows in Modeling. Never a sketch, a suppressed or failed step, or one
+    /// handles on the canvas) while History shows in Modeling, unless that one's picks are edited on the model from
+    /// before it. Never a sketch, a suppressed or failed step, or one
     /// after the breakpoint.
     pub(in crate::workspace) fn shown_step(&self) -> Option<usize> {
         let hovered = self.history.hovered.filter(|(_, seen)| self.now - seen < 0.1).map(|(i, _)| i);
@@ -224,7 +225,7 @@ impl Workspace {
             .opened_step()
             .map(|(i, _)| i)
             .or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)))
-            .filter(|_| modeling);
+            .filter(|_| modeling && self.edited_before().is_none());
         let step = hovered.or(open)?;
         let h = self.session.doc.history.get(step)?;
         (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)
