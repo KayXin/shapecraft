@@ -717,20 +717,22 @@ impl Landing {
         let bar_right = crate::tablet::top_right(content.top(), content.right() - window_chrome::buttons_w());
         if window_chrome::own_frame() {
             let title_end = pos2(content.left() + 320.0, content.top());
-            window_chrome::drag_area(ui, Rect::from_min_max(title_end, pos2(bar_right - 130.0, content.top() + 51.0)), "home-drag");
+            window_chrome::drag_area(ui, Rect::from_min_max(title_end, pos2(bar_right - 176.0, content.top() + 51.0)), "home-drag");
         }
         // New, Import, New Folder and Sort. A computer has them in the title strip. A phone on its side stacks them
         // down the right edge under the status corner on the iPhone Duo; upright, they sit in
         // the second row beside the search.
         let tools = [(Icon::Plus, "new"), (Icon::Import, "import"), (Icon::NewFolder, "folder"), (Icon::Sort, "sort")];
         let mut hit = [false; 4];
-        let sort_at = pos2(bar_right - 190.0, content.top() + 42.0);
+        let sort_at = pos2(bar_right - 236.0, content.top() + 42.0);
         // A phone's glass buttons, laid out now (the page keeps clear of them) and drawn over it at the end.
         let chrome = phone.then(|| PhoneChrome::new(ui, full, narrow, &title));
         let grid_right = chrome.as_ref().map_or(content.right(), |c| c.rail.left() - 12.0);
         if !phone {
             let tb = |ui: &mut Ui, i: usize, icon: Icon, id: &str| -> bool {
-                let r = Rect::from_center_size(pos2(bar_right - 32.0 - i as f32 * 38.0, content.top() + 25.0), vec2(26.0, 26.0));
+                // Slot 0 is the Discord button at the far right; the tools sit left of it, a little apart.
+                let x = bar_right - 32.0 - i as f32 * 38.0 - if i > 0 { 8.0 } else { 0.0 };
+                let r = Rect::from_center_size(pos2(x, content.top() + 25.0), vec2(26.0, 26.0));
                 let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(r, radius(6), Tokens::button_hover());
@@ -739,8 +741,16 @@ impl Landing {
                 resp.clicked()
             };
             for (k, (icon, id)) in tools.iter().enumerate() {
-                hit[k] = tb(ui, 3 - k, *icon, id);
+                hit[k] = tb(ui, 4 - k, *icon, id);
             }
+            // The ShapeCraft Discord, top right: help and the community a click away.
+            if tb(ui, 0, Icon::Discord, "home-discord") {
+                open_link(crate::menubar::DISCORD);
+            }
+            let discord = Rect::from_center_size(pos2(bar_right - 32.0, content.top() + 25.0), vec2(26.0, 26.0));
+            let _ = ui
+                .interact(discord, ui.scope_id().with("home-discord-tip"), Sense::hover())
+                .on_hover_text(crate::i18n::tr("ShapeCraft Discord"));
             if let Some(a) = self.tool_hits(hit, sort_at, now) {
                 action = Some(a);
             }

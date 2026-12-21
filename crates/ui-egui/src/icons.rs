@@ -217,6 +217,8 @@ pub enum Icon {
     Import,
     Export,
     Sort,
+    /// The ShapeCraft Discord (home screen, top right): the chat app's mascot, its outline and two eyes.
+    Discord,
     Recents,
     Projects,
     /// A cloud storage location on the projects screen.
@@ -1993,6 +1995,27 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(4.5, 7.5), (8.0, 4.0), (11.5, 7.5)]);
             pen.line(&[(16.0, 4.0), (16.0, 20.0)]);
             pen.line(&[(12.5, 16.5), (16.0, 20.0), (19.5, 16.5)]);
+        }
+        Discord => {
+            pen.closed(&[
+                (5.6, 6.6),
+                (9.4, 5.3),
+                (10.2, 6.6),
+                (13.8, 6.6),
+                (14.6, 5.3),
+                (18.4, 6.6),
+                (20.4, 11.5),
+                (20.8, 16.6),
+                (17.4, 18.8),
+                (15.9, 16.8),
+                (12.0, 17.6),
+                (8.1, 16.8),
+                (6.6, 18.8),
+                (3.2, 16.6),
+                (3.6, 11.5),
+            ]);
+            pen.dot(9.3, 12.4, 1.7);
+            pen.dot(14.7, 12.4, 1.7);
         }
         Recents => {
             blue.circle(12.0, 12.0, 8.0);

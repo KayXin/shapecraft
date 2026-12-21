@@ -6898,6 +6898,10 @@ msgstr "ShapeCraft 帮助"
 msgid "ShapeCraft Presets"
 msgstr "ShapeCraft 预设"
 
+#: crates/ui-egui/src/landing.rs crates/ui-egui/src/menubar.rs
+msgid "ShapeCraft Discord"
+msgstr "ShapeCraft Discord 社区"
+
 #: crates/ui-egui/src/menubar.rs
 msgid "ShapeCraft Website"
 msgstr "ShapeCraft 网站"

@@ -6893,6 +6893,10 @@ msgstr ""
 msgid "ShapeCraft Presets"
 msgstr ""
 
+#: crates/ui-egui/src/landing.rs crates/ui-egui/src/menubar.rs
+msgid "ShapeCraft Discord"
+msgstr ""
+
 #: crates/ui-egui/src/menubar.rs
 msgid "ShapeCraft Website"
 msgstr ""

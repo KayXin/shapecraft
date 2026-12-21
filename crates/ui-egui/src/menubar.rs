@@ -198,6 +198,8 @@ fn soon(label: &'static str) -> Entry {
 /// Help menu links.
 pub const HELP: &str = "https://github.com/jackharvest/shapecraft#readme";
 pub const WEBSITE: &str = "https://jackharvest.com/shapecraft/";
+/// The ShapeCraft Discord, for quick help and the community.
+pub const DISCORD: &str = "https://discord.gg/qHW22aC8Rn";
 pub const RELEASES: &str = "https://github.com/jackharvest/shapecraft/releases";
 pub const ISSUES: &str = "https://github.com/jackharvest/shapecraft/issues/new/choose";
 
@@ -592,6 +594,7 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 item("Get Started", None, App(GetStarted), Always),
                 item("Tutorials", None, App(Tutorials), Always),
                 item("ShapeCraft Website", None, App(OpenPage(WEBSITE)), Always),
+                item("ShapeCraft Discord", None, App(OpenPage(DISCORD)), Always),
                 sep(),
                 item("Report a Problem…", None, App(ReportProblem), Always),
                 item("Suggest an Idea…", None, App(SuggestIdea), Always),

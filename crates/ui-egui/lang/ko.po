@@ -6898,6 +6898,10 @@ msgstr "ShapeCraft 도움말"
 msgid "ShapeCraft Presets"
 msgstr "ShapeCraft 프리셋"
 
+#: crates/ui-egui/src/landing.rs crates/ui-egui/src/menubar.rs
+msgid "ShapeCraft Discord"
+msgstr "ShapeCraft 디스코드"
+
 #: crates/ui-egui/src/menubar.rs
 msgid "ShapeCraft Website"
 msgstr "ShapeCraft 웹사이트"
