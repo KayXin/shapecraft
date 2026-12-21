@@ -195,6 +195,42 @@ fn leaving_a_sketch_unchanged_does_not_run_the_later_steps_again() {
 }
 
 #[test]
+fn a_change_in_a_past_sketch_runs_only_the_later_steps() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [20, 10]})).unwrap();
+    let sketch = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": sketch.0, "region": 0, "distance": 5})).unwrap();
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    crate::history::steps_run();
+    s.execute("circle", &json!({"center": [10, 5], "radius": 2})).unwrap();
+    assert_eq!(crate::history::steps_run(), 1, "the extrusion, not the sketch's own step");
+    assert!((volume(&mut s) - 1000.0).abs() > 1e-6, "the extrusion follows the sketch");
+}
+
+#[test]
+fn bodies_shown_while_a_past_sketch_is_edited_are_the_ones_leaving_it_makes() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    let base = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": base.0, "region": 0, "distance": 10})).unwrap();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [40, 0], "opposite": [60, 20]})).unwrap();
+    let second = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": second.0, "region": 0, "distance": 5})).unwrap();
+    let step = s.doc.history.iter().rposition(|h| h.kind == "sketch").unwrap();
+    s.execute("edit_sketch_step", &json!({"step": step})).unwrap();
+    crate::history::steps_run();
+    s.execute("circle", &json!({"center": [50, 10], "radius": 2})).unwrap();
+    assert_eq!(crate::history::steps_run(), 1);
+    let (count, shown) = (s.doc.bodies.len(), volume(&mut s));
+    s.execute("exit_sketching", &json!({})).unwrap();
+    assert_eq!(s.doc.bodies.len(), count);
+    assert!((volume(&mut s) - shown).abs() < 1e-6);
+}
+
+#[test]
 fn deleting_a_history_step_rebuilds_without_it() {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();

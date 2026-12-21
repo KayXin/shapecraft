@@ -709,6 +709,10 @@ impl Session {
         // plane from its sketch, #112), which here is the model at the sketch, so what they made can differ from a
         // real rebuild's.
         let kept = (self.doc.clone(), self.active_sketch, self.selection.clone(), std::sync::Arc::clone(&self.replayed));
+        // The open sketch's step isn't run again: the document holds what it made, so only the later steps run.
+        if let Some(with_sketch) = self.kept_with_open_sketch() {
+            self.replayed = std::sync::Arc::new(with_sketch);
+        }
         let made = self.rebuild(self.all_steps(), Strict::No);
         let present = std::mem::take(&mut self.doc.bodies);
         (self.doc, self.active_sketch, self.selection, self.replayed) = kept;
@@ -717,6 +721,22 @@ impl Session {
             self.doc.bodies = present;
         }
         self.present_slow = started.elapsed() > std::time::Duration::from_millis(1500);
+    }
+
+    /// The models kept after the steps before the open sketch's, and one more for its own step: the document as it
+    /// stands, with the bodies as they are at the sketch. `None` when the models before it aren't kept.
+    fn kept_with_open_sketch(&self) -> Option<Vec<Replayed>> {
+        let n = self.doc.history.len();
+        let step = self.doc.history.last()?;
+        // (`doc.bodies` are the ones after every step. A sketch step makes no bodies, so they're the ones before it.)
+        let bodies = if n == 1 { Vec::new() } else { self.model_before(n - 1)?.bodies };
+        let mut kept: Vec<Replayed> = self.replayed.iter().take(n - 1).cloned().collect();
+        let key = step_key(kept.last().map_or_else(|| replay_root(&self.doc), |r| r.key), step);
+        let mut doc = self.doc.clone();
+        doc.bodies = bodies;
+        doc.future.clear();
+        kept.push(Replayed { key, doc, active_sketch: self.active_sketch, error: None, ids: step.ids });
+        Some(kept)
     }
 
     /// Merge Modeling Steps, as observed (L17): the history becomes one "Merged Steps" step holding the model as it
@@ -939,6 +959,8 @@ impl Session {
                     let v = |d: glam::DVec3| [d.x, d.y, d.z];
                     obj.insert("at".into(), serde_json::json!({"origin": v(sk.plane.origin), "x": v(sk.plane.x), "y": v(sk.plane.y)}));
                 }
+                #[cfg(test)]
+                STEPS_RUN.with(|n| n.set(n.get() + 1));
                 if let Err(err) = fresh.run_step(step) {
                     step.error = Some(err.to_string());
                 }
@@ -979,6 +1001,17 @@ impl Session {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static STEPS_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many steps rebuilds ran (not taken from the kept models) on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn steps_run() -> usize {
+    STEPS_RUN.with(std::cell::Cell::take)
 }
 
 /// Steps a rebuild keeps the model after (from the first): a long history's later steps run again each time.
