@@ -1,7 +1,7 @@
 # Installs a release through every package manager ShapeCraft is published to, each in a clean container of its
 # distribution, and runs the installed CLI's kernel smoke test (packaging/linux/smoke.sh): the apt repository on
-# Debian and Ubuntu, the rpm repository with dnf on Fedora and zypper on openSUSE, the AUR PKGBUILD on Arch (makepkg +
-# pacman) and the snap. The repositories are built from scratch with a throwaway key, exactly as release.yml's
+# Debian and Ubuntu, the rpm repository with dnf on Fedora and zypper on openSUSE, the pacman repository and the AUR
+# PKGBUILD on Arch, and the snap. The repositories are built from scratch with a throwaway key, exactly as release.yml's
 # linux-repos job builds the real ones. Run it by hand, or push a branch named packaging/...; it never publishes.
 name: packages
 on:
@@ -111,6 +111,35 @@ jobs:
           # The package's own signature checks out against the imported key.
           out=$(rpm -K /repo/rpm/*.rpm) && echo "$out"
           ! echo "$out" | grep -qi 'not ok\|missing' && echo "$out" | grep -qi 'ok'
+      - run: bash packaging/linux/smoke.sh
+
+  pacman:
+    needs: repo
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: /dist }
+      - name: Repository, signed with a throwaway key
+        env:
+          TAG: ${{ needs.repo.outputs.tag }}
+        run: |
+          export GNUPGHOME=/root/gnupg && mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'ShapeCraft test <test@invalid>' rsa4096 sign 1d
+          key=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
+          bash packaging/linux/repo/build-pacman.sh "$(ls /dist/*-linux-x86_64.deb)" "$TAG" /repo/arch "$key"
+          gpg --batch --armor --export "$key" > /repo/shapecraft.asc
+          echo "$key" > /repo/key
+      - name: Install the way packaging/linux/repo/README.md says (file:// instead of https://)
+        run: |
+          pacman-key --init
+          pacman-key --add /repo/shapecraft.asc
+          pacman-key --lsign-key "$(cat /repo/key)"
+          printf '\n[shapecraft]\nServer = file:///repo/arch/$arch\n' >> /etc/pacman.conf
+          pacman -Syu --noconfirm shapecraft-bin
+          test -f /opt/shapecraft/installed-by-pacman.txt && test ! -f /opt/shapecraft/installed-by-package.txt
+          pacman -Qi shapecraft-bin | grep -i 'validated by.*signature'
       - run: bash packaging/linux/smoke.sh
 
   aur:
