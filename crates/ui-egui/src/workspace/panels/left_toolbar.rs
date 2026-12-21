@@ -1478,7 +1478,6 @@ mod tests {
             K::ScaleNonUniform,
             K::Align,
             K::Revolve,
-            K::RotateAxis,
             K::WrapEmboss,
             K::Plane3,
             K::Axis2,
