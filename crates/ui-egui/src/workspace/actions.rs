@@ -991,6 +991,53 @@ mod align_then_slide {
         assert!((v / want - 1.0).abs() < 1e-3, "{v} vs {want}");
     }
 
+    /// Non-uniform Scale on a tube's outer wall (as observed): the X handle at 1.5 turns the wall into an ellipse
+    /// 60 across X and 40 across Y, the hole and the height as they were; the Z handle (along the wall) at 1.5 makes
+    /// the tube 1.5 times as tall about the wall's middle.
+    #[test]
+    fn non_uniform_scale_turns_a_round_wall_oval() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Tube"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 40})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 30, "height": 40, "result": "subtract", "from": [1]}),
+        )
+        .unwrap();
+        let body = s.doc.bodies[0].id;
+        let shape = s.doc.bodies[0].shape.clone();
+        let wall = (0..s.kernel.face_count(&shape).unwrap())
+            .find(|f| {
+                s.kernel.face_plane(&shape, *f).unwrap().is_none() && s.face_radius(body, *f).is_some_and(|r| (r - 20.0).abs() < 1e-6)
+            })
+            .unwrap();
+        let mut scale = |ws: &mut Workspace, axis: usize| {
+            ws.session.execute("select", &json!({"picks": [{"kind": "face", "body": body.0, "face": wall}]})).unwrap();
+            ws.start_tool(crate::workspace::toolbar::ToolKind::ScaleNonUniform);
+            let Tool::Scale(t) = &mut ws.tool else { panic!("Scale, not {:?}", ws.tool.hint()) };
+            assert!(!t.uniform);
+            t.handle = crate::workspace::tools::Handle::Arrow(axis);
+            ws.numeric = Some("1.5".into());
+            ws.commit_tool();
+            ws.tool = Tool::Idle;
+            shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(body).unwrap()).unwrap()
+        };
+        let bb = scale(&mut ws, 0);
+        assert!((bb.max.x - 30.0).abs() < 1e-3 && (bb.max.y - 20.0).abs() < 1e-3, "an ellipse 60 × 40: {bb:?}");
+        assert!(bb.min.z.abs() < 1e-6 && (bb.max.z - 40.0).abs() < 1e-6, "the height stays: {bb:?}");
+        let v = ws.session.execute("inspect", &json!({})).unwrap().value["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let want = std::f64::consts::PI * 40.0 * (30.0 * 20.0 - 225.0);
+        assert!((v / want - 1.0).abs() < 1e-3, "{v} vs {want}");
+        ws.session.execute("undo", &json!({})).unwrap();
+        let bb = scale(&mut ws, 2);
+        assert!((bb.min.z + 10.0).abs() < 1e-3 && (bb.max.z - 50.0).abs() < 1e-3, "60 tall about the middle: {bb:?}");
+        assert!((bb.max.x - 20.0).abs() < 1e-3, "as wide as it was: {bb:?}");
+        let v = ws.session.execute("inspect", &json!({})).unwrap().value["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let want = std::f64::consts::PI * 60.0 * (400.0 - 225.0);
+        assert!((v / want - 1.0).abs() < 1e-3, "{v} vs {want}");
+    }
+
     /// #202: walls of two tubes picked: Move/Rotate moves those faces on both bodies (the bodies stay), and Offset
     /// Face offsets both, each one step.
     #[test]

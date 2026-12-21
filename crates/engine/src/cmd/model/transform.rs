@@ -466,13 +466,29 @@ pub(super) fn scale(s: &mut Session, p: &Params) -> Result<Value> {
         }
         let center = if p.has("center") { p.vec3("center")? } else { s.kernel.measure(&shape, SubShape::Face(face))?.1 };
         let edges = s.kernel.face_edges(&shape, face)?;
+        let marks = scaled_marks(b, face, center, factors);
+        // A ring (all its edges circles, as a tube's top): the outer rim scales, the holes in it with it, and the
+        // walls beside both follow (as the reference does).
+        let circles: Vec<(u32, f64)> = edges
+            .iter()
+            .filter_map(|e| match s.kernel.edge_curve(&shape, *e).ok()? {
+                shapecraft_kernel::EdgeCurve::Circle { radius, .. } => Some((*e, radius)),
+                _ => None,
+            })
+            .collect();
+        let ring = edges.len() > 1 && circles.len() == edges.len();
         let scaled = match edges.as_slice() {
             // A round face: its rim scales and the cap goes with it.
             [rim] => s.kernel.scale_edge(&shape, *rim, center, factors)?,
+            _ if ring => {
+                let outer = circles.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(edges[0], |c| c.0);
+                s.kernel.scale_edge(&shape, outer, center, factors)?
+            }
             _ => s.kernel.map_face(&shape, face, glam::DMat3::from_diagonal(factors), center - center * factors)?,
         };
         set_body_shape(s, body, scaled)?;
-        s.selection.clear();
+        // The face stays picked while the step is live, as observed.
+        super::faces::repick_faces(s, body, &marks);
         return Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }));
     }
     // One closed edge (a rim): it scales on its own; its flat face goes with it and the face beside it follows
@@ -574,20 +590,47 @@ fn scale_round_face(s: &mut Session, body: ItemId, face: u32, factors: DVec3, ce
     {
         return Err(EngineError::NotAvailable("a round face scales about a point on its axis".into()));
     }
+    // Non-uniform with a factor along the axis (as observed: the Z handle on a standing tube's wall makes the tube
+    // taller about the wall's middle): the faces at the wall's two ends move out along the axis, the wall and what
+    // runs beside it stretching to follow. Uniform (every factor the same) leaves the height alone, as observed.
+    let fa = (factors * dir).length();
+    let same = (factors.x - factors.y).abs() < 1e-12 && (factors.y - factors.z).abs() < 1e-12;
+    if !same && (fa - 1.0).abs() > 1e-9 {
+        let (t0, t1) = tr.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), (t, _)| (a.min(*t), z.max(*t)));
+        let marks: Vec<super::faces::Mark> =
+            super::faces::face_marks(b, &[face]).into_iter().map(|(p, n)| (p + dir * ((p - pivot).dot(dir) * (fa - 1.0)), n)).collect();
+        stretch_wall(s, body, face, dir, (t0 * (fa - 1.0), t1 * (fa - 1.0)), pivot)?;
+        super::faces::repick_faces(s, body, &marks);
+        let rest = factors * (DVec3::ONE - dir.abs()) + dir.abs();
+        let [Pick::Face { face: wall, .. }] = s.selection.as_slice() else {
+            return Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }));
+        };
+        let wall = *wall;
+        if (rest - DVec3::ONE).abs().max_element() < 1e-12 {
+            return Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }));
+        }
+        return scale_round_face(s, body, wall, rest, Some(pivot));
+    }
     // The factor across the axis: the same every way across, or the wall would turn oval.
     let across = if dir.cross(DVec3::X).length() > 0.5 { dir.cross(DVec3::X) } else { dir.cross(DVec3::Y) }.normalize();
     let (u, v) = (across, dir.cross(across));
     let (fu, fv) = (u * factors, v * factors);
     let k = fu.length();
     let tol = 1e-9 * factors.max_element();
-    if (fv.length() - k).abs() > tol || fu.dot(fv).abs() > tol || fu.dot(dir).abs() > tol || fv.dot(dir).abs() > tol {
-        return Err(EngineError::NotAvailable("a round wall scales the same way all round (one factor across its axis)".into()));
-    }
     // How far the wall is from the pivot: a cylinder's radius, or a cone's distance from its line.
     let (lo, hi) = tr.iter().fold(((f64::INFINITY, 0.0), (f64::NEG_INFINITY, 0.0)), |(lo, hi), &(t, r)| {
         (if t < lo.0 { (t, r) } else { lo }, if t > hi.0 { (t, r) } else { hi })
     });
     let cylinder = tr.iter().all(|(_, r)| (r - tr[0].1).abs() < 1e-4 * size);
+    if (fv.length() - k).abs() > tol || fu.dot(fv).abs() > tol || fu.dot(dir).abs() > tol || fv.dot(dir).abs() > tol {
+        // Different factors across the axis: a cylinder's wall turns oval (as the reference's Non-uniform Scale does),
+        // what's inside it and the faces at its ends staying as they were.
+        if !cylinder {
+            return Err(EngineError::NotAvailable("a cone's wall scales the same way all round (one factor across its axis)".into()));
+        }
+        let r = super::faces::round_face(s, b, face).map_or(tr[0].1, |(r, _)| r);
+        return oval_wall(s, (body, face), (pivot, dir), (lo.0, hi.0), r, outside, factors);
+    }
     let distance = if cylinder {
         super::faces::round_face(s, b, face).map_or(tr[0].1, |(r, _)| r)
     } else {
@@ -606,9 +649,122 @@ fn scale_round_face(s: &mut Session, body: ItemId, face: u32, factors: DVec3, ce
     if by.abs() < 1e-12 {
         return Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }));
     }
+    let marks: Vec<super::faces::Mark> = super::faces::face_marks(b, &[face]).into_iter().map(|(p, n)| (p + n * by, n)).collect();
     let shape = s.kernel.offset_faces(&b.shape, &[face], by)?;
     set_body_shape(s, body, shape)?;
-    s.selection.clear();
+    super::faces::repick_faces(s, body, &marks);
+    Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }))
+}
+
+/// A round wall stretched along its axis: the flat faces at its two ends (square to the axis, sharing an edge with
+/// it) move by `(low, high)` along `dir`, the low end's and the high end's. Faces beside them follow.
+fn stretch_wall(s: &mut Session, body: ItemId, wall: u32, dir: DVec3, (low, high): (f64, f64), pivot: DVec3) -> Result<()> {
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let mut shape = b.shape.clone();
+    let k = &s.kernel;
+    let wall_edges = k.face_edges(&shape, wall)?;
+    // Each end in turn (the face numbers change after each move, so the other end is found again).
+    for (n, (want, by)) in [(-1.0, low), (1.0, high)].into_iter().enumerate() {
+        if by.abs() < 1e-12 {
+            continue;
+        }
+        let wall_edges_now = if n == 0 || low.abs() < 1e-12 { wall_edges.clone() } else { Vec::new() };
+        let cap = (0..k.face_count(&shape)?).find(|f| {
+            let Ok(Some(pl)) = k.face_plane(&shape, *f) else { return false };
+            let along = pl.normal.normalize_or_zero().dot(dir);
+            if (along - want).abs() > 1e-6 {
+                return false;
+            }
+            // At this end of the wall: the far side from the pivot, and touching the wall.
+            let at = (pl.origin - pivot).dot(dir);
+            if at * want <= 0.0 {
+                return false;
+            }
+            let edges = k.face_edges(&shape, *f).unwrap_or_default();
+            if wall_edges_now.is_empty() {
+                // After the first move: an end face whose edges include a circle round the axis.
+                edges.iter().any(|e| {
+                    matches!(k.edge_curve(&shape, *e), Ok(shapecraft_kernel::EdgeCurve::Circle { center, .. })
+                        if (center - pivot).cross(dir).length() < 1e-6 * (1.0 + (center - pivot).length()))
+                })
+            } else {
+                edges.iter().any(|e| wall_edges_now.contains(e))
+            }
+        });
+        let Some(cap) = cap else {
+            return Err(EngineError::NotAvailable("a round wall stretches along its axis only between flat ends".into()));
+        };
+        // Out along its own normal grows the wall, in shrinks it.
+        shape = k.extrude_face(&shape, cap, by * want)?;
+    }
+    set_body_shape(s, body, shape)?;
+    Ok(())
+}
+
+/// Where a face's mark goes when the face is scaled by `factors` about `center` (its normal bends the other way).
+fn scaled_marks(b: &shapecraft_doc::Body, face: u32, center: DVec3, factors: DVec3) -> Vec<super::faces::Mark> {
+    super::faces::face_marks(b, &[face])
+        .into_iter()
+        .map(|(p, n)| (center + (p - center) * factors, (n / factors).normalize_or_zero()))
+        .collect()
+}
+
+/// A cylinder's wall stretched across its axis by `factors` (world X, Y and Z): the round region it bounds is swapped
+/// for that region stretched, keeping what it held (a hole stays a hole, a wall's inside stays as it was). The axis
+/// must run along X, Y or Z; the factor along it is left at 1, so the wall keeps its height.
+fn oval_wall(
+    s: &mut Session,
+    (body, face): (ItemId, u32),
+    (pivot, dir): (DVec3, DVec3),
+    (t0, t1): (f64, f64),
+    r: f64,
+    outside: bool,
+    factors: DVec3,
+) -> Result<Value> {
+    let along = [DVec3::X, DVec3::Y, DVec3::Z].into_iter().position(|a| a.dot(dir).abs() > 1.0 - 1e-9);
+    let Some(along) = along else {
+        return Err(EngineError::NotAvailable("a round wall turns oval only when its axis runs along X, Y or Z".into()));
+    };
+    if factors.min_element() <= 1e-9 || !factors.is_finite() {
+        return Err(EngineError::BadParams("scale factors must be positive".into()));
+    }
+    let mut f = factors;
+    f[along] = 1.0;
+    let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
+    let marks = scaled_marks(b, face, pivot, f);
+    let shape = b.shape.clone();
+    let k = &s.kernel;
+    let base = pivot + dir * t0;
+    let round = k.extrude_circle(base, r, dir * (t1 - t0))?;
+    let oval = k.scale(&round, pivot, f)?;
+    let volume = |sh: &Shape| k.mass_props(sh).map(|m| m.volume.abs()).unwrap_or(0.0);
+    let tiny = 1e-9 * volume(&shape).max(1.0);
+    let some = |sh: Shape| (volume(&sh) > tiny).then_some(sh);
+    let out = if outside {
+        // The material's edge: (body outside the round) + (oval less what was empty inside the round).
+        let empty = some(k.boolean(BoolOp::Subtract, &round, &shape)?);
+        let oval = match &empty {
+            Some(e) => k.boolean(BoolOp::Subtract, &oval, e)?,
+            None => oval,
+        };
+        match some(k.boolean(BoolOp::Subtract, &shape, &round)?) {
+            Some(rest) => k.boolean(BoolOp::Union, &rest, &oval)?,
+            None => oval,
+        }
+    } else {
+        // A hole's wall: (body with the hole filled, less the oval) + whatever stood inside the hole.
+        let filled = k.boolean(BoolOp::Union, &shape, &round)?;
+        let cut = k.boolean(BoolOp::Subtract, &filled, &oval)?;
+        match some(k.boolean(BoolOp::Intersect, &shape, &round)?) {
+            Some(inside) => k.boolean(BoolOp::Union, &cut, &inside)?,
+            None => cut,
+        }
+    };
+    if volume(&out) <= tiny {
+        return Err(EngineError::NotAvailable("scaling this wall leaves nothing of the body".into()));
+    }
+    set_body_shape(s, body, out)?;
+    super::faces::repick_faces(s, body, &marks);
     Ok(json!({ "scaled": 1, "body": body.0, "copies": [] }))
 }
 
