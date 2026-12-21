@@ -626,7 +626,8 @@ impl Session {
     }
 
     /// Edits a sketch step in the past: the model goes back to just after that step and the sketch opens; the
-    /// steps after it come back when the sketch is left.
+    /// steps after it come back when the sketch is left. Refused, with nothing changed, when that step or one before it
+    /// no longer works.
     pub(crate) fn edit_sketch_step(&mut self, index: usize) -> Result<ItemId> {
         if self.editing_past() {
             return Err(EngineError::NotAvailable("finish editing the other sketch first".into()));
@@ -654,6 +655,15 @@ impl Session {
             // Names aren't modeling steps: a rename made after the sketch still holds while it's open (#110).
             let names = self.doc.item_names();
             self.replay(steps[..=index].to_vec())?;
+            let broken = steps
+                .iter()
+                .zip(&self.doc.history)
+                .find_map(|(was, now)| now.error.as_ref().filter(|_| was.error.is_none()).map(|why| (&now.label, why)));
+            if let Some((label, why)) = broken {
+                let refused = EngineError::NotAvailable(format!("{label} can't be rebuilt: {why}"));
+                self.replayed = kept;
+                return Err(refused);
+            }
             // (A project just opened has none: then the ones just made stay.)
             if self.replayed.len() <= kept.len() {
                 self.replayed = kept;

@@ -846,3 +846,82 @@ fn a_variable_inside_a_grid_pattern_rebuilds_it() {
     s.execute("set_variable", &json!({"name": "n", "value": 4})).unwrap();
     assert_eq!(s.doc.bodies.len(), 4);
 }
+
+/// Three closed sketches and an extrusion of the last one (steps 0 to 3), the second sketch's step holding a radius for
+/// a line, which is always refused: it fails when it's run again, though nothing shows it yet.
+fn second_sketch_no_longer_rebuilds() -> Session {
+    let mut s = session();
+    for x in [0, 40, 80] {
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + 20, 10]})).unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+    }
+    let last = s.doc.sketches[2].id;
+    s.execute("extrude", &json!({"sketch": last.0, "region": 0, "distance": 5})).unwrap();
+    let mut bad = s.doc.history[1].entries[1].clone();
+    bad.command = "constrain".into();
+    bad.params = json!({"sketch": s.doc.sketches[1].id.0, "entities": [0], "kind": "radius", "value": 5});
+    s.doc.history[1].entries.push(bad);
+    s
+}
+
+/// Runs a command that must be refused with `message` and leave everything as it was.
+fn assert_refused(s: &mut Session, id: &str, params: serde_json::Value, message: &str) {
+    let (doc, open, picked, kept, undo) = (s.doc.clone(), s.active_sketch, s.selection.clone(), s.replayed.clone(), s.undo_depth());
+    let err = s.execute(id, &params).unwrap_err();
+    assert_eq!(err.to_string(), message);
+    assert_eq!(s.doc.history, doc.history);
+    assert_eq!(s.doc.future, doc.future);
+    assert_eq!(s.doc.sketches, doc.sketches);
+    assert!(std::sync::Arc::ptr_eq(&s.doc.bodies[0].mesh, &doc.bodies[0].mesh));
+    assert_eq!((s.active_sketch, &s.selection, s.undo_depth()), (open, &picked, undo));
+    assert!(std::sync::Arc::ptr_eq(&s.replayed, &kept), "the models kept after each step stay kept");
+}
+
+/// Why the second sketch of [`second_sketch_no_longer_rebuilds`] is refused.
+const NOT_ROUND: &str = "can't be rebuilt: a radius needs a circle or an arc";
+
+#[test]
+fn a_sketch_that_no_longer_rebuilds_does_not_open() {
+    let mut s = second_sketch_no_longer_rebuilds();
+    s.execute("rename_step", &json!({"step": 1, "name": "Slot"})).unwrap();
+    s.selection = vec![Pick::Body { body: s.doc.bodies[0].id }];
+    assert_refused(&mut s, "edit_sketch_step", json!({"step": 1}), &format!("Slot {NOT_ROUND}"));
+}
+
+#[test]
+fn a_later_sketch_names_the_earlier_step_that_fails() {
+    let mut s = second_sketch_no_longer_rebuilds();
+    let held = s.doc.history[3].clone();
+    s.doc.future = vec![shapecraft_doc::HistoryStep { label: "Breakpoint".into(), kind: "breakpoint".into(), ..Default::default() }, held];
+    assert_refused(&mut s, "edit_sketch_step", json!({"step": 2}), &format!("Sketch 02 {NOT_ROUND}"));
+}
+
+#[test]
+fn a_sketch_before_the_failing_step_still_opens() {
+    let mut s = second_sketch_no_longer_rebuilds();
+    let first = s.doc.sketches[0].id;
+    s.execute("edit_sketch_step", &json!({"step": 1})).unwrap_err();
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    assert_eq!(s.active_sketch, Some(first));
+    s.execute("exit_sketching", &json!({})).unwrap();
+    assert!(s.doc.future.is_empty());
+    assert!(s.doc.history[1].error.is_some(), "leaving the sketch marks the later step that fails");
+}
+
+#[test]
+fn a_step_already_marked_as_failing_does_not_block_other_sketches() {
+    let mut s = second_sketch_no_longer_rebuilds();
+    let third = s.doc.sketches[2].id;
+    assert_eq!(s.rebuild_bodies().unwrap(), 1);
+    s.execute("edit_sketch_step", &json!({"step": 2})).unwrap();
+    assert_eq!(s.active_sketch, Some(third));
+    s.execute("exit_sketching", &json!({})).unwrap();
+}
+
+#[test]
+fn moving_a_curve_of_a_sketch_that_no_longer_rebuilds_is_refused() {
+    let mut s = second_sketch_no_longer_rebuilds();
+    s.selection = vec![Pick::SketchEntity { sketch: s.doc.sketches[1].id, entity: 0 }];
+    assert_refused(&mut s, "translate", json!({"by": [1, 0, 0]}), &format!("Sketch 02 {NOT_ROUND}"));
+}
