@@ -1,0 +1,148 @@
+name: Build published ShapeCraft custom
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: shapecraft-published-custom
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'KayXin/shapecraft' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select published Windows version and merge
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate 'repos/jackharvest/shapecraft/releases?per_page=100' |
+            jq -sr 'add | map(select(.draft == false and .published_at != null and
+              any(.assets[]; .state == "uploaded" and (.name | endswith("-windows-x64.msi"))))) |
+              sort_by(.published_at) | last | .tag_name // empty')
+          if [[ -z "$tag" ]]; then
+            echo '::error::No published upstream release with a Windows x64 MSI was found.'
+            exit 1
+          fi
+          git check-ref-format "refs/tags/$tag"
+          marker="refs/tags/custom-built/$tag"
+          if [[ -n "$(git ls-remote --refs origin "$marker")" ]]; then
+            echo "Already packaged $tag" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git fetch --no-tags https://github.com/jackharvest/shapecraft.git "refs/tags/$tag"
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if ! git fetch origin refs/heads/custom-release:refs/remotes/origin/custom-release; then
+            echo '::error::Create custom-release from the published version and commit the custom changes first.'
+            exit 1
+          fi
+          git switch -c custom-release --track origin/custom-release
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          if ! git merge-base --is-ancestor "$upstream" HEAD; then
+            if ! git merge --no-ff --no-commit "$upstream"; then
+              git rev-parse --verify --quiet MERGE_HEAD >/dev/null || exit 1
+            fi
+            if [[ -n "$(git ls-files -- .github/workflows/)" ]]; then
+              git restore --source=HEAD --staged --worktree -- .github/workflows/
+            fi
+            conflicts=$(git diff --name-only --diff-filter=U)
+            if [[ -n "$conflicts" ]]; then
+              printf '%s\n' "$conflicts" >> "$GITHUB_STEP_SUMMARY"
+              echo '::error::Source merge conflicts on custom-release.'
+              exit 1
+            fi
+            git diff --cached --exit-code HEAD -- .github/workflows/
+            git commit -m "Merge published upstream release $tag"
+          fi
+          if ! grep -q 'pub ui_font:' crates/ui-egui/src/settings.rs ||
+             ! grep -q 'fn split_pick(' crates/ui-egui/src/workspace/start_tool.rs; then
+            echo '::error::Font or Split Body changes are missing.'
+            exit 1
+          fi
+          upstream_version=$(git show "$upstream:Cargo.toml" | sed -nE 's/^version = "([^"]+)".*$/\1/p' | head -n 1)
+          custom_version=$(sed -nE 's/^version = "([^"]+)".*$/\1/p' Cargo.toml | head -n 1)
+          if [[ -z "$upstream_version" || "$custom_version" != "$upstream_version" ]]; then
+            echo "::error::custom-release version $custom_version differs from published version $upstream_version."
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/custom-release
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.sha != ''
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: occt
+          create-args: occt=7.9
+          cache-environment: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Point the build at OCCT
+        run: |
+          root="$CONDA_PREFIX/Library"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          # The bundle step runs in PowerShell, where conda's variables aren't set: tell it where OCCT's DLLs are.
+          echo "OCCT_BIN=$root/bin" >> "$GITHUB_ENV"
+          echo "OCCT_INCLUDE_DIR=$root/include/opencascade" >> "$GITHUB_ENV"
+          echo "OCCT_LIB_DIR=$root/lib" >> "$GITHUB_ENV"
+      # Git for Windows puts its own link.exe (coreutils) on the PATH ahead of Microsoft's linker: name MSVC's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-msvc-release-occt-7.9
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          if (-not (Test-Path $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER)) { throw "MSVC link.exe not found" }
+          cargo build --release --locked -p shapecraft -p shapecraft-cli -p shapecraft-update
+      # The MSI is what the Craft App Suite's launcher installs.
+      - name: WiX
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Bundle
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\link.exe'
+          cargo xtask bundle-windows
+      - uses: actions/upload-artifact@v4
+        with: { name: "windows-${{ needs.prepare.outputs.tag }}", path: "target/*.msi", if-no-files-found: error }
+
+  record:
+    needs: [prepare, windows]
+    if: needs.prepare.outputs.sha != '' && needs.windows.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark uploaded installer as built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs"             -f "ref=refs/tags/custom-built/$RELEASE_TAG" -f "sha=$BUILD_SHA"
