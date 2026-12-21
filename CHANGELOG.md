@@ -2,7 +2,7 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
-## 0.14.26
+## 0.14.27
 **Scale stretches round walls and tube tops.**
 ### New
 - **Non-uniform Scale on a round wall.** Pull one handle across a cylinder's wall and it turns oval, the hole and the

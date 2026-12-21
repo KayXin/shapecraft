@@ -3009,12 +3009,13 @@ int sk_map_edge(const SkShape* s, uint32_t edge, const double* m, SkShape** out)
     const TopoDS_Face side = TopoDS::Face(around(3 - cap_i));
     // A side's far loop: its edges other than the rim and its seams (edges it holds twice). None for a cone up to a
     // point: nothing to run the side from.
-    auto far_loop = [](const TopoDS_Face& sd, const TopoDS_Edge& near) -> TopoDS_Wire {
+    // (Not "near": MSVC's headers define it away.)
+    auto far_loop = [](const TopoDS_Face& sd, const TopoDS_Edge& rim) -> TopoDS_Wire {
       TopTools_MapOfShape taken;
       TopTools_ListOfShape edges;
       for (TopExp_Explorer x(sd, TopAbs_EDGE); x.More(); x.Next()) {
         const TopoDS_Edge d = TopoDS::Edge(x.Current());
-        if (d.IsSame(near) || BRep_Tool::IsClosed(d, sd) || BRep_Tool::Degenerated(d) || !taken.Add(d)) continue;
+        if (d.IsSame(rim) || BRep_Tool::IsClosed(d, sd) || BRep_Tool::Degenerated(d) || !taken.Add(d)) continue;
         edges.Append(d);
       }
       if (edges.IsEmpty()) return TopoDS_Wire();
