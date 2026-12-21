@@ -726,4 +726,58 @@ mod tests {
         r.pointer(Kind::Up, Device::Pen, 9, pos2(60.0, 60.0), 0, t);
         assert_eq!(presses(&r.take().0), vec![(PointerButton::Primary, false)]);
     }
+
+    /// Two fingers over a long History scroll it (as two fingers scroll any panel), and back: the real touch path,
+    /// from fingers on the glass to the list moving.
+    #[test]
+    fn two_fingers_scroll_a_long_history() {
+        use serde_json::json;
+        let mut s = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Long");
+        for k in 0..40 {
+            s.execute("primitive", &json!({"kind": "box", "at": [k * 20, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        }
+        s.selection.clear();
+        let mut ws = crate::workspace::Workspace::new(s, crate::settings::Settings::default());
+        ws.show_history = true;
+        let ctx = egui::Context::default();
+        let mut r = Router::default();
+        let frame = |ws: &mut crate::workspace::Workspace, r: &mut Router| {
+            let (events, _) = r.take();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1400.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            r.after_frame(false, ctx.dragged_id().is_some());
+        };
+        for _ in 0..3 {
+            frame(&mut ws, &mut r);
+        }
+        assert!(ws.history.scroll_max > 200.0, "40 rows overflow: {}", ws.history.scroll_max);
+        let t = Instant::now();
+        let (a, b) = (pos2(1260.0, 450.0), pos2(1300.0, 470.0));
+        r.pointer(Kind::Down, Device::Touch, 1, a, 0, t);
+        r.pointer(Kind::Down, Device::Touch, 2, b, 0, t);
+        frame(&mut ws, &mut r);
+        for k in 1..=10 {
+            let up = egui::vec2(0.0, -20.0 * k as f32);
+            let at = t + Duration::from_millis(16 * k);
+            r.pointer(Kind::Move, Device::Touch, 1, a + up, 0, at);
+            r.pointer(Kind::Move, Device::Touch, 2, b + up, 0, at);
+            frame(&mut ws, &mut r);
+        }
+        assert!((ws.history.scroll - 200.0).abs() < 1.0, "fingers up 200 pt, the list follows: {}", ws.history.scroll);
+        let up = egui::vec2(0.0, -200.0);
+        for k in 1..=10 {
+            let down = egui::vec2(0.0, 20.0 * k as f32);
+            let at = t + Duration::from_millis(200 + 16 * k);
+            r.pointer(Kind::Move, Device::Touch, 1, a + up + down, 0, at);
+            r.pointer(Kind::Move, Device::Touch, 2, b + up + down, 0, at);
+            frame(&mut ws, &mut r);
+        }
+        assert!(ws.history.scroll.abs() < 1.0, "and back to the top: {}", ws.history.scroll);
+        assert!(ws.session.doc.bodies.len() == 40, "no step moved or changed");
+    }
 }

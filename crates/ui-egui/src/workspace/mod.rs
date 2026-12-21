@@ -363,7 +363,7 @@ pub struct Workspace {
     /// Screenshot mode's Resolution list, open beside its button.
     pub(crate) shot_res_menu: Option<Pos2>,
     /// Last Measure result, keyed by the selection and the model's history length.
-    history: history::HistoryUi,
+    pub(crate) history: history::HistoryUi,
     /// The feature card (Extrude's settings, or a History step's).
     pub(crate) card: step_card::CardUi,
     card_popup_at: Pos2,
