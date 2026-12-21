@@ -270,10 +270,12 @@ impl Workspace {
         best.map(|(_, i)| i)
     }
 
-    /// The axis a click at `cursor` gives the running tool, if it takes one: what it picks on the model or in its sketch,
-    /// else the world axis there.
+    /// The axis a click at `cursor` gives the running tool, or a turn's step whose axis is picked again, if it takes one:
+    /// what it picks on the model or in its sketch, else the world axis there.
     pub(super) fn axis_under(&self, cursor: Pos2) -> Option<AxisPick> {
+        let again = self.pick_edit.as_ref().is_some_and(|ed| ed.turns_about());
         let sketch = match &self.tool {
+            _ if again => None,
             Tool::Revolve(t) => t.sketch(),
             // The first axis stays, and sketch curves only turn around a sketch point.
             Tool::RotateAxis(t) if !t.curves && t.about.is_none() => None,
@@ -281,7 +283,7 @@ impl Workspace {
         };
         let usable = |i| !matches!(&self.tool, Tool::Revolve(t) if !t.spins_around(&self.session, i));
         // Bodies turn around a line of any shown sketch.
-        let turns = matches!(self.tool, Tool::RotateAxis(_));
+        let turns = again || matches!(self.tool, Tool::RotateAxis(_));
         let line = |p| (turns && sketch_line(&self.session, p).is_some()).then_some(AxisPick::Topo(p));
         self.pick_at(cursor)
             .and_then(|(p, _)| line(p).or_else(|| AxisPick::from_click(&self.session, p, sketch)))

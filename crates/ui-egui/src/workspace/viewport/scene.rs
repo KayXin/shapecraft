@@ -668,6 +668,14 @@ impl Workspace {
             let axis = crate::workspace::tools::AXES[i] * self.camera.distance * 50.0;
             out.extend([-axis, axis].map(|b| Overlay::Line { a: DVec3::ZERO, b, color: Rgba::hex(0x4fb3ff), width: 2.0 }));
         }
+        // The line a turn's step goes about, while its axis is picked again (a sketch line is lit as selected).
+        if let Some(ed) = self.pick_edit.as_ref().filter(|ed| ed.picks.is_empty())
+            && let Some((at, d)) = ed.line
+            && let Some(d) = d.try_normalize()
+        {
+            let d = d * self.camera.distance * 50.0;
+            out.extend([at - d, at + d].map(|b| Overlay::Line { a: at, b, color: Rgba::hex(0x4fb3ff), width: 2.0 }));
+        }
         // Sketch Mirror over an origin axis (#104): the axis light blue and the picked curves mirrored across the plane
         // through it that stands square to their sketch.
         if let Tool::Mirror(t) = &self.tool

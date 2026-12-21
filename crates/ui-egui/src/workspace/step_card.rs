@@ -1014,8 +1014,11 @@ fn step_rotate_rows(ws: &Workspace, i: usize, step: &shapecraft_doc::HistoryStep
         counts[step_picks::turned_kind(&pick)] += 1;
     }
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
-    let axis = match slots.get(1).filter(|s| ws.pick_edit.as_ref().is_some_and(|ed| ed.step == i && ed.slot == **s)) {
-        Some(s) => picked(s).first().map(|a| axis_noun_of(Some(&step_picks::pick_json(a)))),
+    let axis = match ws.pick_edit.as_ref().filter(|ed| ed.step == i && slots.get(1) == Some(&ed.slot)) {
+        Some(ed) => match ed.picks.first() {
+            Some(a) => Some(axis_noun_of(Some(&step_picks::pick_json(a)))),
+            None => ed.line.map(|_| "axis"),
+        },
         None if given("about").is_some() => Some(axis_noun_of(given("about"))),
         None => (given("origin").is_some() && given("axis").is_some()).then_some("axis"),
     };
@@ -1189,7 +1192,8 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
         rows.push(Row::Picks("Profile", "face", n));
     }
     for slot in step_picks::step_slots(step) {
-        rows.push(Row::Picks(slot.label, slot.noun, step_picks::picks(step, slot).len()));
+        let line = usize::from(step_picks::free_line(step, slot).is_some());
+        rows.push(Row::Picks(slot.label, slot.noun, step_picks::picks(step, slot).len().max(line)));
     }
     for f in feature.fields {
         rows.push(Row::Number(f.label, f.key, f.kind, history::value(step, f, vars), history::expression(step, f).map(str::to_string)));
@@ -1555,7 +1559,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         }
                     }
                     let count = match (cut_step, editing) {
-                        _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.picks.len()),
+                        _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.count()),
                         _ if slot.is_some() => *count,
                         _ if edge_editing => ws.edge_edit.as_ref().map_or(*count, |e| e.edges.len()),
                         (Some(_), true) => ws.cut_edit.as_ref().map_or(*count, |(_, l)| l.len()),
@@ -6631,5 +6635,196 @@ mod cut_tests {
         let p = step_params(&ws, step);
         assert_eq!((p["origin"].clone(), p["axis"].clone()), (json!([0, 0, 0]), json!([0, 0, 1])), "{p}");
         assert_eq!(p["about"], json!({"body": body.0, "edge": edge}), "{p}");
+    }
+
+    /// A step's `origin` and `axis`, if it has both.
+    fn line_of(p: &Value) -> Option<[[f64; 3]; 2]> {
+        Some([serde_json::from_value(p.get("origin")?.clone()).ok()?, serde_json::from_value(p.get("axis")?.clone()).ok()?])
+    }
+
+    /// Starts Axis ▸ Edit... on the step.
+    fn pick_axis_again(ws: &mut Workspace, step: usize) {
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(ws, step, slot, serde_json::Map::new());
+    }
+
+    /// The Axis row's noun and count on the step's card.
+    fn axis_row(ws: &Workspace, step: usize) -> Option<(&'static str, usize)> {
+        let (_, rows, _) = step_rows(ws, step)?;
+        rows.iter().find_map(|r| if let Row::Picks("Axis", noun, n) = r { Some((*noun, *n)) } else { None })
+    }
+
+    #[test]
+    fn a_turn_about_an_edge_takes_an_origin_axis() {
+        let (mut ws, step) = edge_axis_turn();
+        // The whole block only: its other one's top can't turn about Z on its own.
+        let _ = ws.run("edit_step", json!({"step": step, "params": {"faces": null}}));
+        let before = step_params(&ws, step);
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 2);
+        let rolled = ws.pick_edit.as_ref().unwrap().step;
+        assert_eq!(axis_row(&ws, rolled), Some(("axis", 1)));
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_none());
+        let p = step_params(&ws, step);
+        assert_eq!(p.get("about"), None, "{p}");
+        assert_eq!(line_of(&p), Some([[0.0; 3], [0.0, 0.0, 1.0]]), "{p}");
+        assert!(ws.session.all_steps()[step].error.is_none());
+        let _ = ws.run("undo", json!({}));
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn a_turn_about_a_line_takes_an_edge() {
+        let (mut ws, step) = axis_turn(false);
+        let body = step_params(&ws, step)["faces"][0]["body"].as_u64().unwrap();
+        pick_axis_again(&mut ws, step);
+        let m = &ws.session.doc.body(ItemId(body)).unwrap().mesh;
+        let edge = m
+            .edges
+            .iter()
+            .zip(&m.edge_ids)
+            .find(|(l, _)| l.iter().all(|q| q[0].abs() < 1e-6 && (q[2] - 10.0).abs() < 1e-6))
+            .map(|(_, e)| *e)
+            .unwrap();
+        step_picks::click(&mut ws, Some(shapecraft_doc::Pick::Edge { body: ItemId(body), edge }));
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!(p["about"], json!({"body": body, "edge": edge}), "{p}");
+        assert!(p.get("origin").is_none() && p.get("axis").is_none(), "{p}");
+    }
+
+    #[test]
+    fn a_turn_about_a_line_opens_with_it_and_done_keeps_it() {
+        let (mut ws, step) = axis_turn(false);
+        pick_axis_again(&mut ws, step);
+        let ed = ws.pick_edit.as_ref().unwrap();
+        assert_eq!((ed.line, ed.count()), (Some((glam::DVec3::Z * 10.0, glam::DVec3::Y)), 1));
+        assert_eq!(axis_row(&ws, ed.step), Some(("axis", 1)));
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_none());
+        let p = step_params(&ws, step);
+        assert_eq!(line_of(&p), Some([[0.0, 0.0, 10.0], [0.0, 1.0, 0.0]]), "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn a_turn_takes_a_sketch_line_as_its_axis() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Turn about a line");
+        s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+        s.execute("line", &json!({"a": [20, 0], "b": [20, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        s.active_sketch = None;
+        s.execute("primitive", &json!({"kind": "box", "at": [40, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id.0;
+        s.execute("rotate", &json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30, "tool": "axis"})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        pick_axis_again(&mut ws, step);
+        let line = shapecraft_doc::Pick::SketchEntity { sketch, entity: 0 };
+        step_picks::click(&mut ws, Some(line));
+        assert_eq!(ws.session.selection, [line]);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 1);
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        let [o, d] = line_of(&p).unwrap();
+        assert!((glam::DVec3::from(o) - glam::DVec3::X * 20.0).length() < 1e-9, "{p}");
+        assert!((d[2].abs() - 1.0).abs() < 1e-9, "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn the_same_axis_clicked_again_lets_go() {
+        let (mut ws, step) = edge_axis_turn();
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 0);
+        assert!(ws.pick_edit.as_ref().unwrap().picks.is_empty() && ws.session.selection.is_empty());
+        step_picks::take_world_axis(&mut ws, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0);
+        step_picks::end(&mut ws, true);
+        assert!(ws.pick_edit.is_some(), "nothing picked keeps picking");
+    }
+
+    #[test]
+    fn an_origin_axis_dropped_from_its_chip_is_picked_again() {
+        let (mut ws, step) = axis_turn(true);
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::drop_one(&mut ws, step, slot, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0);
+        step_picks::take_world_axis(&mut ws, 0);
+        let rolled = ws.pick_edit.as_ref().unwrap().step;
+        step_picks::drop_one(&mut ws, rolled, slot, 0);
+        assert_eq!(ws.pick_edit.as_ref().unwrap().count(), 0, "dropped while picking");
+        step_picks::take_world_axis(&mut ws, 0);
+        step_picks::end(&mut ws, true);
+        assert_eq!(line_of(&step_params(&ws, step)), Some([[0.0; 3], [1.0, 0.0, 0.0]]));
+    }
+
+    /// Closing a chip of one row while another is picked again changes neither.
+    #[test]
+    fn a_chip_closed_on_another_row_leaves_the_pick_alone() {
+        let (mut ws, step) = axis_turn(true);
+        ws.open_history_step(step);
+        let slots = step_picks::step_slots(&ws.session.all_steps()[step]);
+        for (picking, closed) in [(slots[1], slots[0]), (slots[0], slots[1])] {
+            step_picks::begin(&mut ws, step, picking, serde_json::Map::new());
+            let ed = ws.pick_edit.clone().unwrap();
+            step_picks::drop_one(&mut ws, ed.step, closed, 0);
+            let now = ws.pick_edit.as_ref().unwrap();
+            assert_eq!((&now.picks, now.line), (&ed.picks, ed.line), "{}", picking.label);
+            ws.escape();
+        }
+    }
+
+    #[test]
+    fn escape_leaves_the_axis_as_it_was() {
+        let (mut ws, step) = edge_axis_turn();
+        let before = step_params(&ws, step);
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 2);
+        ws.escape();
+        assert!(ws.pick_edit.is_none());
+        assert_eq!(step_params(&ws, step), before);
+    }
+
+    #[test]
+    fn a_plain_turn_takes_an_origin_axis() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Plain turn");
+        s.execute("primitive", &json!({"kind": "box", "at": [25, 0, 0], "length": 10, "width": 10, "height": 5})).unwrap();
+        let body = s.doc.bodies[0].id.0;
+        s.execute("rotate", &json!({"items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 30})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        assert_eq!(axis_row(&ws, step), Some(("axis", 1)));
+        pick_axis_again(&mut ws, step);
+        step_picks::take_world_axis(&mut ws, 0);
+        step_picks::end(&mut ws, true);
+        let p = step_params(&ws, step);
+        assert_eq!(line_of(&p), Some([[0.0; 3], [1.0, 0.0, 0.0]]), "{p}");
+        assert_eq!(p.get("about"), None, "{p}");
+    }
+
+    #[test]
+    fn a_revolves_axis_edit_takes_no_free_line() {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Revolve axis");
+        s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [5, 0], "opposite": [10, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "angle": 360}))
+            .unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        assert_eq!(slot.label, "Axis");
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        step_picks::take_world_axis(&mut ws, 0);
+        let ed = ws.pick_edit.as_ref().unwrap();
+        assert_eq!((ed.line, ed.count()), (None, 0));
     }
 }

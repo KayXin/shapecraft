@@ -1,12 +1,13 @@
 //! What a History step was made from, picked again from its card: each row's Edit... rolls the model back to just
 //! before the step with its picks lit, clicks in the view add or let go, and Done rebuilds the step with them.
 
+use glam::DVec3;
 use serde_json::{Map, Value, json};
 use shapecraft_doc::{HistoryStep, ItemId, Pick};
 use shapecraft_engine::history::BREAKPOINT;
 
 use super::Workspace;
-use super::tools::Tool;
+use super::tools::{AXES, Tool, sketch_line};
 
 /// How a step keeps a setting's picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +264,21 @@ pub(super) fn picks(step: &HistoryStep, slot: &Slot) -> Vec<Pick> {
     }
 }
 
+/// The free line a turn goes about (an origin axis, or a sketch line as it lay) when nothing picked is its axis: a
+/// point on it and its direction, as the step has them.
+pub(super) fn free_line(step: &HistoryStep, slot: &Slot) -> Option<(DVec3, DVec3)> {
+    let p = &step.entries.first()?.params;
+    if slot.key != AXIS.key || p.get(AXIS.key).is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let point = |k: &str| -> Option<DVec3> {
+        let l: Vec<f64> = p.get(k)?.as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
+        let [x, y, z] = l.as_slice() else { return None };
+        Some(DVec3::new(*x, *y, *z)).filter(|v| v.is_finite())
+    };
+    Some((point("origin")?, point("axis")?))
+}
+
 /// Whether a click on `p` belongs in the setting, as the pick it stands for.
 fn takes(held: Held, p: Pick) -> Option<Pick> {
     match (held, p) {
@@ -373,15 +389,30 @@ pub(crate) struct PickEdit {
     held: Option<usize>,
     pub(super) slot: Slot,
     pub(crate) picks: Vec<Pick>,
+    /// A turn's axis as a free line, a point on it and its direction: an origin axis (then `picks` is empty) or the
+    /// sketch line in `picks`.
+    pub(crate) line: Option<(DVec3, DVec3)>,
     /// Set along with the picks (Extent becoming To Object).
     extra: Map<String, Value>,
+}
+
+impl PickEdit {
+    /// How many are picked: a free line alone is one.
+    pub(super) fn count(&self) -> usize {
+        self.picks.len().max(usize::from(self.line.is_some()))
+    }
+
+    /// Whether what's picked is the axis a turn goes about.
+    pub(super) fn turns_about(&self) -> bool {
+        self.slot.key == AXIS.key
+    }
 }
 
 /// Starts picking one of a step's settings: the model rolls back to just before the step, its picks lit.
 pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<String, Value>) {
     let all = ws.session.all_steps();
     let Some(h) = all.get(step) else { return };
-    let picks = picks(h, &slot);
+    let (picks, line) = (picks(h, &slot), free_line(h, &slot));
     let mut extra = extra;
     // A circular or linear pattern repeats bodies or faces, not both: picking one lets go of the other. Result is for
     // bodies only, so faces let go of it too.
@@ -412,14 +443,17 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     ws.cut_edit = None;
     // Sketches a feature hid show again by themselves here: the rollback shows the model as the step found it.
     ws.session.selection = picks.clone();
-    ws.pick_edit = Some(PickEdit { step: rolled, orig: step, depth: ws.session.undo_depth(), held, slot, picks, extra });
+    ws.pick_edit = Some(PickEdit { step: rolled, orig: step, depth: ws.session.undo_depth(), held, slot, picks, line, extra });
     ws.toast(if slot.held.single() { "Click what to use instead, then Done" } else { "Click to add or remove, then Done" });
 }
 
 /// A click while picking: adds, lets go, or (a single pick) takes its place.
 pub(super) fn click(ws: &mut Workspace, hit: Option<Pick>) {
     let Some(ed) = ws.pick_edit.as_mut() else { return };
-    let Some(p) = hit.and_then(|p| takes(ed.slot.held, p)) else { return };
+    // A turn goes about a sketch line too, kept as the line it is now.
+    let line = hit.filter(|_| ed.turns_about()).and_then(|p| sketch_line(&ws.session, p));
+    let Some(p) = hit.and_then(|p| if line.is_some() { Some(p) } else { takes(ed.slot.held, p) }) else { return };
+    ed.line = line.filter(|_| !ed.picks.contains(&p));
     if let Some(i) = ed.picks.iter().position(|x| *x == p) {
         ed.picks.remove(i);
     } else if ed.slot.held.single() {
@@ -435,10 +469,21 @@ pub(super) fn click(ws: &mut Workspace, hit: Option<Pick>) {
     ws.session.selection = picks;
 }
 
+/// A click on an origin axis (its place in [`AXES`]) while a turn's axis is picked: it takes the axis's place, or lets
+/// go when it is the axis already.
+pub(super) fn take_world_axis(ws: &mut Workspace, i: usize) {
+    let Some(ed) = ws.pick_edit.as_mut().filter(|ed| ed.turns_about()) else { return };
+    let Some(line) = AXES.get(i).map(|a| (DVec3::ZERO, *a)) else { return };
+    let held = ed.picks.is_empty() && ed.line == Some(line);
+    ed.line = (!held).then_some(line);
+    ed.picks.clear();
+    ws.session.selection.clear();
+}
+
 /// Ends the picking: with `apply`, the step is rebuilt with what's picked (nothing picked keeps picking).
 pub(super) fn end(ws: &mut Workspace, apply: bool) {
     let Some(ed) = ws.pick_edit.take() else { return };
-    if apply && ed.picks.is_empty() && !ed.slot.optional {
+    if apply && ed.count() == 0 && !ed.slot.optional {
         ws.pick_edit = Some(ed);
         ws.toast("Pick at least one");
         return;
@@ -453,8 +498,16 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
         d.0 = ed.orig;
     }
     if apply {
-        let mut m = params(&ed.slot, &ed.picks);
-        m.extend(ed.extra);
+        // What was picked wins over what `begin` clears.
+        let mut m = ed.extra;
+        match ed.line {
+            Some((o, d)) => {
+                m.insert(ed.slot.key.into(), Value::Null);
+                m.insert("origin".into(), json!(o.to_array()));
+                m.insert("axis".into(), json!(d.to_array()));
+            }
+            None => m.extend(params(&ed.slot, &ed.picks)),
+        }
         let _ = ws.run("edit_step", json!({ "step": ed.orig, "params": m }));
     }
 }
@@ -462,6 +515,11 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
 /// A chip's ×: the step goes on without that pick (all of them when `k` is past the end).
 pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
     if let Some(ed) = ws.pick_edit.as_mut() {
+        // Another setting is being picked again: its picks aren't this chip's.
+        if ed.step != step || ed.slot != slot {
+            return;
+        }
+        ed.line = None;
         if k < ed.picks.len() {
             ed.picks.remove(k);
         } else {
@@ -484,6 +542,7 @@ pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
         begin(ws, step, slot, Map::new());
         if let Some(ed) = ws.pick_edit.as_mut() {
             ed.picks.clear();
+            ed.line = None;
         }
         ws.session.selection.clear();
         return;

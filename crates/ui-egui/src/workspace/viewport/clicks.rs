@@ -585,6 +585,10 @@ impl Workspace {
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
     fn double_click(&mut self, c: Pos2) -> bool {
+        // A step's picks being picked again: its first click was the pick.
+        if self.pick_edit.is_some() {
+            return true;
+        }
         // In a sketch, with no tool drawing: on one of its curves a double-click picks the chain it is part of; on a
         // body's face or edge it leaves the sketch (an empty one is dropped) and selects the whole body, as observed.
         if self.session.active_sketch.is_some() && matches!(self.tool, Tool::Idle) && !self.visualizing && self.drawings.is_none() {
@@ -1011,8 +1015,19 @@ impl Workspace {
             return;
         }
         // A step's picks being picked again.
-        if self.pick_edit.is_some() {
-            let hit = self.pick_at(c).map(|(p, _)| p);
+        if let Some(ed) = self.pick_edit.as_ref() {
+            let hit = if ed.turns_about() {
+                match self.axis_under(c) {
+                    Some(crate::workspace::tools::AxisPick::World(i)) => {
+                        crate::workspace::step_picks::take_world_axis(self, i);
+                        return;
+                    }
+                    Some(crate::workspace::tools::AxisPick::Topo(p)) => Some(p),
+                    _ => None,
+                }
+            } else {
+                self.pick_at(c).map(|(p, _)| p)
+            };
             crate::workspace::step_picks::click(self, hit);
             return;
         }
@@ -2542,7 +2557,7 @@ mod world_axis_tests {
     use shapecraft_doc::Pick;
 
     use crate::workspace::tools::{AXES, AxisPick, Tool};
-    use crate::workspace::{ToolKind, Workspace};
+    use crate::workspace::{ToolKind, Workspace, step_picks};
 
     /// A new workspace with these commands run, the open sketch left, drawn once so model points have a place on screen.
     fn ready(setup: &[(&str, Value)]) -> Workspace {
@@ -2725,6 +2740,137 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 5.0);
         let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { .. }))), "{:?}", t.about);
+    }
+
+    /// A block turned about an origin axis, and that step's Axis ▸ Edit... started.
+    fn axis_edit(corner: [f64; 2], opposite: [f64; 2], from: usize) -> (Workspace, usize) {
+        let mut ws = with_block(corner, opposite, ToolKind::RotateAxis);
+        click(&mut ws, AXES[from] * -20.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.about, Some(AxisPick::World(from)));
+        t.angle = 90.0;
+        ws.commit_tool();
+        ws.tool = Tool::Idle;
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        (ws, step)
+    }
+
+    fn picked(ws: &Workspace) -> (&[Pick], Option<(DVec3, DVec3)>) {
+        let ed = ws.pick_edit.as_ref().unwrap();
+        (&ed.picks, ed.line)
+    }
+
+    /// The light blue lines drawn over the model.
+    fn lit(ws: &Workspace) -> Vec<(DVec3, DVec3)> {
+        let blue = shapecraft_render::Rgba::hex(0x4fb3ff);
+        let line = |o| match o {
+            shapecraft_render::Overlay::Line { a, b, color, .. } if color == blue => Some((a, b)),
+            _ => None,
+        };
+        ws.overlays().into_iter().filter_map(line).collect()
+    }
+
+    #[test]
+    fn a_steps_axis_picked_again_takes_a_clicked_origin_axis() {
+        let (mut ws, step) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        hover(&mut ws, DVec3::X * -20.0);
+        assert_eq!((ws.hover_axis, ws.hover), (Some(0), None));
+        click(&mut ws, DVec3::X * -20.0);
+        step_picks::end(&mut ws, true);
+        let h = &ws.session.all_steps()[step];
+        let p = &h.entries[0].params;
+        assert!(h.error.is_none());
+        assert_eq!((&p["origin"], &p["axis"]), (&json!([0.0, 0.0, 0.0]), &json!([1.0, 0.0, 0.0])), "{p}");
+    }
+
+    #[test]
+    fn an_edge_over_an_origin_axis_wins_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([0.0, 0.0], [10.0, 10.0], 0);
+        click(&mut ws, DVec3::Z * 5.0);
+        assert!(matches!(picked(&ws), ([Pick::Edge { .. }], None)), "{:?}", picked(&ws));
+    }
+
+    #[test]
+    fn a_flat_face_does_not_hide_the_axis_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([-5.0, -5.0], [5.0, 5.0], 0);
+        click(&mut ws, DVec3::Z * 10.0);
+        assert_eq!(picked(&ws), (&[][..], Some((DVec3::ZERO, DVec3::Z))));
+    }
+
+    /// A block turned about Z with a line of a shown sketch beside it, and that step's Axis ▸ Edit... started.
+    fn axis_edit_by_a_line() -> (Workspace, usize, DVec3) {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, 5], "opposite": [15, 15] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("sketch", json!({ "plane": "xz" })),
+            ("line", json!({ "a": [20, 0], "b": [20, 10] })),
+        ]);
+        let body = ws.session.doc.bodies[0].id.0;
+        let turn = json!({ "items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 90, "tool": "axis" });
+        ws.session.execute("rotate", &turn).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        (ws, step, DVec3::new(20.0, 0.0, 5.0))
+    }
+
+    #[test]
+    fn a_steps_axis_picked_again_takes_a_clicked_sketch_line() {
+        let (mut ws, _, on_line) = axis_edit_by_a_line();
+        click(&mut ws, on_line);
+        let (picks, line) = picked(&ws);
+        assert!(matches!(picks, [Pick::SketchEntity { .. }]), "{picks:?}");
+        assert!(line.is_some_and(|(o, d)| o.x == 20.0 && d.z.abs() == 1.0), "{line:?}");
+    }
+
+    /// A double-click picks as one click does: the sketch under it doesn't open and the step stays rolled back for it.
+    #[test]
+    fn a_double_click_on_a_sketch_line_picks_it_in_a_steps_axis_edit() {
+        let (mut ws, step, on_line) = axis_edit_by_a_line();
+        let at = ws.to_screen(on_line).unwrap();
+        ws.click_at(at, false);
+        ws.double_click(at);
+        step_picks::tend(&mut ws);
+        let steps: Vec<_> = ws.session.all_steps().iter().map(|h| h.kind.clone()).collect();
+        assert!(ws.pick_edit.is_some(), "sketch open: {:?}, steps {steps:?}", ws.session.active_sketch);
+        assert_eq!(picked(&ws).0.len(), 1);
+        assert_eq!(ws.session.active_sketch, None);
+        step_picks::end(&mut ws, true);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["origin"][0], json!(20.0));
+    }
+
+    #[test]
+    fn origin_axes_switched_off_are_not_picked_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        ws.settings.show_axes = false;
+        click(&mut ws, DVec3::X * -20.0);
+        assert_eq!(picked(&ws), (&[][..], Some((DVec3::ZERO, DVec3::Z))));
+    }
+
+    #[test]
+    fn a_steps_axis_is_lit_while_picked_again() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        let on = lit(&ws);
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert!(on.iter().all(|(a, b)| *a == DVec3::ZERO && b.x == 0.0 && b.y == 0.0) && on[0].1.z * on[1].1.z < 0.0, "{on:?}");
+        step_picks::take_world_axis(&mut ws, 2);
+        assert_eq!(lit(&ws), []);
+    }
+
+    #[test]
+    fn a_free_line_is_lit_where_it_lies() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        let at = DVec3::Z * 10.0;
+        ws.pick_edit.as_mut().unwrap().line = Some((at, DVec3::Y));
+        let on = lit(&ws);
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert!(on.iter().all(|(a, b)| *a == at && b.x == 0.0 && b.z == 10.0) && on[0].1.y * on[1].1.y < 0.0, "{on:?}");
     }
 
     /// Sketch curves turn around a sketch point only.
