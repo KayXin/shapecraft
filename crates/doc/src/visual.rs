@@ -179,6 +179,10 @@ pub struct VisualSettings {
     pub sun_elevation: f64,
     /// 0.5..2.
     pub light_intensity: f64,
+    /// The light's colour in kelvin, 2000 (candle) to 12000 (blue sky); 6500 is white.
+    pub light_temperature: f64,
+    /// 0 (a small hard lamp) to 1 (an overcast sky).
+    pub light_softness: f64,
     pub ground: Ground,
     pub object_shadow: bool,
     /// Backdrop colours of the environments that let you pick one (Colored and Gradient Mood), sRGB 0..1.
@@ -210,6 +214,8 @@ impl Default for VisualSettings {
             light_rotation: 0.0,
             sun_elevation: 56.5,
             light_intensity: 1.0,
+            light_temperature: 6500.0,
+            light_softness: 0.0,
             ground: Ground::Model,
             object_shadow: true,
             backgrounds: Vec::new(),
@@ -225,8 +231,30 @@ impl Default for VisualSettings {
 pub const LIGHT_ROTATION: (f64, f64) = (-180.0, 180.0);
 pub const SUN_ELEVATION: (f64, f64) = (5.0, 90.0);
 pub const LIGHT_INTENSITY: (f64, f64) = (0.5, 2.0);
+pub const LIGHT_TEMPERATURE: (f64, f64) = (2000.0, 12000.0);
+pub const LIGHT_SOFTNESS: (f64, f64) = (0.0, 1.0);
 pub const APERTURE: (f64, f64) = (1.4, 32.0);
 pub const BLUR: (f64, f64) = (0.5, 2.0);
+
+/// The colour a black body glows with (linear sRGB, unscaled): the CIE daylight-to-candle curve in the fit by Kim et al.
+fn blackbody(kelvin: f64) -> [f64; 3] {
+    let t = kelvin.clamp(1667.0, 25000.0);
+    let (a, b, c) = (1e9 / t.powi(3), 1e6 / t.powi(2), 1e3 / t);
+    let x = if t <= 4000.0 {
+        -0.2661239 * a - 0.2343589 * b + 0.8776956 * c + 0.179910
+    } else {
+        -3.0258469 * a + 2.1070379 * b + 0.2226347 * c + 0.240390
+    };
+    let y = if t <= 2222.0 {
+        -1.1063814 * x.powi(3) - 1.34811020 * x.powi(2) + 2.18555832 * x - 0.20219683
+    } else if t <= 4000.0 {
+        -0.9549476 * x.powi(3) - 1.37418593 * x.powi(2) + 2.09137015 * x - 0.16748867
+    } else {
+        3.0817580 * x.powi(3) - 5.87338670 * x.powi(2) + 3.75112997 * x - 0.37001483
+    };
+    let (cx, cz) = (x / y, (1.0 - x - y) / y);
+    [3.2406 * cx - 1.5372 - 0.4986 * cz, -0.9689 * cx + 1.8758 + 0.0415 * cz, 0.0557 * cx - 0.2040 + 1.0570 * cz].map(|v| v.max(0.0))
+}
 
 impl VisualSettings {
     /// Every value clamped into its range (hostile project files and commands).
@@ -257,6 +285,8 @@ impl VisualSettings {
         self.light_rotation = fix(self.light_rotation, LIGHT_ROTATION, d.light_rotation);
         self.sun_elevation = fix(self.sun_elevation, SUN_ELEVATION, d.sun_elevation);
         self.light_intensity = fix(self.light_intensity, LIGHT_INTENSITY, d.light_intensity);
+        self.light_temperature = fix(self.light_temperature, LIGHT_TEMPERATURE, d.light_temperature);
+        self.light_softness = fix(self.light_softness, LIGHT_SOFTNESS, d.light_softness);
         self.aperture = fix(self.aperture, APERTURE, d.aperture);
         self.blur = fix(self.blur, BLUR, d.blur);
         self.focus = self.focus.filter(|f| f.is_finite());
@@ -274,6 +304,15 @@ impl VisualSettings {
         let az = (180.0 + self.light_rotation).to_radians();
         let el = self.sun_elevation.to_radians();
         DVec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin())
+    }
+
+    /// The light's colour (linear RGB, as bright as white is): exactly white at 6500 K.
+    pub fn light_tint(&self) -> [f32; 3] {
+        let [r, g, b] = blackbody(self.light_temperature);
+        let [wr, wg, wb] = blackbody(6500.0);
+        let c = [r / wr, g / wg, b / wb];
+        let bright = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        c.map(|v| (v / bright) as f32)
     }
 
     /// The selected environment's panorama, when it's one of the user's.
@@ -448,5 +487,25 @@ mod tests {
         assert_eq!(again.migrated(), v);
         let builtin: VisualSettings = serde_json::from_str(r#"{"environment": 7}"#).unwrap();
         assert_eq!(builtin.migrated().environment, 7);
+    }
+
+    #[test]
+    fn the_light_goes_from_orange_to_blue() {
+        let tint = |k: f64| VisualSettings { light_temperature: k, ..Default::default() }.light_tint();
+        assert!(tint(6500.0).iter().all(|v| (v - 1.0).abs() < 1e-6), "daylight leaves colours alone");
+        let (warm, cool) = (tint(2700.0), tint(12000.0));
+        assert!(warm[0] > 1.2 && warm[0] > warm[1] && warm[1] > warm[2], "{warm:?}");
+        assert!(cool[2] > 1.2 && cool[2] > cool[1] && cool[1] > cool[0], "{cool:?}");
+        for k in (2000..=12000).step_by(250) {
+            let c = tint(f64::from(k));
+            let bright = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            assert!((bright - 1.0).abs() < 1e-5 && c.iter().all(|v| *v >= 0.0), "{k} K: {c:?}");
+        }
+        // Files and commands can't put them out of range; files from before have the white, hard light they had.
+        let odd: VisualSettings = serde_json::from_str(r#"{"light_temperature": 1e9, "light_softness": -3.0}"#).unwrap();
+        let odd = odd.sanitized();
+        assert_eq!((odd.light_temperature, odd.light_softness), (12000.0, 0.0));
+        let old: VisualSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.light_temperature, old.light_softness), (6500.0, 0.0));
     }
 }
