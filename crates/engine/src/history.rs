@@ -1243,6 +1243,9 @@ impl Session {
     fn aim(&mut self, e: &mut LogEntry) {
         self.lost_links = crate::refs::remap(self, e);
         self.looped_links = crate::refs::looped(&e.refs);
+        if e.command == "project" {
+            crate::cmd::follow_projected(self, e);
+        }
     }
 
     /// The bodies as they are at the open sketch's own step: while it's edited in the past, `doc.bodies` are the ones
