@@ -401,17 +401,27 @@ impl Workspace {
         (normal.length() > 0.5).then_some((at, normal))
     }
 
-    pub(in crate::workspace) fn pick_at(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
-        let doc = self.pick_doc();
-        let ctx = PickContext {
-            doc: &doc,
+    fn pick_context<'a>(&'a self, doc: &'a shapecraft_doc::Document) -> PickContext<'a> {
+        PickContext {
+            doc,
             active_sketch: self.session.active_sketch,
             camera: &self.camera,
             size: self.size(),
             section: self.section.map(|s| (s.origin(), s.normal)),
             slop: self.pick_slop as f64,
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
-        };
+        }
+    }
+
+    /// What Project would copy from under the cursor.
+    pub(super) fn pick_to_project(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
+        let doc = self.pick_doc();
+        shapecraft_render::pick_to_project(&self.pick_context(&doc), self.local(cursor))
+    }
+
+    pub(in crate::workspace) fn pick_at(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
+        let doc = self.pick_doc();
+        let ctx = self.pick_context(&doc);
         let local = self.local(cursor);
         let hit = if matches!(self.tool, Tool::Idle) && matches!(self.pick_filter, "all" | "edges") {
             shapecraft_render::pick_with_sketch_edges(&ctx, local)
@@ -459,16 +469,7 @@ impl Workspace {
     /// Everything along the ray under a screen point, nearest first, each with how far along the ray it is.
     pub(super) fn hits_through(&self, cursor: Pos2) -> Vec<(Pick, f64)> {
         let doc = self.pick_doc();
-        let ctx = PickContext {
-            doc: &doc,
-            active_sketch: self.session.active_sketch,
-            camera: &self.camera,
-            size: self.size(),
-            section: self.section.map(|s| (s.origin(), s.normal)),
-            slop: self.pick_slop as f64,
-            prefer: self.hover.filter(|_| self.pick_slop > 1.0),
-        };
-        shapecraft_render::pick_through(&ctx, self.local(cursor))
+        shapecraft_render::pick_through(&self.pick_context(&doc), self.local(cursor))
     }
 }
 

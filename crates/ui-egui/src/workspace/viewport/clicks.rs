@@ -1356,12 +1356,15 @@ impl Workspace {
                     }
                 }
             }
-            Tool::Project => match self.pick_at(c) {
+            Tool::Project => match self.pick_to_project(c) {
                 Some((Pick::Edge { body, edge }, _)) => {
                     let _ = self.run("project", json!({ "edges": [{ "body": body.0, "edge": edge }] }));
                 }
                 Some((Pick::Face { body, face }, _)) => {
                     let _ = self.run("project", json!({ "faces": [{ "body": body.0, "face": face }] }));
+                }
+                Some((Pick::SketchEntity { sketch, entity }, _)) => {
+                    let _ = self.run("project", json!({ "curves": [{ "sketch": sketch.0, "entity": entity }] }));
                 }
                 _ => {}
             },

@@ -489,7 +489,11 @@ impl Workspace {
             // Project from outside a sketch is Project as Sketch: items, then the face or plane to project onto (s24 matrix).
             ToolKind::Project if self.session.active_sketch.is_some() => {
                 self.remember("project");
-                if self.session.selection.iter().any(|p| matches!(p, Pick::Edge { .. } | Pick::Face { .. })) {
+                let open = self.session.active_sketch;
+                if self.session.selection.iter().any(|p| match p {
+                    Pick::SketchEntity { sketch, .. } => Some(*sketch) != open,
+                    p => matches!(p, Pick::Edge { .. } | Pick::Face { .. }),
+                }) {
                     let _ = self.run("project", json!({}));
                 }
                 self.tool = Tool::Project;

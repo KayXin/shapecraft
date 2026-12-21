@@ -275,6 +275,7 @@ impl Workspace {
                 }
                 self.hover = None;
             }
+            Tool::Project => self.hover = self.pick_to_project(c).map(|(p, _)| p),
             t if t.is_sketch_tool() => self.hover = None,
             _ => {
                 if let Some(AxisPick::World(i)) = self.axis_under(c) {

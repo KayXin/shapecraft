@@ -557,6 +557,12 @@ impl Workspace {
             for &(p, ..) in self.body_points_on(&pl).iter() {
                 out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0xb266ff), size: 4.5 });
             }
+            // Where a drawing tool finds the other sketches' points (too many would only hide the view).
+            let others =
+                if self.tool.is_sketch_tool() && self.snap_opts.guide_points { self.sketch_points_on(&pl) } else { Default::default() };
+            for &(p, _) in others.iter().take(200) {
+                out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0xb266ff), size: 4.5 });
+            }
         }
         // The origin's green dot, bigger under the pointer.
         if let (Some(pl), Some(_)) = (self.sketch_plane(), self.session.active_sketch()) {
