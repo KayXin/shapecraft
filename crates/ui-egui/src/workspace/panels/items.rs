@@ -528,6 +528,12 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         } else if resp.clicked() {
             // A folder picks everything in it.
             let picks = row_picks(&ws.session.doc, id);
+            if let Tool::Mirror(t) = &ws.tool && t.split {
+                if let [pick] = picks.as_slice() {
+                    ws.split_pick(t.clone(), *pick, None);
+                }
+                continue;
+            }
             let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
             let modified = shift || command;
             // A sketch's row opens it in place with all its curves picked, ready for Move/Rotate and the rest.
@@ -1054,6 +1060,12 @@ fn pick_row(ws: &mut Workspace, id: shapecraft_doc::ItemId) {
         None => pick_of(id).into_iter().collect(),
     };
     ws.items_cursor = Some(id);
+    if let Tool::Mirror(t) = &ws.tool && t.split {
+        if let [pick] = picks.as_slice() {
+            ws.split_pick(t.clone(), *pick, None);
+        }
+        return;
+    }
     let _ = ws.run("select", json!({ "picks": picks }));
     ws.predict_tool();
     // Offering the selection's tool takes the focus off the list; the keys stay with it.

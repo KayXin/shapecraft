@@ -54,7 +54,7 @@ impl Workspace {
             self.live_step = None;
         }
         t.pieces.clear();
-        if t.with.is_empty() {
+        if t.items.is_empty() || t.with.is_empty() {
             self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
         } else {
             let with: Vec<serde_json::Value> = t.with.iter().map(|(w, _)| w.clone()).collect();

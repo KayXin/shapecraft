@@ -97,6 +97,14 @@ pub fn families() -> &'static [String] {
 type FaceData = Arc<(Vec<u8>, u32)>;
 
 /// A family's regular face, loaded once.
+pub fn installed_face(family: &str) -> Option<(Vec<u8>, u32)> {
+    let db = system_fonts();
+    let query = fontdb::Query { families: &[fontdb::Family::Name(family)], ..Default::default() };
+    db.with_face_data(db.query(&query)?, |bytes, index| {
+        FontRef::from_index(bytes, index).ok().map(|_| (bytes.to_vec(), index))
+    })?
+}
+
 fn family_data(family: &str) -> Option<FaceData> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<FaceData>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);

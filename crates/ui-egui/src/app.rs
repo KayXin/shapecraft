@@ -174,6 +174,7 @@ pub struct ShapeCraftApp {
     /// A screenshot was asked for and isn't back yet: who to answer, and since when.
     capture: Option<(WaitingReply, std::time::Instant)>,
     styled: bool,
+    font_choice: Option<(String, &'static str)>,
     /// Time between frames in ms since `ui.frames` last read them, and when the last frame began.
     frame_gaps: Vec<f32>,
     /// Time spent in `frame`, the app's own work, and the 3D view's share of it, in ms. The rest of a gap is painting and waiting.
@@ -359,6 +360,7 @@ impl ShapeCraftApp {
             was_focused: true,
             capture: None,
             styled: false,
+            font_choice: None,
             frame_gaps: Vec::new(),
             frame_work: Vec::new(),
             last_frame: None,
@@ -2209,11 +2211,13 @@ impl ShapeCraftApp {
             "System" => crate::system_theme::light().unwrap_or(ctx.system_theme() == Some(egui::Theme::Light)),
             _ => false,
         };
+        let language = crate::i18n::current();
+        if self.font_choice.as_ref().is_none_or(|(font, lang)| font != &settings.ui_font || *lang != language) {
+            theme::install_fonts(&ctx, &settings.ui_font, language);
+            self.font_choice = Some((settings.ui_font.clone(), language));
+        }
         if !self.styled || light != theme::is_light() {
             theme::set_light(light);
-            if !self.styled {
-                theme::install_fonts(&ctx);
-            }
             theme::apply_style(&ctx);
             self.styled = true;
         }

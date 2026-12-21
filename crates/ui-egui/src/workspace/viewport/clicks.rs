@@ -585,6 +585,12 @@ impl Workspace {
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
     fn double_click(&mut self, c: Pos2) -> bool {
+        if let Tool::Mirror(t) = &self.tool && t.split {
+            if !self.is_live() && let Some(body) = self.pick_at(c).and_then(|(p, _)| p.body()) {
+                self.split_pick(t.clone(), Pick::Body { body }, None);
+            }
+            return true;
+        }
         // In a sketch, with no tool drawing: on one of its curves a double-click picks the chain it is part of; on a
         // body's face or edge it leaves the sketch (an empty one is dropped) and selects the whole body, as observed.
         if self.session.active_sketch.is_some() && matches!(self.tool, Tool::Idle) && !self.visualizing && self.drawings.is_none() {
@@ -1623,28 +1629,16 @@ impl Workspace {
                     self.session.drop_last_step();
                     self.live_step = None;
                 }
-                let target = if let Some(i) = self.mirror_tile_under(c) {
+                if let Some(i) = self.mirror_tile_under(c) {
                     let (o, d) = self.camera.ray(self.local(c), self.size());
                     let plane = [SketchPlane::YZ, SketchPlane::XZ, SketchPlane::XY][i.min(2)];
-                    plane.intersect_ray(o, d).map(|at| (json!({ "origin": [0.0, 0.0, 0.0], "normal": AXES[i.min(2)].to_array() }), at))
-                } else {
-                    match self.pick_at(c) {
-                        Some((Pick::Face { body, face }, at)) if !t.items.contains(&body) => {
-                            Some((json!({ "body": body.0, "face": face }), at))
-                        }
-                        Some((Pick::Plane { plane }, at)) => Some((json!({ "plane": plane.0 }), at)),
-                        Some((Pick::SketchEntity { sketch, entity }, at)) => Some((json!({ "sketch": sketch.0, "entity": entity }), at)),
-                        _ => None,
+                    if let Some(at) = plane.intersect_ray(o, d) {
+                        let key = json!({ "origin": [0.0, 0.0, 0.0], "normal": AXES[i.min(2)].to_array() });
+                        Self::toggle_split_cutter(&mut t, key, at);
                     }
-                };
-                // Each splitting tool clicked joins (s12-014); clicked again it leaves.
-                if let Some((w, at)) = target {
-                    match t.with.iter().position(|(x, _)| *x == w) {
-                        Some(k) => {
-                            t.with.remove(k);
-                        }
-                        None => t.with.push((w, at)),
-                    }
+                } else if let Some((pick, at)) = self.pick_at(c) {
+                    self.split_pick(t, pick, Some(at));
+                    return;
                 }
                 self.apply_split(t);
             }

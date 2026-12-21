@@ -9,6 +9,56 @@ use super::toolbar::ToolKind;
 use super::tools::{self, Tool};
 
 impl Workspace {
+    pub(in crate::workspace) fn split_cutter(&self, pick: Pick) -> Option<(serde_json::Value, DVec3)> {
+        match pick {
+            Pick::Face { body, face } => {
+                let body_data = self.session.doc.body(body)?;
+                let plane = self.session.kernel.face_plane(&body_data.shape, face).ok().flatten()?;
+                Some((json!({ "body": body.0, "face": face }), plane.origin))
+            }
+            Pick::Plane { plane } => Some((json!({ "plane": plane.0 }), self.session.doc.plane(plane)?.plane.origin)),
+            Pick::SketchEntity { sketch, entity } => {
+                let sk = self.session.doc.sketch(sketch)?;
+                let SketchEntity::Line { a, b } = sk.entities.get(entity as usize)? else { return None };
+                (a.distance(*b) > 1e-9).then(|| (json!({ "sketch": sketch.0, "entity": entity }), sk.plane.to_world((*a + *b) * 0.5)))
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::workspace) fn toggle_split_cutter(t: &mut tools::MirrorTool, key: serde_json::Value, at: DVec3) {
+        if t.items.iter().any(|body| key["body"].as_u64() == Some(body.0)) {
+            return;
+        }
+        if let Some(i) = t.with.iter().position(|(old, _)| old == &key) {
+            t.with.remove(i);
+        } else {
+            t.with.push((key, at));
+        }
+    }
+
+    pub(in crate::workspace) fn split_pick(&mut self, mut t: tools::MirrorTool, pick: Pick, at: Option<DVec3>) {
+        let cutter = self.split_cutter(pick);
+        let target = match pick {
+            Pick::Body { body } => Some(body),
+            Pick::Edge { body, .. } if t.items.is_empty() => Some(body),
+            Pick::Face { body, .. } if t.items.is_empty()
+                && (cutter.is_none() || (!t.with.is_empty() && !t.with.iter().any(|(key, _)| key["body"].as_u64() == Some(body.0)))) => Some(body),
+            _ => None,
+        };
+        if let Some(body) = target {
+            if let Some(i) = t.items.iter().position(|id| *id == body) {
+                t.items.remove(i);
+            } else if self.session.doc.body(body).is_some() && !t.pieces.contains(&body) {
+                t.with.retain(|(key, _)| key["body"].as_u64() != Some(body.0));
+                t.items.push(body);
+            }
+        } else if let Some((key, origin)) = cutter {
+            Self::toggle_split_cutter(&mut t, key, at.unwrap_or(origin));
+        }
+        self.apply_split(t);
+    }
+
     /// A tool started with nothing (or the wrong thing) selected waits for a selection, as observed (its banner
     /// says what to pick); it starts as soon as what's picked fits.
     pub(in crate::workspace) fn await_selection(&mut self, kind: ToolKind, hint: &'static str) {
@@ -367,14 +417,25 @@ impl Workspace {
                 Some(t) => self.tool = Tool::Mirror(t),
                 None => self.await_selection(ToolKind::Mirror, "Select bodies or sketch curves to mirror"),
             },
-            ToolKind::SplitBody => match tools::MirrorTool::from_selection(&self.session) {
-                // Keep Originals is remembered (26.200 Parameter Cards).
-                Some(t) => {
-                    let keep = self.variants.get("Split Keep") == Some(&1);
-                    self.tool = Tool::Mirror(tools::MirrorTool { split: true, keep, ..t })
+            ToolKind::SplitBody => {
+                self.pending_tool = None;
+                let mut tool = tools::MirrorTool {
+                    items: Vec::new(), center: DVec3::ZERO, size: 10.0, hovered: None,
+                    split: true, keep: self.variants.get("Split Keep") == Some(&1),
+                    with: Vec::new(), pieces: Vec::new(), across: None,
+                };
+                for &pick in &self.session.selection {
+                    if let Pick::Body { body } = pick && !tool.items.contains(&body) {
+                        tool.items.push(body);
+                    }
                 }
-                None => self.await_selection(ToolKind::SplitBody, "Select bodies to split"),
-            },
+                for &pick in &self.session.selection {
+                    if let Some((cutter, at)) = self.split_cutter(pick) {
+                        Self::toggle_split_cutter(&mut tool, cutter, at);
+                    }
+                }
+                self.apply_split(tool);
+            }
             ToolKind::OffsetFace => {
                 // A whole body picked: Offset Face takes all its faces ("4 faces").
                 let whole = if let [Pick::Body { body }] = self.session.selection[..]

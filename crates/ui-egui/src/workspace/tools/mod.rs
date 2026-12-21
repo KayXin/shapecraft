@@ -2265,7 +2265,7 @@ impl Tool {
                 ("Align", "Slide or turn it on the target with the arrows, or flip it with the badge, then Done")
             }
             Tool::Move(_) => ("Move/Rotate (M)", "Pick what to move or turn, then use the gizmo."),
-            Tool::Mirror(t) if t.split => ("Split Body", "Select a body to split, then a face, plane or sketch line to split it with."),
+            Tool::Mirror(t) if t.split => ("Split Body", "Select a body and a flat face, plane or sketch line in either order. Double-click to select a whole body."),
             Tool::Mirror(_) => ("Mirror", "Pick what to mirror, then a line, plane or flat face to mirror it across."),
             Tool::OffsetFace(_) => ("Offset Face", "Pick faces to push them in or pull them out."),
             Tool::Thread(_) => ("Thread", "Pick a cylindrical face to add a thread to."),

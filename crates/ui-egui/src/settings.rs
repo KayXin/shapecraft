@@ -88,6 +88,7 @@ pub struct Settings {
     pub card_at: Option<[f32; 2]>,
     /// Preferences ▸ Language: a name from [`crate::i18n::LANGUAGES`].
     pub language: String,
+    pub ui_font: String,
     /// Keyboard Shortcuts' customised keys: (command label, keys as shown, e.g. "⌃⌥D").
     pub custom_keys: Vec<(String, String)>,
     /// File ▸ Export to ▸ Quick Export to Favorite Formats: the formats of the last export (their list names) and
@@ -234,6 +235,7 @@ impl Default for Settings {
             card_on_history_edit: true,
             card_at: None,
             language: "English".into(),
+            ui_font: String::new(),
             favorite_formats: Vec::new(),
             device: String::new(),
             tablet_device: String::new(),

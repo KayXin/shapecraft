@@ -18,7 +18,7 @@ pub fn strong(size: f32) -> FontId {
 }
 
 /// Uses the platform UI font when it's installed (it is never bundled), else egui's default.
-pub fn install_fonts(ctx: &egui::Context) {
+pub fn install_fonts(ctx: &egui::Context, selected: &str, language: &str) {
     use egui::epaint::text::{FontData, FontDefinitions, FontTweak, VariationCoords};
     let candidates = [
         "/System/Library/Fonts/SFNS.ttf",
@@ -119,6 +119,17 @@ pub fn install_fonts(ctx: &egui::Context) {
             "/System/Library/Fonts/Core/AppleSDGothicNeo.ttc",
         ],
     ];
+    let mut cjk = cjk;
+    if cfg!(windows) {
+        match language {
+            "简体中文" => cjk.swap(0, 1),
+            "繁體中文" => {
+                cjk.swap(0, 1);
+                cjk[0] = &[r"C:\Windows\Fonts\msjh.ttc", r"C:\Windows\Fonts\msyh.ttc"];
+            }
+            _ => {}
+        }
+    }
     for (i, paths) in cjk.iter().enumerate() {
         let Some((path, bytes)) = paths.iter().find_map(|p| std::fs::read(p).ok().map(|b| (*p, b))) else { continue };
         let name = format!("cjk{i}");
@@ -135,6 +146,16 @@ pub fn install_fonts(ctx: &egui::Context) {
     if !found {
         let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
         fonts.families.insert(semibold_family, fallback);
+    }
+    if !selected.is_empty() && let Some((bytes, index)) = shapecraft_doc::text::installed_face(selected) {
+        let mut face = FontData::from_owned(bytes);
+        face.index = index;
+        fonts.font_data.insert("local-ui".into(), face.into());
+        for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
+            if let Some(list) = fonts.families.get_mut(&family) {
+                list.insert(0, "local-ui".into());
+            }
+        }
     }
     ctx.set_fonts(fonts);
     // A missing glyph (a shortcut symbol on a system without it) must never take the app down.
