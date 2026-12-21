@@ -59,7 +59,7 @@ pub(in crate::workspace) fn context_tools(ws: &Workspace) -> (Vec<ToolDef>, Opti
         v.extend_from_slice(toolbar::SKETCHING);
         return (v, Some("No active plane".into()));
     }
-    if ws.idle_column() {
+    if ws.running_tool().is_some() {
         return (toolbar::IDLE.to_vec(), None);
     }
     let many = ws.session.selection.len() > 1;
@@ -543,7 +543,8 @@ impl Workspace {
             && !self.printing
             && mode.is_none()
             && !matches!(self.tool, Tool::Project)
-            && (!(self.picked_modify_tool()
+            && (!(self.running_tool().is_some()
+                || self.picked_modify_tool()
                 || self.is_live() && !matches!(self.tool, Tool::Idle)
                 || matches!(self.tool, Tool::Await { .. }))
                 || self.sketch_column_no_plane() && !matches!(&self.tool, Tool::Onto(t) if t.sketch)
@@ -614,9 +615,9 @@ impl Workspace {
         let by_middle = if confirm.is_empty() { by } else { confirm_y };
         // Middle: Search, then the contextual set, centered vertically in the viewport.
         let (tools, head_sub) = if mode.is_some() { (Vec::new(), None) } else { context_tools(self) };
-        // Edges have no Delete in the reference.
-        let idle_column = self.idle_column();
-        let delete_tail = !idle_column
+        let running = self.running_tool();
+        // Edges have no Delete.
+        let delete_tail = running.is_none()
             && !self.visualizing
             && !self.printing
             && (!matches!(self.session.selection_kind(), SelectionKind::Nothing | SelectionKind::Edges)
@@ -631,33 +632,6 @@ impl Workspace {
             toolbar::SKETCH_TAIL.to_vec()
         } else if delete_tail {
             vec![toolbar::DELETE]
-        } else if let Tool::Await { kind, .. } = self.tool {
-            // A tool waiting for its first pick: the idle set, then the tool in its own group, lit (s24 matrix).
-            toolbar::def_for(kind).into_iter().collect()
-        } else if idle_column && matches!(self.tool, Tool::Extrude(_)) {
-            // Extrude picked or pulled: the idle set, then Extrude in its own group, lit (s24-007).
-            toolbar::def_for(ToolKind::Extrude).into_iter().collect()
-        } else if idle_column && matches!(&self.tool, Tool::Fillet(t) if !t.chamfer) {
-            // Fillet pulled: the same, with Fillet lit.
-            toolbar::def_for(ToolKind::Fillet).into_iter().collect()
-        } else if idle_column && matches!(&self.tool, Tool::Fillet(t) if t.chamfer) {
-            toolbar::def_for(ToolKind::Chamfer).into_iter().collect()
-        } else if idle_column && matches!(&self.tool, Tool::Shell(t) if t.step.is_some()) {
-            toolbar::def_for(ToolKind::Shell).into_iter().collect()
-        } else if idle_column && matches!(self.tool, Tool::OffsetFace(_) | Tool::Move(_)) {
-            // A live Offset Face or Move: the same, with the tool lit.
-            let kind = match &self.tool {
-                t if t.align_live().is_some() => ToolKind::Align,
-                Tool::Move(_) => ToolKind::Move,
-                _ => ToolKind::OffsetFace,
-            };
-            toolbar::def_for(kind).into_iter().collect()
-        } else if let Tool::Onto(t) = &self.tool {
-            // Applied, nothing is picked: the idle set, then the running tool in its own group (s11-130, s11-135).
-            toolbar::FACE.iter().filter(|d| d.label == t.title()).copied().collect()
-        } else if matches!(&self.tool, Tool::Mirror(t) if t.split && !t.with.is_empty()) {
-            // Split Body once a splitting tool is picked: the same (s12-004).
-            toolbar::FACE.iter().filter(|d| d.label == "Split Body").copied().collect()
         } else {
             Vec::new()
         };
@@ -678,36 +652,9 @@ impl Workspace {
         } else {
             vec![tail.clone()]
         };
-        // A running tool the set doesn't list joins in its own group, lit (Shell on a curved face: s24 matrix).
-        let running = match &self.tool {
-            Tool::Await { kind, .. } => Some(*kind),
-            Tool::Shell(_) => Some(ToolKind::Shell),
-            Tool::Sweep(_) => Some(ToolKind::Sweep),
-            Tool::Revolve(_) => Some(ToolKind::Revolve),
-            Tool::Loft(_) => Some(ToolKind::Loft),
-            Tool::Fill(_) => Some(ToolKind::Fill),
-            Tool::Thread(_) => Some(ToolKind::Thread),
-            Tool::Primitive(_) => Some(ToolKind::Primitive),
-            Tool::Extrude(_) if self.options_menu.is_some() => Some(ToolKind::Extrude),
-            Tool::Fillet(t) if self.options_menu.is_some() && !t.chamfer => Some(ToolKind::Fillet),
-            _ => None,
-        };
-        // A running primitive's button is its shape, named and drawn ("Box", "Cylinder"…).
-        let running_def = running.and_then(toolbar::def_for).map(|mut d| {
-            if let Tool::Primitive(t) = &self.tool {
-                d.label = t.name();
-                d.sub = None;
-                d.flyout = false;
-                d.icon = toolbar::variant_icon("Primitives", t.kind).unwrap_or(d.icon);
-            }
-            d
-        });
-        if let Some(d) = running_def
-            && !tools.iter().chain(&tail).any(|t| t.action == d.action)
-            && !matches!(self.tool, Tool::Await { .. } if tail.iter().any(|t| t.action == d.action))
-            && !tail_groups.iter().flatten().any(|t| t.action == d.action)
-        {
-            tail_groups.push(vec![d]);
+        // The running tool stands last, in a group of its own.
+        if mode.is_none() {
+            tail_groups.extend(running.map(|d| vec![d]));
         }
         let fixed = toolbar::group_height(1)
             + gap
@@ -822,16 +769,8 @@ impl Workspace {
         let nothing_selected = self.session.selection.is_empty();
         for (k, group) in tail_groups.iter().enumerate() {
             let tail_disabled: Vec<bool> = group.iter().map(|d| d.label == "Delete" && nothing_selected).collect();
-            let trim_on: Vec<bool> = group
-                .iter()
-                .map(|d| {
-                    d.label == "Trim" && matches!(self.tool, Tool::Trim { .. })
-                        || matches!(self.tool, Tool::Await { kind, .. } if d.action == Action::Tool(kind))
-                        || is_active(self, d)
-                        || matches!(&self.tool, Tool::Onto(t) if t.title() == d.label)
-                        || d.label == "Split Body" && matches!(&self.tool, Tool::Mirror(t) if t.split)
-                })
-                .collect();
+            let is_running = running.is_some() && k + 1 == tail_groups.len();
+            let trim_on: Vec<bool> = group.iter().map(|d| is_running || is_active(self, d)).collect();
             if let Some(i) = toolbar::group_full(ui, pos2(x, y), group, &[], &trim_on, &tail_disabled, labels, &format!("tail{k}"), None) {
                 clicked = group.get(i).copied();
                 // The running Replace Face (or Thread) clicked again: its card.
@@ -949,6 +888,87 @@ impl Workspace {
 }
 
 impl crate::workspace::Workspace {
+    /// The running modeling tool's button: it stands alone under the normal list from the tool's start to its end.
+    /// None for a tool a pick brought up by itself (until it changes the model), and for the sketch tools, which light
+    /// up in their own list.
+    pub(in crate::workspace) fn running_tool(&self) -> Option<ToolDef> {
+        let elsewhere = self.drawings.is_some() || self.creating_drawing || self.visualizing || self.printing;
+        let only_predicted = self.predicted && !self.is_live() && self.tool.opened_step().is_none();
+        if elsewhere || only_predicted || self.session.active_sketch.is_some() || self.sketch_column_no_plane() {
+            return None;
+        }
+        let kind = match &self.tool {
+            Tool::Await { kind, .. } => *kind,
+            Tool::Extrude(_) => ToolKind::Extrude,
+            Tool::Fillet(t) if t.chamfer => ToolKind::Chamfer,
+            Tool::Fillet(_) => ToolKind::Fillet,
+            Tool::Shell(_) => ToolKind::Shell,
+            Tool::Primitive(_) => ToolKind::Primitive,
+            Tool::Revolve(_) => ToolKind::Revolve,
+            Tool::Move(t) if t.align.is_some() => ToolKind::Align,
+            Tool::Move(_) => ToolKind::Move,
+            Tool::Mirror(t) if t.split => ToolKind::SplitBody,
+            Tool::Mirror(_) => ToolKind::Mirror,
+            Tool::Pattern(_) => ToolKind::Pattern,
+            Tool::CircularPattern(_) => ToolKind::CircularPattern,
+            Tool::OffsetFace(_) => ToolKind::OffsetFace,
+            Tool::Thread(_) => ToolKind::Thread,
+            Tool::Scale(_) => ToolKind::Scale,
+            Tool::Loft(_) => ToolKind::Loft,
+            Tool::Sweep(_) => ToolKind::Sweep,
+            Tool::Fill(_) => ToolKind::Fill,
+            Tool::RotateAxis(_) => ToolKind::RotateAxis,
+            Tool::OffsetPlane(_) => ToolKind::OffsetPlane,
+            Tool::Plane3 { .. } => ToolKind::Plane3,
+            Tool::Align { .. } => ToolKind::Align,
+            Tool::Axis2 { .. } => ToolKind::Axis2,
+            Tool::PointPlane { perp: true, .. } => ToolKind::PlanePerpEdge,
+            Tool::PointPlane { perp: false, .. } => ToolKind::PlaneParFace,
+            Tool::Translate { .. } => ToolKind::Translate,
+            Tool::EdgePlane(t) if t.through => ToolKind::PlaneEdge,
+            Tool::EdgePlane(_) => ToolKind::PlaneCurve,
+            Tool::Boolean(t) => match t.op {
+                "subtract" => ToolKind::Subtract,
+                "intersect" => ToolKind::Intersect,
+                _ => ToolKind::Union,
+            },
+            Tool::Onto(t) if t.project => ToolKind::ProjectEdge,
+            Tool::Onto(_) => ToolKind::ReplaceFace,
+            Tool::Midplane | Tool::MidplanePick => return toolbar::def_for_label("Plane - Midplane"),
+            Tool::Idle
+            | Tool::PickPlane { .. }
+            | Tool::Line { .. }
+            | Tool::Rectangle { .. }
+            | Tool::Rect3 { .. }
+            | Tool::Circle { .. }
+            | Tool::ByPoints { .. }
+            | Tool::Polygon { .. }
+            | Tool::Slot { .. }
+            | Tool::Arc { .. }
+            | Tool::Ellipse { .. }
+            | Tool::Spline { .. }
+            | Tool::Trim { .. }
+            | Tool::Extend { .. }
+            | Tool::OffsetEdge(_)
+            | Tool::BodyEdgeOffset(_)
+            | Tool::Project
+            | Tool::Text { .. }
+            | Tool::SketchFillet { .. } => return None,
+        };
+        let mut def = ToolDef { sub: None, flyout: false, ..toolbar::def_for(kind)? };
+        match (kind, &self.tool) {
+            // A primitive's button is its shape, named and drawn ("Box", "Cylinder"…).
+            (_, Tool::Primitive(t)) => {
+                def.label = t.name();
+                def.icon = toolbar::variant_icon("Primitives", t.kind).unwrap_or(def.icon);
+            }
+            // The first Scale listed is a sketch's.
+            (ToolKind::Scale | ToolKind::ScaleNonUniform, _) => (def.icon, def.label, def.keys) = (Icon::Scale, "Scale", "S"),
+            _ => {}
+        }
+        Some(def)
+    }
+
     /// Whether the on-screen Undo and Redo have nothing to do: no step to take back or bring back, and (Undo) no
     /// placed spline point to take back. A half-drawn shape other than a line keeps Undo off until it's finished.
     pub(in crate::workspace) fn undo_redo_off(&self) -> (bool, bool) {
@@ -1011,5 +1031,334 @@ mod tests {
         ws.session.execute("select", &json!({"picks": [pick(&bodies[0])]})).unwrap();
         let one = labels(&ws);
         assert_eq!(at(&one, "Union"), at(&one, "Mirror") + 1, "{one:?}");
+    }
+
+    const NORMAL: [&str; 8] = ["Search", "Sketch", "Insert", "Construct", "Transform", "Tools", "Visualize", "Print"];
+
+    /// A tool, what to pick for it, and its button's label waiting for a pick and with one.
+    struct Case {
+        kind: ToolKind,
+        picks: Vec<Pick>,
+        waiting: &'static str,
+        picked: &'static str,
+    }
+
+    /// Two boxes that overlap, a cylinder off to the side, and a sketch with one region.
+    fn scene() -> Workspace {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Tools");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        let mut run = |id: &str, p: serde_json::Value| ws.session.execute(id, &p).unwrap().value;
+        for (shape, params, distance) in [
+            ("rectangle", json!({"corner": [0, 0], "opposite": [20, 10]}), 10),
+            ("rectangle", json!({"corner": [15, 5], "opposite": [35, 20]}), 15),
+            ("circle", json!({"center": [-20, 0], "radius": 6}), 15),
+        ] {
+            let sketch = run("sketch", json!({"plane": "xy"}))["sketch"].clone();
+            run(shape, params);
+            run("extrude", json!({"sketch": sketch, "region": 0, "distance": distance, "result": "new"}));
+        }
+        run("sketch", json!({"plane": "xy"}));
+        run("rectangle", json!({"corner": [-40, -30], "opposite": [-30, -20]}));
+        run("exit_sketching", json!({}));
+        run("deselect_all", json!({}));
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        ws
+    }
+
+    fn frame_with(ctx: &egui::Context, ws: &mut Workspace, height: f32, events: Vec<egui::Event>) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, height));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, height: f32) {
+        frame_with(ctx, ws, height, Vec::new());
+    }
+
+    /// The mouse goes to `at`, then clicks.
+    fn click(ws: &mut Workspace, at: egui::Pos2) {
+        let ctx = egui::Context::default();
+        frame(&ctx, ws, 1000.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            frame_with(&ctx, ws, 1000.0, vec![event]);
+        }
+        frame(&ctx, ws, 1000.0);
+    }
+
+    fn settle(ws: &mut Workspace) {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, ws, 1000.0);
+        }
+    }
+
+    /// The first body's flat face looking along `n`.
+    fn flat_face(ws: &Workspace, n: glam::DVec3) -> Pick {
+        let b = &ws.session.doc.bodies[0];
+        let count = ws.session.kernel.face_count(&b.shape).unwrap();
+        let looks = |f: &u32| ws.session.kernel.face_plane(&b.shape, *f).ok().flatten().is_some_and(|p| p.normal.dot(n) > 0.99);
+        Pick::Face { body: b.id, face: (0..count).find(looks).unwrap() }
+    }
+
+    fn an_edge(ws: &Workspace) -> Pick {
+        let b = &ws.session.doc.bodies[0];
+        Pick::Edge { body: b.id, edge: b.mesh.edge_ids[0] }
+    }
+
+    fn cases(ws: &Workspace) -> Vec<Case> {
+        use ToolKind as K;
+        let bodies: Vec<Pick> = ws.session.doc.bodies.iter().map(|b| Pick::Body { body: b.id }).collect();
+        let (b, bb) = (vec![bodies[0]], bodies[..2].to_vec());
+        let f = vec![flat_face(ws, glam::DVec3::Z)];
+        let e = vec![an_edge(ws)];
+        let r = vec![Pick::Region { sketch: ws.session.doc.sketches.last().unwrap().id, region: 0 }];
+        let tube = &ws.session.doc.bodies[2];
+        let round = (0..ws.session.kernel.face_count(&tube.shape).unwrap())
+            .find(|&f| ws.session.kernel.face_plane(&tube.shape, f).ok().flatten().is_none())
+            .unwrap();
+        let c = vec![Pick::Face { body: tube.id, face: round }];
+        [
+            (K::OffsetPlane, &f, "Plane - Offset"),
+            (K::PlaneEdge, &e, "Plane - Through Edge"),
+            (K::PlaneCurve, &e, "Plane - On Curve at Point"),
+            (K::PlanePerpEdge, &e, "Plane Perpendicular to Edge at Point"),
+            (K::PlaneParFace, &f, "Plane Parallel to Face at Point"),
+            (K::Plane3, &f, "Plane Through 3 Points"),
+            (K::Axis2, &f, "Axis Through 2 Points"),
+            (K::Move, &b, "Move/Rotate"),
+            (K::Scale, &b, "Scale"),
+            (K::ScaleNonUniform, &b, "Scale"),
+            (K::Translate, &b, "Translate"),
+            (K::Pattern, &b, "Pattern - Linear"),
+            (K::CircularPattern, &b, "Pattern - Circular"),
+            (K::RotateAxis, &b, "Rotate Around Axis"),
+            (K::Align, &b, "Align"),
+            (K::Mirror, &b, "Mirror"),
+            (K::SplitBody, &b, "Split Body"),
+            (K::OffsetFace, &f, "Offset Face"),
+            (K::Fillet, &e, "Fillet"),
+            (K::Chamfer, &e, "Chamfer"),
+            (K::Extrude, &r, "Extrude"),
+            (K::Shell, &f, "Shell"),
+            (K::Loft, &r, "Loft"),
+            (K::Revolve, &r, "Revolve"),
+            (K::Sweep, &r, "Sweep"),
+            (K::Fill, &Vec::new(), "Fill (Beta)"),
+            (K::Union, &bb, "Union"),
+            (K::Subtract, &bb, "Subtract"),
+            (K::Intersect, &bb, "Intersect"),
+            (K::ReplaceFace, &f, "Replace Face"),
+            (K::ProjectEdge, &f, "Project as Edge"),
+            (K::WrapEmboss, &r, "Wrap & Emboss"),
+            (K::Thread, &c, "Thread"),
+            (K::Primitive, &Vec::new(), "Box"),
+        ]
+        .into_iter()
+        .map(|(kind, picks, label)| Case { kind, picks: picks.clone(), waiting: label, picked: label })
+        .collect()
+    }
+
+    /// Runs `check` for every tool, started with nothing picked and with a pick that fits it.
+    fn for_every_tool(check: impl Fn(&mut Workspace, &Case, bool)) {
+        for case in cases(&scene()) {
+            for picked in [false, true] {
+                let mut ws = scene();
+                if picked {
+                    ws.session.selection.clone_from(&case.picks);
+                }
+                ws.start_tool(case.kind);
+                settle(&mut ws);
+                check(&mut ws, &case, picked);
+            }
+        }
+    }
+
+    #[track_caller]
+    fn shows_its_button(ws: &Workspace, label: &str) {
+        assert_eq!(ws.running_tool().map(|d| d.label), Some(label), "{:?}", ws.tool);
+        assert!(ws.seen_column.len() > 8, "{label}: {:?}", ws.seen_column);
+        assert_eq!(ws.seen_column[..8], NORMAL, "{label}");
+        assert_eq!(ws.seen_column[8], label);
+        assert_eq!(ws.seen_column.iter().filter(|l| *l == label).count(), 1, "{:?}", ws.seen_column);
+    }
+
+    #[track_caller]
+    fn shows_the_selections_list(ws: &Workspace) {
+        assert!(ws.running_tool().is_none(), "{:?}", ws.tool);
+        assert!(ws.seen_column.iter().any(|l| l.starts_with("Deselect All")), "{:?}", ws.seen_column);
+    }
+
+    #[test]
+    fn every_modeling_tool_has_its_button_under_the_normal_list() {
+        for_every_tool(|ws, case, picked| {
+            shows_its_button(ws, if picked { case.picked } else { case.waiting });
+            for left in ["Section View (Off)", "Measure", "Delete"] {
+                assert!(!ws.seen_column.iter().any(|l| l == left), "{left} with {}", case.picked);
+            }
+        });
+    }
+
+    #[test]
+    fn an_edge_shows_fillet_then_whichever_it_is_pulled_or_pushed_into() {
+        for (chamfer, label) in [(false, "Fillet"), (true, "Chamfer")] {
+            let mut ws = scene();
+            ws.session.selection = vec![an_edge(&ws)];
+            ws.predict_tool();
+            settle(&mut ws);
+            shows_the_selections_list(&ws);
+            let fillet = toolbar::def_for(ToolKind::Fillet).unwrap();
+            assert!(is_active(&ws, &fillet), "Fillet is lit in the edge's list");
+            let Tool::Fillet(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+            (t.radius, t.chamfer) = (2.0, chamfer);
+            let t = t.clone();
+            ws.apply_fillet(&t);
+            assert!(ws.is_live());
+            settle(&mut ws);
+            shows_its_button(&ws, label);
+        }
+    }
+
+    #[test]
+    fn chamfer_started_first_waits_and_starts_as_a_chamfer() {
+        let mut ws = scene();
+        ws.start_tool(ToolKind::Chamfer);
+        settle(&mut ws);
+        shows_its_button(&ws, "Chamfer");
+        // The middle of the first box's top left edge, away from the other box.
+        let at = ws.to_screen(glam::DVec3::new(0.0, 5.0, 10.0)).unwrap();
+        click(&mut ws, at);
+        settle(&mut ws);
+        assert!(matches!(&ws.tool, Tool::Fillet(t) if t.chamfer), "{:?}", ws.tool);
+        shows_its_button(&ws, "Chamfer");
+    }
+
+    #[test]
+    fn a_key_or_search_starts_a_tool_with_the_same_button() {
+        use egui::{Key, Modifiers};
+        for (key, mods, label) in [
+            (Key::E, Modifiers::NONE, "Extrude"),
+            (Key::F, Modifiers::NONE, "Fillet"),
+            (Key::H, Modifiers::NONE, "Shell"),
+            (Key::W, Modifiers::NONE, "Sweep"),
+            (Key::V, Modifiers::NONE, "Revolve"),
+            (Key::M, Modifiers::NONE, "Move/Rotate"),
+            (Key::S, Modifiers::NONE, "Scale"),
+            (Key::N, Modifiers::NONE, "Translate"),
+            (Key::U, Modifiers::COMMAND, "Union"),
+            (Key::B, Modifiers::COMMAND, "Subtract"),
+            (Key::I, Modifiers::COMMAND, "Intersect"),
+        ] {
+            let mut ws = scene();
+            settle(&mut ws);
+            ws.key(key, mods);
+            settle(&mut ws);
+            shows_its_button(&ws, label);
+        }
+        let mut found = 0;
+        for c in shapecraft_engine::registry() {
+            let label = if c.id == "midplane" {
+                "Plane - Midplane"
+            } else {
+                let kind = super::super::command_search::tool_for(c.id);
+                let Some(case) = cases(&scene()).into_iter().find(|t| Some(t.kind) == kind) else { continue };
+                case.waiting
+            };
+            let mut ws = scene();
+            crate::workspace::panels::run_command_id(&mut ws, c.id);
+            settle(&mut ws);
+            shows_its_button(&ws, label);
+            found += 1;
+        }
+        assert!(found > 30, "{found} tools in Search");
+    }
+
+    #[test]
+    fn midplane_has_its_button_picked_first_or_not() {
+        let mut ws = scene();
+        ws.ui_action(UiAction::Midplane);
+        settle(&mut ws);
+        shows_its_button(&ws, "Plane - Midplane");
+        // Picked first, the faces have already brought up a tool of their own.
+        let mut ws = scene();
+        ws.session.selection = vec![flat_face(&ws, glam::DVec3::X), flat_face(&ws, glam::DVec3::NEG_X)];
+        ws.predict_tool();
+        assert!(ws.predicted);
+        ws.ui_action(UiAction::Midplane);
+        assert!(matches!(ws.tool, Tool::Midplane), "{:?}", ws.tool);
+        settle(&mut ws);
+        shows_its_button(&ws, "Plane - Midplane");
+    }
+
+    #[test]
+    fn a_step_opened_from_history_has_its_button() {
+        let mut ws = scene();
+        let step = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        settle(&mut ws);
+        ws.open_history_step(step);
+        settle(&mut ws);
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        shows_its_button(&ws, "Extrude");
+    }
+
+    #[test]
+    fn a_tool_a_pick_brings_up_keeps_the_selections_list() {
+        let mut ws = scene();
+        ws.session.selection = vec![flat_face(&ws, glam::DVec3::Z)];
+        ws.predict_tool();
+        settle(&mut ws);
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)), "{:?}", ws.tool);
+        shows_the_selections_list(&ws);
+        ws.start_tool(ToolKind::OffsetPlane);
+        settle(&mut ws);
+        shows_its_button(&ws, "Plane - Offset");
+    }
+
+    #[test]
+    fn a_sketch_keeps_its_own_list() {
+        let sketching = |ws: &mut Workspace| {
+            settle(ws);
+            assert!(ws.running_tool().is_none(), "{:?}", ws.tool);
+            assert!(ws.seen_column.iter().any(|l| l.starts_with("Exit Sketching")), "{:?}", ws.seen_column);
+        };
+        let mut ws = scene();
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.start_tool(ToolKind::Circle);
+        sketching(&mut ws);
+        for kind in [ToolKind::Trim, ToolKind::OffsetEdge, ToolKind::Project] {
+            let mut ws = scene();
+            ws.start_tool(kind);
+            sketching(&mut ws);
+        }
+    }
+
+    #[test]
+    fn a_short_window_never_hides_the_running_tool() {
+        let mut ws = scene();
+        ws.start_tool(ToolKind::Shell);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, 420.0);
+        }
+        assert!(!ws.overflow.is_empty(), "the window is short enough to cut the column");
+        assert!(ws.seen_column.iter().any(|l| l == "Shell"), "{:?}", ws.seen_column);
+        assert!(!ws.overflow.iter().any(|d| d.label == "Shell"));
+    }
+
+    #[test]
+    fn cancel_brings_the_column_back() {
+        let mut ws = scene();
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(ToolKind::Pattern);
+        settle(&mut ws);
+        shows_its_button(&ws, "Pattern - Linear");
+        ws.ui_action(UiAction::ToolCancel);
+        settle(&mut ws);
+        assert!(ws.running_tool().is_none());
     }
 }

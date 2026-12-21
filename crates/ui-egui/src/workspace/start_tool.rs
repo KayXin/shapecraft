@@ -74,7 +74,6 @@ impl Workspace {
             self.toast(crate::tablet::VIEW_ONLY_NOTE);
             return;
         }
-        self.tool_from_nothing = self.session.selection.is_empty();
         self.aim_hold = Some(None);
         // The key of the tool a pick already started leaves it as it is (s24 matrix).
         let same = match &self.tool {
@@ -227,8 +226,10 @@ impl Workspace {
             },
             ToolKind::Chamfer => {
                 self.start_tool(ToolKind::Fillet);
-                if let Tool::Fillet(t) = &mut self.tool {
-                    t.chamfer = true;
+                match &mut self.tool {
+                    Tool::Fillet(t) => t.chamfer = true,
+                    Tool::Await { kind, .. } => *kind = ToolKind::Chamfer,
+                    _ => {}
                 }
             }
             ToolKind::Fillet => {

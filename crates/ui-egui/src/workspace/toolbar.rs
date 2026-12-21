@@ -280,7 +280,7 @@ use Action::{Command, Flyout, Soon, Tool, Ui as U};
 /// 26.200: one "Project ⇧⌘\\" button (its sub-label the workspace you're in) opening the workspace drawer (s11-110).
 /// A tool's button as the toolsets have it (the first set listing it).
 pub fn def_for(kind: ToolKind) -> Option<ToolDef> {
-    [FACE, BODY, EDGE, REGION, SKETCHING, FACES, CURVED_FACE, EDGES, MIXED, PLANE, SKETCH_TAIL, TOOLS, PRIMITIVES]
+    [FACE, BODY, EDGE, REGION, SKETCHING, FACES, CURVED_FACE, EDGES, MIXED, PLANE, SKETCH_TAIL, TOOLS, PRIMITIVES, PLANES, AXES_SET]
         .iter()
         .flat_map(|set| set.iter())
         .find(|d| d.action == Action::Tool(kind))

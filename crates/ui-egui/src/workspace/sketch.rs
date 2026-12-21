@@ -183,33 +183,6 @@ impl Workspace {
         self.session.active_sketch.is_none() && matches!(&self.tool, Tool::OffsetEdge(t) if t.region.is_some() || t.face.is_some())
     }
 
-    /// The sketch column with no plane yet: Offset Edge outside a sketch, or a sketch tool (Offset Edge, Trim, Project)
-    /// waiting for its pick from outside one (s24 matrix).
-    /// The column is the idle set with the running tool joining it: Move waiting for items, a card tool with its card
-    /// open (s24 matrix), or Extrude picked by its key or once pulled (s24-007; side by side 2026-11-02).
-    pub(super) fn idle_column(&self) -> bool {
-        matches!(self.tool, Tool::Await { kind: super::toolbar::ToolKind::Move, .. })
-            // (A tool the pick predicted keeps the selection's set with its card open, the tool lit: as for
-            // Extrude; a body picked in Items keeps the body set with Move/Rotate lit.)
-            || self.card_tool() && self.options_menu.is_some() && !self.predicted
-            || self.tool_from_nothing && matches!(self.tool, Tool::Loft(_) | Tool::Sweep(_) | Tool::Fill(_))
-            // Sweep with its path picked waits under the idle set.
-            || matches!(&self.tool, Tool::Sweep(t) if !t.path.is_empty())
-            // A body face started with E keeps the face set, Extrude lit, until it's pulled.
-            || matches!(&self.tool, Tool::Extrude(t) if !matches!(t.target, super::tools::Target::Face { .. }))
-                && (!self.predicted || self.is_live())
-            || matches!(self.tool, Tool::Extrude(_)) && self.is_live()
-            // A pulled fillet waits for Done under the idle set (26.202, s40-010, s40-012).
-            || matches!(&self.tool, Tool::Fillet(t) if !t.chamfer) && self.is_live()
-            // A History step opened on the canvas: the same, its tool lit (as observed).
-            || self.tool.opened_step().is_some()
-            // So does a pulled Offset Face or a live Move, of faces or bodies.
-            || matches!(self.tool, Tool::OffsetFace(_) | Tool::Move(_)) && self.is_live()
-            // Move/Rotate started with M on something it doesn't come up for by itself (a sketch region): the idle
-            // set with Move/Rotate lit, Cancel at the bottom.
-            || matches!(self.tool, Tool::Move(_)) && !self.predicted && self.session.active_sketch.is_none()
-    }
-
     /// A running tool whose ≡ opens a Parameter Card (step_card.rs) rather than an options menu.
     pub(super) fn card_tool(&self) -> bool {
         matches!(&self.tool, Tool::Extrude(_))
@@ -220,6 +193,8 @@ impl Workspace {
             || matches!(&self.tool, Tool::Primitive(t) if t.at.is_some())
     }
 
+    /// The sketch column with no plane yet: Offset Edge outside a sketch, or a sketch tool (Offset Edge, Trim, Project)
+    /// waiting for its pick from outside one (s24 matrix).
     pub(super) fn sketch_column_no_plane(&self) -> bool {
         self.offsetting_region()
             // Scale on a region outside its sketch, waiting and once pulled.

@@ -356,6 +356,7 @@ impl Workspace {
             // Tool first (fewer than two picked): it waits for the faces, so a face click doesn't start Extrude (#117).
             UiAction::Midplane if self.session.selection.len() < 2 => {
                 self.session.selection.retain(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }));
+                self.predicted = false;
                 self.tool = Tool::MidplanePick;
             }
             UiAction::Midplane => {
@@ -363,6 +364,7 @@ impl Workspace {
                 if self.run_live("midplane", json!({}), false) {
                     // The faces stay picked while the new plane waits for Done.
                     self.session.selection = picks;
+                    self.predicted = false;
                     self.tool = Tool::Midplane;
                 } else if matches!(self.tool, Tool::MidplanePick) {
                     // Two that make no plane: the last one goes, the first stays picked.

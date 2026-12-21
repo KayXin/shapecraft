@@ -267,7 +267,7 @@ pub(in crate::workspace) fn run_command_id(ws: &mut Workspace, id: &'static str)
 
 /// The interactive tool a command is run through when picked from search (it needs values a click or a typed
 /// number gives), as its toolbar button would start it.
-fn tool_for(id: &str) -> Option<crate::workspace::toolbar::ToolKind> {
+pub(super) fn tool_for(id: &str) -> Option<crate::workspace::toolbar::ToolKind> {
     use crate::workspace::toolbar::ToolKind as K;
     Some(match id {
         "sketch" => K::Sketch,
@@ -333,6 +333,7 @@ fn ui_for(id: &str) -> Option<UiAction> {
         "import_decal" => UiAction::ImportDecal,
         "import_material" => UiAction::ImportMaterial,
         "measure" => UiAction::Measure,
+        "midplane" => UiAction::Midplane,
         "create_drawing" => UiAction::CreateDrawing,
         "rename" => UiAction::Rename,
         "rename_project" => UiAction::RenameProject,

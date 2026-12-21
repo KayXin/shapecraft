@@ -304,8 +304,6 @@ pub struct Workspace {
     pub cut_edit: Option<(usize, Vec<ItemId>)>,
     /// A fillet's or chamfer's Edge ▸ Edit...: the edges being picked again with the model rolled back (#89).
     pub(crate) edge_edit: Option<step_card::EdgeEdit>,
-    /// The running tool was started with nothing picked: its column is the idle one.
-    pub(crate) tool_from_nothing: bool,
     /// Any other step's picks being picked again from its card, with the model rolled back.
     pub(crate) pick_edit: Option<step_picks::PickEdit>,
     /// The bodies the open step's cut works on, found for a revision (the card asks every frame).
@@ -985,7 +983,6 @@ impl Workspace {
             cut_edit: None,
             edge_edit: None,
             pick_edit: None,
-            tool_from_nothing: false,
             cut_found: Default::default(),
             through: None,
             menu_hover: None,
