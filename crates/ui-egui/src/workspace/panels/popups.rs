@@ -365,7 +365,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
     // Selection pill.
     // Tools with Cancel / Done down there take the pill's place.
     let sketch_move = ws.sketch_transform().is_some()
-        || matches!(ws.tool, Tool::SketchFillet { .. })
+        || matches!(ws.tool, Tool::SketchFillet { .. } | Tool::Project | Tool::Await { .. })
         || ws.is_live() && !matches!(ws.tool, Tool::Idle)
         || ws.picked_modify_tool();
     let free = !matches!(ws.tool, Tool::OffsetEdge(_)) && !sketch_move && !matches!(ws.tool, Tool::Text { .. });

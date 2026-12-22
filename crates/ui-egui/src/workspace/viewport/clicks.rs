@@ -5257,6 +5257,29 @@ mod arc_typing {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+mod project_pill_tests {
+    use super::super::in_app::{painted, sketch_with};
+    use crate::workspace::ToolKind;
+    use serde_json::json;
+
+    /// Project's Cancel has the bottom of the view to itself: the picked copy's "1 edge" shows once the tool ends.
+    #[test]
+    fn cancel_isnt_drawn_over_the_selection() {
+        let (mut ws, ctx) = sketch_with(&[json!(["circle", {"center": [0, 0], "radius": 20}])]);
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.start_tool(ToolKind::Project);
+        ws.session.execute("project", &json!({"curves": [{"sketch": 1, "entity": 0}]})).unwrap();
+        let picked = ws.session.selection_summary().unwrap().replace(' ', "");
+        let mut shows = |ws: &mut _| painted(&ctx, ws).iter().any(|(t, ..)| *t == picked);
+        assert!(!shows(&mut ws));
+        assert_eq!(ws.seen_bottom, ["Cancel"]);
+        ws.tool = crate::workspace::Tool::Idle;
+        assert!(shows(&mut ws), "{picked}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod open_step_click_tests {
     use std::sync::Arc;
 
