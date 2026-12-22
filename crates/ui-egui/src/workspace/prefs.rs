@@ -1921,20 +1921,13 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
                     "繁體中文" => ("介面字型", "自動"),
                     _ => ("Interface font", "Automatic"),
                 };
-                let y = c.row(&p, label, None, 196.0);
-                let rect = Rect::from_min_size(pos2(x - 196.0, y - 11.0), vec2(196.0, 22.0));
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                let shown = if s.ui_font.is_empty() { automatic } else { &s.ui_font };
-                egui::ComboBox::from_id_salt("pref-ui-font").width(196.0).selected_text(shown.to_owned()).show_ui(&mut child, |ui| {
-                    if ui.selectable_label(s.ui_font.is_empty(), automatic).clicked() {
-                        s.ui_font.clear();
-                    }
-                    for name in shapecraft_doc::text::families() {
-                        if ui.selectable_label(&s.ui_font == name, name.as_str()).clicked() {
-                            s.ui_font.clone_from(name);
-                        }
-                    }
-                });
+                let y = c.row(&p, label, None, 184.0);
+                let families = shapecraft_doc::text::families();
+                let selected = families.iter().position(|name| name == &s.ui_font).map_or(0, |i| i + 1);
+                let name = |i: usize| if i == 0 { automatic } else { families[i - 1].as_str() };
+                if let Some(i) = super::popover::font_select(ui, pos2(x, y), name(selected), families, automatic, selected) {
+                    s.ui_font = if i == 0 { String::new() } else { name(i).to_owned() };
+                }
             }
             let y = c.row(&p, "Start ShapeCraft with", None, 120.0);
             pick(ui, x, y, 120.0, "pref-start", &mut s.start_with, &["Recents", "Projects"]);

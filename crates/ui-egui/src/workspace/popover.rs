@@ -503,21 +503,48 @@ pub fn show_at(ui: &mut Ui, id: &str, place: Place, bounds: Rect, rows: &[Row]) 
     (clicked, shown.response.rect)
 }
 
+fn pill_button(ui: &mut Ui, id: &str, right_center: Pos2, min_width: f32, max_width: f32, text: String) -> egui::Response {
+    let p = ui.painter().clone();
+    let galley = p.layout_no_wrap(text, theme::body(13.0), Tokens::text_strong());
+    let w = (galley.size().x + 32.0).max(min_width).min(max_width);
+    let pill = Rect::from_min_max(pos2(right_center.x - w, right_center.y - 10.0), pos2(right_center.x, right_center.y + 10.0));
+    let resp = ui.interact(pill, ui.scope_id().with((id, "pill")), Sense::click());
+    p.rect_filled(pill, radius(5), if resp.hovered() { theme::c(0x636367) } else { theme::c(0x555559) });
+    let text_rect = Rect::from_min_max(pill.min, pill.max - vec2(21.0, 0.0));
+    p.with_clip_rect(text_rect).galley(pos2(pill.left() + 9.0, right_center.y - galley.size().y / 2.0), galley, Tokens::text_strong());
+    let knob = Rect::from_center_size(pos2(pill.right() - 9.5, right_center.y), vec2(14.0, 15.0));
+    p.rect_filled(knob, radius(4), Tokens::accent());
+    crate::icons::paint(&p, Rect::from_center_size(knob.center(), vec2(8.0, 8.0)), crate::icons::Icon::ChevronDown, Color32::WHITE);
+    resp
+}
+
+#[cfg(windows)]
+pub(super) fn font_select(
+    ui: &mut Ui, at: Pos2, shown: &str, families: &[String], automatic: &str, selected: usize,
+) -> Option<usize> {
+    let response = pill_button(ui, "pref-ui-font", at, 184.0, 260.0, shown.to_owned());
+    let mut picked = None;
+    egui::Popup::menu(&response).width(260.0).show(|ui| {
+        egui::ScrollArea::vertical().max_height(288.0).show(ui, |ui| {
+            for (i, name) in std::iter::once(automatic).chain(families.iter().map(String::as_str)).enumerate() {
+                if ui.selectable_label(i == selected, name).clicked() {
+                    picked = Some(i);
+                    ui.close();
+                }
+            }
+        });
+    });
+    picked
+}
+
 /// A compact pop-up button like the reference's (grey pill, blue chevron square), right-aligned at `right_center`.
 /// Clicking opens a check-marked list under it; returns the index picked.
 pub fn pill_select(ui: &mut Ui, id: &str, right_center: Pos2, min_width: f32, options: &[String], current: Option<usize>) -> Option<usize> {
     let open_key = ui.scope_id().with((id, "pill-open"));
     let text = current.and_then(|i| options.get(i)).cloned().unwrap_or_default();
+    let resp = pill_button(ui, id, right_center, min_width, f32::INFINITY, crate::i18n::tr_s(text));
+    let pill = resp.rect;
     let p = ui.painter().clone();
-    let galley = p.layout_no_wrap(crate::i18n::tr_s(text), theme::body(13.0), Tokens::text_strong());
-    let w = (galley.size().x + 32.0).max(min_width);
-    let pill = Rect::from_min_max(pos2(right_center.x - w, right_center.y - 10.0), pos2(right_center.x, right_center.y + 10.0));
-    let resp = ui.interact(pill, ui.scope_id().with((id, "pill")), Sense::click());
-    p.rect_filled(pill, radius(5), if resp.hovered() { theme::c(0x636367) } else { theme::c(0x555559) });
-    p.galley(pos2(pill.left() + 9.0, right_center.y - galley.size().y / 2.0), galley, Tokens::text_strong());
-    let knob = Rect::from_center_size(pos2(pill.right() - 9.5, right_center.y), vec2(14.0, 15.0));
-    p.rect_filled(knob, radius(4), Tokens::accent());
-    crate::icons::paint(&p, Rect::from_center_size(knob.center(), vec2(8.0, 8.0)), crate::icons::Icon::ChevronDown, Color32::WHITE);
     let mut open: bool = ui.ctx().data(|d| d.get_temp(open_key)).unwrap_or(false);
     if resp.clicked() {
         open = !open;
