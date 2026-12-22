@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(mirror(&mut ws).selection(), [body]);
     }
 
-    /// With a half missing and with both, a white capsule on each thing to mirror and a white disc on the plane.
+    /// With a half missing and with both, a white capsule on each thing to mirror, ringed blue, and on the plane, ringed purple.
     #[test]
     fn every_pick_shows_its_badge() {
         let mut ws = ready(&[]);
@@ -1040,16 +1040,18 @@ mod tests {
             let input = egui::RawInput { screen_rect, time: Some(ws.now), ..Default::default() };
             let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
             out.textures_delta.clear();
-            let white = |fill| fill == egui::Color32::WHITE;
-            let at = out.shapes.iter().filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if white(r.fill) && r.rect.size() == vec2(34.0, 24.0) => Some((true, r.rect.center())),
-                egui::Shape::Circle(c) if white(c.fill) && c.radius == 18.0 => Some((false, c.center)),
+            // Each capsule is followed by its ring.
+            let drawn = out.shapes.windows(2).filter_map(|s| match (&s[0].shape, &s[1].shape) {
+                (egui::Shape::Rect(r), egui::Shape::Rect(ring)) if r.fill == egui::Color32::WHITE && r.rect.size() == vec2(34.0, 24.0) => {
+                    Some((ring.stroke.color, r.rect.center()))
+                }
                 _ => None,
             });
-            let (drawn, badges) = (at.collect::<Vec<_>>(), ws.mirror_badges());
+            let (drawn, badges) = (drawn.collect::<Vec<_>>(), ws.mirror_badges());
             assert_eq!((drawn.len(), badges.len()), (2 + planes, 2 + planes));
-            for ((capsule, at), (pick, want)) in drawn.into_iter().zip(badges) {
-                assert!(capsule == pick.is_some() && at.distance(want) < 0.1, "{pick:?}: {at:?}, not {want:?}");
+            for ((ring, at), (pick, want)) in drawn.into_iter().zip(badges) {
+                let color = crate::theme::c(if pick.is_some() { 0x1f9bff } else { 0xa162f8 });
+                assert!(ring == color && at.distance(want) < 0.1, "{pick:?}: {ring:?} at {at:?}, not {want:?}");
             }
             ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
         }

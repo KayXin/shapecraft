@@ -9,8 +9,8 @@ use super::handle_look;
 use super::handles::{DraftRing, FILLET_ARROW_HALF, FILLET_ARROW_REACH, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
     PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, body_badge, capsule_badge, copy_pill, double_arrow, face_arrow, lead_cone,
-    lead_drop, link_pill, mirror_badge, padlock, paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box,
-    value_field,
+    lead_drop, link_pill, mirror_badge, padlock, paint_arrow, paint_span, pill, plane_badge, sketch_dimension, target_badge,
+    typed_at_start, value_box, value_field,
 };
 use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
@@ -543,9 +543,9 @@ impl Workspace {
             // A badge at the items' middle.
             if t.split { capsule_badge(&painter, c, crate::icons::Icon::SplitBody) } else { mirror_badge(&painter, c) }
         }
-        // 3D Mirror: a badge on each pick, the target badge on the plane.
+        // 3D Mirror: a badge on each pick and on the plane.
         for (pick, c) in self.mirror_badges() {
-            if pick.is_some() { mirror_badge(&painter, c) } else { target_badge(&painter, c) }
+            if pick.is_some() { mirror_badge(&painter, c) } else { plane_badge(&painter, c) }
         }
         if let Tool::Translate { from, to, aim, dots, .. } = &self.tool {
             // As observed (26.230): the items' snap points purple; the point under the pointer a bigger one; a
