@@ -192,7 +192,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             label: "Mirror",
             menu: "Transform/Mirror",
             shortcut: None,
-            help: "Mirror the selected bodies, or faces of them, across a plane (as copies by default)",
+            help: "Mirror the selected bodies, or the faces given in \"faces\", across a plane (as copies by default)",
             params: r#"{"origin": [x,y,z], "normal": [x,y,z] | "plane": {"body": id, "face": n} | {"plane": id} | {"world": "xy"|"xz"|"yz"}, "items": [ids]?, "faces": [{"body": id, "faces": [n]}]? (a whole hole, pocket or boss, mirrored within its body), "copy": true}"#,
             modifies: true,
             enabled: has_bodies_or_curves,
