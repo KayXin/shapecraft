@@ -126,24 +126,87 @@ fn near_on_screen(ctx: &PickContext, body: &Body, cursor: DVec2, px: f64) -> boo
 
 /// The nearest visible face along a ray: distance, body, face.
 fn nearest_face(ctx: &PickContext, o: DVec3, d: DVec3) -> Option<(f64, ItemId, u32)> {
-    let mut face_hit: Option<(f64, ItemId, u32)> = None;
+    let mut face_hit = None;
     for body in ctx.doc.bodies.iter().filter(|b| b.visible && ray_meets(b.mesh.bounds(), o, d)) {
-        let m = &body.mesh;
-        for (t, tri) in m.indices.as_chunks::<3>().0.iter().enumerate() {
-            let (Some(a), Some(b), Some(c)) =
-                (m.positions.get(tri[0] as usize), m.positions.get(tri[1] as usize), m.positions.get(tri[2] as usize))
-            else {
-                continue;
-            };
-            if let Some(dist) = ray_triangle(o, d, v3(*a), v3(*b), v3(*c))
-                && face_hit.is_none_or(|(bd, _, _)| dist < bd)
-                && !cut(ctx, o + d * dist)
-            {
-                face_hit = Some((dist, body.id, m.triangle_faces.get(t).copied().unwrap_or(0)));
-            }
+        for (t, tri) in body.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            nearer_face(ctx, body, t, tri, (o, d), &mut face_hit);
         }
     }
     face_hit
+}
+
+/// Keeps triangle `t` of a body in `hit` when the ray meets it before what's there.
+fn nearer_face(ctx: &PickContext, body: &Body, t: usize, tri: &[u32; 3], (o, d): (DVec3, DVec3), hit: &mut Option<(f64, ItemId, u32)>) {
+    let m = &body.mesh;
+    let (Some(a), Some(b), Some(c)) =
+        (m.positions.get(tri[0] as usize), m.positions.get(tri[1] as usize), m.positions.get(tri[2] as usize))
+    else {
+        return;
+    };
+    if let Some(dist) = ray_triangle(o, d, v3(*a), v3(*b), v3(*c))
+        && hit.is_none_or(|(bd, _, _)| dist < bd)
+        && !cut(ctx, o + d * dist)
+    {
+        *hit = Some((dist, body.id, m.triangle_faces.get(t).copied().unwrap_or(0)));
+    }
+}
+
+/// The triangles that a ray through a spot within `reach` pixels of the cursor could meet. Whether an edge or a point shows
+/// is asked for many of them at once, and going through all of a detailed model each time takes too long.
+struct NearFaces<'a>(Vec<(&'a Body, usize, &'a [u32; 3])>);
+
+/// Finds the nearest face for spots within `reach` of the cursor, one after the other: from all faces at first, and from
+/// [`NearFaces`] once it's asked for enough of them to be worth it.
+struct FacesHere<'a> {
+    cursor: DVec2,
+    reach: f64,
+    asked: usize,
+    near: Option<NearFaces<'a>>,
+}
+
+impl<'a> FacesHere<'a> {
+    fn new(cursor: DVec2, reach: f64) -> Self {
+        Self { cursor, reach, asked: 0, near: None }
+    }
+
+    fn nearest(&mut self, ctx: &PickContext<'a>, o: DVec3, d: DVec3) -> Option<(f64, ItemId, u32)> {
+        self.asked += 1;
+        if self.asked <= 6 {
+            return nearest_face(ctx, o, d);
+        }
+        self.near.get_or_insert_with(|| NearFaces::new(ctx, self.cursor, self.reach)).nearest(ctx, o, d)
+    }
+}
+
+impl<'a> NearFaces<'a> {
+    fn new(ctx: &PickContext<'a>, cursor: DVec2, reach: f64) -> Self {
+        let (lo, hi) = (cursor - (reach + 1.0), cursor + (reach + 1.0));
+        let mut near = Vec::new();
+        for body in ctx.doc.bodies.iter().filter(|b| b.visible && near_on_screen(ctx, b, cursor, reach + 1.0)) {
+            let at: Vec<Option<DVec2>> = body.mesh.positions.iter().map(|p| ctx.camera.project(v3(*p), ctx.size).map(|(s, _)| s)).collect();
+            for (t, tri) in body.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                let corner = |i: usize| at.get(tri[i] as usize).copied().flatten();
+                let apart = match (corner(0), corner(1), corner(2)) {
+                    (Some(a), Some(b), Some(c)) => a.max(b).max(c).cmplt(lo).any() || a.min(b).min(c).cmpgt(hi).any(),
+                    // One corner is behind the viewer.
+                    _ => false,
+                };
+                if !apart {
+                    near.push((body, t, tri));
+                }
+            }
+        }
+        Self(near)
+    }
+
+    /// The same as [`nearest_face`], for a ray through a spot that near the cursor.
+    fn nearest(&self, ctx: &PickContext, o: DVec3, d: DVec3) -> Option<(f64, ItemId, u32)> {
+        let mut hit = None;
+        for (body, t, tri) in &self.0 {
+            nearer_face(ctx, body, *t, tri, (o, d), &mut hit);
+        }
+        hit
+    }
 }
 
 fn cut(ctx: &PickContext, p: DVec3) -> bool {
@@ -166,6 +229,7 @@ fn nearest_edge(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -
 fn edge_under(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -> Option<(f64, Pick, DVec3)> {
     let mut edge_hit: Option<(f64, ItemId, u32, DVec3)> = None;
     let widest = EDGE_PX * ctx.slop * if ctx.slop > 1.0 { STICK } else { 1.0 };
+    let mut faces = FacesHere::new(cursor, widest);
     for body in ctx.doc.bodies.iter().filter(|b| b.visible && near_on_screen(ctx, b, cursor, widest)) {
         for (k, (line, &edge)) in body.mesh.edges.iter().zip(&body.mesh.edge_ids).enumerate() {
             if plane.is_some_and(|p| !p.contains_mesh_edge(line)) {
@@ -195,7 +259,7 @@ fn edge_under(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -> 
                 // when what's in front is one of the two faces it bounds, close by. A round wall wraps around, so its
                 // front half is "one of its faces" too for the far half of its rim: that stays hidden (s36).
                 let near = ctx.camera.world_per_pixel(ctx.size.y) * 12.0;
-                let visible = nearest_face(ctx, eo, ed).is_none_or(|(fd, fb, ff)| {
+                let visible = faces.nearest(ctx, eo, ed).is_none_or(|(fd, fb, ff)| {
                     depth <= fd + ctx.camera.distance * 0.002 || fb == body.id && own.contains(&ff) && depth - fd <= near
                 });
                 if visible {
@@ -222,12 +286,17 @@ pub fn pick_edge(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     nearest_edge(ctx, cursor, None)
 }
 
-/// Whether a point of the model shows: no face in front of it and not cut away.
-pub fn point_shows(ctx: &PickContext, p: DVec3) -> bool {
-    let Some((at, _)) = ctx.camera.project(p, ctx.size) else { return false };
-    let (o, d) = ctx.camera.ray(at, ctx.size);
-    let depth = (p - o).dot(d);
-    !cut(ctx, p) && nearest_face(ctx, o, d).is_none_or(|(fd, ..)| depth <= fd + ctx.camera.distance * 0.002)
+/// The first of these points of the model that shows: no face in front of it and not cut away. All are within `reach` pixels
+/// of the cursor.
+pub fn first_that_shows<T>(ctx: &PickContext, cursor: DVec2, reach: f64, points: impl IntoIterator<Item = (DVec3, T)>) -> Option<T> {
+    let mut faces = FacesHere::new(cursor, reach);
+    points.into_iter().find_map(|(p, what)| {
+        let (at, _) = ctx.camera.project(p, ctx.size)?;
+        let (o, d) = ctx.camera.ray(at, ctx.size);
+        let depth = (p - o).dot(d);
+        let hit = if at.distance(cursor) <= reach { faces.nearest(ctx, o, d) } else { nearest_face(ctx, o, d) };
+        (!cut(ctx, p) && hit.is_none_or(|(fd, ..)| depth <= fd + ctx.camera.distance * 0.002)).then_some(what)
+    })
 }
 
 /// What Project can copy into the active sketch: another shown sketch's curve, a body's edge or face, whatever regions,
@@ -535,6 +604,30 @@ mod tests {
 
     /// The far half of a cylinder's bottom rim is behind its own wall: a click there takes the wall (s36), while the
     /// near half of the rim still picks.
+    /// Only the triangles near the cursor are looked at when asking what shows there: the answer is the same as from all.
+    #[test]
+    fn the_faces_near_the_cursor_are_all_a_ray_there_can_meet() {
+        let doc = cylinder();
+        let size = DVec2::new(800.0, 600.0);
+        for (ortho, reach) in [(0.0, 6.0), (1.0, 14.0)] {
+            let mut camera = crate::Camera::standard(crate::StandardView::Default, DVec3::new(0.0, 0.0, 5.0), 60.0);
+            camera.ortho = ortho;
+            let ctx = PickContext::new(&doc, &camera, size);
+            let mut met = 0;
+            for i in 0..40 {
+                let cursor = DVec2::new(200.0 + f64::from(i) * 10.0, 150.0 + f64::from(i * 7 % 40) * 7.5);
+                let near = NearFaces::new(&ctx, cursor, reach);
+                for k in 0..8 {
+                    let (o, d) = camera.ray(cursor + DVec2::from_angle(f64::from(k)) * reach, size);
+                    let hit = nearest_face(&ctx, o, d);
+                    assert_eq!(near.nearest(&ctx, o, d), hit);
+                    met += usize::from(hit.is_some());
+                }
+            }
+            assert!(met > 20, "{met}");
+        }
+    }
+
     #[test]
     fn a_rim_behind_its_own_round_wall_is_hidden() {
         let doc = cylinder();

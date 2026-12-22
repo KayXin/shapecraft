@@ -40,6 +40,32 @@ pub(crate) struct FarPoint {
     pub(crate) inside: bool,
 }
 
+/// A body's edge straight onto a sketch's plane, the point on it there, and where that is on the body.
+pub(crate) type FarEdge = (SketchEntity, DVec2, DVec3);
+
+/// What a point or an edge off the plane was looked for with.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FarView {
+    cursor: Pos2,
+    camera: shapecraft_render::Camera,
+    size: DVec2,
+    section: Option<(DVec3, DVec3)>,
+    slop: f64,
+    prefer: Option<Pick>,
+    model: (u64, u64),
+}
+
+/// Sorts by the distance on screen, and what is within half a pixel of the first one there by `depth`.
+fn by_spot<T>(found: &mut [(f64, T)], depth: impl Fn(&T) -> f64) {
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut rest = found;
+    while let Some(first) = rest.first().map(|f| f.0) {
+        let (spot, more) = rest.split_at_mut(rest.partition_point(|f| f.0 <= first + 0.5).max(1));
+        spot.sort_by(|a, b| depth(&a.1).total_cmp(&depth(&b.1)));
+        rest = more;
+    }
+}
+
 impl Workspace {
     pub(super) fn sketch_plane(&self) -> Option<SketchPlane> {
         self.session.active_sketch().map(|s| s.plane)
@@ -205,7 +231,7 @@ impl Workspace {
 
     /// The point of a body off the plane that the pointer is on, there or straight onto the plane. Only what shows
     /// counts, and where many points are close together only one right under the pointer.
-    fn far_point_snap(&self, plane: &SketchPlane, cursor: Pos2, reach: f64) -> Option<FarPoint> {
+    fn find_far_point(&self, plane: &SketchPlane, cursor: Pos2, reach: f64) -> Option<FarPoint> {
         const CROWD: usize = 8;
         let square = self.square_to(plane);
         let near = |p: DVec3| self.to_screen(p).map_or(f64::INFINITY, |s| f64::from(s.distance(cursor)));
@@ -220,10 +246,7 @@ impl Workspace {
             .collect();
         // The nearest one, of those at one spot the one nearest the plane.
         let depth = |f: &FarPoint| (f.at - plane.origin).dot(plane.normal()).abs();
-        found.sort_by(|a, b| {
-            let level = if (a.0 - b.0).abs() < 0.5 { std::cmp::Ordering::Equal } else { a.0.total_cmp(&b.0) };
-            level.then(depth(&a.1).total_cmp(&depth(&b.1)))
-        });
+        by_spot(&mut found, |f| depth(f));
         let mut spots: Vec<DVec2> = Vec::new();
         for (_, f) in &found {
             if !spots.iter().any(|q| q.distance(f.p) < 1e-6) {
@@ -238,11 +261,15 @@ impl Workspace {
         }
         let doc = self.pick_doc();
         let ctx = self.pick_context(&doc);
-        found.into_iter().take(12).map(|(_, f)| f).find(|f| f.inside || shapecraft_render::point_shows(&ctx, f.at))
+        // Up to a body's own middle, which counts though it's inside.
+        let inside = found.iter().take(12).position(|(_, f)| f.inside);
+        let ahead = found.iter().take(inside.unwrap_or(12)).map(|&(_, f)| (f.at, f));
+        shapecraft_render::first_that_shows(&ctx, self.local(cursor), reach, ahead)
+            .or_else(|| inside.and_then(|i| found.get(i)).map(|&(_, f)| f))
     }
 
     /// The body edge off the plane under the pointer, in a view straight at the plane: the edge there, and the point on it.
-    fn far_edge_snap(&self, plane: &SketchPlane, cursor: Pos2) -> Option<(SketchEntity, DVec2, DVec3)> {
+    fn find_far_edge(&self, plane: &SketchPlane, cursor: Pos2) -> Option<FarEdge> {
         if !self.square_to(plane) {
             return None;
         }
@@ -250,12 +277,57 @@ impl Workspace {
         let (pick, at) = shapecraft_render::pick_edge(&self.pick_context(&doc), self.local(cursor))?;
         let Pick::Edge { body, edge } = pick else { return None };
         let body = self.session.doc.body(body).filter(|b| !b.is_mesh())?;
-        let shapecraft_doc::Element::BodyEdge { shape, .. } = shapecraft_engine::links::edge_onto(&self.session, body, edge, plane)? else {
-            return None;
-        };
-        let curve = shape.entity();
+        // Asking the kernel for an edge's curve can take a while, and the pointer stays on one for many frames.
+        let key = self.plane_snap_key(plane);
+        let mut kept = self.plane_far_edges.borrow_mut();
+        if kept.0 != key {
+            *kept = (key, Default::default());
+        }
+        let curve =
+            kept.1.entry((body.id, edge)).or_insert_with(|| match shapecraft_engine::links::edge_onto(&self.session, body, edge, plane)? {
+                shapecraft_doc::Element::BodyEdge { shape, .. } => Some(shape.entity()),
+                _ => None,
+            });
+        let curve = curve.clone()?;
         let p = nearest_on(&curve, plane.to_local(at))?;
         Some((curve, p, at))
+    }
+
+    /// What was found off the plane for this pointer and view: a frame asks for it several times.
+    fn far_here<T: Clone>(
+        &self,
+        plane: &SketchPlane,
+        cursor: Pos2,
+        kept: &std::cell::RefCell<Option<(FarView, Option<T>)>>,
+        find: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let doc = self.pick_doc();
+        let ctx = self.pick_context(&doc);
+        let view = FarView {
+            cursor,
+            camera: self.camera,
+            size: ctx.size,
+            section: ctx.section,
+            slop: ctx.slop,
+            prefer: ctx.prefer,
+            model: (self.session.revision, self.plane_snap_key(plane)),
+        };
+        if let Some((was, found)) = kept.borrow().as_ref()
+            && *was == view
+        {
+            return found.clone();
+        }
+        let found = find();
+        *kept.borrow_mut() = Some((view, found.clone()));
+        found
+    }
+
+    fn far_point_snap(&self, plane: &SketchPlane, cursor: Pos2, reach: f64) -> Option<FarPoint> {
+        self.far_here(plane, cursor, &self.far_point_here, || self.find_far_point(plane, cursor, reach))
+    }
+
+    fn far_edge_snap(&self, plane: &SketchPlane, cursor: Pos2) -> Option<FarEdge> {
+        self.far_here(plane, cursor, &self.far_edge_here, || self.find_far_edge(plane, cursor))
     }
 
     fn other_sketches(&self) -> impl Iterator<Item = &shapecraft_doc::Sketch> {
@@ -1593,4 +1665,17 @@ mod turn_to_plane_tests {
 /// The shortest decimal that rounds to `v` in single precision, as a double: 10.3_f32 gives 10.3, not 10.3000004.
 fn exact(v: f32) -> f64 {
     v.to_string().parse().unwrap_or(v as f64)
+}
+
+#[cfg(test)]
+mod by_spot_tests {
+    /// Many points a hair apart, as on a detailed model: no one order fits "within half a pixel" for all of them at once.
+    #[test]
+    fn a_crowd_of_near_points_can_be_ordered() {
+        let mut found: Vec<(f64, u32)> = (0..500u32).map(|i| (f64::from(i * 7919 % 500) * 0.02, i * 31 % 97)).collect();
+        super::by_spot(&mut found, |d| f64::from(*d));
+        assert!(found.windows(2).all(|w| w[0].0 <= w[1].0 + 0.5));
+        let first = found.iter().filter(|f| f.0 <= 0.5).count();
+        assert!(found[..first].windows(2).all(|w| w[0].1 <= w[1].1));
+    }
 }

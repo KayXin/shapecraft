@@ -331,6 +331,9 @@ pub struct Workspace {
     plane_sketch_curves: viewport::KeptCurves,
     /// The bodies' key points off it, likewise ([`Workspace::body_points_off`]).
     plane_far_points: viewport::KeptFarPoints,
+    plane_far_edges: viewport::KeptFarEdges,
+    far_point_here: viewport::FarHere<viewport::FarPoint>,
+    far_edge_here: viewport::FarHere<viewport::FarEdge>,
     /// The snap points of the faces Align last asked about, with what they were found for
     /// ([`Workspace::align_face_dots`]).
     align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
@@ -1039,6 +1042,9 @@ impl Workspace {
             plane_sketch_points: Default::default(),
             plane_sketch_curves: Default::default(),
             plane_far_points: Default::default(),
+            plane_far_edges: Default::default(),
+            far_point_here: Default::default(),
+            far_edge_here: Default::default(),
             align_dots: Default::default(),
             align_hover: None,
             align_snaps: None,
