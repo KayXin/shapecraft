@@ -261,7 +261,7 @@ impl Workspace {
                 }
                 self.hover = if tile.is_none() {
                     let s = &self.session;
-                    self.pick_at(c)
+                    self.mirror_pick_at(c)
                         .map(|(p, _)| p)
                         .filter(|p| matches!(p, Pick::Body { .. } | Pick::Face { .. }) || MirrorPlane::of(s, *p).is_some())
                 } else {

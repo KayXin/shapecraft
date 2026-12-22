@@ -5,7 +5,7 @@ use glam::DVec3;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, Tool, badge_spot};
+use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, MirrorPlane, Tool, badge_spot};
 
 impl Workspace {
     /// 3D Mirror's badges on screen, one per pick and then the plane's (None), each where its pick was clicked. While a
@@ -41,7 +41,22 @@ impl Workspace {
             let at = self.plane_tiles().get(i)?.0.intersect_ray(o, d)?;
             return Some((MirrorHit::World(i), at));
         }
-        self.pick_at(c).map(|(p, at)| (MirrorHit::Pick(p), at))
+        self.mirror_pick_at(c).map(|(p, at)| (MirrorHit::Pick(p), at))
+    }
+
+    /// The pick under `c`. The face behind a sketch's region, or a curve or point of it that can't be the plane.
+    pub(super) fn mirror_pick_at(&self, c: Pos2) -> Option<(Pick, DVec3)> {
+        let hit = self.pick_at(c)?;
+        if hit.0.sketch().is_none() || MirrorPlane::of(&self.session, hit.0).is_some() {
+            return Some(hit);
+        }
+        let (body, face) = self.face_under(c)?;
+        let face = Pick::Face { body, face };
+        let (_, far) = self.hits_through(c).into_iter().find(|(p, _)| *p == face)?;
+        let (o, d) = self.camera.ray(self.local(c), self.size());
+        // A mesh has no faces to pick: it's picked whole, as where nothing is drawn on it.
+        let mesh = self.session.doc.body(body).is_some_and(|b| b.is_mesh());
+        Some((if mesh { Pick::Body { body } } else { face }, o + d * far))
     }
 
     /// A click while 3D Mirror runs: a badge lets go of its pick before anything under it is picked.
@@ -677,6 +692,92 @@ mod tests {
             ws.update_hover();
             assert_eq!(ws.hover, want);
         }
+    }
+
+    /// A circle and a straight line drawn on the block's top: a point in the circle, on it, and on the line.
+    fn drawn_on_top() -> (Workspace, [DVec3; 3]) {
+        let mut ws = ready(&[
+            ("sketch", json!({ "origin": [0, 0, 10], "normal": [0, 0, 1], "x_dir": [1, 0, 0] })),
+            ("circle", json!({ "center": [10, 10], "radius": 3 })),
+            ("line", json!({ "a": [6, 6], "b": [6, 14] })),
+        ]);
+        ws.start_tool(ToolKind::Mirror);
+        let spots = [TOP, DVec3::new(13.0, 10.0, 10.0), DVec3::new(6.0, 10.0, 10.0)];
+        let hits = spots.map(|p| ws.pick_at(ws.to_screen(p).unwrap()).unwrap().0);
+        assert!(matches!(hits, [Pick::Region { .. }, Pick::SketchEntity { .. }, Pick::SketchEntity { .. }]), "{hits:?}");
+        (ws, spots)
+    }
+
+    /// The block's top face, found where nothing is drawn on it.
+    fn top(ws: &Workspace) -> Pick {
+        face_at(ws, DVec3::new(14.0, 6.0, 10.0))
+    }
+
+    #[test]
+    fn a_click_on_a_sketch_on_a_face_picks_the_face() {
+        for k in [0, 1] {
+            let (mut ws, spots) = drawn_on_top();
+            let top = top(&ws);
+            click(&mut ws, spots[k]);
+            assert_eq!(mirror(&mut ws).selection(), [top], "spot {k}");
+            let at = mirror(&mut ws).picks[0].1;
+            assert!(at.distance(spots[k]) < 1e-3, "its badge is where it was clicked: {at}");
+        }
+    }
+
+    #[test]
+    fn a_face_seen_through_a_sketch_above_it_has_its_badge_on_it() {
+        let mut ws = ready(&[
+            ("sketch", json!({ "origin": [0, 0, 12], "normal": [0, 0, 1], "x_dir": [1, 0, 0] })),
+            ("circle", json!({ "center": [10, 10], "radius": 3 })),
+        ]);
+        ws.start_tool(ToolKind::Mirror);
+        let c = ws.to_screen(DVec3::new(10.0, 10.0, 12.0)).unwrap();
+        let through = ws.pick_at(c).unwrap();
+        assert!(matches!(through.0, Pick::Region { .. }) && through.1.z > 11.9, "{through:?}");
+        ws.click_at(c, false);
+        let (top, picks) = (top(&ws), mirror(&mut ws).picks.clone());
+        assert!(matches!(picks[..], [(p, at)] if p == top && (at.z - 10.0).abs() < 1e-3), "{picks:?}");
+    }
+
+    #[test]
+    fn a_click_on_a_sketch_on_a_mesh_picks_the_mesh() {
+        let (mut ws, spots) = drawn_on_top();
+        let facets = shapecraft_doc::Facets::new(vec![DVec3::ZERO, DVec3::X, DVec3::Y], &[0, 1, 2]);
+        assert!(facets.is_some());
+        ws.session.doc.bodies[0].facets = facets.map(Arc::new);
+        let mesh = block(&ws);
+        click(&mut ws, spots[0]);
+        assert_eq!(mirror(&mut ws).selection(), [mesh]);
+    }
+
+    #[test]
+    fn a_double_click_on_a_sketch_on_a_face_takes_the_body() {
+        for k in [0, 1] {
+            let (mut ws, spots) = drawn_on_top();
+            double(&mut ws, spots[k]);
+            let block = block(&ws);
+            assert_eq!(mirror(&mut ws).selection(), [block], "spot {k}");
+        }
+    }
+
+    #[test]
+    fn a_face_lights_up_under_a_sketch_on_it() {
+        let (mut ws, spots) = drawn_on_top();
+        let (top, line) = (top(&ws), ws.pick_at(ws.to_screen(spots[2]).unwrap()).unwrap().0);
+        for (p, want) in spots.into_iter().zip([top, top, line]) {
+            ws.cursor = ws.to_screen(p);
+            ws.update_hover();
+            assert_eq!(ws.hover, Some(want));
+        }
+    }
+
+    #[test]
+    fn a_straight_line_on_a_face_is_the_plane() {
+        let (mut ws, spots) = drawn_on_top();
+        click(&mut ws, spots[2]);
+        assert!(matches!(plane(&mut ws), Some(MirrorPlane::Line { .. })), "{:?}", ws.tool);
+        assert!(mirror(&mut ws).picks.is_empty());
     }
 
     #[test]
