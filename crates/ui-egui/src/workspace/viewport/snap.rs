@@ -83,7 +83,7 @@ impl Workspace {
 
     /// The other shown sketches' ends, middles and centers, straight onto a sketch plane (#201), kept while nothing
     /// changes. A drawing's worth of them is cut short.
-    pub(super) fn sketch_points_on(&self, plane: &SketchPlane) -> Arc<Vec<(DVec2, &'static str)>> {
+    pub(super) fn sketch_points_on(&self, plane: &SketchPlane) -> Arc<Vec<PlanePoint>> {
         use std::hash::{Hash, Hasher};
         const MOST: usize = 5000;
         let doc = &self.session.doc;
@@ -106,9 +106,9 @@ impl Workspace {
             .flat_map(|s| {
                 let own = s.entities.iter().filter(|e| !matches!(e, SketchEntity::Text { .. })).flat_map(named_key_points);
                 let middles = shapecraft_doc::rectangle_centers(&s.entities).into_iter().map(|p| (p, "Sketch Center"));
-                own.chain(middles).map(|(p, name)| (plane.to_local(s.plane.to_world(p)), name))
+                own.chain(middles).map(|(p, name)| (plane.to_local(s.plane.to_world(p)), name, name == "Endpoint"))
             })
-            .filter(|(p, _)| p.is_finite())
+            .filter(|(p, ..)| p.is_finite())
             .take(MOST)
             .collect::<Vec<_>>();
         let points = Arc::new(points);
@@ -250,7 +250,7 @@ impl Workspace {
             names.push(n);
         }
         if self.tool.is_sketch_tool() || dragged.is_some() {
-            for &(p, n) in self.sketch_points_on(&plane).iter() {
+            for &(p, n, _) in self.sketch_points_on(&plane).iter() {
                 keys.push(p);
                 names.push(n);
             }
