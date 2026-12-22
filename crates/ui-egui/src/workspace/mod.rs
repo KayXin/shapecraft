@@ -448,6 +448,8 @@ pub struct Workspace {
     /// open, with what's typed to narrow it.
     pub(crate) text_font: Option<String>,
     pub(crate) font_list: Option<String>,
+    /// Where the Add Text card was dragged to (its top left).
+    pub(crate) text_card: Option<Pos2>,
     /// What the last frame showed, for the control channel's ui.state (parity checks): the banner's text, the left
     /// column's labels top to bottom (with their sub-labels), and the bottom row's buttons.
     pub(crate) seen_banner: String,
@@ -1085,6 +1087,7 @@ impl Workspace {
             cut_base: None,
             text_font: None,
             font_list: None,
+            text_card: None,
             seen_banner: String::new(),
             seen_column: Vec::new(),
             press_label: None,
