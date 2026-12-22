@@ -1874,6 +1874,38 @@ fn shell_thicker_than_the_fillets() {
     }
 }
 
+/// #190: opened faces whose neighbours can't be stretched past the opening: a filleted or chamfered rim, a flat side
+/// between two round ends. The wall is as thick as asked everywhere else, and too thick a wall is still refused.
+#[test]
+fn shell_opened_at_a_rounded_or_chamfered_rim() {
+    let kk = k();
+    let facing = |s: &Shape, n: DVec3| {
+        (0..kk.face_count(s).unwrap()).find(|&j| kk.face_plane(s, j).unwrap().is_some_and(|p| p.normal.dot(n) > 0.99)).unwrap()
+    };
+    let volume = |s: &Shape| kk.mass_props(s).unwrap().volume;
+    let b = kk.make_box(DVec3::ZERO, DVec3::new(40.0, 30.0, 20.0)).unwrap();
+    let filleted = kk.fillet_all_edges(&b, 3.0).unwrap();
+    let every: Vec<u32> = (0..kk.edge_count(&b).unwrap()).collect();
+    let chamfered = kk.chamfer_edges(&b, &every, 1.5).unwrap();
+    for round in [false, true] {
+        // The hollow is the rounded box 2 inside, 36 × 26 × 16 with 1 mm edges, opened by its flat top, 34 × 24, 2 up.
+        let s = kk.shell_corners(&filleted, &[facing(&filleted, DVec3::Z)], 2.0, round).unwrap();
+        let inside = kk.fillet_all_edges(&kk.make_box(DVec3::ZERO, DVec3::new(36.0, 26.0, 16.0)).unwrap(), 1.0).unwrap();
+        let want = volume(&filleted) - volume(&inside) - 34.0 * 24.0 * 2.0;
+        assert!((volume(&s) - want).abs() < 1e-2, "{} {want}", volume(&s));
+        for t in [1.0, 2.0] {
+            let s = kk.shell_corners(&chamfered, &[facing(&chamfered, DVec3::Z)], t, round).unwrap();
+            // Closed, it keeps the lid as well.
+            let closed = kk.shell_corners(&chamfered, &[], t, round).unwrap();
+            let (open, closed) = (volume(&s), volume(&closed));
+            assert!(open < closed && open > volume(&chamfered) * 0.1, "{t}: {open} {closed}");
+        }
+        for t in [10.0, 25.0] {
+            assert!(kk.shell_corners(&filleted, &[], t, round).is_err() && kk.shell_corners(&chamfered, &[], t, round).is_err(), "{t}");
+        }
+    }
+}
+
 #[test]
 fn a_union_a_hair_off_the_top_leaves_no_seam() {
     // A block put on a box's side with its top snapped to the box's top through single-precision points: 4e-7 high.
