@@ -4204,6 +4204,7 @@ msgstr ""
 msgid "Mirror"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Mirror Plane"
 msgstr ""
@@ -6581,6 +6582,10 @@ msgstr ""
 msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr ""
+
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
 msgstr ""
@@ -8213,6 +8218,10 @@ msgid "Title Block"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr ""
@@ -9195,6 +9204,10 @@ msgstr ""
 
 #: crates/ui-egui/src/control.rs
 msgid "the app closed"
+msgstr ""
+
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs

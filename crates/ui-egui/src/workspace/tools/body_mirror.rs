@@ -253,6 +253,15 @@ impl BodyMirrorTool {
         });
     }
 
+    /// What the plane is called on the card.
+    pub fn plane_noun(&self) -> Option<&'static str> {
+        self.plane.map(|(p, _)| match p {
+            MirrorPlane::World(_) | MirrorPlane::Plane(_) => "plane",
+            MirrorPlane::Face { .. } => "face",
+            MirrorPlane::Line { .. } => "line",
+        })
+    }
+
     /// What is mirrored, as picks for the selection.
     pub fn selection(&self) -> Vec<Pick> {
         self.picks.iter().map(|(p, _)| *p).collect()

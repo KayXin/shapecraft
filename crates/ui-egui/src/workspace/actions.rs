@@ -200,7 +200,10 @@ impl Workspace {
                     }
                 }
                 Tool::RotateAxis(t) => t.copy = !t.copy,
-                Tool::BodyMirror(t) => t.keep = !t.keep,
+                Tool::BodyMirror(t) => {
+                    let t = tools::BodyMirrorTool { keep: !t.keep, ..t.clone() };
+                    self.set_mirror(t);
+                }
                 Tool::Boolean(t) => t.next_keep(),
                 Tool::Onto(t) if !t.project => {
                     let t = tools::OntoTool { flip: !t.flip, ..t.clone() };

@@ -10,7 +10,7 @@ use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool, TurnField};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, MirrorField, ThreadTool, Tool, TurnField};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -66,7 +66,7 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
-/// How many To Rotate chips sit side by side, and how far below one another their lines are.
+/// How many chips of a [`Row::Chips`] sit side by side, and how far below one another their lines are.
 const CHIPS_A_LINE: usize = 3;
 const CHIP_LINE: f32 = 20.0;
 /// A heading between two panels of settings.
@@ -179,9 +179,9 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// A pick row with nothing in it says what to pick.
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
-/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
-/// options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`], [`circular_rows`]),
-/// Rotate Around Axis too ([`rotate_rows`]). `None` for other tools.
+/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirroring curves and Translate carry the
+/// switch their options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`],
+/// [`circular_rows`]), Rotate Around Axis and Mirror too ([`rotate_rows`], [`mirror_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -209,7 +209,7 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
         Tool::Mirror(t) if !t.split && ws.session.active_sketch.is_none() => {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
-        Tool::BodyMirror(t) => ("Mirror", vec![Row::Switch("Keep Original", "option", t.keep)]),
+        Tool::BodyMirror(t) => ("Mirror", mirror_rows(t.selection(), t.plane_noun(), t.keep, "option")),
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
         Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",
@@ -245,6 +245,15 @@ fn rotate_rows(picks: Vec<Pick>, axis: Option<&'static str>, angle: f64, expr: O
         Row::Picks("Axis", axis.unwrap_or("axis"), usize::from(axis.is_some())),
         Row::Number("Angle", "angle", FieldKind::Angle, angle, expr),
         Row::Switch("Copy", "copy", copy),
+    ]
+}
+
+/// The settings of Mirror: what is mirrored, what the plane is and Keep Original, whose switch has this key.
+fn mirror_rows(picks: Vec<Pick>, plane: Option<&'static str>, keep: bool, key: &'static str) -> Vec<Row> {
+    vec![
+        Row::Chips("To Mirror", step_picks::turned_order(picks)),
+        Row::Picks("Mirror Plane", plane.unwrap_or("plane"), usize::from(plane.is_some())),
+        Row::Switch("Keep Original", key, keep),
     ]
 }
 
@@ -344,7 +353,8 @@ fn nothing_picked(label: &str) -> &'static str {
         "Guides" => "Select edges or curves...",
         "Guide Curves" => "Select sketch edges...",
         "Path" => "Select edges or curves...",
-        "To Object" => "Select a face or a plane...",
+        "To Object" | "Mirror Plane" => "Select a face or a plane...",
+        "To Mirror" => "Select bodies or faces...",
         "Union With" | "Intersect With" | "Subtract From" => "Select bodies...",
         _ => "Select...",
     }
@@ -1342,6 +1352,14 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Why nothing comes of the picks, in a red bar over the settings.
     let error: Option<String> = match &source {
         Source::Feature(_) => ws.preview.as_ref().and_then(|p| p.error.clone()),
+        // Mirror's waits, as its message does, for a second click that may take the whole body.
+        Source::Options => {
+            if let Tool::BodyMirror(t) = &ws.tool {
+                t.refused.clone()
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
@@ -1386,6 +1404,15 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Whether its clicks pick what turns (the To Rotate row's dot beats) or the axis (the Axis row's does).
     let rotate_turned = match &ws.tool {
         Tool::RotateAxis(t) if matches!(source, Source::Options) => Some(t.picking_turned || t.about.is_some() || !t.has_picks()),
+        _ => None,
+    };
+    // The running Mirror: a × on a To Mirror chip (its pick) or on the Mirror Plane chip (None).
+    let mut mirror_off: Option<Option<Pick>> = None;
+    // Its row clicked.
+    let mut mirror_row: Option<MirrorField> = None;
+    // The row its clicks pick for (None: either).
+    let mirror_field = match &ws.tool {
+        Tool::BodyMirror(t) if matches!(source, Source::Options) => Some(t.field),
         _ => None,
     };
     egui::Area::new(ui.scope_id().with("step-card")).fixed_pos(card.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
@@ -1530,6 +1557,16 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), pos2(rx - 6.0, y + 48.0)) {
                             rotate_row = Some(false);
                         }
+                    } else if let Some(field) = mirror_field {
+                        let dot = pos2(rx - 6.0, y + 48.0);
+                        if field == Some(MirrorField::Items) {
+                            steady_dot(&p, dot);
+                        } else {
+                            beating_dot(ui, &p, dot);
+                        }
+                        if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), dot) {
+                            mirror_row = Some(MirrorField::Plane);
+                        }
                     } else if matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_)) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 6.5, Tokens::accent().gamma_multiply(0.3));
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
@@ -1589,7 +1626,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         (None, false) => *count,
                     };
                     if count == 0 && (slot.is_some() || matches!(source, Source::Feature(_) | Source::Tool(_) | Source::Options)) {
-                        p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
+                        // A saved mirror's plane may be one that is no item, with nothing to select for it.
+                        let hint = if slot.is_some() && *label == "Mirror Plane" { "Select..." } else { nothing_picked(label) };
+                        p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(hint), theme::body(11.5), Tokens::text_dim());
                         y += h;
                         continue;
                     }
@@ -1644,6 +1683,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                                 (Some(i), _) => cut_clear = Some(i),
                                 (None, Some((i, slot))) => slot_drop = Some((i, slot, which)),
                                 _ if rotate_axis.is_some() => rotate_off = Some(None),
+                                _ if mirror_field.is_some() => mirror_off = Some(None),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
                                 _ if matches!(source, Source::Tool(_)) && *label == "To Object" => tool_to = Some(false),
                                 _ if own && which != usize::MAX => own_drop = Some((*label, which)),
@@ -1683,13 +1723,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         }
                     } else {
                         let dot = pos2(rx - 6.0, y + 48.0);
-                        match rotate_turned {
+                        match rotate_turned.or(mirror_field.map(|f| f != Some(MirrorField::Plane))) {
                             Some(true) => beating_dot(ui, &p, dot),
                             Some(false) => steady_dot(&p, dot),
                             None => {}
                         }
                         if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), dot) {
-                            rotate_row = Some(true);
+                            if mirror_field.is_some() {
+                                mirror_row = Some(MirrorField::Items);
+                            } else {
+                                rotate_row = Some(true);
+                            }
                         }
                     }
                     if chips.is_empty() {
@@ -1715,6 +1759,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if ui.interact(off, ui.scope_id().with(("chips-clear", n, k)), Sense::click()).clicked() {
                             match slot {
                                 Some((i, s)) => turned_drop = Some((i, s, *pick)),
+                                None if mirror_field.is_some() => mirror_off = Some(Some(*pick)),
                                 None => rotate_off = Some(Some(*pick)),
                             }
                         }
@@ -2053,6 +2098,12 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some(turned) = rotate_row {
         rotate_row_click(ws, turned);
     }
+    if let Some(pick) = mirror_off {
+        mirror_drop(ws, pick);
+    }
+    if let Some(field) = mirror_row {
+        mirror_row_click(ws, field);
+    }
     if center_click {
         toggle_center_picking(ws);
     }
@@ -2178,6 +2229,22 @@ fn rotate_drop(ws: &mut Workspace, pick: Option<Pick>) {
     ws.live_step = None;
     ws.predicted = false;
     ws.preview = None;
+}
+
+/// The × on a running Mirror card's chips lets go of that pick, or of the plane (`None`), as its badge does.
+fn mirror_drop(ws: &mut Workspace, pick: Option<Pick>) {
+    let Tool::BodyMirror(t) = &ws.tool else { return };
+    let mut t = t.clone();
+    t.let_go(pick);
+    ws.set_mirror(t);
+}
+
+/// A click on a running Mirror card's row has canvas clicks pick for that one only, or for either again when they
+/// already do.
+fn mirror_row_click(ws: &mut Workspace, field: MirrorField) {
+    if let Tool::BodyMirror(t) = &mut ws.tool {
+        t.field = (t.field != Some(field)).then_some(field);
+    }
 }
 
 /// Whether step `i` is a Rotate Around Axis one with its tool up on the canvas.
@@ -3642,6 +3709,8 @@ mod cut_tests {
     use shapecraft_doc::ItemId;
     use std::sync::Arc;
 
+    use super::super::tools::{BodyMirrorTool, MirrorPlane};
+
     /// #89: a fillet's Edge ▸ Edit... rolls the model back to before the fillet with its edge picked; another edge
     /// added and Done rebuild the fillet on both, as one step that a single undo takes back. Escape changes nothing.
     #[test]
@@ -5044,6 +5113,251 @@ mod cut_tests {
         rotate_row_click(&mut ws, true);
         rotate_row_click(&mut ws, false);
         assert!(!rotating(&mut ws).picking_turned);
+    }
+
+    /// Two blocks 10 high on XY with Mirror started on the first one whole and two faces of the second; its card open.
+    fn mirror_scene() -> Workspace {
+        use shapecraft_doc::Pick;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror card");
+        for x in [10.0, 30.0] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0.0], "opposite": [x + 10.0, 10.0]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+        }
+        let (whole, body) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        s.selection = vec![Pick::Body { body: whole }, Pick::Face { body, face: 0 }, Pick::Face { body, face: 1 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    fn mirroring(ws: &mut Workspace) -> &mut BodyMirrorTool {
+        match &mut ws.tool {
+            Tool::BodyMirror(t) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn across(plane: MirrorPlane) -> Option<(MirrorPlane, glam::DVec3)> {
+        Some((plane, glam::DVec3::ZERO))
+    }
+
+    /// Mirror with only the first block picked, across YZ.
+    fn block_mirrored() -> Workspace {
+        let mut ws = mirror_scene();
+        let t = mirroring(&mut ws);
+        t.picks.truncate(1);
+        t.plane = across(MirrorPlane::World(0));
+        ws.session.selection.truncate(1);
+        ws
+    }
+
+    /// One frame, `after` seconds after the last, with these events; what it drew.
+    fn drawn(ctx: &egui::Context, ws: &mut Workspace, after: f64, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0)));
+        let input = egui::RawInput { screen_rect, time: Some(ws.now + after), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    /// The texts in these shapes, each with its middle.
+    fn texts(shapes: &[egui::Shape]) -> Vec<(&str, egui::Pos2)> {
+        shapes
+            .iter()
+            .filter_map(|s| if let egui::Shape::Text(t) = s { Some((t.galley.text(), t.visual_bounding_rect().center())) } else { None })
+            .collect()
+    }
+
+    fn click_spot(ws: &mut Workspace, at: egui::Pos2) {
+        let ctx = egui::Context::default();
+        drawn(&ctx, ws, 0.0, vec![]);
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            drawn(&ctx, ws, 0.01, vec![event]);
+        }
+    }
+
+    /// Clicks the `nth` of these texts on screen.
+    fn click_text(ws: &mut Workspace, text: &str, nth: usize) {
+        let ctx = egui::Context::default();
+        drawn(&ctx, ws, 0.0, vec![]);
+        let shapes = drawn(&ctx, ws, 0.0, vec![]);
+        click_spot(ws, texts(&shapes).into_iter().filter(|(t, _)| *t == text).nth(nth).expect(text).1);
+    }
+
+    #[test]
+    fn the_mirror_card_lists_each_pick_the_plane_and_keep_original() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let (title, rows) = options_card(&ws).expect("a card");
+        assert_eq!((title, rows.len()), ("Mirror", 3));
+        let Row::Chips("To Mirror", picks) = &rows[0] else { panic!("not To Mirror") };
+        assert_eq!(picks.iter().map(step_picks::turned_kind).collect::<Vec<_>>(), [0, 0, 2], "two faces and a body");
+        assert!(matches!(rows[1], Row::Picks("Mirror Plane", "plane", 1)));
+        assert!(matches!(rows[2], Row::Switch("Keep Original", "option", true)));
+    }
+
+    #[test]
+    fn the_mirror_cards_plane_chip_says_what_was_picked() {
+        let mut ws = mirror_scene();
+        let id = ItemId(1);
+        let line = MirrorPlane::Line { sketch: id, entity: 0, origin: glam::DVec3::ZERO, normal: glam::DVec3::X };
+        let face = MirrorPlane::Face { body: id, face: 0 };
+        for (plane, noun) in [(MirrorPlane::World(2), "plane"), (MirrorPlane::Plane(id), "plane"), (face, "face"), (line, "line")] {
+            mirroring(&mut ws).plane = across(plane);
+            let (_, rows) = options_card(&ws).unwrap();
+            assert!(matches!(rows[1], Row::Picks("Mirror Plane", n, 1) if n == noun), "{plane:?}");
+        }
+    }
+
+    #[test]
+    fn the_mirror_card_opens_with_nothing_picked() {
+        let mut ws = mirror_scene();
+        ws.tool = Tool::Idle;
+        ws.session.selection.clear();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert!(has_options_card(&ws));
+        let ctx = egui::Context::default();
+        for card in [None, Some(egui::pos2(0.0, 0.0))] {
+            ws.options_menu = card;
+            drawn(&ctx, &mut ws, 0.0, vec![]);
+            assert_eq!(ws.seen_column.iter().filter(|l| *l == "Mirror").count(), 1, "its button, with the options icon");
+        }
+        let shapes = drawn(&ctx, &mut ws, 0.0, vec![]);
+        for hint in ["Select bodies or faces...", "Select a face or a plane..."] {
+            assert!(texts(&shapes).iter().any(|(t, _)| *t == hint), "{hint}");
+        }
+        assert_eq!(nothing_picked("To Mirror"), "Select bodies or faces...");
+        assert_eq!(nothing_picked("Mirror Plane"), "Select a face or a plane...");
+    }
+
+    #[test]
+    fn a_chip_closed_on_the_mirror_card_lets_go_of_that_pick() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let picks = mirroring(&mut ws).selection();
+        // The chips' order: the two faces, the body, then the plane.
+        click_text(&mut ws, "×", 1);
+        assert_eq!(mirroring(&mut ws).selection(), [picks[0], picks[1]]);
+        assert_eq!(ws.session.selection, [picks[0], picks[1]]);
+        assert!(mirroring(&mut ws).plane.is_some());
+        click_text(&mut ws, "×", 2);
+        assert!(mirroring(&mut ws).plane.is_none());
+        assert_eq!(mirroring(&mut ws).selection(), [picks[0], picks[1]]);
+    }
+
+    #[test]
+    fn a_row_of_the_mirror_card_chooses_what_clicks_pick() {
+        let mut ws = mirror_scene();
+        for (row, want) in [
+            ("To Mirror", Some(MirrorField::Items)),
+            ("To Mirror", None),
+            ("Mirror Plane", Some(MirrorField::Plane)),
+            ("To Mirror", Some(MirrorField::Items)),
+            ("Mirror Plane", Some(MirrorField::Plane)),
+            ("Mirror Plane", None),
+        ] {
+            click_text(&mut ws, row, 0);
+            assert_eq!(mirroring(&mut ws).field, want, "{row}");
+        }
+    }
+
+    /// The dot of the row that isn't chosen is steady; any other beats.
+    #[test]
+    fn the_mirror_cards_dots_beat_for_what_clicks_pick() {
+        let mut ws = mirror_scene();
+        let ctx = egui::Context::default();
+        drawn(&ctx, &mut ws, 1.0, vec![]);
+        for (field, steady) in
+            [(None, None), (Some(MirrorField::Items), Some("Mirror Plane")), (Some(MirrorField::Plane), Some("To Mirror"))]
+        {
+            mirroring(&mut ws).field = field;
+            let shapes = drawn(&ctx, &mut ws, 0.07, vec![]);
+            let still: Vec<f32> = shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Circle(c) = s { Some(c) } else { None })
+                .filter(|c| c.radius == 6.5)
+                .map(|c| c.center.y)
+                .collect();
+            let rows: Vec<f32> = steady.iter().map(|row| texts(&shapes).iter().find(|(t, _)| t == row).unwrap().1.y + 30.0).collect();
+            assert_eq!(still.len(), rows.len(), "{field:?}");
+            assert!(still.iter().zip(&rows).all(|(a, b)| (a - b).abs() < 3.0), "{field:?}: {still:?}, not {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_row_of_the_mirror_card_lasts_until_the_tool_ends() {
+        let mut ws = block_mirrored();
+        // The squares clear of the toolbar.
+        ws.camera.target = glam::DVec3::ZERO;
+        click_text(&mut ws, "Mirror Plane", 0);
+        for i in [1, 2] {
+            let square = ws.mirror_tile_spot(i).unwrap();
+            click_spot(&mut ws, square);
+            let t = mirroring(&mut ws);
+            assert_eq!((t.field, t.plane.map(|p| p.0)), (Some(MirrorField::Plane), Some(MirrorPlane::World(i))));
+        }
+        drawn(&egui::Context::default(), &mut ws, 0.1, vec![]);
+        ws.press_done();
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert_eq!(mirroring(&mut ws).field, None);
+    }
+
+    #[test]
+    fn keep_original_changes_the_preview() {
+        let mut ws = block_mirrored();
+        drawn(&egui::Context::default(), &mut ws, 0.0, vec![]);
+        let body = ws.session.doc.bodies[0].id;
+        let left = |d: &shapecraft_doc::Document| d.body(body).unwrap().mesh.positions.iter().all(|p| p[0] < -9.9);
+        assert_eq!(ws.shown_doc().bodies.len(), 3);
+        apply(&mut ws, Source::Options, "option", json!(false));
+        assert_eq!(mirroring(&mut ws).request().unwrap().1["copy"], json!(false));
+        let (_, rows) = options_card(&ws).unwrap();
+        assert!(matches!(rows[2], Row::Switch("Keep Original", "option", false)));
+        drawn(&egui::Context::default(), &mut ws, 0.0, vec![]);
+        assert!(left(&ws.shown_doc()), "it shows moved");
+        assert!(!left(&ws.session.doc));
+    }
+
+    #[test]
+    fn the_mirror_cards_red_bar_goes_with_the_refusal() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let ctx = egui::Context::default();
+        let bar = |ws: &mut Workspace| {
+            for after in [0.0, 0.31] {
+                drawn(&ctx, ws, after, vec![]);
+            }
+            let shapes = drawn(&ctx, ws, 0.0, vec![]);
+            shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == theme::c(0x6b2c30)))
+        };
+        assert!(bar(&mut ws), "two walls on their own");
+        assert!(bar(&mut ws), "it stays");
+        for face in mirroring(&mut ws).selection().split_off(1) {
+            assert!(bar(&mut ws));
+            mirror_drop(&mut ws, Some(face));
+        }
+        assert!(!bar(&mut ws), "the block can be mirrored");
+        assert!(ws.has_live_preview());
+    }
+
+    /// A saved step's Mirror Plane row with no item in it.
+    #[test]
+    fn a_saved_mirror_steps_card_says_select() {
+        let (mut ws, step) = mirrored_box(true);
+        ws.show_history = true;
+        ws.history.open = Some(step);
+        let ctx = egui::Context::default();
+        drawn(&ctx, &mut ws, 0.0, vec![]);
+        let shapes = drawn(&ctx, &mut ws, 0.0, vec![]);
+        let row = texts(&shapes).into_iter().find(|(t, _)| *t == "Mirror Plane").expect("its row").1;
+        let hint = texts(&shapes).into_iter().find(|(_, at)| (at.y - row.y - 30.0).abs() < 3.0 && (at.x - row.x).abs() < 60.0);
+        assert_eq!(hint.map(|h| h.0), Some("Select..."));
     }
 
     /// A box with the Pattern - Linear tool started on it, the body picked.

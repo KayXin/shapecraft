@@ -107,9 +107,10 @@ impl Workspace {
         self.toast(error);
     }
 
-    fn set_mirror(&mut self, t: BodyMirrorTool) {
+    /// Puts the changed tool in place: what it mirrors is what is selected, and another mirror is previewed anew.
+    pub(in crate::workspace) fn set_mirror(&mut self, t: BodyMirrorTool) {
         let Tool::BodyMirror(old) = &self.tool else { return };
-        // A click that changes nothing keeps the preview.
+        // A change that asks for the same mirror keeps the preview.
         if t.request() != old.request() {
             self.preview = None;
         }
@@ -879,6 +880,20 @@ mod tests {
         assert!(ws.shown_doc().body(was).is_none(), "nothing has moved yet");
         assert_eq!(ws.boolean_ghosts(), []);
         assert_eq!(ws.scene_selection(), [Pick::Body { body }]);
+    }
+
+    #[test]
+    fn keep_original_turned_off_moves_the_body() {
+        let mut ws = mirroring(block);
+        assert_eq!(ws.shown_doc().bodies.len(), 2);
+        let body = ws.session.doc.bodies[0].id;
+        let moved = |d: &shapecraft_doc::Document| d.body(body).unwrap().mesh.positions.iter().all(|p| p[0] < -4.9);
+        ws.ui_action(UiAction::ToolOption);
+        draw(&mut ws);
+        assert!(moved(&ws.shown_doc()) && !moved(&ws.session.doc), "only the preview");
+        ws.press_done();
+        assert_eq!((ws.session.doc.bodies.len(), steps(&ws)), (1, ["Sketch 01", "Extrude 01", "Mirror 01"].map(String::from).to_vec()));
+        assert!(moved(&ws.session.doc));
     }
 
     #[test]
