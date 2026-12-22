@@ -251,6 +251,7 @@ impl Workspace {
                 self.zoom_to_face(c);
             }
             self.navigate(ui, &raw);
+            self.hold_aim(true);
         } else {
             self.track_hover(ui, &resp);
             self.align_hover = self.cursor.and_then(|c| self.align_face_under(c).or_else(|| self.center_face_under(c)));
@@ -264,6 +265,7 @@ impl Workspace {
                 let field = field.filter(|_| !ui.input(|i| i.pointer.primary_down()));
                 self.navigate(ui, field.as_ref().unwrap_or(&resp));
             }
+            self.hold_aim(false);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.align_let_go = false;

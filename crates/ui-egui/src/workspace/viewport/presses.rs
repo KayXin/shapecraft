@@ -25,6 +25,16 @@ impl Workspace {
         }
         if covered { ui.interact(Rect::NOTHING, ui.scope_id().with("viewport-covered"), Sense::hover()) } else { view.clone() }
     }
+
+    /// Fingers are turning, panning or zooming the view: what is being drawn stays aimed at the spot on its plane where
+    /// the pen left it, instead of following the glass.
+    pub(super) fn hold_aim(&mut self, finger: bool) {
+        if !finger {
+            self.aim_on_plane = self.cursor.and_then(|c| self.sketch_cursor_raw(c));
+        } else if let Some(p) = self.aim_on_plane {
+            self.cursor = self.to_screen(p);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -106,6 +116,40 @@ mod tests {
         }
         assert!(gaps > 0, "the column has gaps");
         assert_eq!(elements(&ws), 0);
+    }
+
+    /// A line begun with the pencil, then the view moved by finger: the line stays aimed at its spot in the sketch.
+    #[test]
+    fn a_finger_moving_the_view_leaves_the_unfinished_line_where_it_was() {
+        let (mut ws, ctx) = sketch_with(&[]);
+        crate::tablet::mark_pen_seen();
+        ws.settings.animate_camera = false;
+        ws.pen_input = true;
+        ws.tool = Tool::Line { first: None, last: None };
+        super::super::in_app::tap(&ctx, &mut ws, pos2(600.0, 400.0));
+        let pen = pos2(760.0, 470.0);
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(pen)]);
+        frame(&ctx, &mut ws, Vec::new());
+        let aim = ws.sketch_cursor_raw(pen).expect("on the plane");
+        let started = format!("{:?}", ws.tool);
+        ws.pen_input = false;
+        ws.finger_nav = true;
+        ws.touch_drag = true;
+        let from = pos2(900.0, 600.0);
+        frame(&ctx, &mut ws, vec![Event::PointerMoved(from), button(from, true)]);
+        for k in 1..=10 {
+            frame(&ctx, &mut ws, vec![Event::PointerMoved(from - vec2(9.0 * k as f32, 5.0 * k as f32))]);
+        }
+        frame(&ctx, &mut ws, vec![button(from - vec2(90.0, 50.0), false)]);
+        // Two fingers: a pan and a pinch.
+        ws.touch_pan(vec2(60.0, -35.0));
+        frame(&ctx, &mut ws, Vec::new());
+        let now = ws.cursor.expect("still aimed");
+        assert!(now.distance(pen) > 10.0, "the view moved under it ({now:?})");
+        let there = ws.to_screen(aim).expect("in view");
+        assert!(now.distance(there) < 1.0, "aimed at {now:?}, the spot is at {there:?}");
+        assert_eq!(format!("{:?}", ws.tool), started, "no point was added");
+        assert_eq!(elements(&ws), 0, "nothing was drawn");
     }
 
     /// Preferences: a click off everything with no tool on leaves the sketch, once nothing is picked. Off, it stays.

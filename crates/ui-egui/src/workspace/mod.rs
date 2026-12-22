@@ -523,6 +523,8 @@ pub struct Workspace {
     pub viewport_hot: bool,
     /// A press is on, and whether it began on something over the view (a button, a label, a card).
     press_covered: Option<bool>,
+    /// The point on the sketch plane the pen aimed at last, for as long as fingers move the view.
+    aim_on_plane: Option<glam::DVec3>,
     /// Help popover, Preferences window, and the Navigation Presets modal (with the preset being looked at).
     pub help_open: bool,
     pub prefs_open: bool,
@@ -1131,6 +1133,7 @@ impl Workspace {
             items_w_here: None,
             viewport_hot: false,
             press_covered: None,
+            aim_on_plane: None,
             prefs_tab: 0,
             nav_presets: None,
             variables_dialog: None,
