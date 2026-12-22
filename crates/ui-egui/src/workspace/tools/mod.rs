@@ -1696,13 +1696,6 @@ pub enum TurnField {
     Axis,
 }
 
-/// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
-/// middle.
-fn top_middle(min: DVec3, max: DVec3) -> DVec3 {
-    let c = (min + max) / 2.0;
-    DVec3::new(c.x, c.y, max.z)
-}
-
 /// The box a body, plane, face or edge takes up; None for anything else, or what can't be measured.
 fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
     let grow = |(min, max): (DVec3, DVec3), q: DVec3| (min.min(q), max.max(q));
@@ -1734,10 +1727,35 @@ fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
     bb.0.is_finite().then_some(bb)
 }
 
-/// Where a pick's cube badge goes: the middle of a body's top, the middle of anything else.
+/// Where a pick's badge goes when it wasn't clicked: the middle of a body's top (clear of a handle at its middle), the
+/// middle of anything else. Where a body or face has nothing there, the nearest point it does have, a body's on what
+/// faces up.
 pub(crate) fn badge_spot(s: &Session, p: Pick) -> Option<DVec3> {
     let (min, max) = pick_bounds(s, p)?;
-    Some(if matches!(p, Pick::Body { .. }) { top_middle(min, max) } else { (min + max) / 2.0 })
+    let middle = (min + max) / 2.0;
+    let (body, face, aim) = match p {
+        Pick::Body { body } => (body, None, middle.with_z(max.z)),
+        Pick::Face { body, face } => (body, Some(face), middle),
+        _ => return Some(middle),
+    };
+    let m = &s.doc.body(body)?.mesh;
+    let corner = |i: u32| m.positions.get(i as usize).map(|q| DVec3::from_array(q.map(f64::from)));
+    let mut nearest = (f64::INFINITY, aim);
+    for (&[i, j, k], f) in m.indices.as_chunks::<3>().0.iter().zip(&m.triangle_faces) {
+        if face.is_some_and(|face| face != *f) {
+            continue;
+        }
+        let (Some(a), Some(b), Some(c)) = (corner(i), corner(j), corner(k)) else { continue };
+        if face.is_none() && (b - a).cross(c - a).normalize_or_zero().z < 0.1 {
+            continue;
+        }
+        let q = shapecraft_engine::cmd::closest_on_triangle(aim, a, b, c);
+        let d = q.distance_squared(aim);
+        if d < nearest.0 {
+            nearest = (d, q);
+        }
+    }
+    Some(nearest.1)
 }
 
 /// The bodies, planes, faces and edges picked, each with where its cube badge goes.
@@ -1928,8 +1946,7 @@ impl RotateAxisTool {
         for body in rest.iter().filter_map(Pick::body) {
             let p = Pick::Body { body };
             if !picks.iter().any(|(q, _)| *q == p) {
-                let (min, max) = pick_bounds(s, p)?;
-                picks.push((p, top_middle(min, max)));
+                picks.push((p, badge_spot(s, p)?));
             }
         }
         let mut t = Self { picks, ..Self::waiting() };

@@ -6425,6 +6425,39 @@ mod cut_tests {
         assert_eq!((&p["items"], &p["origin"]), (&json!([block]), &json!([5, 0, 0])));
     }
 
+    /// A plate with a tall post at one end: nothing of the body is at the middle of the top of its box.
+    #[test]
+    fn an_edited_steps_badges_are_on_the_body_and_the_wall() {
+        // Where the badge of To Mirror sits, for a step with what `picked` names.
+        let badge = |picked: fn(ItemId, Vec<u32>) -> Value| {
+            let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror badge");
+            s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 60, "width": 20, "height": 5})).unwrap();
+            let body = s.doc.bodies[0].id;
+            for add in [
+                json!({"kind": "box", "at": [5, 0, 5], "length": 10, "width": 10, "height": 40, "result": "union", "from": [body.0]}),
+                json!({"kind": "cylinder", "at": [45, 0, 0], "diameter": 6, "height": 5, "result": "subtract", "from": [body.0]}),
+            ] {
+                s.execute("primitive", &add).unwrap();
+            }
+            let wall = face_between(&s, body, 41.0, 49.0);
+            assert_eq!((s.doc.bodies.len(), wall.len()), (1, 1));
+            let mut params = picked(body, wall);
+            (params["origin"], params["normal"]) = (json!([30, 0, 0]), json!([1, 0, 0]));
+            let (mut ws, _) = opened_mirror(s, params);
+            click_row_link(&mut ws, MirrorField::Items);
+            mirroring(&mut ws).picks[0].1
+        };
+
+        let at = badge(|body, _| json!({"items": [body.0]}));
+        let on_plate = (at.z - 5.0).abs() < 1e-3 && (0.0..=60.0).contains(&at.x) && at.y.abs() <= 10.0;
+        let on_post = (at.z - 45.0).abs() < 1e-3 && (0.0..=10.0).contains(&at.x) && at.y.abs() <= 5.0;
+        assert!(on_plate || on_post, "on a top of the body: {at}");
+
+        let at = badge(|body, wall| json!({"faces": [{"body": body.0, "faces": wall}]}));
+        let from_axis = glam::dvec2(at.x - 45.0, at.y).length();
+        assert!((from_axis - 3.0).abs() < 0.1 && (0.0..=5.0).contains(&at.z), "on the hole's wall: {at}");
+    }
+
     /// The step's card is the History sidebar's: the tool's button doesn't offer options of its own.
     #[test]
     fn the_button_has_no_options_while_a_step_is_edited() {
