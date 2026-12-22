@@ -545,6 +545,14 @@ impl Workspace {
             return true;
         }
         let Some(origin) = self.sketch_drag else { return false };
+        // A quick back and forth of the pen switches between a line and an arc.
+        if self.pen_input
+            && self.settings.pen_arcs
+            && let Some(at) = ui.input(|i| i.pointer.interact_pos())
+            && self.pen_stroke.wiggled(at, self.now)
+        {
+            self.switch_line_and_arc(origin, at);
+        }
         // The pencil's Line on a touch screen: a quick stroke that bends round becomes a circle about where it
         // started, growing with the pen. Preferences ▸ Tablet turns it off.
         if self.pen_input
@@ -557,6 +565,15 @@ impl Workspace {
             self.tool = Tool::Circle { center: Some(center) };
         }
         if resp.drag_stopped() {
+            if self.pen_stroke.arc.is_some() {
+                let now = self.cursor;
+                self.cursor = ui.input(|i| i.pointer.interact_pos());
+                self.finish_pen_arc();
+                self.cursor = now;
+                self.pen_stroke.clear();
+                self.sketch_drag = None;
+                return true;
+            }
             self.pen_stroke.clear();
             self.sketch_drag = None;
             if let Some(end) = ui.input(|i| i.pointer.interact_pos())
@@ -2231,6 +2248,9 @@ pub(crate) struct PenStroke {
     started: f64,
     moved: f64,
     line: bool,
+    wiggle: super::pen_arc::Wiggle,
+    /// The stroke is an arc now (the pen wiggled): the way it sets off, in the sketch.
+    pub(super) arc: Option<DVec2>,
 }
 
 impl PenStroke {
@@ -2240,11 +2260,18 @@ impl PenStroke {
     const REST: f64 = 0.3;
 
     pub(crate) fn start(at: Pos2, now: f64) -> Self {
-        Self { pts: vec![at], started: now, moved: now, line: false }
+        Self { pts: vec![at], started: now, moved: now, ..Self::default() }
     }
 
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Adds where the pen is now to the watch for a wiggle; true when it just made one.
+    pub(super) fn wiggled(&mut self, at: Pos2, now: f64) -> bool {
+        let done = self.wiggle.push(at, now);
+        self.line |= self.wiggle.sharp;
+        done
     }
 
     /// Adds where the pen is now; true while the stroke reads as a circle.

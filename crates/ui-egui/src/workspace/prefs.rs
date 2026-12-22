@@ -1308,6 +1308,8 @@ fn tablet_tab(ui: &mut Ui, r: Rect, s: &mut Settings) {
     row_label(&p, col, y, "Pen:");
     check(ui, pos2(col, y), "pref-pen-circles", &mut s.pen_circles, "A quick round stroke with Line draws a circle");
     y += 22.0;
+    check(ui, pos2(col, y), "pref-pen-arcs", &mut s.pen_arcs, "A quick back and forth with Line switches to an arc, and back");
+    y += 22.0;
     check(ui, pos2(col, y), "pref-pen-hold", &mut s.pen_hold_menu, "Hold still, then lift, for more options (like a right-click)");
     y += 22.0;
     check(ui, pos2(col, y), "pref-plane-squares", &mut s.touch_plane_squares, "Show the plane squares when starting a sketch");

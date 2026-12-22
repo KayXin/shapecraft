@@ -171,6 +171,8 @@ pub struct Settings {
     pub setup_done: bool,
     /// Preferences ▸ Tablet: a quick round pen stroke with Line draws a circle.
     pub pen_circles: bool,
+    /// A quick back and forth of the pen while drawing with Line switches to an arc, and back.
+    pub pen_arcs: bool,
     /// Holding the pen still and letting go opens the right-click menu (for a pen without a button). Saved under a new
     /// name when it became the default, so the old "off" that nobody chose doesn't stick.
     #[serde(rename = "pen_hold_opens_menu")]
@@ -281,6 +283,7 @@ impl Default for Settings {
             backup_after_change: false,
             setup_done: false,
             pen_circles: true,
+            pen_arcs: true,
             pen_hold_menu: true,
             sketch_tap_leaves: false,
             keep_sketches: false,

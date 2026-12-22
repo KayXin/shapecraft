@@ -43,6 +43,7 @@ mod moving_more_labels;
 mod navigate;
 pub(in crate::workspace) mod paint;
 mod pattern_copies;
+mod pen_arc;
 mod picking;
 mod scene;
 pub(in crate::workspace) use scene::UNDO_FLASH_S;
