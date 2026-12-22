@@ -70,7 +70,7 @@ struct MirrorOpen {
 enum MirrorNext {
     /// Rolled back: the field opens.
     Open(step_picks::RollingBack, MirrorOpen),
-    /// The rollback is being taken back, the field closed: canceled, it opens again.
+    /// The rollback is being taken back, the field closed: canceled or failed, it opens again if its card is still open.
     Restore(step_picks::RolledBack, Option<MirrorOpen>),
     /// The rollback is taken back: these changes go into the step. Refused, `refused` opens; else `then` does.
     Write { at: step_picks::RolledBack, changes: Map<String, Value>, refused: MirrorOpen, then: Option<MirrorField> },
@@ -2396,7 +2396,7 @@ fn mirror_roll_forward(ws: &mut Workspace) {
     at.restore(ws);
     // The picks going is no change of selection to undo.
     ws.sel_seen = (ws.session.selection.clone(), ws.session.active_sketch, ws.session.revision);
-    if ws.working.is_some() {
+    if ws.working.is_some() || at.holds(ws) {
         ws.card.mirror_next = Some(MirrorNext::Restore(at, open));
     }
 }
@@ -2463,8 +2463,8 @@ fn mirror_go_on(ws: &mut Workspace) {
                     mirror_put(ws, at, open);
                 }
             }
-            MirrorNext::Write { at, refused, .. } if at.holds(ws) => mirror_restore_canceled(ws, at, Some(refused)),
-            MirrorNext::Restore(at, open) if at.holds(ws) => mirror_restore_canceled(ws, at, open),
+            MirrorNext::Write { at, refused, .. } if at.holds(ws) => mirror_not_restored(ws, at, Some(refused)),
+            MirrorNext::Restore(at, open) if at.holds(ws) => mirror_not_restored(ws, at, open),
             MirrorNext::Restore(..) => {}
             MirrorNext::Write { at, changes, refused, then } => mirror_write(ws, at.orig, changes, Some(refused), then),
             MirrorNext::Written(w) => mirror_written(ws, w),
@@ -2472,12 +2472,15 @@ fn mirror_go_on(ws: &mut Workspace) {
     }
 }
 
-/// Taking a rollback back was canceled: the field is still open. With its card closed the next frame tries again.
-fn mirror_restore_canceled(ws: &mut Workspace, at: step_picks::RolledBack, open: Option<MirrorOpen>) {
-    at.restore_canceled(ws);
-    match open.filter(|_| ws.history.open == Some(at.step)) {
-        Some(open) => mirror_put(ws, at, open),
-        None => ws.card.mirror_at = Some(at),
+/// Taking a rollback back was canceled or failed: the field is still open. Without its card, or with another tool up, the
+/// breakpoint stays instead, for the user to move: it isn't tried again.
+fn mirror_not_restored(ws: &mut Workspace, at: step_picks::RolledBack, open: Option<MirrorOpen>) {
+    at.not_restored(ws);
+    if let Some(open) = open.filter(|_| ws.history.open == Some(at.step) && matches!(ws.tool, Tool::Idle)) {
+        mirror_put(ws, at, open);
+    } else if let Some(h) = ws.session.doc.future.iter().skip(1).find(|h| !h.quiet) {
+        let text = format!("The breakpoint was left before {}; drag it down to see the later steps", h.label);
+        say_once(ws, text);
     }
 }
 
@@ -6505,37 +6508,113 @@ mod cut_tests {
         assert_eq!((ws.session.undo_depth(), ws.history.open), (before.2 + 1, Some(step)));
     }
 
-    /// Something done meanwhile, so leaving the field rebuilds the History, in the background; that is canceled. The field
-    /// is open again, or with its card closed the History is rebuilt after all: no breakpoint is left behind.
+    /// [`edited_with_later_steps`] with the block out of the field and a box made meanwhile, so that leaving the field
+    /// rebuilds the History, which goes on in the background.
+    fn slow_to_leave() -> (Workspace, Vec<String>) {
+        let (mut ws, _, block, before) = edited_with_later_steps(None);
+        without_the_block(&mut ws, block);
+        ws.run("primitive", json!({"kind": "box", "at": [0, 90, 0], "length": 5, "width": 5, "height": 5, "result": "new"})).unwrap();
+        frames(&mut ws);
+        ws.toasts.clear();
+        ws.heavy_wait = std::time::Duration::ZERO;
+        (ws, before)
+    }
+
+    fn said(ws: &Workspace, part: &str) -> usize {
+        ws.toasts.iter().filter(|t| t.text.contains(part)).count()
+    }
+
     #[test]
-    fn a_canceled_way_out_of_a_field_leaves_no_breakpoint_behind() {
-        for closed in [false, true] {
-            let (mut ws, _, block, before) = edited_with_later_steps(Some(2));
-            without_the_block(&mut ws, block);
-            ws.run("primitive", json!({"kind": "box", "at": [0, 90, 0], "length": 5, "width": 5, "height": 5, "result": "new"})).unwrap();
-            frames(&mut ws);
-            ws.heavy_wait = std::time::Duration::ZERO;
-            if closed {
-                ws.history.open = None;
-                mirror_tend(&mut ws);
-            } else {
-                ws.escape();
-            }
-            assert!(ws.working.is_some());
-            ws.cancel_working();
-            if !closed {
-                frames(&mut ws);
-                assert_eq!(mirroring(&mut ws).picks.len(), 1, "the field again, as it was");
-                assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")));
+    fn a_canceled_way_out_with_the_card_open_opens_the_field_again() {
+        let (mut ws, _) = slow_to_leave();
+        ws.escape();
+        assert!(ws.working.is_some());
+        ws.cancel_working();
+        frames(&mut ws);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1, "the field again, as it was");
+        assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")));
+        assert_eq!(said(&ws, "was left before"), 0);
+        ws.escape();
+        finish_working(&mut ws);
+        assert!(!is_editing(&ws) && !ws.session.at_breakpoint());
+    }
+
+    /// With nothing to open again, one Cancel is the end of it: the breakpoint stays, which is said, and moves as any.
+    #[test]
+    fn a_canceled_way_out_without_the_field_leaves_the_breakpoint_and_says_so() {
+        let ways: [(&str, &str, fn(&mut Workspace)); 4] = [
+            ("card closed", "Mirror 01", |ws| ws.history.open = None),
+            ("step deleted", "Fillet 01", |ws| {
+                // The deletion itself is done at once.
                 ws.heavy_wait = crate::workspace::working::WAIT_INLINE;
-                ws.escape();
+                let step = place(ws, "Mirror 01");
+                crate::workspace::history::delete_step(ws, step);
+                ws.heavy_wait = std::time::Duration::ZERO;
+            }),
+            ("other step", "Mirror 01", |ws| ws.open_history_step(0)),
+            ("other tool", "Mirror 01", |ws| ws.tool = Tool::Project),
+        ];
+        for (way, next, leave) in ways {
+            let (mut ws, before) = slow_to_leave();
+            let whole = if way == "step deleted" { before.len() } else { before.len() + 1 };
+            leave(&mut ws);
+            mirror_tend(&mut ws);
+            assert!(ws.working.is_some(), "{way}");
+            ws.cancel_working();
+            for _ in 0..3 {
+                frames(&mut ws);
+                assert!(ws.working.is_none(), "{way}: not started again");
             }
-            ws.heavy_wait = crate::workspace::working::WAIT_INLINE;
-            frames(&mut ws);
-            let mut want = before.clone();
-            want.insert(want.iter().position(|n| n == "Mirror 01").unwrap(), "Box 03".into());
-            assert_eq!(names(&ws), want);
-            assert!(matches!(ws.tool, Tool::Idle));
+            let left = format!("The breakpoint was left before {next}; drag it down to see the later steps");
+            assert_eq!(
+                ws.toasts.iter().filter(|t| t.text == left).count(),
+                1,
+                "{way}: {:?}",
+                ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+            );
+            let open = match way {
+                "other step" => Some(0),
+                "other tool" => Some(place(&ws, "Mirror 01")),
+                _ => None,
+            };
+            assert_eq!(ws.history.open, open, "{way}");
+            assert_eq!(matches!(ws.tool, Tool::Project), way == "other tool", "{way}");
+            // Work goes on, and the breakpoint moved down gives everything.
+            ws.toasts.clear();
+            ws.run("set_breakpoint", json!({}));
+            finish_working(&mut ws);
+            assert!(!ws.session.at_breakpoint(), "{way}");
+            assert_eq!(names(&ws).len(), whole, "{way}");
+            assert_eq!(said(&ws, "was left before"), 0, "{way}");
+        }
+    }
+
+    /// A rebuild that fails by itself: its reason once, the breakpoint left once, and no second try.
+    #[test]
+    fn a_failed_way_out_is_not_tried_again() {
+        for wait in [std::time::Duration::ZERO, crate::workspace::working::WAIT_INLINE] {
+            for closed in [true, false] {
+                let (mut ws, _) = slow_to_leave();
+                ws.heavy_wait = wait;
+                // A step that can't be replayed.
+                ws.session.doc.future.last_mut().unwrap().entries.clear();
+                if closed {
+                    ws.history.open = None;
+                    mirror_tend(&mut ws);
+                } else {
+                    ws.escape();
+                }
+                finish_working(&mut ws);
+                assert_eq!(said(&ws, "older version"), 1, "{wait:?} {closed}");
+                ws.toasts.retain(|t| !t.text.contains("older version"));
+                for _ in 0..3 {
+                    frames(&mut ws);
+                    assert!(ws.working.is_none());
+                }
+                assert_eq!(said(&ws, "older version"), 0, "{wait:?} {closed}: no second try");
+                assert_eq!(said(&ws, "was left before Mirror 01"), usize::from(closed), "{wait:?} {closed}");
+                assert_eq!(is_editing(&ws), !closed, "{wait:?} {closed}");
+            }
         }
     }
 

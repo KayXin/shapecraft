@@ -591,8 +591,8 @@ impl RolledBack {
         }
     }
 
-    /// Taking the rollback back was canceled: the open card is again where its step is.
-    pub(super) fn restore_canceled(&self, ws: &mut Workspace) {
+    /// Taking the rollback back was canceled or failed: the open card is again where its step is.
+    pub(super) fn not_restored(&self, ws: &mut Workspace) {
         self.renumber_open(ws, self.held, Some(self.at));
     }
 

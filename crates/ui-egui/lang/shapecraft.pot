@@ -7856,6 +7856,10 @@ msgstr ""
 msgid "The body couldn't be split there."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr ""
+
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
 msgstr ""
