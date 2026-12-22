@@ -209,6 +209,7 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
         Tool::Mirror(t) if !t.split && ws.session.active_sketch.is_none() => {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
+        Tool::BodyMirror(t) => ("Mirror", vec![Row::Switch("Keep Original", "option", t.keep)]),
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
         Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",

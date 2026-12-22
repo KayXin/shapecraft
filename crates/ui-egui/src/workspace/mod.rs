@@ -1322,6 +1322,7 @@ impl Workspace {
                     | Tool::OffsetPlane(_)
                     | Tool::Boolean(_)
                     | Tool::Mirror(_)
+                    | Tool::BodyMirror(_)
                     | Tool::Translate { .. }
                     | Tool::Align { .. }
                     | Tool::Onto(_)

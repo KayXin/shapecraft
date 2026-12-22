@@ -254,6 +254,17 @@ impl Workspace {
                     None
                 };
             }
+            Tool::BodyMirror(_) => {
+                let tile = self.mirror_tile_under(c);
+                if let Tool::BodyMirror(t) = &mut self.tool {
+                    t.hovered = tile;
+                }
+                self.hover = if tile.is_none() {
+                    self.pick_at(c).map(|(p, _)| p).filter(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }))
+                } else {
+                    None
+                };
+            }
             Tool::Trim { .. } | Tool::Extend { .. } => {
                 let found = match self.pick_at(c) {
                     Some((Pick::SketchEntity { sketch, entity }, hit)) => {

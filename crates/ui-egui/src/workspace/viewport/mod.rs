@@ -5,6 +5,7 @@
 //! - `scene`: what the renderer draws besides the model (overlays, tinted bodies).
 //! - `navigate`: orbit, pan and zoom, and what the pointer hovers.
 //! - `clicks`: clicks, double-clicks and sketch drawing drags.
+//! - `body_mirror`: what a click picks for 3D Mirror.
 //! - `circular`: Circular Pattern's turning arrows, dot and pills.
 //! - `gizmo`: the Move, Scale and Rotate Around Axis gizmos.
 //! - `handles`: the other tools' drag handles (arrows, draft, section, pattern, edge plane).
@@ -23,6 +24,7 @@
 pub(in crate::workspace) mod align_drag;
 pub(in crate::workspace) mod align_snap;
 mod annotations;
+mod body_mirror;
 mod circular;
 mod clicks;
 mod curve_drag;
@@ -515,7 +517,7 @@ impl Workspace {
             Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Fill(t) => t.request().is_some() && !self.preview_failed(),
-            Tool::Mirror(t) => t.across_request().is_some(),
+            Tool::BodyMirror(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Shell(t) => t.thickness.abs() > 1e-9,
             Tool::OffsetPlane(t) => t.distance.abs() > 1e-9,
             // A History step opened on the canvas: Done from the start (as observed).

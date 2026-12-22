@@ -1172,7 +1172,8 @@ const SERVING_TRAY: Lesson = Lesson {
             hints: &[
                 hint("Double-click the handle to select all of it", Show::Twice([70.0, -10.0, 36.0]), Goal::Picked(Pick::Body)),
                 hint("Select Mirror", Show::Tool(Tool::Mirror), Goal::Running(Tool::Mirror)),
-                tip("Select the plane down the middle of the tray", "The copy appears on its other side", Show::Plane(0), Goal::NewBody),
+                tip("Select the plane down the middle of the tray", "The copy appears on its other side", Show::Plane(0), Goal::Ready),
+                hint("Select Done", Show::Done, Goal::NewBody),
             ],
             solution: TRAY_MIRROR,
         },

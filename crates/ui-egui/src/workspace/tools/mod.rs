@@ -12,9 +12,11 @@ use shapecraft_engine::Session;
 use super::Workspace;
 use super::toolbar::ToolKind;
 
+mod body_mirror;
 mod commit;
 mod setup;
 
+pub use body_mirror::{BodyMirrorTool, MirrorPlane};
 pub(crate) use setup::{first_scale_handle, on_curve, picked_faces};
 use setup::{selected_items_bounds, v3, with_items};
 
@@ -130,6 +132,7 @@ pub enum Tool {
     Revolve(RevolveTool),
     Move(MoveTool),
     Mirror(MirrorTool),
+    BodyMirror(BodyMirrorTool),
     Pattern(PatternTool),
     OffsetFace(OffsetFaceTool),
     /// Thread: live from the moment a cylindrical face is picked.
@@ -881,7 +884,7 @@ pub struct MirrorTool {
     /// Split Body (26.200, s12-002..020): the splitting tools clicked (split_body's "with" entries) and where their
     /// badges sit. Applied live as they're picked; Done keeps it.
     pub with: Vec<(serde_json::Value, DVec3)>,
-    /// The construction plane picked before the tool: what's mirrored across, the items being picked.
+    /// The construction plane picked before the tool, with no items yet.
     pub across: Option<ItemId>,
     /// The pieces the live split added (tinted with the bodies split until Done).
     pub pieces: Vec<ItemId>,
@@ -2216,6 +2219,7 @@ impl Tool {
                     | Tool::Pattern(_)
                     | Tool::CircularPattern(_)
                     | Tool::Boolean(_)
+                    | Tool::BodyMirror(_)
                     | Tool::Onto(_)
                     | Tool::OffsetPlane(_)
                     | Tool::OffsetEdge(_)
@@ -2327,6 +2331,7 @@ impl Tool {
             // A typed radius, once there's a corner to round (#125).
             Tool::SketchFillet { corners, .. } => !corners.is_empty(),
             Tool::Mirror(_)
+            | Tool::BodyMirror(_)
             | Tool::Loft(_)
             | Tool::Sweep(_)
             | Tool::Fill(_)
@@ -2430,6 +2435,7 @@ impl Tool {
             Tool::Move(_) => ("Move/Rotate (M)", "Pick what to move or turn, then use the gizmo."),
             Tool::Mirror(t) if t.split => ("Split Body", "Select a body to split, then a face, plane or sketch line to split it with."),
             Tool::Mirror(_) => ("Mirror", "Pick what to mirror, then a line, plane or flat face to mirror it across."),
+            Tool::BodyMirror(_) => ("Mirror", "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."),
             Tool::OffsetFace(_) => ("Offset Face", "Pick faces to push them in or pull them out."),
             Tool::Thread(_) => ("Thread", "Pick a cylindrical face to add a thread to."),
             Tool::Scale(_) => ("Scale (S)", "Pull a handle or type a factor. Drag the center to scale from somewhere else"),

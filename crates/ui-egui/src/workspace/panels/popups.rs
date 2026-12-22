@@ -226,7 +226,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 Tool::Move(t) if t.items.is_empty() => Icon::SketchMove,
                 Tool::Move(_) => Icon::MoveRotate,
                 Tool::Mirror(t) if t.split => Icon::SplitBody,
-                Tool::Mirror(_) => Icon::Mirror,
+                Tool::Mirror(_) | Tool::BodyMirror(_) => Icon::Mirror,
                 Tool::OffsetFace(_) => Icon::OffsetFace,
                 Tool::Scale(_) => Icon::Scale,
                 Tool::Pattern(_) | Tool::CircularPattern(_) => Icon::Pattern,

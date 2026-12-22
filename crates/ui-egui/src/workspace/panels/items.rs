@@ -372,7 +372,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         }
         // While a tool waits for picks in the view, the list goes dim except what it can still take: Mirror and
         // Split Body take more bodies (as observed, 324–334).
-        let takes = kind == ItemKind::Body && matches!(ws.tool, Tool::Mirror(_) | Tool::Boolean(_));
+        let takes = kind == ItemKind::Body && matches!(ws.tool, Tool::Mirror(_) | Tool::BodyMirror(_) | Tool::Boolean(_));
         // Measured (s22-002): names #DFDFDF, hidden ones #818181; icons a grey hairline, #9D9D9F or #5F5F5F hidden.
         let lit = shown && (!waiting || takes) && !dragging_this;
         // Hidden names stay dim when picked, as a half-strength white the blue leaves readable, and so does a row a

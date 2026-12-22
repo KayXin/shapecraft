@@ -275,7 +275,7 @@ impl Workspace {
             Tool::Loft(t) => t.request(),
             Tool::Sweep(t) => t.request(),
             Tool::Fill(t) => t.request(),
-            Tool::Mirror(t) => t.across_request(),
+            Tool::BodyMirror(t) => t.request(),
             Tool::Revolve(t) => {
                 let a = t.angle;
                 t.params(a).filter(|_| a.abs() > 1e-9).map(|p| ("revolve", p))
@@ -327,7 +327,12 @@ impl Workspace {
             return;
         }
         let made = if self.is_live() { self.session.preview_amend(id, &params) } else { self.session.preview(id, &params) };
-        self.preview = Some(Preview::new(key, self.now, made));
+        let preview = Preview::new(key, self.now, made);
+        // Picks that can't be mirrored stay, and why is said once.
+        if let (Tool::BodyMirror(_), Some(e)) = (&self.tool, &preview.error) {
+            self.toast(e.clone());
+        }
+        self.preview = Some(preview);
     }
 
     /// A body face pushed out (Extrude on a face, not a cut) once it has a result, live or previewed: it shows the
@@ -425,8 +430,9 @@ impl Workspace {
         }
         let at_unmodified_edge = self.is_live() && matches!(&self.tool, Tool::Fillet(t) if t.is_single_at_zero());
         let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
-        // Translate's points snap to the model as it is, never to the items following the pointer.
-        let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. }));
+        // Translate's points snap to the model as it is, never to the items following the pointer; Mirror picks from the
+        // originals, never from the copy.
+        let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. } | Tool::BodyMirror(_)));
         let before = self.edited_before().filter(|_| !show_uncut).map(|s| &s.doc);
         let base = before.or(preview).unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
