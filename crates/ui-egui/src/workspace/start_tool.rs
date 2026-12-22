@@ -206,10 +206,21 @@ impl Workspace {
                 if self.session.active_sketch.is_some() {
                     self.tool = self.sketch_tool(kind);
                 } else {
-                    // The click picks the plane and the first point; what was picked lets go (s24 matrix).
-                    self.session.selection.clear();
                     self.pending_tool = Some(kind);
-                    self.enter_plane_pick();
+                    // Use the Sketch button's view and plane handling, arming the requested tool.
+                    let started = match self.session.selection.as_slice() {
+                        // (A curved face has no plane of its own: the next click picks one, as with nothing picked.)
+                        [Pick::Face { body, face }] if self.flat_face(*body, *face) => self.sketch_on_face(*body, *face),
+                        [Pick::Plane { plane }] => self.start_sketch_on(json!({ "construction": plane.0 })),
+                        _ => {
+                            self.session.selection.clear();
+                            self.enter_plane_pick();
+                            return;
+                        }
+                    };
+                    if !started {
+                        self.pending_tool = None;
+                    }
                 }
             }
             ToolKind::Extrude => match tools::ExtrudeTool::from_selection(&self.session, self.last_hit) {
@@ -350,6 +361,7 @@ impl Workspace {
                 for p in &self.session.selection {
                     let id = match *p {
                         Pick::Plane { plane } => Some(plane),
+                        Pick::Sketch { sketch } => Some(sketch),
                         _ => p.body(),
                     };
                     if let Some(id) = id
@@ -798,6 +810,10 @@ impl Workspace {
             && tools::ExtrudeTool::from_selection(&self.session, self.last_hit).is_some()
     }
 
+    pub(super) fn flat_face(&self, body: ItemId, face: u32) -> bool {
+        self.session.doc.body(body).is_some_and(|b| matches!(self.session.kernel.face_plane(&b.shape, face), Ok(Some(_))))
+    }
+
     /// What Scale waits for: bodies, or in a sketch its curves.
     fn scale_hint(&self) -> &'static str {
         if self.session.active_sketch.is_some() { "Select sketch curves to scale up or down" } else { "Select bodies to scale" }
@@ -834,6 +850,14 @@ impl Workspace {
             return;
         }
         self.tool = Tool::PickPlane { hovered: None };
+    }
+
+    /// Preferences ▸ Picking a plane for a sketch tool turns the view to it: a side of the view cube clicked while a
+    /// plane is asked for picks that plane.
+    pub(super) fn sketch_on_turned_view(&mut self) {
+        if self.settings.sketch_turns_view && matches!(self.tool, Tool::PickPlane { .. }) {
+            self.enter_plane_pick();
+        }
     }
 
     /// The origin plane the view (or the view it is turning to) looks straight at, if any.

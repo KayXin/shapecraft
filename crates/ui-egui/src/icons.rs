@@ -28,6 +28,8 @@ pub enum Icon {
     ExitIsolation,
     Construction,
     Close,
+    /// Sketch column ▸ Select: a pointer.
+    Select,
     /// Done (a tool's confirm button).
     Check,
     /// A tool option (Keep Originals, Copy).
@@ -626,6 +628,10 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Close => {
             pen.line(&[(6.0, 6.0), (18.0, 18.0)]);
             pen.line(&[(18.0, 6.0), (6.0, 18.0)]);
+        }
+        Select => {
+            let tip = [(6.0, 3.5), (6.0, 18.0), (9.8, 14.6), (12.4, 20.5), (15.0, 19.3), (12.4, 13.6), (17.5, 13.2), (6.0, 3.5)];
+            pen.line(&tip);
         }
         Check => pen.line(&[(5.5, 12.5), (10.0, 17.5), (19.0, 5.5)]),
         Gear => {

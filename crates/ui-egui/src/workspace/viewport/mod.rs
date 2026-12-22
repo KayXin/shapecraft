@@ -71,6 +71,10 @@ pub use gpu::ViewportGpu;
 pub(in crate::workspace) use label_drag::{LabelDrag, ShapeSpot};
 /// A key point of what lies on a sketch plane: where (in the plane), its snap name, and whether it's a corner.
 pub(crate) type PlanePoint = (glam::DVec2, &'static str, bool);
+/// Curves of other sketches on a plane, and whether each lies on it, with what they were found for.
+pub(crate) type KeptCurves = std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<(shapecraft_doc::SketchEntity, bool)>>)>>;
+/// Points of the bodies off a plane, with what they were found for.
+pub(crate) type KeptFarPoints = std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<snap::FarPoint>>)>>;
 pub(crate) use gpu::unmix;
 pub(in crate::workspace) use paint::PILL_INK;
 

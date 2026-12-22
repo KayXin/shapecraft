@@ -212,9 +212,22 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     pick_impl(ctx, cursor, false)
 }
 
-/// Picks active sketch curves first, then visible body edges on that sketch's plane.
+/// Picks active sketch curves first, then visible body edges, those on that sketch's plane before others.
 pub fn pick_with_sketch_edges(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     pick_impl(ctx, cursor, true)
+}
+
+/// The nearest body edge that shows within a few pixels of the cursor, on any plane.
+pub fn pick_edge(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
+    nearest_edge(ctx, cursor, None)
+}
+
+/// Whether a point of the model shows: no face in front of it and not cut away.
+pub fn point_shows(ctx: &PickContext, p: DVec3) -> bool {
+    let Some((at, _)) = ctx.camera.project(p, ctx.size) else { return false };
+    let (o, d) = ctx.camera.ray(at, ctx.size);
+    let depth = (p - o).dot(d);
+    !cut(ctx, p) && nearest_face(ctx, o, d).is_none_or(|(fd, ..)| depth <= fd + ctx.camera.distance * 0.002)
 }
 
 /// What Project can copy into the active sketch: another shown sketch's curve, a body's edge or face, whatever regions,
@@ -251,7 +264,8 @@ fn pick_impl(ctx: &PickContext, cursor: DVec2, sketch_edges: bool) -> Option<(Pi
         if let Some(i) = sketch_entity_under(ctx, sketch, cursor) {
             return Some((Pick::SketchEntity { sketch: sketch.id, entity: i }, hit.unwrap_or(o)));
         }
-        if sketch_edges && let Some(edge) = nearest_edge(ctx, cursor, Some(&sketch.plane)) {
+        // On its plane first, else any that shows: a dimension or a constraint takes it straight onto the plane.
+        if sketch_edges && let Some(edge) = nearest_edge(ctx, cursor, Some(&sketch.plane)).or_else(|| nearest_edge(ctx, cursor, None)) {
             return Some(edge);
         }
         if let Some(hit) = hit {

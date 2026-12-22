@@ -327,6 +327,10 @@ pub struct Workspace {
     plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
     /// The other shown sketches' key points on it, likewise ([`Workspace::sketch_points_on`]).
     plane_sketch_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
+    /// Their curves on it, likewise ([`Workspace::sketch_curves_on`]).
+    plane_sketch_curves: viewport::KeptCurves,
+    /// The bodies' key points off it, likewise ([`Workspace::body_points_off`]).
+    plane_far_points: viewport::KeptFarPoints,
     /// The snap points of the faces Align last asked about, with what they were found for
     /// ([`Workspace::align_face_dots`]).
     align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
@@ -1033,6 +1037,8 @@ impl Workspace {
             plane_points: Default::default(),
             plane_edges: Default::default(),
             plane_sketch_points: Default::default(),
+            plane_sketch_curves: Default::default(),
+            plane_far_points: Default::default(),
             align_dots: Default::default(),
             align_hover: None,
             align_snaps: None,

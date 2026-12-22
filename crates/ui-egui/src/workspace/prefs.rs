@@ -1983,6 +1983,10 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             toggle(ui, x, y, "pref-delete-step", &mut s.delete_step_key);
             let y = c.row(&p, "Arrow keys nudge Move/Rotate 1 mm or 1° (⇧ 10)", None, 38.0);
             toggle(ui, x, y, "pref-arrow-nudge", &mut s.arrow_nudge);
+            let y = c.row(&p, "Select button in the sketch column puts the tool down", None, 38.0);
+            toggle(ui, x, y, "pref-sketch-select", &mut s.sketch_select_button);
+            let y = c.row(&p, "Picking a plane for a sketch tool turns the view to it", None, 38.0);
+            toggle(ui, x, y, "pref-sketch-turn", &mut s.sketch_turns_view);
             let y = c.row(&p, "Tutorials show every tool in the column", None, 38.0);
             toggle(ui, x, y, "pref-tutorial-column", &mut s.tutorial_full_column);
             c.end(&p);

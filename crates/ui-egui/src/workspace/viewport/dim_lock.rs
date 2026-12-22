@@ -156,6 +156,10 @@ impl Workspace {
                 super::paint::padlock(painter, lock, l.along, self.on_lock(painter.ctx()));
             }
         }
+        if let Some((at, ..)) = self.keep_button(painter.ctx()) {
+            let over = self.cursor.is_some_and(|p| p.distance(at) <= 11.0);
+            super::paint::padlock(painter, at, Vec2::X, !over);
+        }
     }
 
     /// The value at the pointer, including its place just before this click hid the lock.
@@ -310,6 +314,41 @@ impl Workspace {
         }
     }
 
+    /// The open padlock beside a value's empty field, for a size that isn't kept yet: a click on it keeps the size as it
+    /// is. Its place, and the value it keeps.
+    pub(super) fn keep_button(&self, ctx: &egui::Context) -> Option<(Pos2, DimEdit, f64)> {
+        let edit = self.dim_edit.filter(|_| self.numeric.as_deref() == Some(""))?;
+        let sk = self.session.active_sketch().filter(|sk| sk.id == edit.sketch)?;
+        let value = match edit.kind {
+            DimKind::PointDistance => self.point_dims().into_iter().find(|d| d.live && edit.pair == Some((d.a, d.b)))?.value,
+            DimKind::Angle => {
+                let pair = (edit.entity, edit.other?);
+                let kept = |c: &Constraint| matches!(c, Constraint::Angle { a, b, .. } if (a.entity(), b.entity()) == pair);
+                if sk.constraints.iter().any(kept) {
+                    return None;
+                }
+                self.angle_dims().into_iter().find(|a| (a.first, a.second) == pair)?.degrees
+            }
+            DimKind::Length | DimKind::Width | DimKind::Height | DimKind::Radius | DimKind::Diameter => {
+                if self.driving_dims().1.contains(&(edit.sketch, edit.entity)) {
+                    return None;
+                }
+                self.entity_dims().into_iter().find(|d| d.entity == edit.entity && d.kind == edit.kind)?.value
+            }
+            _ => return None,
+        };
+        let field = super::paint::field_rect(ctx)?;
+        Some((field.right_center() + egui::vec2(13.0, 0.0), edit, value))
+    }
+
+    /// A click at `p` on that padlock.
+    pub(super) fn keep_click(&mut self, ctx: &egui::Context, p: Pos2) -> bool {
+        let Some((_, edit, value)) = self.keep_button(ctx).filter(|(at, ..)| p.distance(*at) <= 11.0) else { return false };
+        (self.dim_edit, self.numeric) = (None, None);
+        self.apply_dim(edit, value);
+        true
+    }
+
     /// A double-click's second release belongs to the lock its first release deleted.
     pub(super) fn unlocked_here(&self, ctx: &egui::Context, p: Pos2) -> bool {
         let delay = ctx.options(|o| o.input_options.max_double_click_delay);
@@ -435,6 +474,51 @@ mod tests {
         assert_eq!(ws.session.undo_depth(), depth + 1);
         ws.run("undo", json!({})).unwrap();
         assert_eq!(ws.session.active_sketch().unwrap().constraints, before.constraints);
+    }
+
+    /// A size that isn't kept yet: its value opened, a click on the open padlock beside the field keeps it as it is.
+    #[test]
+    fn a_length_is_kept_as_it_is_by_its_padlock() {
+        let shapes = [
+            json!(["line", {"a": [0,0], "b": [31.5,0]}]),
+            json!(["rectangle", {"corner": [0,20], "opposite": [40,45]}]),
+            json!(["circle", {"center": [70,30], "radius": 8}]),
+            json!(["line", {"a": [0,0], "b": [20,-20]}]),
+        ];
+        let line = |k| Pick::SketchEntity { sketch: ItemId(0), entity: k };
+        for picks in [vec![line(0)], vec![line(1)], vec![line(5)], vec![line(0), line(6)]] {
+            let (mut ws, ctx) = sketch_with(&shapes);
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.camera.fit(glam::DVec3::new(-20.0, -40.0, 0.0), glam::DVec3::new(90.0, 60.0, 0.0));
+            look_from(&ctx, &mut ws, shapecraft_render::StandardView::Top);
+            let picked = |p: &Pick| if let Pick::SketchEntity { entity, .. } = *p { Pick::SketchEntity { sketch, entity } } else { *p };
+            ws.session.selection = picks.iter().map(picked).collect();
+            frame(&ctx, &mut ws, Vec::new());
+            let before = ws.session.active_sketch().unwrap().clone();
+            let at = match ws.angle_dims().first() {
+                Some(a) => quad_box(angle_quad(&ws, a, value_size(&ctx, &format_degrees(a.degrees), true)).unwrap()).0,
+                None => ws.entity_dims()[0].label,
+            };
+            assert!(ws.keep_button(&ctx).is_none(), "nothing before a value is opened");
+            tap(&ctx, &mut ws, at);
+            assert!(ws.dim_edit.is_some(), "{picks:?}: the value opens");
+            frame(&ctx, &mut ws, Vec::new());
+            let (lock, ..) = ws.keep_button(&ctx).unwrap();
+            tap(&ctx, &mut ws, lock);
+            let after = ws.session.active_sketch().unwrap();
+            let still = |(a, b): (&shapecraft_doc::SketchEntity, &shapecraft_doc::SketchEntity)| {
+                use shapecraft_doc::constraints::points;
+                points(a).iter().zip(points(b)).all(|(p, q)| p.distance(q) < 1e-9)
+            };
+            assert!(after.entities.iter().zip(&before.entities).all(still), "{picks:?}: nothing moves");
+            assert_eq!(after.constraints.len(), before.constraints.len() + 1, "{picks:?}: {:?}", after.constraints);
+            assert!(ws.dim_edit.is_none() && ws.numeric.is_none());
+            // Kept now: there is nothing left for the button to do.
+            let kept = ws.kept_labels(&ctx);
+            ws.dim_edit = ws.edit_kept(kept.last().unwrap());
+            ws.numeric = Some(String::new());
+            assert!(ws.keep_button(&ctx).is_none());
+        }
     }
 
     #[test]

@@ -2016,7 +2016,7 @@ fn a_dimension_to_a_body_edge_follows_that_edge_through_history() {
     let line = sk.entities.iter().position(|e| points(e).iter().all(|p| (sk.plane.to_world(*p).x + 100.0).abs() < 1e-6)).unwrap();
     let body = s.doc.bodies[0].id;
     let shape = EdgeShape::Line([0, 0, 1, 1]);
-    let pick = Element::BodyEdge { body, edge, shape };
+    let pick = Element::BodyEdge { body, edge, shape, far: false };
     let side = Element::Segment { entity: line as u32, index: 0 };
     let set = |s: &mut Session, value| {
         s.execute("constrain", &json!({"kind": "point_distance", "elements": [side, pick], "value": value})).unwrap();
@@ -2272,4 +2272,73 @@ fn lines_go_parallel_perpendicular_and_equal_to_straight_body_edges_and_follow_t
     let sk = s.active_sketch().unwrap();
     let [p, q] = points(&sk.entities[2])[..] else { panic!() };
     assert!((p.distance(q) - 260.0).abs() < 1e-5, "{}", p.distance(q));
+}
+
+/// A sketch 60 above the ground, over the board.
+fn above(s: &mut Session) -> ItemId {
+    s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 60], "normal": [0, 0, 1]})).unwrap();
+    s.active_sketch.unwrap()
+}
+
+fn draw_far(s: &mut Session, a: [f64; 2], b: [f64; 2]) {
+    let (a, b) = (uv(s, a[0], a[1]), uv(s, b[0], b[1]));
+    s.execute("line", &json!({"a": [a.x, a.y], "b": [b.x, b.y], "hold": true, "far": true})).unwrap();
+}
+
+/// Ends drawn straight above a corner and an edge of the board stay above them when it grows, also in a reopened file.
+#[test]
+fn ends_link_to_edges_off_the_plane_when_asked() {
+    let mut s = session();
+    above(&mut s);
+    draw(&mut s, [200.0, 100.0], [-200.0, 30.0]);
+    assert_eq!(links(&s), 0, "only when asked");
+    s.execute("undo", &json!({})).unwrap();
+    draw_far(&mut s, [200.0, 100.0], [-200.0, 30.0]);
+    let made = s.active_sketch().unwrap().constraints.clone();
+    assert!(
+        matches!(
+            made[..],
+            [
+                Constraint::Coincident { b: Element::BodyCorner { far: true, .. }, .. },
+                Constraint::Coincident { b: Element::BodyEdge { far: true, .. }, .. }
+            ]
+        ),
+        "{made:?}"
+    );
+    grow(&mut s);
+    assert_eq!(links(&s), 2);
+    assert_end(&s, 0, 1, -250.0, 30.0);
+    assert!((end(&s, 0, 0).x - 250.0).abs() < 1e-5);
+    let mut s = saved_and_loaded(&mut s, "far-links");
+    reopen(&mut s);
+    edit_first_step(&mut s, json!({"length": 600}));
+    assert_eq!(links(&s), 2);
+    assert_end(&s, 0, 1, -300.0, 30.0);
+}
+
+/// A point's distance to a body's edge, on the plane or off it, holds and follows the edge.
+#[test]
+fn a_point_keeps_its_distance_to_a_body_edge() {
+    for on in [true, false] {
+        let mut s = session();
+        if on {
+            board(&mut s)
+        } else {
+            above(&mut s)
+        };
+        let (a, b) = (uv(&s, 100.0, 0.0), uv(&s, 0.0, 40.0));
+        s.execute("line", &json!({"a": a.to_array(), "b": b.to_array()})).unwrap();
+        let edge = edges_where(&s, 0, |p| (p[0] - 200.0).abs() < 1e-3 && (p[2] - 20.0).abs() < 1e-3)[0];
+        s.selection = vec![
+            shapecraft_doc::Pick::SketchPoint { sketch: s.active_sketch.unwrap(), entity: 0, index: 0 },
+            shapecraft_doc::Pick::Edge { body: s.doc.bodies[0].id, edge },
+        ];
+        s.execute("constrain", &json!({"kind": "point_distance", "value": 30})).unwrap();
+        assert!((end(&s, 0, 0).x - 170.0).abs() < 1e-5, "{on}: {:?}", end(&s, 0, 0));
+        assert_eq!(links(&s), 1);
+        grow(&mut s);
+        assert_eq!(links(&s), 1);
+        assert!((end(&s, 0, 0).x - 220.0).abs() < 1e-5, "{on}: {:?}", end(&s, 0, 0));
+    }
 }

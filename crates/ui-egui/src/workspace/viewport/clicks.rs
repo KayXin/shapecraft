@@ -380,6 +380,9 @@ impl Workspace {
             return;
         }
         self.selected_constraint = None;
+        if self.keep_click(ui.ctx(), c) {
+            return;
+        }
         // A value typed into a dimension and not yet applied: a click anywhere else applies it first (#88).
         self.commit_dim_edit();
         // A polygon's "Type" beside its radius opens the Radius Type menu.
@@ -1660,7 +1663,7 @@ impl Workspace {
                 // picks the plane: no line starts from it. So does a pen on a plane square (a touch screen's Sketch
                 // button arms Line at once).
                 if let Some(params) = params.clone()
-                    && (self.pending_tool.is_none() || self.touch_square_under(c))
+                    && (self.pending_tool.is_none() || self.settings.sketch_turns_view || self.touch_square_under(c))
                 {
                     self.start_sketch_on(params);
                 } else if let Some(params) = params

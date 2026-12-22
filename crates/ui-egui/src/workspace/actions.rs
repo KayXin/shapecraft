@@ -215,6 +215,7 @@ impl Workspace {
                     self.predict_tool();
                 }
             }
+            UiAction::SelectTool => self.put_tool_down(),
             UiAction::DeselectAll => {
                 self.session.selection.clear();
                 self.tool = Tool::Idle;
@@ -544,6 +545,25 @@ impl Workspace {
                 break;
             }
         }
+    }
+
+    /// Escape until no tool runs, without leaving the sketch or letting go of the selection.
+    pub(super) fn put_tool_down(&mut self) {
+        self.dim_edit = None;
+        self.numeric = None;
+        self.line_len = None;
+        let empty = self.session.active_sketch().is_some_and(|sk| sk.entities.is_empty());
+        for _ in 0..4 {
+            if matches!(self.tool, Tool::Idle) {
+                return;
+            }
+            // Escape would leave a sketch with nothing drawn yet.
+            if empty && self.tool.is_sketch_tool() && !matches!(&self.tool, Tool::Spline { points, .. } if !points.is_empty()) {
+                break;
+            }
+            self.escape();
+        }
+        self.tool = Tool::Idle;
     }
 
     pub fn escape(&mut self) {
@@ -1030,6 +1050,52 @@ mod align_then_slide {
             assert!(now.distance(want) < 1e-3, "{now} for {want}");
             ws.session.execute("undo", &json!({})).unwrap();
         }
+    }
+
+    /// A whole sketch picked: Translate takes it by one of its points to a corner of a body, plane and all.
+    #[test]
+    fn translate_puts_a_sketch_on_a_bodys_corner() {
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Place"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 20, "width": 20, "height": 12})).unwrap();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [-30, -30], "opposite": [-20, -22]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+        s.selection = vec![Pick::Sketch { sketch }];
+        ws.settings.animate_camera = false;
+        let ctx = egui::Context::default();
+        for view in [None, Some(shapecraft_render::StandardView::Default)] {
+            if let Some(v) = view {
+                ws.standard_view(v);
+            }
+            let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        }
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Translate);
+        let Tool::Translate { dots, .. } = &ws.tool else { panic!("Translate, not {:?}", ws.tool) };
+        let from = glam::DVec3::new(-30.0, -30.0, 0.0);
+        assert!(dots.iter().any(|(p, _)| p.distance(from) < 1e-6), "{dots:?}");
+        let to = glam::DVec3::new(20.0, -10.0, 12.0);
+        let near = |ws: &Workspace, p| ws.to_screen(p).unwrap() + egui::vec2(3.0, 2.0);
+        let dots = dots.clone();
+        let (f, t) = (ws.translate_snap(near(&ws, from), &dots).unwrap(), ws.translate_snap(near(&ws, to), &dots).unwrap());
+        assert!(f.distance(from) < 1e-6 && t.distance(to) < 1e-6, "{f} to {t}");
+        if let Tool::Translate { from, to, .. } = &mut ws.tool {
+            (*from, *to) = (Some(f), Some(t));
+        }
+        let undo = ws.session.undo_depth();
+        ws.ui_action(UiAction::ToolDone);
+        assert_eq!(ws.session.undo_depth(), undo + 1, "one step");
+        let sk = ws.session.doc.sketch(sketch).unwrap();
+        assert!((sk.plane.origin - (to - from)).length() < 1e-6 && sk.entities.len() == 4, "{:?}", sk.plane);
+        assert_eq!(ws.session.selection, [Pick::Sketch { sketch }]);
+        // The step replays and a copy leaves the first where it is.
+        ws.session.execute("translate", &json!({"items": [sketch.0], "by": [0, 0, 5], "copy": true})).unwrap();
+        assert_eq!(ws.session.doc.sketches.len(), 2);
+        assert!((ws.session.doc.sketches[1].plane.origin.z - 17.0).abs() < 1e-6);
     }
 
     /// #205: Scale on one round wall works on that wall (not the whole body), about its axis; on a tube's inner rim
