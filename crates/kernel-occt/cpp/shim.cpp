@@ -1000,6 +1000,10 @@ static bool read_step_file(STEPControl_Reader& reader, const char* path) {
   return true;
 }
 
+static bool free_form(const Handle(Geom_Surface)& s) {
+  return s->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) || s->IsKind(STANDARD_TYPE(Geom_OffsetSurface));
+}
+
 // OCCT's repair of a file's faces can set the two rims of a band a whole turn or two apart on its surface and bridge them
 // with edges of no length, where the surface is no point at all: the face then goes round twice, and its area and the
 // body's volume are off. Such a band gets its rims back on one turn.
@@ -1090,7 +1094,7 @@ static void unwind_band(const TopoDS_Face& whole) {
 static bool redraw_strays(const TopoDS_Face& face) {
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
-  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return false;
+  if (s.IsNull() || !free_form(s)) return false;
   bool redrawn = false;
   const Handle(Geom_Surface) placed = BRep_Tool::Surface(face);
   double u0, u1, v0, v1;
@@ -1177,7 +1181,7 @@ static void close_dome(const TopoDS_Face& whole) {
   const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
-  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return;
+  if (s.IsNull() || !free_form(s)) return;
   std::vector<TopoDS_Shape> wires, edges;
   for (TopoDS_Iterator w(face); w.More(); w.Next()) wires.push_back(w.Value());
   if (wires.size() != 1 || wires[0].ShapeType() != TopAbs_WIRE) return;
@@ -1278,7 +1282,7 @@ static bool part_seam(const TopoDS_Face& whole) {
   const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
-  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return false;
+  if (s.IsNull() || !free_form(s)) return false;
   struct Piece {
     TopoDS_Edge edge;
     Handle(Geom2d_Curve) on;
@@ -1409,7 +1413,7 @@ static void turn_tips(const TopoDS_Face& face) {
 static bool inside_out(const TopoDS_Face& face) {
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
-  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return false;
+  if (s.IsNull() || !free_form(s)) return false;
   int wires = 0;
   for (TopoDS_Iterator w(face); w.More(); w.Next())
     if (w.Value().ShapeType() != TopAbs_WIRE || ++wires > 1) return false;
@@ -1421,6 +1425,42 @@ static bool inside_out(const TopoDS_Face& face) {
     area = gone_round(face);
   }
   return area && *area < 0;
+}
+
+// Where one edge of a free-form face stops and the next starts, their curves on the surface can end a hair apart, further than
+// the corner between them reaches there: it covers the gap in space, but OCCT's cuts and unions look on the surface, by its
+// steepest place, find the outline open and drop the whole face (#157). Such a corner is widened to reach over it.
+static void cover_corners(const TopoDS_Face& whole) {
+  const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
+  if (s.IsNull() || !free_form(s)) return;
+  const BRepAdaptor_Surface on(face, Standard_False);
+  const double du = on.UResolution(1.0), dv = on.VResolution(1.0);
+  if (!(du > 0 && dv > 0)) return;
+  for (TopoDS_Iterator w(face); w.More(); w.Next()) {
+    if (w.Value().ShapeType() != TopAbs_WIRE) continue;
+    struct End {
+      TopoDS_Vertex corner;
+      gp_Pnt2d at;
+    };
+    std::vector<End> starts, stops;
+    for (TopoDS_Iterator e(w.Value()); e.More(); e.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(e.Value());
+      double f, l;
+      const Handle(Geom2d_Curve) flat = BRep_Tool::CurveOnSurface(edge, s, loc, f, l);
+      if (flat.IsNull()) return;
+      if (edge.Orientation() == TopAbs_REVERSED) std::swap(f, l);
+      starts.push_back({TopExp::FirstVertex(edge, Standard_True), flat->Value(f)});
+      stops.push_back({TopExp::LastVertex(edge, Standard_True), flat->Value(l)});
+    }
+    for (const End& a : stops)
+      for (const End& b : starts) {
+        if (a.corner.IsNull() || !a.corner.IsSame(b.corner)) continue;
+        const double gap = std::max(std::abs(a.at.X() - b.at.X()) / du, std::abs(a.at.Y() - b.at.Y()) / dv);
+        if (gap < 1e-3) BRep_Builder().UpdateVertex(a.corner, 1.1 * gap);
+      }
+  }
 }
 
 // Turns the faces of a shell that don't go with their neighbours: an edge runs one way in one of its two faces and the other
@@ -1512,6 +1552,12 @@ static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
     try {
       if (!wrong.IsEmpty()) turn_round(shape, wrong);
       if (loose) BRepLib::UpdateTolerances(shape);
+    } catch (const Standard_Failure&) {
+    }
+  }
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    try {
+      cover_corners(TopoDS::Face(faces(i)));
     } catch (const Standard_Failure&) {
     }
   }
