@@ -376,6 +376,9 @@ impl Workspace {
             return;
         }
         self.selected_constraint = None;
+        if self.keep_click(ui.ctx(), c) {
+            return;
+        }
         // A value typed into a dimension and not yet applied: a click anywhere else applies it first (#88).
         self.commit_dim_edit();
         // A polygon's "Type" beside its radius opens the Radius Type menu.
