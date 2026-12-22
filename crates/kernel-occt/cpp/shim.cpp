@@ -1522,9 +1522,23 @@ static void agree(const TopoDS_Shape& shell) {
     turn_parts(shell, [&](size_t i, const TopoDS_Shape&) { return turn[i] == 1; });
 }
 
+template <class Is>
+static bool any_face(const TopoDS_Shape& s, Is&& is) {
+  for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
+    if (is(TopoDS::Face(f.Current()))) return true;
+  return false;
+}
+
+static bool is_free(const TopoDS_Face& f) {
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& s = BRep_Tool::Surface(f, loc);
+  return !s.IsNull() && free_form(s);
+}
+
 // Turns the shells of a solid that are inside out: the outer one goes round what's in it, and one inside that, a void, the
-// other way.
-static void set_shells(const TopoDS_Shape& solid) {
+// other way. When none of its faces were `turned`, only voids of free-form faces are in doubt, and measuring the rest of a
+// big body takes a while: the outer shell is then the one with the biggest box.
+static void set_shells(const TopoDS_Shape& solid, bool turned) {
   struct Shell {
     TopoDS_Shape shape;
     double volume = 0;
@@ -1539,15 +1553,22 @@ static void set_shells(const TopoDS_Shape& solid) {
     s.shape = it.Value();
     if (it.Value().ShapeType() == TopAbs_SHELL && BRep_Tool::IsClosed(it.Value())) {
       BRepBndLib::Add(it.Value(), s.box);
-      const bool dense = dense_bsplines(it.Value());
-      const double size = s.box.IsVoid() ? 0.0 : std::sqrt(s.box.SquareExtent());
-      GProp_GProps props;
-      if (dense) BRepGProp::VolumeProperties(meshed_copy(it.Value(), std::max(0.02, size * 2e-3), 0.35), props, Standard_False, Standard_False, Standard_True);
-      else BRepGProp::VolumeProperties(it.Value(), props);
-      s.volume = way * props.Mass();
     }
-    if (!shells.empty() && std::abs(s.volume) > std::abs(shells[outer].volume)) outer = shells.size();
     shells.push_back(s);
+  }
+  auto size_of = [](const Bnd_Box& box) { return box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent()); };
+  if (!turned)
+    for (size_t i = 1; i < shells.size(); ++i)
+      if (size_of(shells[i].box) > size_of(shells[outer].box)) outer = i;
+  for (size_t i = 0; i < shells.size(); ++i) {
+    Shell& s = shells[i];
+    if (s.box.IsVoid() || (!turned && (i == outer || !any_face(s.shape, is_free)))) continue;
+    GProp_GProps props;
+    if (dense_bsplines(s.shape))
+      BRepGProp::VolumeProperties(meshed_copy(s.shape, std::max(0.02, size_of(s.box) * 2e-3), 0.35), props, Standard_False, Standard_False, Standard_True);
+    else BRepGProp::VolumeProperties(s.shape, props);
+    s.volume = way * props.Mass();
+    if (turned && std::abs(s.volume) > std::abs(shells[outer].volume)) outer = i;
   }
   // By its corners: the box round a spline face can be a good deal bigger than the face.
   auto within = [](const TopoDS_Shape& shell, const Bnd_Box& out) {
@@ -1573,24 +1594,14 @@ static void turn_round(const TopoDS_Shape& shape, const TopTools_MapOfShape& fac
     turn_parts(face, [](size_t, const TopoDS_Shape& w) { return w.ShapeType() == TopAbs_WIRE; });
     for (const TopoDS_Edge& e : seams_of(face)) swap_seam(face, e);
   }
-  auto any_face = [](const TopoDS_Shape& s, auto&& is) {
-    for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
-      if (is(TopoDS::Face(f.Current()))) return true;
-    return false;
-  };
   auto is_turned = [&](const TopoDS_Face& f) { return faces.Contains(f.Located(TopLoc_Location())); };
-  auto is_free = [](const TopoDS_Face& f) {
-    TopLoc_Location loc;
-    const Handle(Geom_Surface)& s = BRep_Tool::Surface(f, loc);
-    return !s.IsNull() && free_form(s);
-  };
   TopTools_IndexedMapOfShape shells, solids;
   TopExp::MapShapes(shape, TopAbs_SHELL, shells);
   for (int i = 1; i <= shells.Extent(); ++i)
     if (any_face(shells(i), is_turned)) agree(shells(i));
   TopExp::MapShapes(shape, TopAbs_SOLID, solids);
   for (int i = 1; i <= solids.Extent(); ++i)
-    if (any_face(solids(i), is_turned) || (solids(i).NbChildren() > 1 && any_face(solids(i), is_free))) set_shells(solids(i));
+    if (const bool turned = any_face(solids(i), is_turned); turned || solids(i).NbChildren() > 1) set_shells(solids(i), turned);
 }
 
 static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
