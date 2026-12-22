@@ -361,6 +361,70 @@ fn a_domes_rim_swinging_back_is_drawn_again() {
     ]);
 }
 
+/// #157: cuts of one whose rim and seam end a hair apart on its surface took away all of it.
+#[test]
+fn a_reopened_domes_corners_reach_its_curves() {
+    reopened(vec![
+        ("sketch", json!({"plane":"xz"})),
+        ("arc", json!({"a":[0,10.171440523171553],"b":[42.84083507976354,0],"mid":[23.56245929386995,7.120008366220087]})),
+        ("line", json!({"a":[42.84083507976354,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,10.171440523171553]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":-0.5845841467090902,"faces":[0]})),
+        ("translate", json!({"by":[-14.908140963107272,-38.472978928328175,-10.109197032211386],"items":[2]})),
+        ("scale", json!({"factors":[1.2378454122393814,1.2378454122393814,1.2378454122393814],"items":[2]})),
+        ("scale", json!({"factors":[1.5406534915385013,1.5248234309517543,0.4574019688733292],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[0,0,1],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-42.35375811134803,0.0,-1.5058852836955552],"items":[2]})),
+    ]);
+}
+
+/// #157: the same with an offset surface.
+#[test]
+fn a_reopened_offset_domes_corners_reach_its_curves() {
+    reopened(vec![
+        ("sketch", json!({"plane":"xz"})),
+        (
+            "spline",
+            json!({"points":[[0,48.3394448380346],[23.828658865426966,42.53871145747045],[47.65731773085393,19.33577793521384],[59.57164716356741,0]]}),
+        ),
+        (
+            "spline",
+            json!({"points":[[0,46.79548685050406],[23.828658865426966,40.99475346993991],[47.65731773085393,17.791819947683297],[59.57164716356741,-1.5439579875305418]]}),
+        ),
+        ("line", json!({"a":[59.57164716356741,0],"b":[59.57164716356741,-1.5439579875305418]})),
+        ("line", json!({"a":[0,48.3394448380346],"b":[0,46.79548685050406]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":1.7933779524611717,"faces":[2]})),
+        ("translate", json!({"by":[43.619220149262716,45.51425504670448,-11.96030968839207],"items":[2]})),
+        ("scale", json!({"factors":[0.9084540126515704,0.9084540126515704,0.9084540126515704],"items":[2]})),
+        ("scale", json!({"factors":[1.2682822651825871,1.2682822651825871,1.2682822651825871],"items":[2]})),
+        ("rotate", json!({"angle":-69.31488877421964,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-3.923186419175728,0.0,-14.038734900495156],"items":[2]})),
+    ]);
+}
+
+/// #157: an offset surface whose seam was dropped gets it back.
+#[test]
+fn an_offset_surface_gets_its_seam_back() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        (
+            "spline",
+            json!({"points":[[0,128.01359428600705],[51.6174939509997,112.6519629716862],[103.2349879019994,51.20543771440282],[129.04373487749925,0]]}),
+        ),
+        ("line", json!({"a":[129.04373487749925,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,128.01359428600705]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":-1.0337782169991727,"faces":[0]})),
+        ("translate", json!({"by":[-11.624821876410593,46.196210637437574,-4.704024188896096],"items":[2]})),
+        ("scale", json!({"factors":[1.208544179493694,1.208544179493694,1.208544179493694],"items":[2]})),
+        ("scale", json!({"factors":[0.8046073095850986,0.8046073095850986,0.8046073095850986],"items":[2]})),
+        ("rotate", json!({"angle":-102.37948353882223,"axis":[0,0,1],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-21.340133935904593,0.0,4.60057882753987],"items":[2]})),
+    ]);
+}
+
 #[test]
 fn editing_a_sketch_in_the_past_rebuilds_later_steps() {
     let mut s = session();
