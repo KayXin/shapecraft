@@ -258,7 +258,8 @@ impl Workspace {
                 let th = t.thickness;
                 (th > 1e-9).then(|| t.request(th))
             }
-            Tool::Move(t) => t.moves(t.value).then(|| t.request(t.value)),
+            // (Pulled back to nothing added, Align's own step may still show the last pull.)
+            Tool::Move(t) => (t.align.is_some() || t.moves(t.value)).then(|| t.request(t.value)),
             Tool::Primitive(t) => t.request(),
             Tool::OffsetFace(t) => (t.distance.abs() > 1e-9).then(|| t.request(t.distance)),
             Tool::Scale(t) => {

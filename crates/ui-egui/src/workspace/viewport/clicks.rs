@@ -7,6 +7,7 @@ use serde_json::json;
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane};
 use shapecraft_engine::Session;
 
+use super::align_drag::align_to;
 use super::dimensions::{DimEdit, DimKind};
 use super::handles::SECTION_FLIP;
 use super::snap::{ellipse_minor, slot_end, slot_radius};
@@ -324,7 +325,19 @@ impl Workspace {
             }
             let al = al.clone();
             let mine = |b: &shapecraft_doc::ItemId| al.items.contains(b);
-            let (face_ok, edge_ok) = match self.pick_at(c).map(|(p, _)| p) {
+            let hit = self.pick_at(c).map(|(p, _)| p);
+            // The target itself again: it's let go, and another can be picked.
+            let same = match hit {
+                Some(Pick::Face { body, face }) => align_to(&al.to, "face") == Some((body, face)),
+                Some(Pick::Edge { body, edge }) => align_to(&al.to, "edge") == Some((body, edge)),
+                Some(Pick::Plane { plane }) => al.to["plane"].as_u64() == Some(plane.0),
+                _ => false,
+            };
+            if same {
+                self.drop_align_target(&al);
+                return;
+            }
+            let (face_ok, edge_ok) = match hit {
                 None => (self.tile_under(c).is_some(), self.world_axis_under(c).is_some()),
                 Some(Pick::Face { body, .. }) if !mine(&body) => (true, false),
                 Some(Pick::Plane { .. }) => (true, false),
@@ -1349,17 +1362,11 @@ impl Workspace {
                 }
             }
             Tool::Align { items, from, to, flip, edge, chosen, from_at, drag } => match (from, self.pick_at(c)) {
-                (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => {
-                    self.session.selection = vec![Pick::Face { body, face }];
-                    self.tool = Tool::Align { items, from: Some((body, face)), to, flip, edge: false, chosen, from_at: None, drag };
-                }
+                (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => self.pick_align_from((body, face), false),
                 // A straight edge of the items: it'll turn parallel to the edge picked next.
-                (None, Some((Pick::Edge { body, edge: e }, _))) if items.contains(&body) => {
-                    self.session.selection = vec![Pick::Edge { body, edge: e }];
-                    self.tool = Tool::Align { items, from: Some((body, e)), to, flip, edge: true, chosen, from_at: None, drag };
-                }
-                (Some((fb, ff)), hit) if hit.is_none() || self.world_axis_under(c).is_some() || self.tile_under(c).is_some() => {
-                    // A world axis (for an edge) or a world plane (for a face) where nothing of the model is.
+                (None, Some((Pick::Edge { body, edge: e }, _))) if items.contains(&body) => self.pick_align_from((body, e), true),
+                (Some((fb, ff)), hit) if hit.is_none() || self.align_world_under(c) => {
+                    // A world axis (for an edge) or a world plane (for a face), or nothing at all.
                     let world = match (edge, self.world_axis_under(c), self.tile_under(c)) {
                         (true, Some(a), _) => {
                             let name = ["x", "y", "z"].get(a).copied().unwrap_or("z");
@@ -1391,6 +1398,13 @@ impl Workspace {
                         }
                         None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge, chosen, from_at, drag },
                     }
+                }
+                // Another face or edge of the items takes over; the same one is let go.
+                (Some(_), Some((Pick::Face { body, face }, _))) if to.is_none() && items.contains(&body) => {
+                    self.pick_align_from((body, face), false);
+                }
+                (Some(_), Some((Pick::Edge { body, edge: e }, _))) if to.is_none() && items.contains(&body) => {
+                    self.pick_align_from((body, e), true);
                 }
                 (Some((fb, ff)), Some((target, _))) => {
                     let target = match target {

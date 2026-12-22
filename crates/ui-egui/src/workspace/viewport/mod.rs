@@ -18,8 +18,10 @@
 //! - `picking`: what is under the pointer: sketch points, plane tiles, model picks.
 //! - `value_text`: the open value field's caret, selection and clicks.
 //! - `align_drag`: the snap points of a face or a straight edge, for Align by dragging.
+//! - `align_snap`: sides and centers lining up while an aligned piece is slid by its handles.
 
 pub(in crate::workspace) mod align_drag;
+pub(in crate::workspace) mod align_snap;
 mod annotations;
 mod circular;
 mod clicks;
