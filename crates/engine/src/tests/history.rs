@@ -4,7 +4,7 @@
 use serde_json::json;
 use shapecraft_doc::Pick;
 
-use super::transform::{add_holed_plate, holed_plate};
+use super::transform::{add_holed_plate, bossed_plate, faces_where, holed_plate};
 use super::{session, top_face, volume};
 use crate::{EngineError, Session};
 
@@ -1147,14 +1147,51 @@ fn a_hole_mirrored_without_a_copy_left_its_place() {
 #[test]
 fn a_mirror_of_a_body_and_a_hole_made_both() {
     let (mut s, body, wall) = holed_plate();
-    let (second, _) = add_holed_plate(&mut s, 60.0, 0.0);
-    let step = mirror_across_20(&mut s, json!({"items": [second], "faces": [{"body": body, "faces": [wall]}], "copy": false}));
+    let (second, second_wall) = add_holed_plate(&mut s, 60.0, 0.0);
+    // (The second one's hole goes with its body.)
+    let faces = json!([{"body": body, "faces": [wall]}, {"body": second, "faces": [second_wall]}]);
+    let step = mirror_across_20(&mut s, json!({"items": [second], "faces": faces, "copy": false}));
     let m = s.step_mirrored(step).expect("models kept");
     assert_eq!((m.made.len(), m.was.len()), (2, 2));
     assert_span(&m.made[0], [-60.0, -20.0, 0.0, 10.0]);
     assert_span(&m.was[0], [60.0, 100.0, 0.0, 10.0]);
     assert_hole_span(&m.made[1], HOLE_MADE);
     assert_hole_span(&m.was[1], HOLE_WAS);
+}
+
+#[test]
+fn a_mirrored_boss_is_only_the_boss() {
+    for copy in [true, false] {
+        let (mut s, body, boss) = bossed_plate();
+        let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": boss}], "copy": copy}));
+        let m = s.step_mirrored(step).expect("models kept");
+        assert_eq!((m.made.len(), m.was.len()), (1, usize::from(!copy)), "copy {copy}");
+        assert_span(&m.made[0], [27.0, 33.0, 10.0, 15.0]);
+        if !copy {
+            assert_span(&m.was[0], [7.0, 13.0, 10.0, 15.0]);
+        }
+    }
+}
+
+/// A slot from one end past the middle of a block: a second one from the other end would cut the block in two, so it
+/// can be moved but not copied.
+#[test]
+fn a_slot_that_can_only_be_moved_shows_what_changed() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    let slot = json!({"kind": "box", "at": [11, 20, 0], "length": 22, "width": 20, "height": 10, "result": "subtract", "from": [body]});
+    s.execute("primitive", &slot).unwrap();
+    let walls = faces_where(&s, body, |lo, hi| lo.y > 9.9 && hi.y < 30.1 && hi.x < 22.1);
+    assert_eq!(walls.len(), 3, "two sides and the end");
+    let faces = json!([{"body": body, "faces": walls}]);
+    let copied = json!({"faces": faces, "origin": [20, 0, 0], "normal": [1, 0, 0], "copy": true});
+    assert!(s.execute("mirror", &copied).is_err(), "a copy cuts the block in two");
+    let step = mirror_across_20(&mut s, json!({"faces": faces, "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (2, 0));
+    assert_span(&m.made[0], [22.0, 40.0, 0.0, 10.0]);
+    assert_span(&m.made[1], [0.0, 18.0, 0.0, 10.0]);
 }
 
 #[test]

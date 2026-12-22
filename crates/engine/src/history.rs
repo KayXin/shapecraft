@@ -191,7 +191,7 @@ const MAX_SUBTRACTED: usize = 600_000;
 #[derive(Clone, Debug, Default)]
 pub struct Mirrored {
     pub made: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
-    /// Empty when the step made a copy.
+    /// Empty when the step made a copy; leaves out mirrored faces that can be moved but not copied.
     pub was: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
 }
 
@@ -1427,7 +1427,7 @@ impl Session {
 
     /// What the Mirror step at `index` made, and what left its place: of a body mirrored whole all of it, of a body with
     /// mirrored faces only the material added, cut or gone. `None` for any other step or a mirror of sketch curves, when
-    /// the models kept don't fit the history, when a body is too big to work out quickly, or when running the step again fails.
+    /// the models kept don't fit the history, or when a body is too big to work out quickly.
     pub fn step_mirrored(&self, index: usize) -> Option<Mirrored> {
         if !self.kept_fit(index) {
             return None;
@@ -1462,34 +1462,42 @@ impl Session {
         if in_part.is_empty() {
             return Some(out);
         }
-        // The model with the mirrored features made and the old ones still there: without a copy, the step run again.
-        let mut fork;
-        let both = if copy {
-            after
-        } else {
-            let mut step = step.clone();
-            for params in step.entries.iter_mut().filter(|e| e.command == "mirror").filter_map(|e| e.params.as_object_mut()) {
-                params.insert("copy".into(), serde_json::json!(true));
-            }
-            fork = self.fork();
-            fork.doc = before.clone();
-            fork.run_step(&mut step).ok()?;
-            &fork.doc
-        };
-        for b in before.bodies.iter().filter(|b| in_part.contains(&b.id)) {
-            if b.mesh.indices.len() > MAX_SUBTRACTED {
-                return None;
-            }
+        let changed: Vec<&Body> = before.bodies.iter().filter(|b| in_part.contains(&b.id)).collect();
+        if changed.iter().any(|b| b.mesh.indices.len() > MAX_SUBTRACTED) {
+            return None;
+        }
+        // The model with the mirrored features made and the old ones still there. (A feature that can be moved but not
+        // copied: only what the step changed.)
+        let copied = if copy { None } else { self.faces_mirrored_with_copy(step, before, &in_part) };
+        let both = copied.as_ref().map_or(after, |s| &s.doc);
+        for b in changed {
             let (with, a) = (both.body(b.id)?, after.body(b.id)?);
             // (A boss adds material, a hole cuts it.)
             out.made.extend(self.left_over(&b.shape, &with.shape));
             out.made.extend(self.left_over(&with.shape, &b.shape));
-            if !copy {
+            if copied.is_some() {
                 out.was.extend(self.left_over(&with.shape, &a.shape));
                 out.was.extend(self.left_over(&a.shape, &with.shape));
             }
         }
         Some(out)
+    }
+
+    /// The Mirror `step` run again on the model `before` it, with a copy and only for the faces of `bodies`. `None` when
+    /// that fails.
+    fn faces_mirrored_with_copy(&self, step: &HistoryStep, before: &shapecraft_doc::Document, bodies: &[ItemId]) -> Option<Session> {
+        let mut step = step.clone();
+        for params in step.entries.iter_mut().filter(|e| e.command == "mirror").filter_map(|e| e.params.as_object_mut()) {
+            params.insert("copy".into(), serde_json::json!(true));
+            params.remove("items");
+            if let Some(faces) = params.get_mut("faces").and_then(Value::as_array_mut) {
+                faces.retain(|f| f.get("body").and_then(Value::as_u64).is_some_and(|id| bodies.contains(&ItemId(id))));
+            }
+        }
+        let mut fork = self.fork();
+        fork.doc = before.clone();
+        fork.run_step(&mut step).ok()?;
+        Some(fork)
     }
 
     /// The models kept for the steps up to `index` are those of the history as it is now.

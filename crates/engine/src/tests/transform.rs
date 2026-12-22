@@ -1867,7 +1867,7 @@ pub(super) fn holed_plate() -> (Session, u64, u32) {
 }
 
 /// The same 40×40×10 block without the hole and with a 6×6×5 boss at x 7..13 on its top: its id and the boss's faces.
-fn bossed_plate() -> (Session, u64, Vec<u32>) {
+pub(super) fn bossed_plate() -> (Session, u64, Vec<u32>) {
     let mut s = session();
     s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 10})).unwrap();
     let body = s.doc.bodies[0].id.0;
@@ -1882,7 +1882,7 @@ fn bossed_plate() -> (Session, u64, Vec<u32>) {
 }
 
 /// The faces of a body whose bounding box satisfies `f` (lowest corner, highest corner).
-fn faces_where(s: &Session, body: u64, f: impl Fn(glam::DVec3, glam::DVec3) -> bool) -> Vec<u32> {
+pub(super) fn faces_where(s: &Session, body: u64, f: impl Fn(glam::DVec3, glam::DVec3) -> bool) -> Vec<u32> {
     let shape = &s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape;
     (0..s.kernel.face_count(shape).unwrap())
         .filter(|&n| {
