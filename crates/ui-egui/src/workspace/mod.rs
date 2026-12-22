@@ -1472,7 +1472,8 @@ impl Workspace {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - self.now).max(0.0)));
         }
 
-        let full = ui.max_rect();
+        // Inside a tablet's or phone's safe area (the ui itself has the whole screen).
+        let full = ui.ctx().content_rect();
         ui.painter().rect_filled(full, 0.0, Tokens::window());
         // A touch screen has no title bar: sideways the title floats over the view; upright a slim bar takes 44 pt.
         let touch = crate::tablet::touch_ui();

@@ -139,6 +139,21 @@ pub fn set_reserved_corner(r: Option<egui::Rect>) {
     }
 }
 
+/// Which of the regions a system keeps for itself, as (x, y, w, h) in a screen of `size`, is a phone's status corner: a
+/// block narrow and short enough, touching the top or bottom and one side. The biggest comes first in `regions`. An
+/// iPad (`pad`) has none: its status bar holds the date at one end and Wi-Fi and the battery at the other, so the
+/// interface starts below all of it.
+pub fn status_corner(pad: bool, size: (f32, f32), regions: &[(f32, f32, f32, f32)]) -> Option<(f32, f32, f32, f32)> {
+    let (w, h) = size;
+    // Folded shut (upright, 466 wide) the iPhone Duo's status block is 200 × 82 in the top right: a corner too.
+    let narrow = if w > h { w / 3.0 } else { w / 2.0 };
+    regions
+        .iter()
+        .copied()
+        .filter(|_| !pad)
+        .find(|&(x, y, rw, rh)| (y <= 1.0 || y + rh >= h - 1.0) && (x <= 1.0 || x + rw >= w - 1.0) && rw < narrow && rh < h / 4.0)
+}
+
 /// The reserved corner, if any (only on a touch screen).
 pub fn reserved_corner() -> Option<egui::Rect> {
     if !touch_ui() {
@@ -563,6 +578,20 @@ mod tests {
     }
 
     use super::*;
+
+    /// An iPad's date and its Wi-Fi and battery are blocks in both top corners. Taking one for a phone's status corner
+    /// gave up the whole top inset, and the buttons at both ends went under the status bar.
+    #[test]
+    fn an_ipads_status_bar_is_no_corner_and_an_iphone_duos_is() {
+        let ipad = [(0.0, 0.0, 170.0, 32.0), (1040.0, 0.0, 140.0, 32.0)];
+        assert_eq!(status_corner(true, (1180.0, 820.0), &ipad), None);
+        assert_eq!(status_corner(true, (820.0, 1180.0), &[(0.0, 0.0, 170.0, 32.0)]), None);
+        let duo = (867.0, 0.0, 84.0, 124.0);
+        assert_eq!(status_corner(false, (951.0, 669.0), &[duo, (880.0, 10.0, 20.0, 20.0)]), Some(duo));
+        let folded = (266.0, 0.0, 200.0, 82.0);
+        assert_eq!(status_corner(false, (466.0, 678.0), &[folded]), Some(folded));
+        assert_eq!(status_corner(false, (951.0, 669.0), &[(0.0, 0.0, 951.0, 40.0)]), None, "a whole row is an inset");
+    }
 
     #[test]
     fn tokens_are_readable_and_differ() {
