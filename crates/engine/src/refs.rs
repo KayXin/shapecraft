@@ -37,8 +37,9 @@ fn walk(v: &mut Value, f: &mut impl FnMut(ItemId, bool, &mut Value)) {
     }
 }
 
-/// The faces and edges a command is about to use (its parameters and the selection), as they look now.
-pub(crate) fn collect(s: &Session, params: &Value, selection: &[Pick]) -> Vec<TopoRef> {
+/// The faces and edges a command names, in its parameters and the selection: body, whether it's an edge, and number.
+/// None when there are too many to follow.
+pub(crate) fn named(params: &Value, selection: &[Pick]) -> Vec<(ItemId, bool, u32)> {
     let mut picked: Vec<(ItemId, bool, u32)> = Vec::new();
     let mut add = |body: ItemId, edge: bool, n: u32| {
         if !picked.contains(&(body, edge, n)) {
@@ -58,10 +59,30 @@ pub(crate) fn collect(s: &Session, params: &Value, selection: &[Pick]) -> Vec<To
         }
     }
     // Hundreds of edges ("fillet every edge") would make each replay slow for little gain.
-    if picked.len() > 64 {
-        return Vec::new();
+    if picked.len() > 64 { Vec::new() } else { picked }
+}
+
+/// The faces and edges a command is about to use (its parameters and the selection), as they look now.
+pub(crate) fn collect(s: &Session, params: &Value, selection: &[Pick]) -> Vec<TopoRef> {
+    named(params, selection).into_iter().filter_map(|(body, edge, n)| look(s, s.doc.body(body)?, edge, n)).collect()
+}
+
+/// After an edit changed what a logged command names: what it no longer names isn't followed any more, and what is new
+/// is, as it looks in `s`, the model from before its step. One it named already stays what it was, even if it can't be
+/// found now and another has its number. The edges of its sketch links stay as they are.
+pub(crate) fn follow_edit(s: &Session, e: &mut LogEntry) {
+    let holds = e.params.get_mut("holds").map(Value::take);
+    let named = named(&e.params, &e.selection);
+    e.refs.retain(|r| r.sides.is_some() || named.contains(&(r.body, r.edge, r.index)));
+    for (body, edge, n) in named {
+        let known = e.refs.iter().any(|r| r.sides.is_none() && (r.body, r.edge, r.index) == (body, edge, n));
+        if !known && let Some(new) = s.doc.body(body).and_then(|b| look(s, b, edge, n)) {
+            e.refs.push(new);
+        }
     }
-    picked.into_iter().filter_map(|(body, edge, n)| look(s, s.doc.body(body)?, edge, n)).collect()
+    if let (Some(holds), Some(slot)) = (holds, e.params.get_mut("holds")) {
+        *slot = holds;
+    }
 }
 
 /// The body edges that a command's recorded sketch constraints (`holds`) name, as they look in `bodies`, with the faces

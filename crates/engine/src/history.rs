@@ -576,6 +576,7 @@ impl Session {
         let Value::Object(params) = &mut entry.params else {
             return Err(EngineError::BadParams(format!("{} has no parameters", step.label)));
         };
+        let was = Value::Object(params.clone());
         // A null takes the parameter out (back to the command's default).
         for (k, v) in changes {
             if v.is_null() {
@@ -583,6 +584,16 @@ impl Session {
             } else {
                 params.insert(k.clone(), v.clone());
             }
+        }
+        if crate::refs::named(&was, &entry.selection) != crate::refs::named(&entry.params, &entry.selection) {
+            // The new numbers are those of the model just before the step, wherever a breakpoint stands.
+            let mut before = self.fork_empty();
+            before.replay(steps[..index].iter().filter(|h| h.kind != BREAKPOINT).cloned().collect())?;
+            if let Some(entry) = steps[index].entries.first_mut() {
+                crate::refs::follow_edit(&before, entry);
+            }
+            // (Kept, so the rebuild doesn't make them again.)
+            self.replayed = before.replayed;
         }
         self.rebuild(steps, Strict::Step(index))
     }

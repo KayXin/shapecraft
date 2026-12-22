@@ -2103,13 +2103,232 @@ fn mirror_refuses_a_zero_or_endless_normal() {
     }
 }
 
+/// A 40×40×10 block at the origin with a radius 2 hole through it at (8, y) for each y, one step per hole after the
+/// block's: the first hole's step is 1. The block's id.
+fn drilled_plate(ys: &[f64]) -> (Session, u64) {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    for y in ys {
+        let hole = json!({"kind": "cylinder", "at": [8, y, 0], "diameter": 4, "height": 10, "result": "subtract", "from": [body]});
+        s.execute("primitive", &hole).unwrap();
+    }
+    assert_eq!((s.doc.bodies.len(), s.doc.history.len()), (1, ys.len() + 1));
+    (s, body)
+}
+
+const ROW: [f64; 4] = [5.0, 14.0, 24.0, 35.0];
+
+/// The wall of the hole at (8, y).
+fn wall_at(s: &Session, body: u64, y: f64) -> u32 {
+    faces_where(s, body, |lo, hi| (lo.y - y + 2.0).abs() < 0.1 && (hi.y - y - 2.0).abs() < 0.1 && hi.x < 11.0)[0]
+}
+
+/// The y of each hole a mirror across x = 20 or a half turn made, lowest first.
+fn copies(s: &Session, body: u64) -> Vec<f64> {
+    let shape = &s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape;
+    let walls = faces_where(s, body, |lo, hi| lo.x > 29.0 && hi.x < 35.0);
+    let bounds = walls.into_iter().map(|n| s.kernel.bounds(&s.kernel.face(shape, n).unwrap()).unwrap());
+    let mut out: Vec<f64> = bounds.map(|b| ((b.min.y + b.max.y) / 2.0).round()).collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+fn suppress(s: &mut Session, step: usize, on: bool) {
+    s.execute("suppress_step", &json!({"step": step, "on": on})).unwrap();
+    assert_eq!(s.all_steps()[step].suppressed, on);
+}
+
+fn assert_no_step_failed(s: &Session) {
+    let failed: Vec<_> = s.doc.history.iter().filter_map(|h| h.error.as_ref().map(|e| (&h.label, e))).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// The step's faces and edges that are followed: (is an edge, number), lowest first.
+fn followed(s: &Session, step: usize) -> Vec<(bool, u32)> {
+    let mut out: Vec<_> = s.all_steps()[step].entries[0].refs.iter().map(|r| (r.edge, r.index)).collect();
+    out.sort_unstable();
+    out
+}
+
 #[test]
 fn a_mirrored_hole_follows_an_earlier_change() {
-    let (mut s, body, wall) = holed_plate();
+    let (mut s, body) = drilled_plate(&ROW);
+    let wall = wall_at(&s, body, 24.0);
     s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [wall]}]}))).unwrap();
-    let step = s.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
-    s.execute("edit_step", &json!({"step": step, "params": {"distance": 20}})).unwrap();
-    assert_near(volume(&mut s), 32000.0 - 4.0 * HOLE);
+    assert_eq!(copies(&s, body), [24.0]);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_ne!(wall_at(&s, body, 24.0), wall, "the change numbers the faces afresh");
+    assert_eq!(copies(&s, body), [24.0]);
+}
+
+/// The hole at y 14 mirrored, then the step's faces changed to the one at y 24: the plate, the step, and that wall.
+fn mirror_edited_to_another_hole() -> (Session, u64, usize, u32) {
+    let (mut s, body) = drilled_plate(&ROW);
+    let (was, now) = (wall_at(&s, body, 14.0), wall_at(&s, body, 24.0));
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [was]}]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    s.execute("edit_step", &faces_edit(step, body, &[now])).unwrap();
+    assert_eq!(copies(&s, body), [24.0]);
+    (s, body, step, now)
+}
+
+fn faces_edit(step: usize, body: u64, faces: &[u32]) -> serde_json::Value {
+    json!({"step": step, "params": {"faces": [{"body": body, "faces": faces}]}})
+}
+
+#[test]
+fn a_hole_picked_by_an_edit_follows_an_earlier_change() {
+    let (mut s, body, step, wall) = mirror_edited_to_another_hole();
+    let after_the_edit = followed(&s, step);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [24.0]);
+    assert_eq!(after_the_edit, [(false, wall)], "the hole picked before isn't followed any more");
+    suppress(&mut s, 1, false);
+    assert_eq!(copies(&s, body), [24.0]);
+}
+
+#[test]
+fn a_pick_removed_by_an_edit_is_not_followed() {
+    let (mut s, body) = drilled_plate(&ROW);
+    let walls = [14.0, 24.0, 35.0].map(|y| wall_at(&s, body, y));
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [walls[0], walls[1]]}]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    s.execute("edit_step", &faces_edit(step, body, &walls[1..])).unwrap();
+    let mut want = [(false, walls[1]), (false, walls[2])];
+    want.sort_unstable();
+    assert_eq!(followed(&s, step), want);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [24.0, 35.0]);
+}
+
+#[test]
+fn a_flat_face_picked_as_the_plane_by_an_edit_follows_an_earlier_change() {
+    let (mut s, body) = drilled_plate(&[]);
+    // Two square holes through the block; the plane is the second one's side at y 25.
+    for y in [10, 30] {
+        let hole = json!({"kind": "box", "at": [20, y, 0], "length": 10, "width": 10, "height": 10, "result": "subtract", "from": [body]});
+        s.execute("primitive", &hole).unwrap();
+    }
+    let side = |s: &Session| faces_where(s, body, |lo, hi| lo.y > 24.9 && hi.y < 25.1)[0];
+    s.execute("mirror", &across_x(60.0, json!({"items": [body]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    let plane = side(&s);
+    let changes = json!({"plane": {"body": body, "face": plane}, "origin": null, "normal": null});
+    s.execute("edit_step", &json!({"step": step, "params": changes})).unwrap();
+    let copy = s.doc.bodies[1].id.0;
+    let across = |s: &mut Session| box_and_volume(s, copy).0[1];
+    assert_near(across(&mut s), 10.0);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_ne!(side(&s), plane, "the change numbers the faces afresh");
+    assert_near(across(&mut s), 10.0);
+}
+
+#[test]
+fn a_hole_picked_by_an_edit_of_a_turn_follows_an_earlier_change() {
+    let (mut s, body) = drilled_plate(&ROW);
+    let (was, now) = (wall_at(&s, body, 14.0), wall_at(&s, body, 24.0));
+    let turn = json!({"faces": [{"body": body, "faces": [was]}], "origin": [20, 20, 0], "axis": Z_AXIS, "angle": 180, "copy": true, "tool": "axis"});
+    s.execute("rotate", &turn).unwrap();
+    let step = s.doc.history.len() - 1;
+    s.execute("edit_step", &faces_edit(step, body, &[now])).unwrap();
+    assert_eq!(copies(&s, body), [16.0]);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [16.0]);
+}
+
+#[test]
+fn a_hole_picked_for_a_suppressed_step_follows_an_earlier_change() {
+    let (mut s, body) = drilled_plate(&ROW);
+    let (was, now) = (wall_at(&s, body, 14.0), wall_at(&s, body, 24.0));
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [was]}]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    suppress(&mut s, step, true);
+    s.execute("edit_step", &faces_edit(step, body, &[now])).unwrap();
+    suppress(&mut s, 1, true);
+    suppress(&mut s, step, false);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [24.0]);
+}
+
+/// Behind a breakpoint, and with a hole's step held back with it: the step's faces are the ones after that hole.
+#[test]
+fn a_hole_picked_for_a_held_step_follows_an_earlier_change() {
+    for before in [2, 5] {
+        let (mut s, body) = drilled_plate(&ROW);
+        let (was, now) = (wall_at(&s, body, 14.0), wall_at(&s, body, 24.0));
+        s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [was]}]}))).unwrap();
+        let step = s.doc.history.len() - 1;
+        s.execute("set_breakpoint", &json!({"before": before})).unwrap();
+        s.execute("edit_step", &faces_edit(step + 1, body, &[now])).unwrap();
+        assert!(copies(&s, body).is_empty() && s.at_breakpoint());
+        suppress(&mut s, 1, true);
+        s.execute("set_breakpoint", &json!({})).unwrap();
+        assert_no_step_failed(&s);
+        assert_eq!(copies(&s, body), [24.0], "breakpoint before {before}");
+    }
+}
+
+#[test]
+fn undo_and_redo_of_an_edit_take_what_is_followed_along() {
+    for (redo, want) in [(false, 14.0), (true, 24.0)] {
+        let (mut s, body, _, _) = mirror_edited_to_another_hole();
+        s.execute("undo", &json!({})).unwrap();
+        if redo {
+            s.execute("redo", &json!({})).unwrap();
+        }
+        assert_eq!(copies(&s, body), [want]);
+        suppress(&mut s, 1, true);
+        assert_no_step_failed(&s);
+        assert_eq!(copies(&s, body), [want]);
+    }
+}
+
+/// A project just opened keeps no models after its steps.
+#[test]
+fn an_edits_picks_are_followed_in_an_opened_project() {
+    let reopen = |s: &Session| {
+        let saved = shapecraft_doc::project::snapshot(&s.doc, s.kernel.as_ref()).unwrap();
+        let mut doc = shapecraft_doc::project::from_snapshot(&saved, s.kernel.as_ref()).unwrap();
+        doc.history = serde_json::from_str(&serde_json::to_string(&s.doc.history).unwrap()).unwrap();
+        Session::with_document(s.kernel.clone(), doc, None)
+    };
+    let (mut s, body) = drilled_plate(&ROW);
+    let (was, now) = (wall_at(&s, body, 14.0), wall_at(&s, body, 24.0));
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [was]}]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    let mut s = reopen(&s);
+    s.execute("edit_step", &faces_edit(step, body, &[now])).unwrap();
+    let mut s = reopen(&s);
+    suppress(&mut s, 1, true);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [24.0]);
+}
+
+#[test]
+fn a_hole_that_is_gone_while_its_step_is_edited_is_found_when_it_is_back() {
+    let (mut s, body) = drilled_plate(&[14.0]);
+    let wall = wall_at(&s, body, 14.0);
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [wall]}]}))).unwrap();
+    let step = s.doc.history.len() - 1;
+    let hole = |s: &Session| s.all_steps()[step].entries[0].refs.iter().find(|r| r.kind == "round").cloned();
+    let was = hole(&s);
+    assert!(was.is_some());
+    suppress(&mut s, 1, true);
+    // A plane is picked while the hole's number is another face's or none's.
+    let side = faces_where(&s, body, |lo, _| lo.x > 39.9)[0];
+    let changes = json!({"plane": {"body": body, "face": side}, "origin": null, "normal": null});
+    s.execute("edit_step", &json!({"step": step, "params": changes})).unwrap();
+    assert_eq!(hole(&s), was);
+    s.execute("edit_step", &json!({"step": step, "params": {"plane": null, "origin": [20, 0, 0], "normal": [1, 0, 0]}})).unwrap();
+    suppress(&mut s, 1, false);
+    assert_no_step_failed(&s);
+    assert_eq!(copies(&s, body), [14.0]);
 }
 
 /// A holed plate and a sketch with one circle, which is picked: the plate's id, the hole's wall and the circle's sketch.
