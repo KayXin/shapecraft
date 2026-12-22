@@ -105,7 +105,8 @@ impl Workspace {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         if matches!(&self.tool, Tool::CircularPattern(t) if t.relocating) {
             // Over a flat face the arrows turn to it, as Move's do.
-            let onto = pointer.filter(|_| self.auto_orient()).and_then(|p| self.face_frame_at(p));
+            // Over a round face or an edge they stand around its axis.
+            let onto = pointer.filter(|_| self.auto_orient()).and_then(|p| self.face_frame_at(p).or_else(|| self.axis_frame_at(p)));
             let target = pointer.and_then(|p| self.center_target(p));
             if let Tool::CircularPattern(t) = &mut self.tool {
                 if let Some((at, snapped)) = target {
@@ -168,12 +169,50 @@ impl Workspace {
         if snapped {
             return on_model.map(|at| (at, true));
         }
+        // A round face's or edge's own axis, level with the pointer; a straight edge itself (kryptoniite).
+        if let Some((o, d, hit)) = self.axis_at(p) {
+            return Some((o + d * (hit - o).dot(d), true));
+        }
         let near = self.snap_point(p).filter(|q| on_model.is_none_or(|m| m.distance(*q) > 1e-9));
         match (near, on_model) {
             (Some(q), _) => Some((q, true)),
             (None, Some(m)) => Some((m, false)),
             (None, None) => None,
         }
+    }
+
+    /// The axis of the round face or the edge under the pointer (a point on it and its direction), and where the
+    /// pointer meets it. Bodies and faces only: curves turn around their sketch's normal.
+    fn axis_at(&self, p: Pos2) -> Option<(DVec3, DVec3, DVec3)> {
+        use shapecraft_kernel::SubShape;
+        if matches!(&self.tool, Tool::CircularPattern(t) if t.on_curves()) {
+            return None;
+        }
+        let (pick, hit) = self.pick_at(p)?;
+        let (body, sub) = match pick {
+            Pick::Edge { body, edge } => (body, SubShape::Edge(edge)),
+            Pick::Face { body, face } => (body, SubShape::Face(face)),
+            _ => return None,
+        };
+        let b = self.session.doc.body(body)?;
+        if let SubShape::Face(f) = sub
+            && self.session.kernel.face_plane(&b.shape, f).ok()?.is_some()
+        {
+            return None;
+        }
+        let axis = self.session.kernel.axis_of(&b.shape, sub).ok()??;
+        Some((axis.origin, axis.dir.try_normalize()?, hit))
+    }
+
+    /// Turning arrows standing around that axis: Z along it, X the world axis that lies flattest across it.
+    fn axis_frame_at(&self, p: Pos2) -> Option<crate::workspace::tools::GizmoFrame> {
+        let (_, d, _) = self.axis_at(p)?;
+        let x = [DVec3::X, DVec3::Y, DVec3::Z]
+            .into_iter()
+            .map(|a| a - d * a.dot(d))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))?
+            .try_normalize()?;
+        Some(crate::workspace::tools::GizmoFrame { axes: [x, d.cross(x), d], ..crate::workspace::tools::GizmoFrame::WORLD })
     }
 
     /// While the card's Center is picked: the flat face under the pointer, whose snap points show.
@@ -372,5 +411,153 @@ fn toggle_face(faces: &mut Vec<u32>, face: u32) -> bool {
             faces.push(face);
             true
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::workspace::ToolKind;
+    use egui::{Event, Modifiers, PointerButton, Vec2, pos2, vec2};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<Event>) {
+        let screen_rect = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn drag(ctx: &egui::Context, ws: &mut Workspace, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(ctx, ws, vec![Event::PointerMoved(from)]);
+        frame(ctx, ws, vec![button(from, true)]);
+        for k in 1..=8 {
+            frame(ctx, ws, vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))]);
+        }
+        frame(ctx, ws, vec![button(to, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    /// The first body made, a small block, picked and Pattern - Circular started on it, with the rest of `setup` around.
+    fn patterning(setup: &[(&str, Value)]) -> (egui::Context, Workspace) {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Round");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in setup {
+            ws.session.execute(id, params).unwrap();
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        ws.camera.fit(DVec3::new(-20.0, -40.0, 0.0), DVec3::new(20.0, 20.0, 40.0));
+        ws.session.selection = vec![Pick::Body { body: ws.session.doc.bodies[0].id }];
+        ws.start_tool(ToolKind::CircularPattern);
+        frame(&ctx, &mut ws, Vec::new());
+        (ctx, ws)
+    }
+
+    fn tool(ws: &Workspace) -> &CircularPatternTool {
+        let Tool::CircularPattern(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t
+    }
+
+    /// Patterns the block around `axis` (one of the arrows' directions) with a real pull, and takes Done.
+    fn around(ctx: &egui::Context, ws: &mut Workspace, axis: usize) {
+        let t = tool(ws).clone();
+        let (_, shape) = ws.circular_shapes(&t).into_iter().find(|(a, _)| *a == axis).unwrap();
+        let at = shape.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / shape.len() as f32;
+        drag(ctx, ws, at.to_pos2(), at.to_pos2() + vec2(30.0, 25.0));
+        assert!(tool(ws).ready(), "pulled: {:?}", tool(ws));
+        if let Tool::CircularPattern(t) = &mut ws.tool {
+            (t.angle, t.count) = (360.0, 4);
+        }
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolDone);
+    }
+
+    fn middles(ws: &Workspace) -> Vec<DVec3> {
+        let bodies = ws.session.doc.bodies.iter();
+        bodies.map(|b| shapecraft_engine::cmd::body_box(&ws.session, b).map(|b| (b.min + b.max) / 2.0).unwrap()).collect()
+    }
+
+    /// kryptoniite: the dot dropped on a cylinder's wall lands on its axis, with an arrow that turns around it, standing
+    /// or lying; the copies go around the cylinder.
+    #[test]
+    fn the_dot_lands_on_a_cylinders_axis() {
+        for (normal, spot, block) in
+            [([0, 0, 1], DVec3::new(0.0, -10.0, 20.0), [0, -14, 5]), ([1, 0, 0], DVec3::new(20.0, 0.0, 10.0), [6, 0, 14])]
+        {
+            let (ctx, mut ws) = patterning(&[
+                ("primitive", json!({"kind": "box", "at": block, "length": 4, "width": 4, "height": 4})),
+                ("primitive", json!({"kind": "cylinder", "at": [0, 0, 0], "normal": normal, "diameter": 20, "height": 40})),
+            ]);
+            let axis = DVec3::from(normal.map(f64::from));
+            // A bit off to the side, where no snap point is near.
+            let to = ws.to_screen(spot + axis * 3.3).unwrap() + vec2(9.0, 0.0);
+            let from = ws.to_screen(tool(&ws).pivot).unwrap();
+            drag(&ctx, &mut ws, from, to);
+            let t = tool(&ws);
+            assert!(t.snapped && (t.pivot - axis * t.pivot.dot(axis)).length() < 1e-6, "on the axis: {}", t.pivot);
+            let k = (0..3).find(|k| t.frame.axes[*k].dot(axis).abs() > 1.0 - 1e-9).expect("an arrow around it");
+            around(&ctx, &mut ws, k);
+            let made = middles(&ws);
+            assert_eq!(made.len(), 5, "{made:?}");
+            let away = |p: DVec3| (p - axis * p.dot(axis)).length();
+            for p in made.iter().skip(2) {
+                assert!((away(*p) - away(made[0])).abs() < 1e-6 && (p.dot(axis) - made[0].dot(axis)).abs() < 1e-6, "{p}");
+            }
+        }
+    }
+
+    /// On a straight edge of another body the dot lies on that edge, and the copies turn around it.
+    #[test]
+    fn the_dot_lands_on_an_edge() {
+        let (ctx, mut ws) = patterning(&[
+            ("primitive", json!({"kind": "box", "at": [0, -30, 0], "length": 4, "width": 4, "height": 4})),
+            ("primitive", json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 20, "height": 30})),
+        ]);
+        // The upright edge nearest the viewer, away from its middle and ends.
+        let back = ws.camera.back();
+        let corner = DVec3::new(10.0 * back.x.signum(), 10.0 * back.y.signum(), 0.0);
+        let to = ws.to_screen(corner + DVec3::Z * 22.0).unwrap();
+        let from = ws.to_screen(tool(&ws).pivot).unwrap();
+        drag(&ctx, &mut ws, from, to);
+        let t = tool(&ws);
+        assert!(t.snapped && (t.pivot.truncate() - corner.truncate()).length() < 1e-6, "{}", t.pivot);
+        assert!((t.pivot.z - 22.0).abs() < 0.5, "where it was dropped: {}", t.pivot);
+        let k = (0..3).find(|k| t.frame.axes[*k].z.abs() > 1.0 - 1e-9).unwrap();
+        around(&ctx, &mut ws, k);
+        let made = middles(&ws);
+        assert_eq!(made.len(), 5);
+        let away = |p: DVec3| (p - corner).truncate().length();
+        assert!(made.iter().skip(2).all(|p| (away(*p) - away(made[0])).abs() < 1e-6), "{made:?}");
+    }
+
+    /// kryptoniite: one face of a boss picked, the dot put on the round wall it stands on, and the boss goes around.
+    #[test]
+    fn a_picked_face_of_a_boss_goes_around() {
+        let (ctx, mut ws) = patterning(&[
+            ("primitive", json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 20, "height": 40})),
+            ("primitive", json!({"kind": "box", "at": [0, -12, 10], "length": 4, "width": 8, "height": 4, "result": "union", "from": [1]})),
+        ]);
+        let volume = |ws: &Workspace| ws.session.kernel.mass_props(&ws.session.doc.bodies[0].shape).unwrap().volume;
+        let cylinder = std::f64::consts::PI * 100.0 * 40.0;
+        let one = volume(&ws) - cylinder;
+        let front = ws.to_screen(DVec3::new(0.0, -16.0, 12.0)).unwrap();
+        let Some((face @ Pick::Face { .. }, _)) = ws.pick_at(front) else { panic!("no face") };
+        ws.tool = Tool::Idle;
+        ws.session.selection = vec![face];
+        ws.start_tool(ToolKind::CircularPattern);
+        frame(&ctx, &mut ws, Vec::new());
+        let (from, to) = (ws.to_screen(tool(&ws).pivot).unwrap(), ws.to_screen(DVec3::new(0.0, -10.0, 28.0)).unwrap());
+        drag(&ctx, &mut ws, from, to);
+        let t = tool(&ws);
+        assert!(t.pivot.truncate().length() < 1e-6, "{}", t.pivot);
+        let k = (0..3).find(|k| t.frame.axes[*k].z.abs() > 1.0 - 1e-9).unwrap();
+        around(&ctx, &mut ws, k);
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+        assert!((volume(&ws) - cylinder - 4.0 * one).abs() < 1e-3, "{} for {}", volume(&ws) - cylinder, 4.0 * one);
     }
 }
