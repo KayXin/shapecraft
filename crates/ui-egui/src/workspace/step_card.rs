@@ -6425,6 +6425,17 @@ mod cut_tests {
         assert_eq!((&p["items"], &p["origin"]), (&json!([block]), &json!([5, 0, 0])));
     }
 
+    /// The step's card is the History sidebar's: the tool's button doesn't offer options of its own.
+    #[test]
+    fn the_button_has_no_options_while_a_step_is_edited() {
+        let (mut ws, _, _, _) = mirror_step(true);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!((ws.running_tool().map(|d| d.label), ws.has_options()), (Some("Mirror"), false));
+        ws.escape();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert!(ws.has_options());
+    }
+
     #[test]
     fn another_tool_started_while_editing_finds_the_model_restored() {
         let (mut ws, _, _, _) = mirror_step(true);

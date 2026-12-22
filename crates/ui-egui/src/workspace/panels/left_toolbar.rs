@@ -1003,7 +1003,8 @@ impl crate::workspace::Workspace {
     /// Whether a click on the running tool's button opens its options now: its button shows ≡. Not for a History step
     /// opened on the canvas, whose card belongs to the History sidebar.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
+        let step_open = self.tool.opened_step().is_some() || self.edits_mirror_step();
+        !step_open && (self.card_tool() || !tool_options(self).is_empty())
     }
 
     /// The running tool's options open at `at`, or close.
