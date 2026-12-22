@@ -973,6 +973,65 @@ mod align_then_slide {
         assert!((bb.min.x - 30.0).abs() < 1e-6, "moved 30 mm: {}", bb.min.x);
     }
 
+    /// Translate's end snaps to the middle of the face under the pointer, whichever body's, and to a hole's center on
+    /// it (DavidB63): clicked a few pixels off, the item lands exactly there.
+    #[test]
+    fn translate_ends_on_the_middle_of_a_face() {
+        use egui::{Event, Modifiers, PointerButton, pos2};
+        use glam::DVec3;
+        let kernel = std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut ws = Workspace::new(shapecraft_engine::Session::new(kernel, "Middle"), crate::settings::Settings::default());
+        let s = &mut ws.session;
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [60, 0, 0], "length": 44, "width": 36, "height": 20})).unwrap();
+        s.execute(
+            "primitive",
+            &json!({"kind": "cylinder", "at": [70, 7, 12], "diameter": 8, "height": 20, "result": "subtract", "from": [2]}),
+        )
+        .unwrap();
+        let (small, big) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        let ctx = egui::Context::default();
+        let run = |ws: &mut Workspace, events: Vec<Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        run(&mut ws, Vec::new());
+        ws.camera.fit(DVec3::new(-10.0, -20.0, 0.0), DVec3::new(90.0, 20.0, 20.0));
+        let bounds = |ws: &Workspace| shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(small).unwrap()).unwrap();
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for end in [DVec3::new(60.0, 0.0, 20.0), DVec3::new(70.0, 7.0, 20.0)] {
+            let start = bounds(&ws).min;
+            ws.anim = None;
+            ws.tool = Tool::Idle;
+            ws.session.selection = vec![Pick::Body { body: small }];
+            ws.start_tool(crate::workspace::toolbar::ToolKind::Translate);
+            let from = ws.to_screen(DVec3::new(start.x, start.y, start.z + 10.0)).unwrap();
+            // The face's middle is moved a little by the hole in it.
+            let end = if end.x == 60.0 {
+                let Some((Pick::Face { body, face }, _)) = ws.pick_at(ws.to_screen(end).unwrap()) else { panic!("no face") };
+                assert_eq!(body, big);
+                let shape = &ws.session.doc.body(big).unwrap().shape;
+                ws.session.kernel.measure(shape, shapecraft_kernel::SubShape::Face(face)).unwrap().1
+            } else {
+                end
+            };
+            let to = ws.to_screen(end).unwrap() + egui::vec2(5.0, -4.0);
+            for at in [from, to] {
+                run(&mut ws, vec![Event::PointerMoved(at)]);
+                run(&mut ws, vec![button(at, true)]);
+                run(&mut ws, vec![button(at, false)]);
+            }
+            let Tool::Translate { to: Some(at), .. } = &ws.tool else { panic!("{:?}", ws.tool.hint()) };
+            assert!(at.distance(end) < 1e-3, "{at} for {end}");
+            ws.ui_action(UiAction::ToolDone);
+            let now = bounds(&ws).min;
+            let want = end - DVec3::new(0.0, 0.0, 10.0);
+            assert!(now.distance(want) < 1e-3, "{now} for {want}");
+            ws.session.execute("undo", &json!({})).unwrap();
+        }
+    }
+
     /// #205: Scale on one round wall works on that wall (not the whole body), about its axis; on a tube's inner rim
     /// it widens the hole at the top.
     #[test]
