@@ -8,6 +8,7 @@
 mod actions;
 mod annotate;
 mod area;
+mod area_seen;
 mod badges;
 mod calibrate;
 mod camera;
@@ -348,6 +349,8 @@ pub struct Workspace {
     /// An Area Selection box being dragged, and its filter (All Items, Bodies, Faces, Edges).
     pub(crate) area: Option<area::AreaSel>,
     pub(crate) area_filter: usize,
+    /// The faces that show in the view, kept while a box is dragged over them.
+    pub(crate) area_seen: std::cell::RefCell<Option<std::sync::Arc<area_seen::Seen>>>,
     /// Whether `area_filter` was chosen in a sketch (its row differs there).
     pub(crate) area_filter_in_sketch: bool,
     pub hover: Option<Pick>,
@@ -1033,6 +1036,7 @@ impl Workspace {
             items_focus: false,
             area: None,
             area_filter: 0,
+            area_seen: Default::default(),
             area_filter_in_sketch: false,
             hover: None,
             hover_axis: None,

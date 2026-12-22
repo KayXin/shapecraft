@@ -83,6 +83,10 @@ impl Workspace {
             let picks = self.area_picks(&a);
             let shift = ui.input(|i| i.modifiers.shift);
             if a.rect().width() > 3.0 || a.rect().height() > 3.0 {
+                if picks.is_empty() && self.area_missed_faces(&a) {
+                    self.toast("No whole item in the box. To take faces, press F while dragging it");
+                }
+                self.area_seen.take();
                 // What was running gives way to what the new selection suggests.
                 self.tool = Tool::Idle;
                 self.live_step = None;
@@ -91,6 +95,18 @@ impl Workspace {
                 self.predict_tool();
             }
         }
+    }
+
+    /// A box dragged right with All Items that holds no whole item, but has faces in it (DavidB63 took that for a box
+    /// that can't take faces). With a keyboard only: the hint is about a key.
+    fn area_missed_faces(&mut self, a: &AreaSel) -> bool {
+        if a.crossing() || self.area_filter != 0 || self.session.active_sketch.is_some() || crate::tablet::touch_ui() {
+            return false;
+        }
+        self.area_filter = 2;
+        let faces = self.area_picks(a).iter().any(|p| matches!(p, Pick::Face { .. }));
+        self.area_filter = 0;
+        faces
     }
 
     /// The filter row for where the box is: the sketch being edited has its own.
@@ -130,6 +146,9 @@ impl Workspace {
         // The box's middle over a triangle: a crossing box inside one big face still takes it.
         let under_center = |tri: &[Option<Pos2>; 3]| matches!(tri, [Some(a), Some(b), Some(c)] if in_triangle(r.center(), *a, *b, *c));
         let v3 = |p: &[f32; 3]| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+        // Faces behind others are taken only where the display mode shows them (DavidB63).
+        let seen = if filter == 2 { self.faces_seen() } else { None };
+        let (min, max) = (self.local(r.min), self.local(r.max));
         let mut out = Vec::new();
         for body in doc.bodies.iter().filter(|b| b.visible) {
             let m = &body.mesh;
@@ -164,7 +183,7 @@ impl Workspace {
                         e.1 |= touched;
                     }
                     for (face, (all_in, any)) in faces {
-                        if if crossing { any } else { all_in } {
+                        if (if crossing { any } else { all_in }) && seen.as_ref().is_none_or(|s| s.shows(body.id, face, min, max)) {
                             out.push(Pick::Face { body: body.id, face });
                         }
                     }
@@ -422,6 +441,7 @@ fn in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use glam::DVec2;
     use std::sync::Arc;
 
     /// #19: in the sketch being edited the filters are All Items / Edges /
@@ -453,5 +473,139 @@ mod tests {
         ws.area_filter_key("F");
         assert_eq!(ws.area_filter, 2);
         assert_eq!(regions(&ws.area_picks(&all)), 2, "both halves of the split square");
+    }
+
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, events: Vec<egui::Event>) {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    /// A box dragged from `a` to `b` with the mouse, `key` pressed on the way.
+    fn boxed(ctx: &egui::Context, ws: &mut Workspace, a: Pos2, b: Pos2, key: Option<egui::Key>) {
+        use egui::{Event, Modifiers, PointerButton};
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(ctx, ws, vec![Event::PointerMoved(a)]);
+        frame(ctx, ws, vec![button(a, true)]);
+        for k in 1..=4 {
+            frame(ctx, ws, vec![Event::PointerMoved(a + (b - a) * (k as f32 / 4.0))]);
+        }
+        assert!(ws.area.is_some(), "the drag draws a box");
+        for pressed in [true, false] {
+            let held = key.map(|key| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            frame(ctx, ws, held.into_iter().collect());
+        }
+        frame(ctx, ws, vec![button(b, false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    /// Two blocks one behind the other, seen from the front corner. (The front one is body 0.)
+    fn blocks() -> (egui::Context, Workspace) {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Boxes");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for corner in [[0, 0], [30, 30]] {
+            let opposite = [corner[0] + 20, corner[1] + 20];
+            ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            ws.session.execute("rectangle", &json!({"corner": corner, "opposite": opposite})).unwrap();
+            let sketch = ws.session.active_sketch.unwrap().0;
+            ws.session.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 20})).unwrap();
+        }
+        ws.session.selection.clear();
+        ws.settings.show_grid = false;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut ws, Vec::new());
+        }
+        ws.anim = None;
+        ws.camera.fit(DVec3::splat(-10.0), DVec3::splat(60.0));
+        frame(&ctx, &mut ws, Vec::new());
+        (ctx, ws)
+    }
+
+    /// The outward normal of each face picked on `body`.
+    fn normals(ws: &Workspace, body: usize) -> Vec<DVec3> {
+        let b = &ws.session.doc.bodies[body];
+        let faces = ws.session.selection.iter().filter_map(|p| match *p {
+            Pick::Face { body, face } if body == b.id => Some(face),
+            _ => None,
+        });
+        faces.map(|f| ws.session.kernel.face_plane(&b.shape, f).unwrap().unwrap().normal.round()).collect()
+    }
+
+    fn around(ws: &Workspace, lo: DVec3, hi: DVec3) -> Rect {
+        let pts = (0..8).map(|i| {
+            let k = |bit: u32, a: f64, b: f64| if i >> bit & 1 == 0 { a } else { b };
+            ws.to_screen(DVec3::new(k(0, lo.x, hi.x), k(1, lo.y, hi.y), k(2, lo.z, hi.z))).unwrap()
+        });
+        Rect::from_points(&pts.collect::<Vec<_>>()).expand(8.0)
+    }
+
+    /// DavidB63: a box with F takes several faces at once, to move or scale together: the ones that show in Shaded,
+    /// the ones behind too in X-Ray, Wireframe and with hidden edges shown. Without F it takes the body as it did.
+    #[test]
+    fn a_box_takes_the_faces_that_show() {
+        use shapecraft_render::DisplayMode as D;
+        let (ctx, mut ws) = blocks();
+        let r = around(&ws, DVec3::ZERO, DVec3::splat(20.0));
+        assert!(ws.camera.back().x.abs() > 0.1 && ws.camera.back().y < -0.1 && ws.camera.back().z > 0.1, "{:?}", ws.camera.back());
+        boxed(&ctx, &mut ws, r.left_top(), r.right_bottom(), None);
+        assert_eq!(ws.session.selection, vec![Pick::Body { body: ws.session.doc.bodies[0].id }], "All Items: the body");
+
+        boxed(&ctx, &mut ws, r.left_top(), r.right_bottom(), Some(egui::Key::F));
+        let back = ws.camera.back();
+        let n = normals(&ws, 0);
+        assert_eq!((n.len(), ws.session.selection.len()), (3, 3), "{:?}", ws.session.selection);
+        assert!(n.iter().all(|n| n.dot(back) > 0.0), "all three turned this way: {n:?}");
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Move);
+        assert!(matches!(ws.tool, Tool::Move(_)), "they move together: {:?}", ws.tool.hint());
+
+        // What a face hides stays out of a crossing box too.
+        ws.tool = Tool::Idle;
+        let all = around(&ws, DVec3::ZERO, DVec3::new(50.0, 50.0, 20.0));
+        boxed(&ctx, &mut ws, all.right_bottom(), all.left_top(), Some(egui::Key::F));
+        assert!(!normals(&ws, 0).is_empty() && !normals(&ws, 1).is_empty());
+        assert!(normals(&ws, 0).iter().chain(&normals(&ws, 1)).all(|n| n.dot(back) > 0.0), "nothing from behind");
+
+        for (display, hidden) in [(D::XRay, false), (D::Wireframe, false), (D::Shaded, true)] {
+            (ws.display, ws.view_opts.hidden_edges) = (display, hidden);
+            boxed(&ctx, &mut ws, r.left_top(), r.right_bottom(), Some(egui::Key::F));
+            assert_eq!(normals(&ws, 0).len(), 6, "{display:?}: right through");
+        }
+    }
+
+    /// A box around some faces of a body, not all of it, takes nothing with All Items, and says how to take the faces.
+    #[test]
+    fn a_box_around_faces_only_says_how_to_take_them() {
+        let (ctx, mut ws) = blocks();
+        // The top alone.
+        let r = around(&ws, DVec3::new(0.0, 0.0, 20.0), DVec3::splat(20.0));
+        boxed(&ctx, &mut ws, r.left_top(), r.right_bottom(), None);
+        assert!(ws.session.selection.is_empty());
+        assert!(ws.toasts.iter().any(|t| t.text.contains("press F")), "a hint");
+        assert_eq!(ws.area_filter, 0);
+        boxed(&ctx, &mut ws, r.left_top(), r.right_bottom(), Some(egui::Key::F));
+        assert_eq!(normals(&ws, 0), vec![DVec3::Z]);
+    }
+
+    /// A face a point or two across still counts, and one behind a wall doesn't.
+    #[test]
+    fn tiny_faces_show_only_in_front() {
+        let (ctx, mut ws) = blocks();
+        for (x, y) in [(-0.4, 5.0), (20.4, 5.0)] {
+            ws.session.execute("primitive", &json!({"kind": "box", "at": [x, y, 8], "length": 0.4, "width": 0.4, "height": 0.4})).unwrap();
+        }
+        frame(&ctx, &mut ws, Vec::new());
+        let seen = ws.faces_seen().unwrap();
+        let shown = |i: usize| {
+            let b = &ws.session.doc.bodies[i];
+            let mut faces = b.mesh.triangle_faces.clone();
+            faces.dedup();
+            faces.iter().filter(|f| seen.shows(b.id, **f, DVec2::ZERO, ws.size())).count()
+        };
+        let (left, right) = (shown(2), shown(3));
+        let from_left = ws.camera.back().x < 0.0;
+        let (front, behind) = if from_left { (left, right) } else { (right, left) };
+        assert!(front >= 1, "{front} of the one in front");
+        assert_eq!(behind, 0, "none of the one behind the block");
     }
 }
