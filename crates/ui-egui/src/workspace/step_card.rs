@@ -25,6 +25,8 @@ pub struct CardUi {
     scrub: Option<(&'static str, f64, f32)>,
     /// The ⋯ menu is open.
     more: bool,
+    /// Where the menu of the ⋯ beside a profile row's Done is open.
+    clear_at: Option<egui::Pos2>,
     /// How far a long pop-up list (a thread's sizes) is scrolled, in rows.
     list_scroll: f32,
     /// How far the settings of a card taller than the window are scrolled, in points.
@@ -1341,6 +1343,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Why nothing comes of the picks, in a red bar over the settings.
     let error: Option<String> = match &source {
         Source::Feature(_) => ws.preview.as_ref().and_then(|p| p.error.clone()),
+        Source::Step(i) => step_error(ws, *i),
         _ => None,
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
@@ -1415,10 +1418,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.card.more = !ws.card.more;
             ws.popup_opened_at = ws.now;
         }
-        p.circle_stroke(more, 6.0, Stroke::new(1.2, link_blue()));
-        for dx in [-2.6, 0.0, 2.6] {
-            p.circle_filled(more + vec2(dx, 0.0), 0.9, link_blue());
-        }
+        more_dots(&p, more);
         p.hline(rect.x_range(), rect.top() + 37.0, Stroke::new(1.0, theme::c(0x4d4a4a)));
         if let Some(why) = &error {
             let r = Rect::from_min_size(pos2(rect.left() + 5.0, rect.top() + 42.0), vec2(rect.width() - 10.0, 38.0));
@@ -1540,8 +1540,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
                         ui.ctx().request_repaint();
                     }
+                    let mut done_left = rx;
                     if editable {
-                        p.text(
+                        let text = p.text(
                             pos2(rx, y + 18.0),
                             Align2::RIGHT_CENTER,
                             tr(if editing {
@@ -1554,6 +1555,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             theme::body(12.5),
                             link_blue(),
                         );
+                        done_left = text.left();
                     }
                     if editable && ui.interact(link, ui.scope_id().with(("profile-edit", n)), Sense::click()).clicked() {
                         match (&source, *label) {
@@ -1578,6 +1580,22 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             _ => pick_hint = Some("Click edges in the view to add or remove them"),
                         }
                     }
+                    // An Extrude's or Revolve's profiles, picked in the view while its dot beats.
+                    let profile_row = slot.is_none() && matches!((&source, *label), (Source::Step(_), "Profile"));
+                    if profile_row && editing {
+                        beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        if let Source::Step(i) = &source
+                            && !takes_one_profile(ws, *i)
+                        {
+                            let at = pos2(done_left - 12.0, y + 18.0);
+                            more_dots(&p, at);
+                            let hit = Rect::from_center_size(at, vec2(18.0, 20.0));
+                            if ui.interact(hit, ui.scope_id().with("profile-more"), Sense::click()).clicked() {
+                                ws.card.clear_at = if ws.card.clear_at.is_some() { None } else { Some(at + vec2(-8.0, 10.0)) };
+                                ws.popup_opened_at = ws.now;
+                            }
+                        }
+                    }
                     let count = match (cut_step, editing) {
                         _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.count()),
                         _ if slot.is_some() => *count,
@@ -1586,6 +1604,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         (Some(i), false) => cut_list(ws, i).map_or(*count, |l| l.len()),
                         (None, _) => *count,
                     };
+                    if count == 0 && profile_row {
+                        p.text(
+                            pos2(lx, y + 48.0),
+                            Align2::LEFT_CENTER,
+                            tr("Select sketch profiles..."),
+                            theme::body(11.5),
+                            Tokens::text_dim(),
+                        );
+                        y += h;
+                        continue;
+                    }
                     if count == 0 && (slot.is_some() || matches!(source, Source::Feature(_) | Source::Tool(_) | Source::Options)) {
                         p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
                         y += h;
@@ -1593,7 +1622,8 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     }
                     // One chip for each pick while a few fit, else one for all of them. A fillet's edges and an extrude's
                     // profiles too, each with its own × (as observed).
-                    let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
+                    let own = profile_row
+                        || !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
                     // A circular pattern's bodies to work on, one chip each.
                     let targets =
                         !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
@@ -1601,6 +1631,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let picking = slot_editing
                         || extrude_picking
                         || center_picking
+                        || profile_row && editing
                         || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
@@ -1898,6 +1929,23 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.card.more = false;
         }
     }
+    // The ⋯ beside a profile row's Done, while the picking lasts.
+    if let Some((step, _)) = ws.profile_edit
+        && let Some(at) = ws.card.clear_at
+    {
+        let (hit, rect) = super::popover::pull_down(ui, "step-card-clear", at, 90.0, &[("Clear All", None, false)]);
+        if hit.is_some() {
+            drop_profile(ws, step, usize::MAX);
+        }
+        if hit.is_some()
+            || ws.now - ws.popup_opened_at > 0.15
+                && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| !rect.contains(q)))
+        {
+            ws.card.clear_at = None;
+        }
+    } else {
+        ws.card.clear_at = None;
+    }
     if let Some((key, at)) = open_popup {
         ws.card.popup = if ws.card.popup == Some(key) { None } else { Some(key) };
         ws.popup_opened_at = ws.now;
@@ -2144,6 +2192,14 @@ fn beating_dot(ui: &Ui, p: &egui::Painter, at: egui::Pos2) {
     p.circle_filled(at, 5.5 + 2.0 * s, Tokens::accent().gamma_multiply(0.15 + 0.3 * s));
     p.circle_filled(at, 2.8, Tokens::accent());
     ui.ctx().request_repaint();
+}
+
+/// A ⋯ in its circle: it opens a menu.
+fn more_dots(p: &egui::Painter, at: egui::Pos2) {
+    p.circle_stroke(at, 6.0, Stroke::new(1.2, link_blue()));
+    for dx in [-2.6, 0.0, 2.6] {
+        p.circle_filled(at + vec2(dx, 0.0), 0.9, link_blue());
+    }
 }
 
 /// The dot of a pick row on a running card that clicks are not picking for.
@@ -3620,6 +3676,13 @@ pub(super) fn step_profiles(ws: &Workspace, step: usize) -> Option<(shapecraft_d
     Some((sketch, regions))
 }
 
+/// Why a step left without a profile makes nothing, for the red bar on its card.
+fn step_error(ws: &Workspace, step: usize) -> Option<String> {
+    let all = ws.session.all_steps();
+    let h = all.get(step)?;
+    h.error.clone().filter(|_| history::profile_count(h) == Some(0))
+}
+
 /// A Revolve goes about its axis with one profile; an Extrude takes any number.
 fn takes_one_profile(ws: &Workspace, step: usize) -> bool {
     ws.session.all_steps().get(step).is_some_and(|h| h.kind == "revolve")
@@ -3740,6 +3803,14 @@ mod cut_tests {
         toggle_profile(&mut ws, 1);
         step_tool(&mut ws);
         assert!(!failed(&ws, step) && has_handles(&ws, step));
+    }
+
+    #[test]
+    fn an_emptied_extrudes_card_says_why() {
+        let (mut ws, step) = two_profiles();
+        assert_eq!(step_error(&ws, step), None);
+        set_profiles(&mut ws, step, &[]);
+        assert!(step_error(&ws, step).unwrap().contains("Pick at least one sketch profile"));
     }
 
     #[test]

@@ -2642,6 +2642,23 @@ mod world_axis_tests {
     }
 
     #[test]
+    fn hovering_while_editing_profiles_lights_no_body() {
+        let mut ws = ready(&[
+            ("sketch", json!({"plane": "xy"})),
+            ("rectangle", json!({"corner": [0, 0], "opposite": [10, 10]})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 1, "result": "new"})),
+        ]);
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        hover(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert!(ws.hover.is_some(), "the body, until its step's profiles are picked");
+        ws.profile_edit = Some((step, ws.session.doc.sketches[0].id));
+        hover(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert_eq!(ws.hover, None);
+        assert_eq!(ws.cursor.and_then(|c| ws.profile_region_at(c)), Some(0));
+    }
+
+    #[test]
     fn a_click_in_the_view_adds_and_removes_a_profile() {
         let mut ws = ready(&[
             ("sketch", json!({"plane": "xy"})),

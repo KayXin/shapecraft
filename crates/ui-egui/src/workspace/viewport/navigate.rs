@@ -207,6 +207,11 @@ impl Workspace {
             self.hover = None;
             return;
         };
+        // A step's profiles being picked: only its sketch's regions light up.
+        if self.profile_edit.is_some() {
+            self.hover = None;
+            return;
+        }
         if self.section_pick.is_some() {
             let tile = self.tile_under(c);
             self.section_pick = Some(tile);

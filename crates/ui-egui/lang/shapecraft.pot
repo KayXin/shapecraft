@@ -7618,6 +7618,14 @@ msgstr ""
 msgid "Select bodies..."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select sketch profiles..."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Clear All"
+msgstr ""
+
 #: crates/engine/src/cmd/model/extrude.rs
 msgid "Pick at least one sketch profile"
 msgstr ""

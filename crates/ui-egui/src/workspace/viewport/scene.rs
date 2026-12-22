@@ -146,18 +146,24 @@ impl Workspace {
                 out.extend(pick_overlays(&before.doc, p, ALIGN_TINT.with_alpha(BEFORE_HOVER_ALPHA)));
             }
         }
-        // Profile ▸ Edit...: the sketch's regions, the picked ones lit.
+        // Profile ▸ Edit...: the sketch's regions, the picked ones lit and the one under the pointer brighter.
         if let Some((step, sketch)) = self.profile_edit
             && let Some(sk) = self.session.doc.sketch(sketch)
             && let Some((_, regions)) = crate::workspace::step_card::step_profiles(self, step)
         {
+            let under = self.cursor.and_then(|c| self.profile_region_at(c));
             for r in sk.regions() {
                 let picked = regions.contains(&r.index);
+                let hovered = under == Some(r.index);
                 let tris =
                     r.triangles.iter().map(|t| [sk.plane.to_world(t[0]), sk.plane.to_world(t[1]), sk.plane.to_world(t[2])]).collect();
                 out.push(Overlay::Fill {
                     tris,
-                    color: if picked { Rgba::hex(0xc37b14).with_alpha(150) } else { Rgba::hex(0x0034ff).with_alpha(40) },
+                    color: if picked {
+                        Rgba::hex(0xc37b14).with_alpha(if hovered { 200 } else { 150 })
+                    } else {
+                        Rgba::hex(0x0034ff).with_alpha(if hovered { 90 } else { 40 })
+                    },
                 });
             }
         }
