@@ -6458,6 +6458,104 @@ mod cut_tests {
         assert!((from_axis - 3.0).abs() < 0.1 && (0.0..=5.0).contains(&at.z), "on the hole's wall: {at}");
     }
 
+    /// A plate with holes A to D along y at x -30, each its own step after the plate's. C is the wide one.
+    fn four_holes() -> (shapecraft_engine::Session, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Four holes");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 110, "width": 70, "height": 8})).unwrap();
+        for (y, d) in [(-24, 6), (-9, 7), (8, 12), (25, 6)] {
+            s.execute("primitive", &json!({"kind": "cylinder", "at": [-30, y, 0], "diameter": d, "height": 8, "result": "subtract"}))
+                .unwrap();
+        }
+        let plate = s.doc.bodies[0].id;
+        s.selection.clear();
+        (s, plate)
+    }
+
+    /// The round walls on one side of the plate of [`four_holes`], by where along y they are: number and place.
+    fn walls(s: &shapecraft_engine::Session, plate: ItemId, copies: bool) -> Vec<(u32, i64)> {
+        let shape = &s.doc.body(plate).unwrap().shape;
+        let (lo, hi) = if copies { (20.0, 40.0) } else { (-40.0, -20.0) };
+        let middle = |f: u32| {
+            let bb = s.kernel.bounds(&s.kernel.face(shape, f).unwrap()).unwrap();
+            (f, ((bb.min.y + bb.max.y) / 2.0).round() as i64)
+        };
+        let mut found: Vec<_> = face_between(s, plate, lo, hi).into_iter().map(middle).collect();
+        found.sort_by_key(|w| w.1);
+        found
+    }
+
+    fn wall_at(s: &shapecraft_engine::Session, plate: ItemId, y: i64) -> Pick {
+        Pick::Face { body: plate, face: walls(s, plate, false).iter().find(|w| w.1 == y).unwrap().0 }
+    }
+
+    fn click_wall(ws: &mut Workspace, pick: Pick) {
+        let mut t = mirroring(ws).clone();
+        t.click(&ws.session, crate::workspace::tools::MirrorHit::Pick(pick), glam::DVec3::ZERO);
+        ws.set_mirror(t);
+    }
+
+    /// Hole B mirrored, its To Mirror edited, and hole A suppressed meanwhile: the walls have other numbers then.
+    fn renumbered_while_edited() -> (Workspace, usize, ItemId) {
+        let (s, plate) = four_holes();
+        let Pick::Face { face, .. } = wall_at(&s, plate, -9) else { unreachable!() };
+        let (mut ws, step) = opened_mirror(s, json!({"faces": [{"body": plate.0, "faces": [face]}], "plane": {"world": "yz"}}));
+        click_row_link(&mut ws, MirrorField::Items);
+        ws.run("suppress_step", json!({"step": 1})).unwrap();
+        frames(&mut ws);
+        assert_ne!(wall_at(&ws.session, plate, -9), Pick::Face { body: plate, face }, "it has another number now");
+        (ws, step, plate)
+    }
+
+    #[test]
+    fn a_picked_face_stays_picked_when_an_earlier_step_changes() {
+        let (mut ws, step, plate) = renumbered_while_edited();
+        let b = wall_at(&ws.session, plate, -9);
+        assert_eq!((mirroring(&mut ws).selection(), &ws.session.selection), (vec![b], &vec![b]));
+        click_row_link(&mut ws, MirrorField::Items);
+        assert!(!is_editing(&ws));
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [-9]);
+        assert_eq!(ws.session.all_steps()[step].error, None);
+    }
+
+    #[test]
+    fn a_face_with_the_number_another_had_is_written() {
+        let (mut ws, _, plate) = renumbered_while_edited();
+        let (b, c) = (wall_at(&ws.session, plate, -9), wall_at(&ws.session, plate, 8));
+        click_wall(&mut ws, b);
+        click_wall(&mut ws, c);
+        assert_eq!(mirroring(&mut ws).selection(), [c]);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [8]);
+        // And it is that hole that is followed from then on.
+        ws.run("suppress_step", json!({"step": 1, "suppressed": false})).unwrap();
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [8]);
+    }
+
+    #[test]
+    fn the_running_tool_keeps_its_faces_when_an_earlier_step_changes() {
+        let (mut s, plate) = four_holes();
+        s.selection = vec![wall_at(&s, plate, -9)];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        let c = wall_at(&ws.session, plate, 8);
+        click_wall(&mut ws, c);
+        // A flat face as the plane has a number to follow too.
+        let side = |s: &shapecraft_engine::Session| {
+            let shape = &s.doc.body(plate).unwrap().shape;
+            let flat = |f: &u32| s.kernel.face_plane(shape, *f).ok().flatten().is_some_and(|p| p.normal.x > 0.9);
+            MirrorPlane::Face { body: plate, face: (0..s.kernel.face_count(shape).unwrap()).find(flat).unwrap() }
+        };
+        let mut t = mirroring(&mut ws).clone();
+        t.plane = Some((side(&ws.session), glam::DVec3::ZERO));
+        ws.set_mirror(t);
+        ws.session.execute("suppress_step", &json!({"step": 1})).unwrap();
+        frames(&mut ws);
+        let now = [wall_at(&ws.session, plate, -9), wall_at(&ws.session, plate, 8)];
+        let plane = side(&ws.session);
+        let t = mirroring(&mut ws);
+        assert_eq!((t.selection(), t.plane.map(|p| p.0)), (now.to_vec(), Some(plane)));
+    }
+
     /// The step's card is the History sidebar's: the tool's button doesn't offer options of its own.
     #[test]
     fn the_button_has_no_options_while_a_step_is_edited() {

@@ -2,7 +2,7 @@
 
 use glam::DVec3;
 use serde_json::{Map, Value, json};
-use shapecraft_doc::{ItemId, Pick, SketchEntity};
+use shapecraft_doc::{ItemId, Pick, SketchEntity, TopoRef};
 use shapecraft_engine::Session;
 
 use super::AXES;
@@ -135,6 +135,8 @@ pub struct BodyMirrorTool {
     pub from_badge: bool,
     /// The refusal last shown, until a half is let go or a preview works again.
     pub refused: Option<String>,
+    /// What the faces picked look like, by which they are found again when the model changes and numbers them afresh.
+    pub looks: Vec<TopoRef>,
     /// While a field of a saved step is edited ([`Self::field`] says which): the step as it is.
     pub edit: Option<Box<BodyMirrorTool>>,
 }
@@ -154,7 +156,7 @@ impl BodyMirrorTool {
             [Pick::Plane { plane }] => s.doc.plane(plane).map(|p| (MirrorPlane::Plane(plane), p.plane.origin)),
             _ => None,
         };
-        Self {
+        let mut t = Self {
             picks,
             plane,
             keep: true,
@@ -164,8 +166,11 @@ impl BodyMirrorTool {
             plane_before: None,
             from_badge: false,
             refused: None,
+            looks: Vec::new(),
             edit: None,
-        }
+        };
+        t.note_faces(s);
+        t
     }
 
     /// A saved step's bodies and faces, plane and Keep Original, as far as the model has them, to edit it. `s`: the model
@@ -183,11 +188,14 @@ impl BodyMirrorTool {
             plane_before: None,
             from_badge: false,
             refused: None,
+            looks: Vec::new(),
             edit: None,
         };
         // The step as it is names those the model has lost too: a Done takes them out.
         let was = Self { picks: named.into_iter().map(|p| (p, DVec3::ZERO)).collect(), ..t.clone() };
-        Self { edit: Some(Box::new(was)), ..t }
+        let mut t = Self { edit: Some(Box::new(was)), ..t };
+        t.note_faces(s);
+        t
     }
 
     /// The parameters that make a step that is `was` what this is. Only what differs is in them, so anything else in the
@@ -333,8 +341,58 @@ impl BodyMirrorTool {
         }
     }
 
-    /// Drops the picks and the plane that the model no longer has.
+    /// The faces picked, and the plane's.
+    fn faces(&self) -> impl Iterator<Item = (ItemId, u32)> {
+        let picked = self.picks.iter().filter_map(|(p, _)| if let Pick::Face { body, face } = *p { Some((body, face)) } else { None });
+        let planes = [self.plane, self.plane_before].into_iter().flatten();
+        picked.chain(planes.filter_map(|(p, _)| if let MirrorPlane::Face { body, face } = p { Some((body, face)) } else { None }))
+    }
+
+    /// Takes note of what the faces picked look like in `s`, the model they were picked in.
+    pub fn note_faces(&mut self, s: &Session) {
+        let faces: Vec<_> = self.faces().chain(self.edit.iter().flat_map(|was| was.faces())).collect();
+        for (body, face) in faces {
+            if !self.looks.iter().any(|r| (r.body, r.index) == (body, face)) {
+                self.looks.extend(s.face_look(body, face));
+            }
+        }
+    }
+
+    /// Gives the faces picked the numbers they have in the changed model `s`, and the step being edited those it will be
+    /// rebuilt with. A pick that isn't found goes.
+    fn follow_faces(&mut self, s: &Session) {
+        let now: Vec<_> = std::mem::take(&mut self.looks).into_iter().map(|r| (r.body, r.index, s.face_now(&r))).collect();
+        let find = |body: ItemId, face: u32| now.iter().find(|n| (n.0, n.1) == (body, face)).map_or(Some(face), |n| n.2);
+        self.renumber(find);
+        if let Some(was) = &mut self.edit {
+            was.renumber(|body, face| find(body, face).or(Some(face)));
+        }
+        self.note_faces(s);
+    }
+
+    fn renumber(&mut self, find: impl Fn(ItemId, u32) -> Option<u32>) {
+        let mut picks: Vec<(Pick, DVec3)> = Vec::with_capacity(self.picks.len());
+        for (p, at) in self.picks.drain(..) {
+            let p = match p {
+                Pick::Face { body, face } => find(body, face).map(|face| Pick::Face { body, face }),
+                p => Some(p),
+            };
+            // Two faces that are one now are picked once.
+            picks.extend(p.filter(|p| !picks.iter().any(|(q, _)| q == p)).map(|p| (p, at)));
+        }
+        self.picks = picks;
+        for plane in [&mut self.plane, &mut self.plane_before] {
+            *plane = plane.and_then(|(p, at)| match p {
+                MirrorPlane::Face { body, face } => find(body, face).map(|face| (MirrorPlane::Face { body, face }, at)),
+                p => Some((p, at)),
+            });
+        }
+    }
+
+    /// After the model changed: the faces picked are the same ones, whatever their numbers are now, and what the model no
+    /// longer has goes.
     pub fn keep_existing(&mut self, s: &Session) {
+        self.follow_faces(s);
         let has_face = |body: ItemId, face: u32| s.doc.body(body).is_some_and(|b| s.kernel.face_count(&b.shape).is_ok_and(|n| face < n));
         self.picks.retain(|(p, _)| match *p {
             Pick::Face { body, face } => has_face(body, face),
@@ -387,6 +445,7 @@ mod tests {
             plane_before: None,
             from_badge: false,
             refused: None,
+            looks: Vec::new(),
             edit: None,
         }
     }

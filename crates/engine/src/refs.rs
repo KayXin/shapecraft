@@ -62,6 +62,18 @@ pub(crate) fn named(params: &Value, selection: &[Pick]) -> Vec<(ItemId, bool, u3
     if picked.len() > 64 { Vec::new() } else { picked }
 }
 
+impl Session {
+    /// What a face looks like now, to find it with [`Session::face_now`] once the model has changed.
+    pub fn face_look(&self, body: ItemId, face: u32) -> Option<TopoRef> {
+        look(self, self.doc.body(body)?, false, face)
+    }
+
+    /// The number of the face that looks most like `was`, as a history step finds its faces again.
+    pub fn face_now(&self, was: &TopoRef) -> Option<u32> {
+        find(self, was).map(|r| r.index)
+    }
+}
+
 /// The faces and edges a command is about to use (its parameters and the selection), as they look now.
 pub(crate) fn collect(s: &Session, params: &Value, selection: &[Pick]) -> Vec<TopoRef> {
     named(params, selection).into_iter().filter_map(|(body, edge, n)| look(s, s.doc.body(body)?, edge, n)).collect()

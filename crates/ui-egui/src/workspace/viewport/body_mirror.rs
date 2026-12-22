@@ -127,8 +127,12 @@ impl Workspace {
     }
 
     /// Puts the changed tool in place: what it mirrors is what is selected, and another mirror is previewed anew.
-    pub(in crate::workspace) fn set_mirror(&mut self, t: BodyMirrorTool) {
+    pub(in crate::workspace) fn set_mirror(&mut self, mut t: BodyMirrorTool) {
         let Tool::BodyMirror(old) = &self.tool else { return };
+        // (Numbers from before a change that isn't followed yet mean other faces in the model now.)
+        if t.revision == self.session.content_revision {
+            t.note_faces(&self.session);
+        }
         // A change that asks for the same mirror keeps the preview.
         if t.request() != old.request() {
             self.preview = None;
