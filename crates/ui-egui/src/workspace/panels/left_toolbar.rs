@@ -1867,4 +1867,62 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_card_only_step_offers_cancel_and_done() {
+        for hidden in [false, true] {
+            for (button, kept) in [("Cancel", 2.0), ("Done", 5.0)] {
+                let (mut ws, step) = offset_face_opened();
+                if hidden {
+                    press(&mut ws, "Offset Face");
+                }
+                assert_eq!(ws.seen_bottom, ["Cancel", "Done"]);
+                ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+                ws.confirm_click = Some(button);
+                settle(&mut ws);
+                assert_eq!(ws.history.open, None, "{button}");
+                assert_eq!(step_distance(&ws, step), Some(kept), "{button}");
+                assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn picking_again_leaves_done_to_the_cards_row() {
+        use crate::workspace::step_picks;
+        let (body, face) = left_side();
+        let (mut ws, step) = step_opened("offset_face", json!({"body": body, "faces": [face], "distance": 2}));
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_some());
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+    }
+
+    #[test]
+    fn an_open_steps_cancel_and_done_go_to_the_column_when_preferences_say_so() {
+        let (mut ws, _) = offset_face_opened();
+        ws.settings.confirm_buttons = "Toolbar".into();
+        settle(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+        for label in ["Done", "Cancel"] {
+            assert!(ws.seen_column.iter().any(|l| l == label), "{:?}", ws.seen_column);
+        }
+    }
+
+    #[test]
+    fn section_view_and_measure_keep_the_bottom_row() {
+        for action in [UiAction::SectionView, UiAction::Measure] {
+            let (mut ws, step) = offset_face_opened();
+            ws.ui_action(action);
+            settle(&mut ws);
+            assert!(ws.seen_bottom.is_empty(), "{action:?}: {:?}", ws.seen_bottom);
+            assert_eq!(ws.history.open, Some(step));
+            if action == UiAction::SectionView {
+                let at = ws.to_screen(glam::DVec3::new(-20.0, 0.0, 15.0)).unwrap();
+                click(&mut ws, at);
+                assert!(ws.section.is_some_and(|s| s.editing));
+                assert!(ws.seen_bottom.is_empty(), "the cut being edited: {:?}", ws.seen_bottom);
+            }
+        }
+    }
 }

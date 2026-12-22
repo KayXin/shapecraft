@@ -146,8 +146,9 @@ impl Workspace {
                     }
                 }
             }
-            // A History step opened on the canvas: Cancel takes back what was changed since it opened.
-            UiAction::ToolCancel if self.tool.opened_step().is_some() => {
+            // A History step open, with its tool on the canvas or only its card: Cancel takes back what was changed since
+            // it opened.
+            UiAction::ToolCancel if self.tool.opened_step().is_some() || matches!(self.tool, Tool::Idle) && self.open_step_alone() => {
                 if let Some((_, depth)) = self.tool.opened_step() {
                     while self.session.undo_depth() > depth {
                         if self.run("undo", json!({})).is_none() {
