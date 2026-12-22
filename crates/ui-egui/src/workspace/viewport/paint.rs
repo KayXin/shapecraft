@@ -999,6 +999,19 @@ pub(super) fn target_badge(painter: &egui::Painter, c: Pos2) {
     }
 }
 
+/// A white capsule with a blue ring around a tool's glyph.
+pub(super) fn capsule_badge(painter: &egui::Painter, c: Pos2, icon: crate::icons::Icon) {
+    let r = Rect::from_center_size(c, vec2(34.0, 24.0));
+    painter.rect_filled(r, radius(12), Color32::WHITE);
+    painter.rect_stroke(r.shrink(2.5), radius(10), Stroke::new(1.6, theme::c(0x1f9bff)), StrokeKind::Inside);
+    crate::icons::paint_on(painter, Rect::from_center_size(c, vec2(16.0, 16.0)), icon, PILL_INK, Color32::WHITE);
+}
+
+/// Mirror's badge on what is mirrored.
+pub(super) fn mirror_badge(painter: &egui::Painter, c: Pos2) {
+    capsule_badge(painter, c, crate::icons::Icon::Mirror);
+}
+
 /// Rotate Around Axis's badge on what turns: white, a blue ring, a blue block with an arrow turning under it.
 pub(super) fn body_badge(painter: &egui::Painter, c: Pos2) {
     painter.circle_filled(c, 18.0, Color32::WHITE);

@@ -133,7 +133,7 @@ impl Workspace {
         } else if matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
             // While a Move handle is held the bodies show plain, unpicked.
             Vec::new()
-        } else if let Some(picked) = self.turned_shows_picked() {
+        } else if let Some(picked) = self.turned_shows_picked().or_else(|| self.mirror_shows_picked()) {
             picked
         } else if self.turned_from().is_some() && !self.has_live_preview() {
             Vec::new()

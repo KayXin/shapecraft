@@ -156,14 +156,24 @@ impl BodyMirrorTool {
         Map::from_iter([("items".into(), json!(items)), ("faces".into(), json!(faces))])
     }
 
+    /// The bodies mirrored whole.
+    pub fn bodies(&self) -> impl Iterator<Item = ItemId> {
+        self.picks.iter().filter_map(|(p, _)| if let Pick::Body { body } = *p { Some(body) } else { None })
+    }
+
     fn has(&self, p: Pick) -> bool {
         self.picks.iter().any(|(q, _)| *q == p)
+    }
+
+    /// Before anything a click does: a double-click it starts goes back to the plane there is now.
+    pub fn start_click(&mut self) {
+        self.plane_before = self.plane;
+        self.from_badge = false;
     }
 
     /// A click on `hit` at `at`, where its badge then sits. A face joins what is mirrored, or leaves it; with something
     /// to mirror and no plane yet, a flat one is the plane. Edges and curves other than straight lines do nothing.
     pub fn click(&mut self, s: &Session, hit: MirrorHit, at: DVec3) {
-        self.plane_before = self.plane;
         let plane = match hit {
             MirrorHit::World(i) => Some(MirrorPlane::World(i)),
             MirrorHit::Pick(p) => MirrorPlane::of(s, p),
@@ -400,6 +410,7 @@ mod tests {
 
     /// The tool as it stands after a click on this.
     fn clicked(t: &mut BodyMirrorTool, s: &Session, p: Pick) -> (Vec<Pick>, Option<MirrorPlane>) {
+        t.start_click();
         t.click(s, MirrorHit::Pick(p), AT);
         state(t)
     }

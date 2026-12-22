@@ -504,6 +504,17 @@ impl Workspace {
             }
             _ => base,
         };
+        // So do the bodies 3D Mirror mirrors without Keep Original.
+        let base = match &self.tool {
+            Tool::BodyMirror(t) if show_uncut && preview.is_some() && !t.keep => {
+                let mut d = base.into_owned();
+                for old in t.bodies().filter(|b| self.session.doc.item_shown(*b)).filter_map(|b| self.session.doc.body(b)) {
+                    d.bodies.push(shapecraft_doc::Body { id: Self::before_id(old.id), ..old.clone() });
+                }
+                std::borrow::Cow::Owned(d)
+            }
+            _ => base,
+        };
         // A face growing out: the part as it was goes in under the grown body (drawn see-through, see split_tints).
         let base = match (show_uncut, self.growing_face(), &self.cut_base) {
             (true, Some((body, _)), Some(before)) if let Some(old) = before.body(body) => {

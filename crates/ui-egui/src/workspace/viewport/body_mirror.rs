@@ -15,6 +15,17 @@ impl Workspace {
         picks.chain(t.plane.map(|(_, at)| (None, at))).filter_map(|(p, at)| Some((p, self.to_screen(at)?))).collect()
     }
 
+    /// What shows picked while 3D Mirror is up. Once its result shows, only the bodies that stay: the faces have other
+    /// numbers there (the overlays draw them), and without Keep Original the colour is on the ghosts.
+    pub(crate) fn mirror_shows_picked(&self) -> Option<Vec<Pick>> {
+        let Tool::BodyMirror(t) = &self.tool else { return None };
+        let mut picked = t.selection();
+        if self.has_live_preview() {
+            picked.retain(|p| t.keep && matches!(p, Pick::Body { .. }));
+        }
+        Some(picked)
+    }
+
     /// The badge under `c`, the nearest where they overlap.
     pub(super) fn mirror_badge_at(&self, c: Pos2) -> Option<Option<Pick>> {
         let near = self.mirror_badges().into_iter().map(|(p, at)| (p, at.distance(c))).filter(|(_, d)| *d <= 18.0);
@@ -36,8 +47,8 @@ impl Workspace {
         let Tool::BodyMirror(t) = &self.tool else { return };
         let mut t = t.clone();
         let badge = self.mirror_badge_at(c);
-        t.from_badge = badge.is_some();
         if let Some(pick) = badge {
+            t.from_badge = true;
             t.let_go(pick);
         } else if let Some((hit, at)) = self.mirror_hit(c) {
             t.click(&self.session, hit, at);
@@ -116,9 +127,11 @@ mod tests {
     use glam::DVec3;
     use serde_json::{Value, json};
     use shapecraft_doc::Pick;
+    use shapecraft_render::{Overlay, Rgba, SceneColors};
 
     use crate::workspace::toolbar::UiAction;
     use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, MirrorPlane, Tool};
+    use crate::workspace::viewport::picking::SPLIT_PICKED;
     use crate::workspace::{ToolKind, Workspace};
 
     /// One frame, this many seconds after the last; returns how soon the next one is asked for.
@@ -554,9 +567,8 @@ mod tests {
         assert_eq!(ws.session.selection, [Pick::Body { body: b }, Pick::Body { body: a }]);
     }
 
-    /// A block 60 by 20 with a hole at x 15, and across x 30: the copy of the hole shows at x 45.
-    #[test]
-    fn clicks_land_on_the_original_while_the_copy_shows() {
+    /// A block 60 by 20 with a hole at x 15, and a plane across x 30: the copy of the hole shows at x 45.
+    fn plate() -> Workspace {
         let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror");
         let mut ws = Workspace::new(session, crate::settings::Settings::default());
         for (id, params) in [
@@ -576,6 +588,12 @@ mod tests {
             ws.session.doc.sketches[k].visible = false;
         }
         draw(&mut ws);
+        ws
+    }
+
+    #[test]
+    fn clicks_land_on_the_original_while_the_copy_shows() {
+        let mut ws = plate();
         let made = ws.session.doc.planes[0].id;
         // The far side of each hole's wall, seen through its opening.
         let (_, d) = ws.camera.ray(ws.local(pos2(700.0, 450.0)), ws.size());
@@ -778,5 +796,215 @@ mod tests {
         ws.session.selection = vec![Pick::Plane { plane: ws.session.doc.planes[0].id }];
         ws.start_tool(ToolKind::Mirror);
         assert!(matches!(ws.tool, Tool::Await { kind: ToolKind::Mirror, .. }), "{:?}", ws.tool);
+    }
+
+    /// The triangles of the faces drawn over the model in this colour, whatever its alpha, each fill with its alpha.
+    fn fills(ws: &Workspace, color: Rgba) -> Vec<(u8, Vec<[DVec3; 3]>)> {
+        let fill = |o| match o {
+            Overlay::Fill { tris, color: c } if c.with_alpha(0) == color.with_alpha(0) => Some((c.3, tris)),
+            _ => None,
+        };
+        ws.overlays().into_iter().filter_map(fill).collect()
+    }
+
+    fn blue() -> Rgba {
+        SceneColors::default().selected
+    }
+
+    #[test]
+    fn a_picked_body_stays_picked_under_its_copy() {
+        let mut ws = mirroring(block);
+        let body = block(&ws);
+        assert!(ws.has_live_preview());
+        assert_eq!(ws.mirror_shows_picked(), Some(vec![body]));
+        assert_eq!(ws.scene_selection(), [body]);
+        assert!(ws.boolean_ghosts().is_empty() && ws.shown_doc().bodies.len() == 2, "no ghost over the body that stays");
+        mirror(&mut ws).plane = None;
+        draw(&mut ws);
+        assert!(!ws.has_live_preview());
+        assert_eq!(ws.scene_selection(), [body], "with a half missing too");
+        ws.tool = Tool::Idle;
+        assert_eq!(ws.mirror_shows_picked(), None);
+    }
+
+    #[test]
+    fn mirrored_faces_light_up_where_they_are_on_the_original() {
+        let mut ws = plate();
+        let (body, made) = (ws.session.doc.bodies[0].id, ws.session.doc.planes[0].id);
+        let kernel = ws.session.kernel.clone();
+        let shape = ws.session.doc.bodies[0].shape.clone();
+        let face = (0..kernel.face_count(&shape).unwrap()).find(|f| kernel.face_plane(&shape, *f).unwrap().is_none()).unwrap();
+        let hole = Pick::Face { body, face };
+        ws.session.selection = vec![hole];
+        ws.start_tool(ToolKind::Mirror);
+        draw(&mut ws);
+        assert_eq!(ws.scene_selection(), [hole], "no plane yet");
+        assert!(fills(&ws, blue()).is_empty(), "lit once");
+        mirror(&mut ws).plane = Some((MirrorPlane::Plane(made), DVec3::ZERO));
+        draw(&mut ws);
+        assert!(ws.has_live_preview());
+        let around =
+            |tris: &[[DVec3; 3]]| tris.iter().flatten().all(|p| (p.truncate().distance(glam::DVec2::new(15.0, 10.0)) - 6.0).abs() < 1e-3);
+        let mut alphas = Vec::new();
+        for keep in [true, false] {
+            mirror(&mut ws).keep = keep;
+            ws.preview = None;
+            draw(&mut ws);
+            assert!(ws.has_live_preview());
+            assert_eq!(ws.mirror_shows_picked(), Some(vec![]), "its number may be another face's on the preview");
+            let lit = fills(&ws, blue());
+            assert!(lit.len() == 1 && !lit[0].1.is_empty() && around(&lit[0].1), "Keep Original {keep}: {lit:?}");
+            alphas.push(lit[0].0);
+        }
+        assert!(alphas[1] < alphas[0], "fainter where it leaves: {alphas:?}");
+    }
+
+    #[test]
+    fn without_keep_original_the_body_stays_see_through() {
+        let mut ws = mirroring(block);
+        let body = ws.session.doc.bodies[0].id;
+        mirror(&mut ws).keep = false;
+        ws.preview = None;
+        draw(&mut ws);
+        let was = Workspace::before_id(body);
+        let shown = ws.shown_doc();
+        let xs = |id| shown.body(id).unwrap().mesh.positions.iter().map(|p| p[0]).collect::<Vec<_>>();
+        assert!(xs(was).iter().all(|x| *x > 4.9), "where it was");
+        assert!(xs(body).iter().all(|x| *x < -4.9), "mirrored");
+        assert_eq!(ws.boolean_ghosts(), [(was, blue())]);
+        assert_eq!(ws.mirror_shows_picked(), Some(vec![]));
+        assert!(ws.pick_doc().body(was).is_none(), "clicks see the original itself");
+        drop(shown);
+        ws.preview = None;
+        assert!(ws.shown_doc().body(was).is_none(), "nothing has moved yet");
+        assert_eq!(ws.boolean_ghosts(), []);
+        assert_eq!(ws.scene_selection(), [Pick::Body { body }]);
+    }
+
+    #[test]
+    fn the_result_is_drawn_grey() {
+        for keep in [true, false] {
+            let mut ws = mirroring(block);
+            let body = ws.session.doc.bodies[0].id;
+            mirror(&mut ws).keep = keep;
+            ws.preview = None;
+            draw(&mut ws);
+            let made = if keep { ws.shown_doc().bodies.iter().map(|b| b.id).find(|b| *b != body).unwrap() } else { body };
+            assert_eq!(ws.split_tints(), [(made, SceneColors::default().body)], "Keep Original {keep}");
+        }
+    }
+
+    #[test]
+    fn the_plane_is_purple() {
+        let mut ws = ready(&[
+            ("offset_plane", json!({ "from": "yz", "distance": -30 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("line", json!({ "a": [30, 0], "b": [30, 20] })),
+        ]);
+        let made = ws.session.doc.planes[0].id;
+        let wall = wall(&ws);
+        let Pick::Face { body, face } = wall else { panic!("{wall:?}") };
+        let at = ws.session.kernel.face_plane(&ws.session.doc.bodies[0].shape, face).unwrap().unwrap();
+        let line = Pick::SketchEntity { sketch: ws.session.doc.sketches[1].id, entity: 0 };
+        let line = MirrorPlane::of(&ws.session, line).unwrap();
+        // On its own, then with a body to mirror and the copy up.
+        for picks in [vec![], vec![Pick::Body { body }]] {
+            ws.tool = Tool::Idle;
+            ws.session.selection = picks;
+            ws.start_tool(ToolKind::Mirror);
+            let mut lit = |plane| {
+                mirror(&mut ws).plane = Some((plane, DVec3::ZERO));
+                ws.preview = None;
+                draw(&mut ws);
+                assert_eq!(ws.has_live_preview(), !mirror(&mut ws).picks.is_empty());
+                let lines = |o| match o {
+                    Overlay::Line { a, b, color, .. } if color == SPLIT_PICKED => Some((a, b)),
+                    _ => None,
+                };
+                let fills = fills(&ws, SPLIT_PICKED);
+                assert!(fills.iter().all(|f| f.0 == SPLIT_PICKED.3), "{fills:?}");
+                (
+                    fills.into_iter().flat_map(|f| f.1).flatten().collect::<Vec<_>>(),
+                    ws.overlays().into_iter().filter_map(lines).collect::<Vec<_>>(),
+                )
+            };
+            let (points, _) = lit(MirrorPlane::Face { body, face });
+            assert!(!points.is_empty() && points.iter().all(|p| (*p - at.origin).dot(at.normal).abs() < 1e-3), "{points:?}");
+            let (points, _) = lit(MirrorPlane::Plane(made));
+            assert!(points.len() == 6 && points.iter().all(|p| (p.x + 30.0).abs() < 1e-9), "{points:?}");
+            assert_eq!(lit(line), (vec![], vec![(DVec3::X * 30.0, DVec3::new(30.0, 20.0, 0.0))]));
+            assert_eq!(lit(MirrorPlane::World(0)), (vec![], vec![]), "its square is");
+        }
+    }
+
+    /// Selected before the tool, it isn't drawn in the picks' blue.
+    #[test]
+    fn a_plane_picked_first_is_purple_and_goes_when_hidden() {
+        let mut ws = ready(&[("offset_plane", json!({ "from": "yz", "distance": -30 }))]);
+        let plane = ws.session.doc.planes[0].id;
+        ws.session.selection = vec![Pick::Plane { plane }];
+        ws.start_tool(ToolKind::Mirror);
+        draw(&mut ws);
+        assert_eq!((ws.scene_selection(), fills(&ws, SPLIT_PICKED).len()), (vec![], 1));
+        ws.run("show_hide", json!({ "items": [plane.0] })).unwrap();
+        draw(&mut ws);
+        assert!(fills(&ws, SPLIT_PICKED).is_empty());
+    }
+
+    /// First clicks that pick nothing: beside the model while the mirror is refused, and on the copy.
+    #[test]
+    fn a_double_click_goes_back_to_the_plane_its_first_click_found() {
+        let copy = |ws: &mut Workspace| click(ws, DVec3::new(10.0, 5.0, -3.0));
+        let firsts: [(fn(&Workspace) -> Pick, fn(&mut Workspace)); 2] = [(wall, click_empty), (block, copy)];
+        for (pick, first) in firsts {
+            let mut ws = mirroring(pick);
+            ws.click_at(ws.mirror_tile_spot(2).unwrap(), false);
+            draw(&mut ws);
+            first(&mut ws);
+            assert_eq!(plane(&mut ws), Some(MirrorPlane::World(2)));
+            assert!(ws.double_click(ws.to_screen(TOP).unwrap()));
+            assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (vec![block(&ws)], Some(MirrorPlane::World(2))));
+        }
+    }
+
+    #[test]
+    fn a_badge_clicked_earlier_does_not_stop_a_double_click() {
+        let mut ws = ready(&[]);
+        ws.session.selection = vec![face_at(&ws, TOP), face_at(&ws, FRONT)];
+        ws.start_tool(ToolKind::Mirror);
+        ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
+        ws.click_at(ws.mirror_badges()[0].1, false);
+        draw(&mut ws);
+        assert!(ws.preview_failed(), "the front alone");
+        click_empty(&mut ws);
+        assert!(ws.double_click(ws.to_screen(TOP).unwrap()));
+        let body = block(&ws);
+        assert_eq!(mirror(&mut ws).selection(), [body]);
+    }
+
+    /// With a half missing and with both, a white capsule on each thing to mirror and a white disc on the plane.
+    #[test]
+    fn every_pick_shows_its_badge() {
+        let mut ws = ready(&[]);
+        ws.session.selection = vec![face_at(&ws, TOP), face_at(&ws, FRONT)];
+        ws.start_tool(ToolKind::Mirror);
+        for planes in [0, 1] {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0)));
+            let input = egui::RawInput { screen_rect, time: Some(ws.now), ..Default::default() };
+            let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            let white = |fill| fill == egui::Color32::WHITE;
+            let at = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if white(r.fill) && r.rect.size() == vec2(34.0, 24.0) => Some((true, r.rect.center())),
+                egui::Shape::Circle(c) if white(c.fill) && c.radius == 18.0 => Some((false, c.center)),
+                _ => None,
+            });
+            let (drawn, badges) = (at.collect::<Vec<_>>(), ws.mirror_badges());
+            assert_eq!((drawn.len(), badges.len()), (2 + planes, 2 + planes));
+            for ((capsule, at), (pick, want)) in drawn.into_iter().zip(badges) {
+                assert!(capsule == pick.is_some() && at.distance(want) < 0.1, "{pick:?}: {at:?}, not {want:?}");
+            }
+            ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
+        }
     }
 }

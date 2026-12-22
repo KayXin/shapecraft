@@ -1266,6 +1266,9 @@ impl Workspace {
             self.start_offset_from_square(square);
             return;
         }
+        if let Tool::BodyMirror(t) = &mut self.tool {
+            t.start_click();
+        }
         if self.accept_on_empty_click(c) {
             return;
         }

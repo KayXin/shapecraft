@@ -8,10 +8,11 @@ use glam::{DVec2, DVec3};
 use shapecraft_doc::{Document, Pick, SketchEntity};
 use shapecraft_render::{Overlay, Rgba, SceneColors};
 
+use super::picking::SPLIT_PICKED;
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::workspace::Workspace;
 use crate::workspace::history::{all_edges, triangles};
-use crate::workspace::tools::{Tool, TurnField};
+use crate::workspace::tools::{MirrorPlane, Tool, TurnField};
 
 /// Undo / Redo's flash: how long, how far toward its colour at the brightest, and the colour.
 pub(in crate::workspace) const UNDO_FLASH_S: f64 = 0.7;
@@ -32,6 +33,9 @@ const BEFORE_HOVER_ALPHA: u8 = 70;
 
 /// How see-through a face Rotate Around Axis turns stays where it was: as the bodies it turns (their ghosts).
 const TURNED_ALPHA: u8 = 77;
+
+/// How see-through a face 3D Mirror mirrors shows on a body that keeps it.
+const MIRRORED_ALPHA: u8 = 150;
 
 /// A face, edge or body of `doc` drawn over everything in `color`, a face or body with its edges. Nothing for any other pick.
 fn pick_overlays(doc: &Document, p: Pick, color: Rgba) -> Vec<Overlay> {
@@ -67,6 +71,11 @@ const ALIGN_EDGE_WIDTH: f32 = 5.0;
 fn turned_tint(t: &crate::workspace::tools::RotateAxisTool) -> Rgba {
     let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
     if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) }
+}
+
+/// The selection blue, on what 3D Mirror mirrors.
+fn mirrored_blue() -> Rgba {
+    if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.selected
 }
 
 impl Workspace {
@@ -144,6 +153,36 @@ impl Workspace {
             }
             if let Some(p) = self.hover {
                 out.extend(pick_overlays(&before.doc, p, ALIGN_TINT.with_alpha(BEFORE_HOVER_ALPHA)));
+            }
+        }
+        // 3D Mirror's plane purple. Once its result shows, the picked faces blue on the model from before it, fainter
+        // without Keep Original, as the bodies then are (boolean_ghosts). Its bodies are picked in the scene.
+        if let Tool::BodyMirror(t) = &self.tool {
+            let doc = &self.session.doc;
+            let shown = |id| doc.item_shown(id) && self.isolation_shows(id);
+            if self.has_live_preview() {
+                let blue = mirrored_blue().with_alpha(if t.keep { MIRRORED_ALPHA } else { TURNED_ALPHA });
+                let faces = t.selection().into_iter().filter(|p| matches!(p, Pick::Face { body, .. } if shown(*body)));
+                out.extend(faces.flat_map(|p| pick_overlays(doc, p, blue)));
+            }
+            match t.plane.map(|(p, _)| p) {
+                Some(MirrorPlane::Face { body, face }) if shown(body) => {
+                    out.extend(pick_overlays(doc, Pick::Face { body, face }, SPLIT_PICKED));
+                }
+                Some(MirrorPlane::Plane(id)) if shown(id) => {
+                    if let Some([a, b, c, d]) = doc.plane(id).map(shapecraft_doc::ConstructionPlane::corners) {
+                        out.push(Overlay::Fill { tris: vec![[a, b, c], [a, c, d]], color: SPLIT_PICKED });
+                    }
+                }
+                Some(MirrorPlane::Line { sketch, entity, .. }) if shown(sketch) => {
+                    if let Some(sk) = doc.sketch(sketch)
+                        && let Some(SketchEntity::Line { a, b }) = sk.entities.get(entity as usize)
+                    {
+                        let (a, b) = (sk.plane.to_world(*a), sk.plane.to_world(*b));
+                        out.push(Overlay::Line { a, b, color: SPLIT_PICKED, width: 3.0 });
+                    }
+                }
+                _ => {}
             }
         }
         // Profile ▸ Edit...: the sketch's regions, the picked ones lit.
@@ -967,6 +1006,14 @@ impl Workspace {
             let plain = Rgba(grey.0, grey.1, grey.2, 255);
             return t.items().into_iter().map(|b| (b, plain)).collect();
         }
+        // 3D Mirror's result is grey whatever the bodies' colours: the copies, new after the model's own bodies, or
+        // the bodies themselves.
+        if let Tool::BodyMirror(t) = &self.tool
+            && let Some(made) = self.preview.as_ref().and_then(|p| p.doc.as_ref())
+        {
+            let copies = made.bodies.iter().skip(self.session.doc.bodies.len()).map(|b| b.id);
+            return t.bodies().filter(|_| !t.keep).chain(copies).map(|b| (b, grey)).collect();
+        }
         match &self.tool {
             Tool::Mirror(t) if t.split && self.is_live() => t.items.iter().chain(&t.pieces).map(|b| (*b, Rgba::hex(0x7da6b4))).collect(),
             _ => Vec::new(),
@@ -983,14 +1030,20 @@ impl Workspace {
     }
 
     /// Bodies drawn see-through, their edges showing: a boolean's bodies, the ones Align is lining up (from the
-    /// moment they are chosen to Done), and where Rotate Around Axis's bodies were (grey while the handle is held,
-    /// teal once let go).
+    /// moment they are chosen to Done), where Rotate Around Axis's bodies were (grey while the handle is held, teal
+    /// once let go), and where 3D Mirror's were without Keep Original.
     pub(in crate::workspace) fn boolean_ghosts(&self) -> Vec<(shapecraft_doc::ItemId, Rgba)> {
         if let Tool::RotateAxis(t) = &self.tool
             && !t.copy
             && self.turned_from().is_some()
         {
             return t.items().into_iter().map(|b| (Self::before_id(b), turned_tint(t))).collect();
+        }
+        if let Tool::BodyMirror(t) = &self.tool
+            && !t.keep
+            && self.has_live_preview()
+        {
+            return t.bodies().map(|b| (Self::before_id(b), mirrored_blue())).collect();
         }
         if let Some(items) = self.align_bodies() {
             return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();

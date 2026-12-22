@@ -12,7 +12,7 @@ use crate::workspace::Workspace;
 use crate::workspace::tools::{AXES, AxisPick, MirrorPlane, Tool, TurnField, sketch_line};
 
 /// A square picked as a splitting tool or as the mirror.
-const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
+pub(super) const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
 /// The square Offset Plane starts from, and the same under the pointer.
 const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
 const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
