@@ -181,6 +181,7 @@
 #include <STEPControl_Writer.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Geom2d_Line.hxx>
 #include <Geom_Surface.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <DESTEP_Parameters.hxx>
@@ -1125,6 +1126,78 @@ static void redraw_strays(const TopoDS_Face& face) {
   }
 }
 
+// A dome's face goes from its rim up a seam to the tip, back down the seam. When a spline surface's two sides don't meet to
+// the last digit, OCCT takes the seam read from a file for a stray pair of edges and drops it: the rim alone closes round
+// nothing on the surface, and the face fills in wrongly (#157). The seam and the tip are put back.
+static void close_dome(const TopoDS_Face& whole) {
+  const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
+  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return;
+  std::vector<TopoDS_Shape> wires, edges;
+  for (TopoDS_Iterator w(face); w.More(); w.Next()) wires.push_back(w.Value());
+  if (wires.size() != 1 || wires[0].ShapeType() != TopAbs_WIRE) return;
+  for (TopoDS_Iterator e(wires[0]); e.More(); e.Next()) edges.push_back(e.Value());
+  if (edges.size() != 1) return;
+  const TopoDS_Edge rim = TopoDS::Edge(edges[0]);
+  if (BRep_Tool::Degenerated(rim) || BRep_Tool::IsClosed(rim, s, loc)) return;
+  const TopoDS_Vertex corner = TopExp::FirstVertex(rim);
+  if (corner.IsNull() || !corner.IsSame(TopExp::LastVertex(rim))) return;
+  double f, l, u0, u1, v0, v1;
+  const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(rim, s, loc, f, l);
+  if (on.IsNull()) return;
+  s->Bounds(u0, u1, v0, v1);
+  gp_Pnt2d from = on->Value(f), to = on->Value(l);
+  if (rim.Orientation() == TopAbs_REVERSED) std::swap(from, to);
+  const double turn = u1 - u0, flat = 1e-6 * (v1 - v0);
+  if (std::abs(std::abs(to.X() - from.X()) - turn) > 1e-6 * turn || std::abs(to.Y() - from.Y()) > flat) return;
+  // The face is on the left of its rim.
+  const double v = from.Y(), tip = to.X() < from.X() ? v0 : v1;
+  if (std::abs(v - tip) < flat) return;
+  const double same = 1e-4;
+  const gp_Pnt top = s->Value(u0, tip);
+  for (int i = 1; i <= 16; ++i) {
+    if (s->Value(u0 + turn * i / 16, tip).Distance(top) > same) return;
+    const double at = tip + (v - tip) * i / 16;
+    if (s->Value(u0, at).Distance(s->Value(u1, at)) > same) return;
+  }
+  const double tol = std::max(BRep_Tool::Tolerance(rim), same);
+  const double low = std::min(v, tip), high = std::max(v, tip);
+  BRep_Builder bb;
+  TopoDS_Vertex end;
+  bb.MakeVertex(end, top.Transformed(loc.Transformation()), tol);
+  auto up = [](double u) -> Handle(Geom2d_Curve) { return new Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1)); };
+  const bool rises = tip < v;
+  TopoDS_Edge seam;
+  bb.MakeEdge(seam, s->UIso(from.X()), loc, tol);
+  bb.UpdateEdge(seam, up(rises ? from.X() : to.X()), up(rises ? to.X() : from.X()), s, loc, tol);
+  bb.Range(seam, low, high);
+  bb.Add(seam, (rises ? end : corner).Oriented(TopAbs_FORWARD));
+  bb.Add(seam, (rises ? corner : end).Oriented(TopAbs_REVERSED));
+  TopoDS_Edge point;
+  bb.MakeEdge(point);
+  bb.UpdateEdge(point, Handle(Geom2d_Curve)(new Geom2d_Line(gp_Pnt2d(0, tip), gp_Dir2d(1, 0))), s, loc, tol);
+  bb.Degenerated(point, true);
+  bb.Range(point, s, loc, std::min(from.X(), to.X()), std::max(from.X(), to.X()));
+  bb.Add(point, end.Oriented(TopAbs_FORWARD));
+  bb.Add(point, end.Oriented(TopAbs_REVERSED));
+  bb.UpdateVertex(corner, tol);
+  // In the order they're gone round, as the wire lies in the face.
+  TopoDS_Wire wire;
+  bb.MakeWire(wire);
+  bb.Add(wire, rim);
+  bb.Add(wire, seam.Oriented(rises ? TopAbs_REVERSED : TopAbs_FORWARD));
+  bb.Add(wire, point.Oriented(rises ? TopAbs_FORWARD : TopAbs_REVERSED));
+  bb.Add(wire, seam.Oriented(rises ? TopAbs_FORWARD : TopAbs_REVERSED));
+  wire.Closed(true);
+  TopoDS_Face open = face;
+  const bool was_free = open.Free();
+  open.Free(true);
+  bb.Remove(open, wires[0]);
+  bb.Add(open, wire);
+  open.Free(was_free);
+}
+
 static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(shape, TopAbs_FACE, faces);
@@ -1132,6 +1205,7 @@ static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
     try {
       unwind_band(TopoDS::Face(faces(i)));
       redraw_strays(TopoDS::Face(faces(i)));
+      close_dome(TopoDS::Face(faces(i)));
     } catch (const Standard_Failure&) {
     }
   }

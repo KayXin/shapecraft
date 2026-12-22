@@ -109,21 +109,9 @@ fn parametric_history_rebuilds_from_edited_steps() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// #157: a dome scaled out of round keeps its rim when the project is opened again.
-#[test]
-fn a_scaled_domes_rim_comes_back_whole() {
+/// The project saved and opened again, which must leave every face of the body as big as it was.
+fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
     let mut s = session();
-    let steps = [
-        ("sketch", json!({"plane": "yz"})),
-        ("arc", json!({"a": [0, 20], "b": [45, 0], "mid": [25, 14]})),
-        ("arc", json!({"a": [0, 17], "b": [45, -3], "mid": [25, 11]})),
-        ("line", json!({"a": [45, 0], "b": [45, -3]})),
-        ("line", json!({"a": [0, 20], "b": [0, 17]})),
-        ("revolve", json!({"sketch": 1, "region": 0, "angle": 180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "new"})),
-        ("revolve", json!({"sketch": 1, "region": 0, "angle": -180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "union"})),
-        ("translate", json!({"items": [2], "by": [47.4, -11.3, -0.9]})),
-        ("scale", json!({"items": [2], "factors": [0.6, 0.6, 0.7]})),
-    ];
     for (id, params) in steps {
         s.execute(id, &params).unwrap();
     }
@@ -137,15 +125,69 @@ fn a_scaled_domes_rim_comes_back_whole() {
         areas
     };
     let before = areas(&s);
-    let dir = std::env::temp_dir().join(format!("shapecraft-dome-{}", std::process::id()));
+    static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("shapecraft-dome-{}-{n}", std::process::id()));
     s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
     let doc = shapecraft_doc::project::load(s.kernel.as_ref(), &dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    let after = areas(&Session::with_document(s.kernel.clone(), doc, None));
+    let back = Session::with_document(s.kernel.clone(), doc, None);
+    let after = areas(&back);
     assert_eq!(before.len(), after.len());
     for (a, b) in before.iter().zip(&after) {
         assert!((a - b).abs() < 0.01 * a, "{before:?} {after:?}");
     }
+    back
+}
+
+/// #157: a dome scaled out of round keeps its rim when the project is opened again.
+#[test]
+fn a_scaled_domes_rim_comes_back_whole() {
+    reopened(vec![
+        ("sketch", json!({"plane": "yz"})),
+        ("arc", json!({"a": [0, 20], "b": [45, 0], "mid": [25, 14]})),
+        ("arc", json!({"a": [0, 17], "b": [45, -3], "mid": [25, 11]})),
+        ("line", json!({"a": [45, 0], "b": [45, -3]})),
+        ("line", json!({"a": [0, 20], "b": [0, 17]})),
+        ("revolve", json!({"sketch": 1, "region": 0, "angle": 180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "new"})),
+        ("revolve", json!({"sketch": 1, "region": 0, "angle": -180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "union"})),
+        ("translate", json!({"items": [2], "by": [47.4, -11.3, -0.9]})),
+        ("scale", json!({"items": [2], "factors": [0.6, 0.6, 0.7]})),
+    ]);
+}
+
+/// #157: one whose surface doesn't quite meet at the seam keeps its seam and tip, and is still a solid to cut.
+#[test]
+fn a_scaled_domes_tip_comes_back_whole() {
+    let mut s = reopened(vec![
+        ("sketch", json!({"plane": "xz"})),
+        ("arc", json!({"a": [0, 16.07049576936298], "b": [82.07109776539941, 0], "mid": [45.13910377096968, 11.249347038554086]})),
+        (
+            "arc",
+            json!({"a": [0, 13.917046239178148], "b": [82.07109776539941, -2.153449530184833], "mid": [45.13910377096968, 9.095897508369253]}),
+        ),
+        ("line", json!({"a": [82.07109776539941, 0], "b": [82.07109776539941, -2.153449530184833]})),
+        ("line", json!({"a": [0, 16.07049576936298], "b": [0, 13.917046239178148]})),
+        ("revolve", json!({"sketch": 1, "region": 0, "angle": 360, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "new"})),
+        ("offset_face", json!({"body": 2, "faces": [0], "distance": -0.3034568250367431})),
+        ("translate", json!({"items": [2], "by": [41.4578639045896, -16.83060497732022, 5.469454648685282]})),
+        ("scale", json!({"items": [2], "factors": [1.5549858976662996, 1.5549858976662996, 1.4439044197294069]})),
+        ("scale", json!({"items": [2], "factors": [0.6506122091776191, 0.6506122091776191, 0.6506122091776191]})),
+        ("rotate", json!({"items": [2], "origin": [0, 0, 0], "axis": [1, 0, 0], "angle": 90})),
+        ("translate", json!({"items": [2], "by": [39.69504659062591, 0, 12.440717847853826]})),
+    ]);
+    let volume = |s: &Session| s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
+    let whole = volume(&s);
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    // A hole through the tip, along the dome's axis (Y).
+    let mid = (bb.min + bb.max) / 2.0;
+    s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+    s.execute("circle", &json!({"center": [mid.x, mid.z], "radius": 5})).unwrap();
+    let sketch = s.active_sketch.unwrap().0;
+    s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 200, "symmetric": true, "result": "subtract"})).unwrap();
+    let cut = whole - volume(&s);
+    // About 2 mm of wall, stretched: the disc's area times the thickness there.
+    assert!(cut > 60.0 && cut < 300.0, "{whole} less {cut}");
 }
 
 #[test]
