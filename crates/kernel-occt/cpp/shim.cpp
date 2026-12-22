@@ -1083,7 +1083,7 @@ static void redraw_strays(const TopoDS_Face& face) {
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
   if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return;
   const Handle(Geom_Surface) placed = BRep_Tool::Surface(face);
-  Handle(ShapeAnalysis_Surface) near;
+  Handle(ShapeAnalysis_Surface) finder;
   for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
     const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
     if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, s, loc)) continue;
@@ -1106,13 +1106,13 @@ static void redraw_strays(const TopoDS_Face& face) {
       if (d < best) best = d, right = i;
     }
     if (worst < 10 * tol + 1e-3 || best > 10 * tol + 1e-3) continue;
-    if (near.IsNull()) near = new ShapeAnalysis_Surface(placed);
+    if (finder.IsNull()) finder = new ShapeAnalysis_Surface(placed);
     Handle(TColgp_HArray1OfPnt2d) points = new TColgp_HArray1OfPnt2d(1, n);
     Handle(TColStd_HArray1OfReal) params = new TColStd_HArray1OfReal(1, n);
     for (int i = 0; i < n; ++i) params->SetValue(i + 1, at(i));
     points->SetValue(right + 1, on->Value(at(right)));
-    for (int i = right + 1; i < n; ++i) points->SetValue(i + 1, near->NextValueOfUV(points->Value(i), c->Value(at(i)), 1e-6));
-    for (int i = right - 1; i >= 0; --i) points->SetValue(i + 1, near->NextValueOfUV(points->Value(i + 2), c->Value(at(i)), 1e-6));
+    for (int i = right + 1; i < n; ++i) points->SetValue(i + 1, finder->NextValueOfUV(points->Value(i), c->Value(at(i)), 1e-6));
+    for (int i = right - 1; i >= 0; --i) points->SetValue(i + 1, finder->NextValueOfUV(points->Value(i + 2), c->Value(at(i)), 1e-6));
     Geom2dAPI_Interpolate through(points, params, Standard_False, 1e-12);
     through.Perform();
     if (!through.IsDone()) continue;
@@ -2114,11 +2114,11 @@ double skin_gap(const TopoDS_Shell& inner, const TopoDS_Shell& outer) {
   } catch (const Standard_Failure&) {
   }
   double least = Precision::Infinite();
-  auto near = [&](const gp_Pnt& p) {
+  auto measure = [&](const gp_Pnt& p) {
     BRepExtrema_DistShapeShape gap(BRepBuilderAPI_MakeVertex(p).Vertex(), outer);
     least = gap.IsDone() ? std::min(least, gap.Value()) : 0.0;
   };
-  for (TopExp_Explorer ex(inner, TopAbs_VERTEX); ex.More(); ex.Next()) near(BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())));
+  for (TopExp_Explorer ex(inner, TopAbs_VERTEX); ex.More(); ex.Next()) measure(BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())));
   for (TopExp_Explorer ex(inner, TopAbs_FACE); ex.More() && least > 0.0; ex.Next()) {
     const TopoDS_Face& f = TopoDS::Face(ex.Current());
     BRepAdaptor_Surface sf(f);
@@ -2128,7 +2128,7 @@ double skin_gap(const TopoDS_Shell& inner, const TopoDS_Shell& outer) {
     for (int i = 1; i < 6; ++i)
       for (int j = 1; j < 6; ++j) {
         const double u = u0 + (u1 - u0) * i / 6, v = v0 + (v1 - v0) * j / 6;
-        if (within.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT) near(sf.Value(u, v));
+        if (within.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT) measure(sf.Value(u, v));
       }
   }
   return least;
