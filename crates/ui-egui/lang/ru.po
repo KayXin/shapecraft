@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "Проведите одним пальцем, чтобы повернуть вид"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "Рисовать (круглый росчерк даёт окружность), тянуть маркеры и стрелки."
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "Рисовать (круглый росчерк даёт окружность, движение туда-обратно включает дугу), тянуть маркеры."
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "Нарисуйте полосу вдоль заднего края"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "Рисуйте линии пером. Круглый росчерк рисует окружность."
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "Рисуйте линии пером. Круглый росчерк рисует окружность, быстрое движение туда-обратно — дугу."
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "Другие действия, как по правому щелчку."
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "Меню, как правый щелчок. Нет кнопки? Включите удержание: Настройки ▸ Планшет."
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "Другие действия, как по правому щелчку (то же делает кнопка, если она есть на стилусе)."
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - Внешний радиус"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - Внутренний радиус"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "Удержать стилус и отпустить"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "Удержать карандаш и отпустить"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "В рамке нет целых объектов. Чтобы выбрать грани, нажмите F, пока тянете рамку"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "Выбранная плоская грань запускает"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "Скрывать рёбра там, где грани переходят плавно"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "Быстрое движение туда-обратно в «Линии» включает дугу и обратно"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "Щелчок по пустому месту завершает эскиз"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "Кнопка «Выбрать» в столбце эскиза убирает инструмент"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "При выборе плоскости для инструмента эскиза вид поворачивается к ней"

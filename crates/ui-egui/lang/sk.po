@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "Pohľad otočíte potiahnutím jedným prstom"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "Kreslite (okrúhly ťah vytvorí kružnicu) a ťahajte úchyty a šípky."
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "Kreslite (okrúhly ťah vytvorí kružnicu, pohyb tam a späť prepne na oblúk) a ťahajte úchyty."
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "Nakreslite pás pozdĺž zadnej hrany"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "Kreslite čiary perom. Okrúhly ťah nakreslí kružnicu."
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "Kreslite čiary perom. Okrúhly ťah nakreslí kružnicu, rýchly pohyb tam a späť oblúk."
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "Ďalšie možnosti, ako pravé kliknutie."
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "Ďalšie možnosti ako pravý klik. Bez tlačidla? Zapnite podržanie v Nastavenia ▸ Tablet."
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "Ďalšie možnosti, ako pravé kliknutie (rovnako aj tlačidlo, ak ho stylus má)."
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - Vonkajší polomer"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - Vnútorný polomer"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "Podržanie stylusu a zdvihnutie"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "Podržanie pera a zdvihnutie"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "V ráme nie je žiadna celá položka. Ak chcete vybrať plochy, pri ťahaní stlačte F"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "Vybraná rovinná plocha spustí"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "Skryť hrany tam, kde plochy hladko nadväzujú"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "Rýchly pohyb tam a späť pri Úsečke prepne na oblúk a späť"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "Kliknutie do prázdna ukončí skicu"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "Tlačidlo Vybrať v stĺpci skice odloží nástroj"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "Výber roviny pre nástroj skice na ňu natočí pohľad"

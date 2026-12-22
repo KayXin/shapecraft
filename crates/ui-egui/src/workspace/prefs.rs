@@ -432,7 +432,7 @@ const GROUPS: &[(&str, &[(usize, &str)])] = &[
 const PAGE_WORDS: &[(usize, &str)] = &[
     (
         0,
-        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges picked face offset extrude",
+        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges picked face offset extrude select button plane view click leave",
     ),
     (1, "theme dark light menu button labels icon size accent color circular annotations radius diameter animations lines points thicker"),
     (
@@ -689,10 +689,10 @@ fn window_in(
     let body = Rect::from_min_max(pos2(pane.left(), r.top() + 48.0), pane.max);
     let look = CardLook { fill: card_fill, rim: card_rim };
     match *tab {
-        2 => {
-            // Longer than the window with a 3D mouse's settings in it.
+        0 | 2 => {
+            // Longer than the window: General's own switches, and Input with a 3D mouse's settings in it.
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            let key = egui::Id::unique("prefs-input-height");
+            let key = egui::Id::unique(("prefs-height", *tab));
             let tall: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(body.height());
             egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
                 let (page, _) = ui.allocate_exact_size(vec2(body.width(), tall), Sense::hover());
@@ -701,7 +701,7 @@ fn window_in(
                 ui.ctx().data_mut(|d| d.insert_temp(key, end - page.top()));
             });
         }
-        0..=4 => (customize, presets, _) = card_pages(ui, body, s, shortcuts, *tab, look),
+        1 | 3 | 4 => (customize, presets, _) = card_pages(ui, body, s, shortcuts, *tab, look),
         _ => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
             egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
