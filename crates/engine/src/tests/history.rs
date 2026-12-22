@@ -109,7 +109,7 @@ fn parametric_history_rebuilds_from_edited_steps() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The project saved and opened again, which must leave every face of the body as big as it was.
+/// The project saved and opened again, which must leave every face of the body as big as it was and the body as full.
 fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
     let mut s = session();
     for (id, params) in steps {
@@ -124,6 +124,7 @@ fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
         }
         areas
     };
+    let volume = |s: &Session| s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
     let before = areas(&s);
     static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -137,6 +138,8 @@ fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
     for (a, b) in before.iter().zip(&after) {
         assert!((a - b).abs() < 0.01 * a, "{before:?} {after:?}");
     }
+    let (was, now) = (volume(&s), volume(&back));
+    assert!((was - now).abs() < 1e-3 * was, "{was} {now}");
     back
 }
 
@@ -230,6 +233,25 @@ fn an_offset_domes_tip_comes_back_whole() {
         ("scale", json!({"factors":[0.9476994436289267,0.9476994436289267,0.9476994436289267],"items":[2]})),
         ("rotate", json!({"angle":94.40982695250284,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
         ("translate", json!({"by":[36.859929091785574,0.0,-11.425889432596392],"items":[2]})),
+    ]);
+}
+
+/// #157: a rim band that is read back the wrong way round is turned right again.
+#[test]
+fn a_scaled_domes_band_comes_back_the_right_way_round() {
+    reopened(vec![
+        ("sketch", json!({"plane":"xz"})),
+        ("arc", json!({"a":[0,12.42892090910053],"b":[29.5046273344231,0],"mid":[16.227545033932707,8.70024463637037]})),
+        ("arc", json!({"a":[0,9.575741601659677],"b":[29.5046273344231,-2.853179307440852],"mid":[16.227545033932707,5.847065328929517]})),
+        ("line", json!({"a":[29.5046273344231,0],"b":[29.5046273344231,-2.853179307440852]})),
+        ("line", json!({"a":[0,12.42892090910053],"b":[0,9.575741601659677]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":2.529252867870566,"faces":[1]})),
+        ("translate", json!({"by":[-5.040764922535345,32.02560181269581,-17.526223023173007],"items":[2]})),
+        ("scale", json!({"factors":[1.261857172087038,1.261857172087038,1.1860285006255153],"items":[2]})),
+        ("scale", json!({"factors":[0.8946208416621796,0.8946208416621796,0.8946208416621796],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[0,1,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[10.32438580594831,0.0,9.649373584589746],"items":[2]})),
     ]);
 }
 
