@@ -112,6 +112,10 @@ msgstr "1 obrázok"
 msgid "1 item"
 msgstr "1 položka"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 úsečka"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 otvorený koniec"
@@ -1296,13 +1300,21 @@ msgstr "Kliknite na oblúk"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "Kliknutím na časť krivky medzi priesečníkmi ju odrežete."
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "Kliknite na telesá, plochy alebo hrany, ktoré sa majú otočiť okolo osi"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "Kliknite na telesá, plochy alebo hrany na otočenie, alebo na os"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "Kliknutím na telesá, plochy, roviny alebo náčrty ich zmeníte"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "Kliknutím na hrany alebo plochy telesa ich skopírujete do náčrtu"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "Kliknutím na hrany alebo plochy telesa či krivky iného náčrtu ich skopírujete do náčrtu"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "Popisové pole"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "K objektu"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "Na otočenie"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

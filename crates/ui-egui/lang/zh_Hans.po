@@ -112,6 +112,10 @@ msgstr "1 张图片"
 msgid "1 item"
 msgstr "1 个条目"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 条直线"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 个开放端点"
@@ -1296,13 +1300,21 @@ msgstr "点击圆弧"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "点击两个交点之间的曲线段，把它剪掉。"
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "点击要绕轴旋转的实体、面或棱边"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "点击要旋转的实体、面或棱边，或点击轴"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "点击视图中的实体、面、平面或草图来更改"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "点击实体的棱边或面，复制到草图"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "点击实体的棱边、面或其他草图的曲线，复制到草图"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "标题栏"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "到对象"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "要旋转的"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

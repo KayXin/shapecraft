@@ -112,6 +112,10 @@ msgstr "이미지 1개"
 msgid "1 item"
 msgstr "항목 1개"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "선 1개"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "열린 끝점 1개"
@@ -1296,13 +1300,21 @@ msgstr "호를 클릭하세요"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "교차점 사이의 곡선을 클릭해 잘라 내세요."
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "축을 기준으로 회전할 바디, 면, 모서리를 클릭하세요"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "회전할 바디, 면, 모서리 또는 축을 클릭하세요"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "뷰에서 바디, 면, 평면, 스케치를 클릭해 바꾸세요"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "바디의 모서리나 면을 클릭해 스케치에 복사하세요"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "바디의 모서리나 면, 다른 스케치의 곡선을 클릭해 스케치에 복사하세요"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "표제란"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "객체까지"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "회전할 대상"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

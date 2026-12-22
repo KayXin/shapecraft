@@ -112,6 +112,10 @@ msgstr "1 immagine"
 msgid "1 item"
 msgstr "1 elemento"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 linea"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 estremità aperta"
@@ -1296,13 +1300,21 @@ msgstr "Fai clic su un arco"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "Fai clic su un pezzo di curva tra due incroci per toglierlo."
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "Fai clic su corpi, facce o spigoli per ruotarli attorno all'asse"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "Fai clic su corpi, facce o spigoli da ruotare, o sull'asse"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "Fai clic su corpi, facce, piani o schizzi nella vista per cambiarli"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "Fai clic su spigoli o facce per copiarli nello schizzo"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "Fai clic su spigoli, facce o curve di un altro schizzo per copiarli nello schizzo"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "Cartiglio"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "Fino a oggetto"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "Da ruotare"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

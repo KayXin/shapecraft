@@ -112,6 +112,10 @@ msgstr "1個の画像"
 msgid "1 item"
 msgstr "1個の項目"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1本の線"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "開いた端点 1 個"
@@ -1296,13 +1300,21 @@ msgstr "円弧をクリック"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "交点の間の曲線をクリックして切り取ります。"
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "軸を中心に回転するボディ、面、エッジをクリック"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "回転するボディ、面、エッジ、または軸をクリック"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "ビューでボディ、面、平面、スケッチをクリックして変更"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "ボディのエッジや面をクリックしてスケッチにコピー"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "ボディのエッジや面、別のスケッチの曲線をクリックしてスケッチにコピー"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "表題欄"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "オブジェクトまで"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "回転するもの"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

@@ -112,6 +112,10 @@ msgstr "1 張圖片"
 msgid "1 item"
 msgstr "1 個條目"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 條直線"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 個開放端點"
@@ -1296,13 +1300,21 @@ msgstr "點選圓弧"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "點選兩個交點之間的曲線段，把它剪掉。"
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "點選要繞軸旋轉的實體、面或稜邊"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "點選要旋轉的實體、面或稜邊，或點選軸"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "點選檢視中的實體、面、平面或草圖來更改"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "點選實體的稜邊或面，複製到草圖"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "點選實體的稜邊、面或其他草圖的曲線，複製到草圖"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -8104,6 +8116,10 @@ msgstr "標題欄"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "到物件"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "要旋轉的"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"

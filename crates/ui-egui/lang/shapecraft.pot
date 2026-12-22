@@ -1312,7 +1312,7 @@ msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
