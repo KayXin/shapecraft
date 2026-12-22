@@ -109,6 +109,45 @@ fn parametric_history_rebuilds_from_edited_steps() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #157: a dome scaled out of round keeps its rim when the project is opened again.
+#[test]
+fn a_scaled_domes_rim_comes_back_whole() {
+    let mut s = session();
+    let steps = [
+        ("sketch", json!({"plane": "yz"})),
+        ("arc", json!({"a": [0, 20], "b": [45, 0], "mid": [25, 14]})),
+        ("arc", json!({"a": [0, 17], "b": [45, -3], "mid": [25, 11]})),
+        ("line", json!({"a": [45, 0], "b": [45, -3]})),
+        ("line", json!({"a": [0, 20], "b": [0, 17]})),
+        ("revolve", json!({"sketch": 1, "region": 0, "angle": 180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "new"})),
+        ("revolve", json!({"sketch": 1, "region": 0, "angle": -180, "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "result": "union"})),
+        ("translate", json!({"items": [2], "by": [47.4, -11.3, -0.9]})),
+        ("scale", json!({"items": [2], "factors": [0.6, 0.6, 0.7]})),
+    ];
+    for (id, params) in steps {
+        s.execute(id, &params).unwrap();
+    }
+    let areas = |s: &Session| {
+        let m = s.doc.bodies[0].mesh.clone();
+        let at = |i: u32| glam::DVec3::from_array(m.positions[i as usize].map(f64::from));
+        let mut areas = vec![0.0; s.kernel.face_count(&s.doc.bodies[0].shape).unwrap() as usize];
+        for (t, f) in m.indices.chunks(3).zip(&m.triangle_faces) {
+            areas[*f as usize] += (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0;
+        }
+        areas
+    };
+    let before = areas(&s);
+    let dir = std::env::temp_dir().join(format!("shapecraft-dome-{}", std::process::id()));
+    s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
+    let doc = shapecraft_doc::project::load(s.kernel.as_ref(), &dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let after = areas(&Session::with_document(s.kernel.clone(), doc, None));
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a - b).abs() < 0.01 * a, "{before:?} {after:?}");
+    }
+}
+
 #[test]
 fn editing_a_sketch_in_the_past_rebuilds_later_steps() {
     let mut s = session();

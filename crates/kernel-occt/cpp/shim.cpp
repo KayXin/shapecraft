@@ -34,6 +34,9 @@
 #include <BRepOffsetAPI_NormalProjection.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <Geom2dAPI_Interpolate.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <TColgp_HArray1OfPnt2d.hxx>
 #include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepTools.hxx>
@@ -1071,12 +1074,64 @@ static void unwind_band(const TopoDS_Face& whole) {
   }
 }
 
+// A STEP file keeps only an edge's curve in space, and OCCT lays it on the face's surface again. A spline surface can run
+// a little past a whole turn (the rim of a scaled dome), so points near its seam lie on it twice: an end put on the wrong
+// one sends the curve swinging across the face, which then can't be filled (#157). Such a curve is drawn again through the
+// edge's points, from where it's right outwards.
+static void redraw_strays(const TopoDS_Face& face) {
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
+  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return;
+  const Handle(Geom_Surface) placed = BRep_Tool::Surface(face);
+  Handle(ShapeAnalysis_Surface) near;
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, s, loc)) continue;
+    double f, l, f3, l3;
+    const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(e, s, loc, f, l);
+    const Handle(Geom_Curve) c = BRep_Tool::Curve(e, f3, l3);
+    if (on.IsNull() || c.IsNull() || std::abs(f - f3) > 1e-9 || std::abs(l - l3) > 1e-9) continue;
+    const double tol = BRep_Tool::Tolerance(e);
+    auto off = [&](const Handle(Geom2d_Curve)& flat, double t) {
+      const gp_Pnt2d p = flat->Value(t);
+      return placed->Value(p.X(), p.Y()).Distance(c->Value(t));
+    };
+    const int n = 33;
+    auto at = [&](int i) { return f + (l - f) * i / (n - 1); };
+    int right = 0;
+    double worst = 0, best = Precision::Infinite();
+    for (int i = 0; i < n; ++i) {
+      const double d = off(on, at(i));
+      worst = std::max(worst, d);
+      if (d < best) best = d, right = i;
+    }
+    if (worst < 10 * tol + 1e-3 || best > 10 * tol + 1e-3) continue;
+    if (near.IsNull()) near = new ShapeAnalysis_Surface(placed);
+    Handle(TColgp_HArray1OfPnt2d) points = new TColgp_HArray1OfPnt2d(1, n);
+    Handle(TColStd_HArray1OfReal) params = new TColStd_HArray1OfReal(1, n);
+    for (int i = 0; i < n; ++i) params->SetValue(i + 1, at(i));
+    points->SetValue(right + 1, on->Value(at(right)));
+    for (int i = right + 1; i < n; ++i) points->SetValue(i + 1, near->NextValueOfUV(points->Value(i), c->Value(at(i)), 1e-6));
+    for (int i = right - 1; i >= 0; --i) points->SetValue(i + 1, near->NextValueOfUV(points->Value(i + 2), c->Value(at(i)), 1e-6));
+    Geom2dAPI_Interpolate through(points, params, Standard_False, 1e-12);
+    through.Perform();
+    if (!through.IsDone()) continue;
+    double left = 0;
+    for (int i = 0; i <= 200; ++i) left = std::max(left, off(through.Curve(), f + (l - f) * i / 200));
+    if (left > 0.1 * worst) continue;
+    BRep_Builder bb;
+    bb.UpdateEdge(e, through.Curve(), s, loc, std::max(tol, left));
+    bb.Range(e, s, loc, f, l);
+  }
+}
+
 static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(shape, TopAbs_FACE, faces);
   for (int i = 1; i <= faces.Extent(); ++i) {
     try {
       unwind_band(TopoDS::Face(faces(i)));
+      redraw_strays(TopoDS::Face(faces(i)));
     } catch (const Standard_Failure&) {
     }
   }
