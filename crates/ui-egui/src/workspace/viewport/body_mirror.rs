@@ -888,12 +888,14 @@ mod tests {
     /// The pointer resting: the frame that says it comes by itself.
     #[test]
     fn a_waiting_refusal_asks_for_the_frame_that_says_it() {
-        let next = |pick: fn(&Workspace) -> Pick| {
-            let mut ws = mirroring(pick);
-            let ctx = egui::Context::default();
-            (0..4).map(|_| frame(&ctx, &mut ws, 0.0)).last().unwrap().as_secs_f64()
-        };
-        let (refused, works) = (next(wall), next(block));
+        let mut ws = mirroring(block);
+        let ctx = egui::Context::default();
+        // Until the panels have slid in: they ask for frames of their own.
+        let works = (0..120).map(|_| frame(&ctx, &mut ws, 1.0 / 60.0)).last().unwrap().as_secs_f64();
+        mirror(&mut ws).picks[0].0 = wall(&ws);
+        ws.preview = None;
+        let refused = (0..4).map(|_| frame(&ctx, &mut ws, 0.0)).last().unwrap().as_secs_f64();
+        assert!(ws.preview_failed() && ws.toasts.is_empty());
         assert!(refused > 0.0 && refused <= 0.3 && works > 0.3, "{refused} {works}");
     }
 
