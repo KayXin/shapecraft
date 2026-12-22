@@ -788,6 +788,13 @@ void exact_props(const TopoDS_Shape& shape, GProp_GProps& vol, GProp_GProps& sur
 
 }  // namespace
 
+int sk_is_valid(const SkShape* s, int* valid) {
+  return guard([&] {
+    *valid = BRepCheck_Analyzer(s->shape).IsValid();
+    return 0;
+  });
+}
+
 // `mode` 0: exact, or from the triangles for very dense free-form bodies; 1: always from the triangles. `meshed` says
 // which it was.
 int sk_mass_props(const SkShape* s, int mode, double* volume, double* area, double* centroid, int* meshed) {
@@ -1079,16 +1086,19 @@ static void unwind_band(const TopoDS_Face& whole) {
 // A STEP file keeps only an edge's curve in space, and OCCT lays it on the face's surface again. A spline surface can run
 // a little past a whole turn (the rim of a scaled dome), so points near its seam lie on it twice: an end put on the wrong
 // one sends the curve swinging across the face, which then can't be filled (#157). Such a curve is drawn again through the
-// edge's points, from where it's right outwards.
-static void redraw_strays(const TopoDS_Face& face) {
+// edge's points, from where it's right outwards. True when the corners' tolerances need working out again.
+static bool redraw_strays(const TopoDS_Face& face) {
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
-  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return;
+  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return false;
+  bool redrawn = false;
   const Handle(Geom_Surface) placed = BRep_Tool::Surface(face);
+  double u0, u1, v0, v1;
+  placed->Bounds(u0, u1, v0, v1);
   Handle(ShapeAnalysis_Surface) finder;
   for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
     const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
-    if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, s, loc)) continue;
+    if (BRep_Tool::Degenerated(e)) continue;
     double f, l, f3, l3;
     const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(e, s, loc, f, l);
     const Handle(Geom_Curve) c = BRep_Tool::Curve(e, f3, l3);
@@ -1100,21 +1110,48 @@ static void redraw_strays(const TopoDS_Face& face) {
     };
     const int n = 33;
     auto at = [&](int i) { return f + (l - f) * i / (n - 1); };
-    int right = 0;
-    double worst = 0, best = Precision::Infinite();
+    // The right point nearest the middle: an end can be on the wrong side and still be the same point.
+    int right = -1;
+    double worst = 0;
     for (int i = 0; i < n; ++i) {
       const double d = off(on, at(i));
       worst = std::max(worst, d);
-      if (d < best) best = d, right = i;
+      if (d < 10 * tol + 1e-3 && (right < 0 || std::abs(2 * i - n + 1) < std::abs(2 * right - n + 1))) right = i;
     }
-    if (worst < 10 * tol + 1e-3 || best > 10 * tol + 1e-3) continue;
+    // It can swing within its first or last span alone.
+    if (const auto spans = Handle(Geom2d_BSplineCurve)::DownCast(on); !spans.IsNull()) {
+      double first = l, last = f;
+      for (int i = 1; i <= spans->NbKnots(); ++i) {
+        const double k = spans->Knot(i);
+        if (k > f + 1e-9 && k < first) first = k;
+        if (k < l - 1e-9 && k > last) last = k;
+      }
+      worst = std::max({worst, off(on, (f + first) / 2), off(on, (last + l) / 2)});
+    }
+    if (worst < 10 * tol + 1e-3 || right < 0) continue;
     if (finder.IsNull()) finder = new ShapeAnalysis_Surface(placed);
     Handle(TColgp_HArray1OfPnt2d) points = new TColgp_HArray1OfPnt2d(1, n);
     Handle(TColStd_HArray1OfReal) params = new TColStd_HArray1OfReal(1, n);
     for (int i = 0; i < n; ++i) params->SetValue(i + 1, at(i));
     points->SetValue(right + 1, on->Value(at(right)));
-    for (int i = right + 1; i < n; ++i) points->SetValue(i + 1, finder->NextValueOfUV(points->Value(i), c->Value(at(i)), 1e-6));
-    for (int i = right - 1; i >= 0; --i) points->SetValue(i + 1, finder->NextValueOfUV(points->Value(i + 2), c->Value(at(i)), 1e-6));
+    // Closest to `p`, from a place close by. OCCT's own search can come back with the seam's other side.
+    auto next = [&](const gp_Pnt2d& near_by, const gp_Pnt& p) {
+      gp_Pnt2d uv = near_by;
+      for (int k = 0; k < 20; ++k) {
+        gp_Pnt q;
+        gp_Vec du, dv;
+        placed->D1(uv.X(), uv.Y(), q, du, dv);
+        const gp_Vec d(q, p);
+        if (d.Magnitude() < 1e-9) break;
+        const double a = du.Dot(du), b = du.Dot(dv), e2 = dv.Dot(dv), det = a * e2 - b * b;
+        if (det <= 1e-14 * a * e2) break;
+        const double x = d.Dot(du), y = d.Dot(dv);
+        uv.SetCoord(std::clamp(uv.X() + (x * e2 - y * b) / det, u0, u1), std::clamp(uv.Y() + (y * a - x * b) / det, v0, v1));
+      }
+      return placed->Value(uv.X(), uv.Y()).Distance(p) < 10 * tol + 1e-3 ? uv : finder->NextValueOfUV(near_by, p, 1e-6);
+    };
+    for (int i = right + 1; i < n; ++i) points->SetValue(i + 1, next(points->Value(i), c->Value(at(i))));
+    for (int i = right - 1; i >= 0; --i) points->SetValue(i + 1, next(points->Value(i + 2), c->Value(at(i))));
     Geom2dAPI_Interpolate through(points, params, Standard_False, 1e-12);
     through.Perform();
     if (!through.IsDone()) continue;
@@ -1122,9 +1159,15 @@ static void redraw_strays(const TopoDS_Face& face) {
     for (int i = 0; i <= 200; ++i) left = std::max(left, off(through.Curve(), f + (l - f) * i / 200));
     if (left > 0.1 * worst) continue;
     BRep_Builder bb;
-    bb.UpdateEdge(e, through.Curve(), s, loc, std::max(tol, left));
+    // A seam's two curves are put on one side here, and `part_seam` takes one to the other.
+    if (!BRep_Tool::IsClosed(e, s, loc)) bb.UpdateEdge(e, through.Curve(), s, loc, std::max(tol, left));
+    else bb.UpdateEdge(e, through.Curve(), Handle(Geom2d_Curve)::DownCast(through.Curve()->Copy()), s, loc, std::max(tol, left));
     bb.Range(e, s, loc, f, l);
+    for (TopExp_Explorer x(e, TopAbs_VERTEX); x.More(); x.Next())
+      Handle(BRep_TVertex)::DownCast(x.Current().TShape())->Tolerance(BRep_Tool::Tolerance(e));
+    redrawn = true;
   }
+  return redrawn;
 }
 
 // A dome's face goes from its rim up a seam to the tip, back down the seam. When a spline surface's two sides don't meet to
@@ -1150,8 +1193,10 @@ static void close_dome(const TopoDS_Face& whole) {
   s->Bounds(u0, u1, v0, v1);
   gp_Pnt2d from = on->Value(f), to = on->Value(l);
   if (rim.Orientation() == TopAbs_REVERSED) std::swap(from, to);
-  const double turn = u1 - u0, flat = 1e-6 * (v1 - v0);
-  if (std::abs(std::abs(to.X() - from.X()) - turn) > 1e-6 * turn || std::abs(to.Y() - from.Y()) > flat) return;
+  // The surface can run a little past its whole turn.
+  const double turn = std::abs(to.X() - from.X()), flat = 1e-6 * (v1 - v0);
+  if (turn < 0.9 * (u1 - u0) || std::abs(to.Y() - from.Y()) > flat) return;
+  u0 = std::min(from.X(), to.X()), u1 = std::max(from.X(), to.X());
   const double same = 1e-4, v = from.Y();
   auto width = [&](double at) {
     const gp_Pnt p = s->Value(u0, at);
@@ -1289,6 +1334,21 @@ static bool part_seam(const TopoDS_Face& whole) {
   return parted;
 }
 
+// Adds a shape's parts to it again, in the same order, those that `turned` picks the other way round.
+template <class Turned>
+static void turn_parts(TopoDS_Shape parent, Turned&& turned) {
+  parent.Orientation(TopAbs_FORWARD);
+  parent.Location(TopLoc_Location());
+  std::vector<TopoDS_Shape> parts;
+  for (TopoDS_Iterator it(parent); it.More(); it.Next()) parts.push_back(it.Value());
+  BRep_Builder bb;
+  const bool was_free = parent.Free();
+  parent.Free(true);
+  for (const TopoDS_Shape& p : parts) bb.Remove(parent, p);
+  for (size_t i = 0; i < parts.size(); ++i) bb.Add(parent, turned(i, parts[i]) ? parts[i].Reversed() : parts[i]);
+  parent.Free(was_free);
+}
+
 // A seam's two curves on the face's surface go to each other's direction.
 static void swap_seams(const TopoDS_Face& whole) {
   const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
@@ -1337,9 +1397,15 @@ static std::optional<double> gone_round(const TopoDS_Face& whole) {
   return area;
 }
 
+// The edges of the face's wires that are only a point on its surface, the other way round.
+static void turn_tips(const TopoDS_Face& face) {
+  for (TopoDS_Iterator w(face); w.More(); w.Next())
+    turn_parts(w.Value(), [](size_t, const TopoDS_Shape& e) { return BRep_Tool::Degenerated(TopoDS::Edge(e)); });
+}
+
 // Whether the face's one wire runs round its spline surface the wrong way. OCCT can turn the wire of such a face round when
-// it reads it from a file, and the face with it to keep its neighbours, which leaves nothing inside (#157). A seam's curves
-// don't always go with it: then the wire doesn't close until they do.
+// it reads it from a file (#157), sometimes with the face or the rest of its solid. A seam's curves and a tip don't always
+// go with it: then the wire doesn't close until they do.
 static bool inside_out(const TopoDS_Face& face) {
   TopLoc_Location loc;
   const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
@@ -1347,49 +1413,83 @@ static bool inside_out(const TopoDS_Face& face) {
   int wires = 0;
   for (TopoDS_Iterator w(face); w.More(); w.Next())
     if (w.Value().ShapeType() != TopAbs_WIRE || ++wires > 1) return false;
+  // As it is, with the seams swapped, with the tips turned too, with only the tips turned, and as it was.
   std::optional<double> area = gone_round(face);
-  if (!area) {
-    swap_seams(face);
+  for (int i = 0; i < 4 && !area; ++i) {
+    if (i % 2 == 0) swap_seams(face);
+    else turn_tips(face);
     area = gone_round(face);
-    if (!area) swap_seams(face);
   }
   return area && *area < 0;
 }
 
-// Turns these faces round in their shells, wires and all, so that everything keeps its place in the order.
-static void turn_round(const TopoDS_Shape& shape, const TopTools_MapOfShape& faces) {
-  BRep_Builder bb;
-  auto again = [&](TopoDS_Shape parent, auto&& turned) {
-    std::vector<TopoDS_Shape> parts;
-    parent.Orientation(TopAbs_FORWARD);
-    parent.Location(TopLoc_Location());
-    for (TopoDS_Iterator it(parent); it.More(); it.Next()) parts.push_back(it.Value());
-    const bool was_free = parent.Free();
-    parent.Free(true);
-    for (const TopoDS_Shape& p : parts) bb.Remove(parent, p);
-    for (const TopoDS_Shape& p : parts) bb.Add(parent, turned(p) ? p.Reversed() : p);
-    parent.Free(was_free);
+// Turns the faces of a shell that don't go with their neighbours: an edge runs one way in one of its two faces and the other
+// way in the other.
+static void agree(const TopoDS_Shape& shell) {
+  std::vector<TopoDS_Shape> faces;
+  for (TopoDS_Iterator it(shell.Oriented(TopAbs_FORWARD)); it.More(); it.Next()) faces.push_back(it.Value());
+  struct Use {
+    size_t face;
+    bool forward;
   };
-  TopTools_IndexedMapOfShape shells;
-  TopExp::MapShapes(shape, TopAbs_SHELL, shells);
-  for (int i = 1; i <= shells.Extent(); ++i)
-    again(shells(i), [&](const TopoDS_Shape& f) { return faces.Contains(f.Located(TopLoc_Location())); });
+  TopTools_IndexedMapOfShape edges;
+  std::vector<std::vector<Use>> uses;
+  for (size_t i = 0; i < faces.size(); ++i)
+    for (TopExp_Explorer e(faces[i], TopAbs_EDGE); e.More(); e.Next()) {
+      if (BRep_Tool::Degenerated(TopoDS::Edge(e.Current()))) continue;
+      const size_t k = size_t(edges.Add(e.Current())) - 1;
+      if (k == uses.size()) uses.emplace_back();
+      uses[k].push_back({i, e.Current().Orientation() == TopAbs_FORWARD});
+    }
+  std::vector<std::vector<std::pair<size_t, bool>>> beside(faces.size());
+  for (const auto& u : uses) {
+    if (u.size() != 2 || u[0].face == u[1].face) continue;
+    const bool same = u[0].forward == u[1].forward;
+    beside[u[0].face].push_back({u[1].face, same});
+    beside[u[1].face].push_back({u[0].face, same});
+  }
+  std::vector<int> turn(faces.size(), -1);
+  for (size_t first = 0; first < faces.size(); ++first) {
+    if (turn[first] >= 0) continue;
+    turn[first] = 0;
+    std::vector<size_t> next{first};
+    while (!next.empty()) {
+      const size_t f = next.back();
+      next.pop_back();
+      for (const auto& [other, same] : beside[f]) {
+        if (turn[other] >= 0) continue;
+        turn[other] = same ? 1 - turn[f] : turn[f];
+        next.push_back(other);
+      }
+    }
+  }
+  if (std::find(turn.begin(), turn.end(), 1) != turn.end())
+    turn_parts(shell, [&](size_t i, const TopoDS_Shape&) { return turn[i] == 1; });
+}
+
+// Turns the wires of these faces round, and then what no longer goes together: the faces in their shells, and shells that
+// are left with their inside out.
+static void turn_round(const TopoDS_Shape& shape, const TopTools_MapOfShape& faces) {
   for (TopTools_MapIteratorOfMapOfShape it(faces); it.More(); it.Next()) {
-    const TopoDS_Face face = TopoDS::Face(it.Value().Oriented(TopAbs_FORWARD));
-    again(face, [](const TopoDS_Shape& w) { return w.ShapeType() == TopAbs_WIRE; });
+    const TopoDS_Face face = TopoDS::Face(it.Value());
+    turn_parts(face, [](size_t, const TopoDS_Shape& w) { return w.ShapeType() == TopAbs_WIRE; });
     swap_seams(face);
   }
-  // The rest of the solid may have been turned to go with them.
-  TopTools_IndexedMapOfShape solids;
+  auto holds = [&](const TopoDS_Shape& s) {
+    for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
+      if (faces.Contains(f.Current().Located(TopLoc_Location()))) return true;
+    return false;
+  };
+  TopTools_IndexedMapOfShape shells, solids;
+  TopExp::MapShapes(shape, TopAbs_SHELL, shells);
+  for (int i = 1; i <= shells.Extent(); ++i)
+    if (holds(shells(i))) agree(shells(i));
   TopExp::MapShapes(shape, TopAbs_SOLID, solids);
   for (int i = 1; i <= solids.Extent(); ++i) {
-    bool holds = false;
-    for (TopExp_Explorer f(solids(i), TopAbs_FACE); f.More() && !holds; f.Next())
-      holds = faces.Contains(f.Current().Located(TopLoc_Location()));
-    if (!holds) continue;
+    if (!holds(solids(i))) continue;
     GProp_GProps props;
     BRepGProp::VolumeProperties(solids(i).Oriented(TopAbs_FORWARD), props);
-    if (props.Mass() < 0) again(solids(i), [](const TopoDS_Shape&) { return true; });
+    if (props.Mass() < 0) turn_parts(solids(i), [](size_t, const TopoDS_Shape&) { return true; });
   }
 }
 
@@ -1401,7 +1501,7 @@ static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
   for (int i = 1; i <= faces.Extent(); ++i) {
     try {
       unwind_band(TopoDS::Face(faces(i)));
-      redraw_strays(TopoDS::Face(faces(i)));
+      loose |= redraw_strays(TopoDS::Face(faces(i)));
       close_dome(TopoDS::Face(faces(i)));
       loose |= part_seam(TopoDS::Face(faces(i)));
       if (inside_out(TopoDS::Face(faces(i)))) wrong.Add(faces(i).Located(TopLoc_Location()));

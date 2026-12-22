@@ -109,7 +109,8 @@ fn parametric_history_rebuilds_from_edited_steps() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The project saved and opened again, which must leave every face of the body as big as it was and the body as full.
+/// The project saved and opened again. The body must come back valid, as full and with every face as big as it was, and
+/// still be good to cut, join and export.
 fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
     let mut s = session();
     for (id, params) in steps {
@@ -124,22 +125,48 @@ fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
         }
         areas
     };
-    let volume = |s: &Session| s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
+    let sound = |s: &Session, shape: &shapecraft_kernel::Shape, what: &str| {
+        assert!(s.kernel.is_valid(shape).unwrap(), "{what}");
+        s.kernel.mass_props(shape).unwrap().volume
+    };
     let before = areas(&s);
+    let was = s.kernel.mass_props(&s.doc.bodies[0].shape).unwrap().volume;
     static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("shapecraft-dome-{}-{n}", std::process::id()));
     s.execute("save", &json!({"path": dir.to_string_lossy()})).unwrap();
     let doc = shapecraft_doc::project::load(s.kernel.as_ref(), &dir).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    let back = Session::with_document(s.kernel.clone(), doc, None);
+    let mut back = Session::with_document(s.kernel.clone(), doc, None);
     let after = areas(&back);
     assert_eq!(before.len(), after.len());
     for (a, b) in before.iter().zip(&after) {
         assert!((a - b).abs() < 0.01 * a, "{before:?} {after:?}");
     }
-    let (was, now) = (volume(&s), volume(&back));
+    let now = sound(&back, &back.doc.bodies[0].shape, "reopened");
     assert!((was - now).abs() < 1e-3 * was, "{was} {now}");
+
+    let step = dir.join("out.step");
+    back.execute("export_step", &json!({"path": step.to_string_lossy()})).unwrap();
+    let read = back.kernel.read_step(&step).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(read.len(), 1);
+    let exported = sound(&back, &read[0], "exported");
+    assert!((exported - now).abs() < 1e-3 * now, "{now} {exported}");
+
+    // A pin through it: what the cut takes away and the union adds is the pin.
+    let b = back.kernel.bounds(&back.doc.bodies[0].shape).unwrap();
+    let (size, mid) = (b.max - b.min, (b.min + b.max) / 2.0);
+    let (d, h) = (0.2 * size.min_element(), 1.2 * size.z);
+    let at = [mid.x + 0.13 * size.x, mid.y + 0.07 * size.y, b.min.z - 0.1 * size.z];
+    let with = |result: &str| {
+        let mut s = back.fork();
+        let id = s.doc.bodies[0].id.0;
+        s.execute("primitive", &json!({"kind": "cylinder", "at": at, "diameter": d, "height": h, "result": result, "from": [id]})).unwrap();
+        s.doc.bodies.iter().map(|b| sound(&s, &b.shape, result)).sum::<f64>()
+    };
+    let (cut, joined) = (with("subtract"), with("union"));
+    let pin = std::f64::consts::PI * d * d / 4.0 * h;
+    assert!(cut < now && now < joined && (joined - cut - pin).abs() < 5e-3 * now, "{cut} {now} {joined} {pin}");
     back
 }
 
@@ -252,6 +279,85 @@ fn a_scaled_domes_band_comes_back_the_right_way_round() {
         ("scale", json!({"factors":[0.8946208416621796,0.8946208416621796,0.8946208416621796],"items":[2]})),
         ("rotate", json!({"angle":90.0,"axis":[0,1,0],"items":[2],"origin":[0,0,0]})),
         ("translate", json!({"by":[10.32438580594831,0.0,9.649373584589746],"items":[2]})),
+    ]);
+}
+
+/// #157: one whose band had its seam laid across its surface, both curves of it.
+#[test]
+fn a_scaled_domes_slanted_seam_is_put_straight() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        (
+            "spline",
+            json!({"points":[[0,45.11428448787418],[19.975180892555326,39.700570349329276],[39.95036178511065,18.045713795149673],[49.93795223138831,0]]}),
+        ),
+        (
+            "spline",
+            json!({"points":[[0,43.31274825732409],[19.975180892555326,37.899034118779184],[39.95036178511065,16.244177564599582],[49.93795223138831,-1.8015362305500917]]}),
+        ),
+        ("line", json!({"a":[49.93795223138831,0],"b":[49.93795223138831,-1.8015362305500917]})),
+        ("line", json!({"a":[0,45.11428448787418],"b":[0,43.31274825732409]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":2.4304340034593332,"faces":[1]})),
+        ("translate", json!({"by":[-9.726710314221208,-40.833067007873545,15.678829214237844],"items":[2]})),
+        ("scale", json!({"factors":[0.7078507814203334,1.5397189467647565,0.7651168449684216],"items":[2]})),
+        ("scale", json!({"factors":[1.5061175133762386,1.5061175133762386,1.5061175133762386],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-13.280943756126831,0.0,11.70271441170253],"items":[2]})),
+    ]);
+}
+
+/// #157: a solid one whose wire was turned round, but not the tip in it.
+#[test]
+fn a_solid_domes_tip_goes_with_its_wire() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        ("arc", json!({"a":[0,22.63270530628624],"b":[23.647957535779224,0],"mid":[13.006376644678573,15.842893714400367]})),
+        ("line", json!({"a":[23.647957535779224,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,22.63270530628624]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("translate", json!({"by":[14.171914767128044,-15.297603859191724,-0.5874246124877338],"items":[2]})),
+        ("scale", json!({"factors":[1.3227795399281008,1.3227795399281008,0.45582804437776325],"items":[2]})),
+        ("scale", json!({"factors":[1.0126107768797292,1.0126107768797292,1.4668065560469405],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-32.17104721683573,0.0,13.641665080631697],"items":[2]})),
+    ]);
+}
+
+/// #157: one that only lost its seam the second time it was read, on a surface that runs past its whole turn.
+#[test]
+fn a_reopened_dome_can_be_saved_again() {
+    reopened(vec![
+        ("sketch", json!({"plane":"xz"})),
+        ("arc", json!({"a":[0,63.201212441953196],"b":[105.28227847192575,0],"mid":[57.905253159559166,44.240848709367235]})),
+        ("line", json!({"a":[105.28227847192575,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,63.201212441953196]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("translate", json!({"by":[-32.970818923785814,5.87614005223346,-10.971318970237203],"items":[2]})),
+        ("scale", json!({"factors":[1.3631135923620332,1.3631135923620332,0.6862952953266239],"items":[2]})),
+        ("scale", json!({"factors":[1.5222131076113428,1.5222131076113428,0.7383802986380814],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[0,1,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-45.91904372544573,0.0,-8.273202903819357],"items":[2]})),
+    ]);
+}
+
+/// #157: one whose rim swung back across its surface in the last few points.
+#[test]
+fn a_domes_rim_swinging_back_is_drawn_again() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        (
+            "spline",
+            json!({"points":[[0,36.059343355229785],[29.64426171851468,31.732222152602212],[59.28852343702936,14.423737342091915],[74.1106542962867,0]]}),
+        ),
+        ("line", json!({"a":[74.1106542962867,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,36.059343355229785]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("translate", json!({"by":[-4.027378943803129,21.202228958630258,-8.413040273540284],"items":[2]})),
+        ("scale", json!({"factors":[0.7187679963829684,0.7187679963829684,0.37501625715823345],"items":[2]})),
+        ("scale", json!({"factors":[0.8984285754480077,1.0813656136412577,0.5530961444564118],"items":[2]})),
+        ("rotate", json!({"angle":31.99848775090942,"axis":[0,0,1],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[-46.78936869493888,0.0,8.096368715864692],"items":[2]})),
     ]);
 }
 

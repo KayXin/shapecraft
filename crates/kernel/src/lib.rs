@@ -539,6 +539,12 @@ pub trait Kernel: Send + Sync {
 
     fn mass_props(&self, shape: &Shape) -> Result<MassProps>;
 
+    /// Whether the shape's faces, edges and corners fit together as the kernel wants them.
+    fn is_valid(&self, shape: &Shape) -> Result<bool> {
+        let _ = shape;
+        Ok(true)
+    }
+
     fn bounds(&self, shape: &Shape) -> Result<Aabb>;
 
     /// Triangulates for display. `deflection` is the maximum chord error in model units.
