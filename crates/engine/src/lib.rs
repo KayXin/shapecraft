@@ -506,6 +506,9 @@ impl Session {
         if let Some(doc) = snap.doc {
             self.doc = doc;
         }
+        if let Some(kept) = snap.replayed {
+            self.replayed = kept;
+        }
         self.active_sketch = snap.active_sketch;
         self.selection = selection;
     }

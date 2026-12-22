@@ -301,6 +301,19 @@ fn a_step_taken_back_leaves_redo_as_it_was() {
     assert_eq!((s.can_redo(), s.doc.bodies.len()), (false, 2));
 }
 
+/// The models kept after each step come back too: a step's look needs no rebuild.
+#[test]
+fn a_step_taken_back_or_refused_leaves_the_models_kept() {
+    let (mut s, step) = mirrored_box(true);
+    assert!(s.step_mirrored(step).is_some());
+    s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+    assert!(s.take_back_last_step());
+    assert!(s.step_mirrored(step).is_some(), "taken back");
+    let nothing = json!({"step": step, "params": {"items": []}});
+    assert!(s.execute("edit_step", &nothing).is_err());
+    assert!(s.step_mirrored(step).is_some(), "refused");
+}
+
 #[test]
 fn undo_steps_back_selections() {
     let mut s = session();
