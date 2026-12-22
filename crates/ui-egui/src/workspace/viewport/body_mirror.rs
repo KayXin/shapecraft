@@ -5,21 +5,23 @@ use glam::DVec3;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{BodyMirrorTool, MirrorHit, Tool, badge_spot};
+use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, Tool, badge_spot};
 
 impl Workspace {
-    /// 3D Mirror's badges on screen, one per pick and then the plane's (None), each where its pick was clicked.
+    /// 3D Mirror's badges on screen, one per pick and then the plane's (None), each where its pick was clicked. While a
+    /// field of a saved step is edited, only that one's.
     pub(in crate::workspace) fn mirror_badges(&self) -> Vec<(Option<Pick>, Pos2)> {
         let Tool::BodyMirror(t) = &self.tool else { return Vec::new() };
-        let picks = t.picks.iter().map(|(p, at)| (Some(*p), *at));
-        picks.chain(t.plane.map(|(_, at)| (None, at))).filter_map(|(p, at)| Some((p, self.to_screen(at)?))).collect()
+        let picks = t.picks.iter().filter(|_| !t.edits(MirrorField::Plane)).map(|(p, at)| (Some(*p), *at));
+        let plane = t.plane.filter(|_| !t.edits(MirrorField::Items)).map(|(_, at)| (None, at));
+        picks.chain(plane).filter_map(|(p, at)| Some((p, self.to_screen(at)?))).collect()
     }
 
     /// What shows picked while 3D Mirror is up. Once its result shows, only the bodies that stay: the faces have other
     /// numbers there (the overlays draw them), and without Keep Original the colour is on the ghosts.
     pub(crate) fn mirror_shows_picked(&self) -> Option<Vec<Pick>> {
         let Tool::BodyMirror(t) = &self.tool else { return None };
-        let mut picked = t.selection();
+        let mut picked = t.selected();
         if self.has_live_preview() {
             picked.retain(|p| t.keep && matches!(p, Pick::Body { .. }));
         }
@@ -72,11 +74,13 @@ impl Workspace {
         self.set_mirror(t);
     }
 
-    /// The bodies selected (in Items, say) join what is mirrored; the selection is then all of it.
+    /// The bodies selected (in Items, say) join what is mirrored, unless a saved step's plane is edited; the selection is
+    /// then all of it.
     pub(in crate::workspace) fn mirror_selected_bodies(&mut self) {
         let Tool::BodyMirror(t) = &self.tool else { return };
         let mut t = t.clone();
-        for &p in &self.session.selection {
+        let joins = !t.edits(MirrorField::Plane);
+        for &p in self.session.selection.iter().filter(|_| joins) {
             if let Pick::Body { body } = p
                 && let Some(at) = badge_spot(&self.session, p)
             {
@@ -114,8 +118,20 @@ impl Workspace {
         if t.request() != old.request() {
             self.preview = None;
         }
-        self.session.selection = t.selection();
+        self.session.selection = t.selected();
         self.tool = Tool::BodyMirror(t);
+    }
+
+    /// Whether 3D Mirror is up for a field of a saved step.
+    pub(in crate::workspace) fn edits_mirror_step(&self) -> bool {
+        matches!(&self.tool, Tool::BodyMirror(t) if t.edit.is_some())
+    }
+
+    /// Why 3D Mirror's picks can't be mirrored, for its card: from when that is said, then always the current reason.
+    pub(in crate::workspace) fn mirror_refusal(&self) -> Option<&str> {
+        let Tool::BodyMirror(t) = &self.tool else { return None };
+        let said = t.refused.as_deref()?;
+        Some(self.preview.as_ref().and_then(|p| p.error.as_deref()).unwrap_or(said))
     }
 }
 
@@ -858,6 +874,20 @@ mod tests {
             alphas.push(lit[0].0);
         }
         assert!(alphas[1] < alphas[0], "fainter where it leaves: {alphas:?}");
+        // A saved step's fields: with its plane edited the faces are unlit, or grey where they leave, and with its picks
+        // edited the plane is unlit.
+        let was = Box::new(mirror(&mut ws).clone());
+        for (keep, field) in [true, false].into_iter().flat_map(|k| [(k, MirrorField::Items), (k, MirrorField::Plane)]) {
+            let t = mirror(&mut ws);
+            (t.keep, t.field, t.edit) = (keep, Some(field), Some(was.clone()));
+            ws.preview = None;
+            draw(&mut ws);
+            assert!(ws.has_live_preview());
+            let plane = field == MirrorField::Plane;
+            assert_eq!(fills(&ws, blue()).is_empty(), plane, "{keep} {field:?}");
+            assert_eq!(fills(&ws, SceneColors::default().body).is_empty(), keep || !plane, "{keep} {field:?}");
+            assert_eq!(fills(&ws, SPLIT_PICKED).is_empty(), !plane, "{keep} {field:?}: the plane");
+        }
     }
 
     #[test]

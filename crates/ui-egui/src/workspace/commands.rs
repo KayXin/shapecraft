@@ -213,7 +213,7 @@ impl Workspace {
         {
             t.revision = self.session.content_revision;
             t.keep_existing(&self.session);
-            self.session.selection = t.selection();
+            self.session.selection = t.selected();
             self.preview = None;
         }
         match &self.tool {

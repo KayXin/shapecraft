@@ -398,6 +398,8 @@ fn step_filter(ws: &mut Workspace, busy: bool, ctx: &egui::Context) -> Option<(S
             let keep = related_filter(ws, busy, ctx).unwrap_or_else(|| vec![false; ws.session.doc.history.len()]);
             Some((StepFilter::Related, Some(keep)))
         }
+        // A Mirror step's picks are selected while they are edited; its row stays listed.
+        None if ws.edits_mirror_step() => None,
         None => related_filter(ws, busy, ctx).map(|keep| (StepFilter::Related, Some(keep))),
     }
 }
@@ -1049,7 +1051,9 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         // Its place in the whole list (unscrolled), so scrolling never glides.
         let (row_top, row_from) = (y + scroll, crate::motion::row_begin(ui));
         let open = ws.history.open == Some(i) && !future;
-        let lit = sketching.is_some() && step.kind == "sketch" && step.sketch == sketching;
+        // The sketch being edited, or the Mirror step a field of is.
+        let lit = (sketching.is_some() && step.kind == "sketch" && step.sketch == sketching)
+            || (ws.history.open == Some(i) && ws.edits_mirror_step());
         let dim = future || step.suppressed || busy || ws.history.step_drag == Some(i);
         let text_color = if dim { Tokens::text_faint() } else { Tokens::text_strong() };
         let err_h = if open && step.error.is_some() { ERROR_H + 8.0 } else { 0.0 };
@@ -1761,6 +1765,23 @@ mod look_tests {
 
     fn made_z_max(ws: &Workspace) -> f64 {
         made(ws).iter().fold(f64::MIN, |hi, p| hi.max(p.z))
+    }
+
+    /// While a field of a Mirror step is edited all steps are listed, whatever was selected before.
+    #[test]
+    fn a_mirror_steps_editing_leaves_the_list_whole() {
+        let mut ws = fixture();
+        ws.session.execute("primitive", &json!({ "kind": "box", "length": 5, "width": 5, "height": 5 })).unwrap();
+        let body = ws.session.doc.bodies.last().unwrap().id;
+        ws.session.execute("mirror", &json!({ "items": [body.0], "plane": { "world": "yz" } })).unwrap();
+        let step = ws.session.doc.history.len() - 1;
+        let all = vec![true; step];
+        ws.history.related = Some((0, vec![], Some(all)));
+        assert!(step_filter(&mut ws, true, &egui::Context::default()).is_some());
+        ws.open_history_step(step);
+        super::super::step_card::mirror_edit(&mut ws, step, super::super::tools::MirrorField::Items);
+        assert!(ws.edits_mirror_step());
+        assert!(step_filter(&mut ws, true, &egui::Context::default()).is_none());
     }
 
     #[test]

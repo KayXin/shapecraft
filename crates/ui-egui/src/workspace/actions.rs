@@ -37,6 +37,11 @@ impl Workspace {
                 // result mustn't stay drawn over the step taken back.
                 // A drawing tool stays armed, and a half-drawn shape has nothing to take back yet.
                 if matches!(id, "undo" | "redo") {
+                    // A Mirror step's field being edited: what was picked for it is what goes.
+                    if self.edits_mirror_step() {
+                        super::step_card::mirror_edit_end(self, false);
+                        return;
+                    }
                     // Undo while placing a spline's points takes back the last one placed (Backspace finishes it).
                     if id == "undo"
                         && let Tool::Spline { points: pts, .. } | Tool::ByPoints { pts, .. } = &mut self.tool
@@ -160,6 +165,8 @@ impl Workspace {
                 self.tool = Tool::Idle;
                 self.history.open = None;
             }
+            // A Mirror step's field: the step stays as it was, its card open.
+            UiAction::ToolCancel if self.edits_mirror_step() => super::step_card::mirror_edit_end(self, false),
             UiAction::ToolCancel => {
                 // Abandons the tool, taking back a step it already made (Align, observed 389; a pulled Extrude
                 // or Offset Face too: Cancel never keeps the result). With the picks from before the step; outside
@@ -614,6 +621,10 @@ impl Workspace {
             super::step_picks::end(self, false);
             return;
         }
+        if self.edits_mirror_step() {
+            super::step_card::mirror_edit_end(self, false);
+            return;
+        }
         if self.profile_edit.take().is_some() {
             return;
         }
@@ -673,6 +684,10 @@ impl Workspace {
     }
 
     pub fn delete_selection(&mut self) {
+        // The picks of a saved Mirror step are lit on the model from before it: nothing there to delete.
+        if self.edits_mirror_step() {
+            return;
+        }
         if let Some((sketch, index)) = self.selected_constraint.take() {
             let _ = self.run("delete_constraint", json!({ "sketch": sketch.0, "index": index }));
             return;

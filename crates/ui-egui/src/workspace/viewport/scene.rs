@@ -12,7 +12,7 @@ use super::picking::SPLIT_PICKED;
 use super::snap::{ellipse_minor, slot_end, slot_ends, slot_radius};
 use crate::workspace::Workspace;
 use crate::workspace::history::{all_edges, triangles};
-use crate::workspace::tools::{MirrorPlane, Tool, TurnField};
+use crate::workspace::tools::{MirrorField, MirrorPlane, Tool, TurnField};
 
 /// Undo / Redo's flash: how long, how far toward its colour at the brightest, and the colour.
 pub(in crate::workspace) const UNDO_FLASH_S: f64 = 0.7;
@@ -79,9 +79,10 @@ fn turned_tint(t: &crate::workspace::tools::RotateAxisTool) -> Rgba {
     if t.dragging.is_some() { grey } else { ALIGN_TINT.with_alpha(255) }
 }
 
-/// The selection blue, on what 3D Mirror mirrors.
-fn mirrored_blue() -> Rgba {
-    if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.selected
+/// What 3D Mirror mirrors: the selection blue, grey while a saved step's plane is edited.
+fn mirrored_tint(t: &crate::workspace::tools::BodyMirrorTool) -> Rgba {
+    let colors = if theme::is_light() { SceneColors::light() } else { SceneColors::default() };
+    if t.edits(MirrorField::Plane) { colors.body } else { colors.selected }
 }
 
 impl Workspace {
@@ -166,12 +167,13 @@ impl Workspace {
         if let Tool::BodyMirror(t) = &self.tool {
             let doc = &self.session.doc;
             let shown = |id| doc.item_shown(id) && self.isolation_shows(id);
-            if self.has_live_preview() {
-                let blue = mirrored_blue().with_alpha(if t.keep { MIRRORED_ALPHA } else { TURNED_ALPHA });
+            // While a step's plane is edited, what stays where it is isn't lit.
+            if self.has_live_preview() && !(t.keep && t.edits(MirrorField::Plane)) {
+                let tint = mirrored_tint(t).with_alpha(if t.keep { MIRRORED_ALPHA } else { TURNED_ALPHA });
                 let faces = t.selection().into_iter().filter(|p| matches!(p, Pick::Face { body, .. } if shown(*body)));
-                out.extend(faces.flat_map(|p| pick_overlays(doc, p, blue)));
+                out.extend(faces.flat_map(|p| pick_overlays(doc, p, tint)));
             }
-            match t.plane.map(|(p, _)| p) {
+            match t.plane.filter(|_| !t.edits(MirrorField::Items)).map(|(p, _)| p) {
                 Some(MirrorPlane::Face { body, face }) if shown(body) => {
                     out.extend(pick_overlays(doc, Pick::Face { body, face }, SPLIT_PICKED));
                 }
@@ -1049,7 +1051,7 @@ impl Workspace {
             && !t.keep
             && self.has_live_preview()
         {
-            return t.bodies().map(|b| (Self::before_id(b), mirrored_blue())).collect();
+            return t.bodies().map(|b| (Self::before_id(b), mirrored_tint(t))).collect();
         }
         if let Some(items) = self.align_bodies() {
             return items.iter().map(|b| (*b, ALIGN_TINT.with_alpha(255))).collect();

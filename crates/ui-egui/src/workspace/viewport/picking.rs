@@ -9,7 +9,7 @@ use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, AxisPick, MirrorPlane, Tool, TurnField, sketch_line};
+use crate::workspace::tools::{AXES, AxisPick, MirrorField, MirrorPlane, Tool, TurnField, sketch_line};
 
 /// A square picked as a splitting tool or as the mirror.
 pub(super) const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
@@ -187,7 +187,7 @@ impl Workspace {
     fn mirror_tiles(&self) -> Vec<(SketchPlane, PlaneTile)> {
         let (hovered, with, across) = match &self.tool {
             Tool::Mirror(t) => (t.hovered, t.with.as_slice(), None),
-            Tool::BodyMirror(t) => (t.hovered, &[][..], t.plane.map(|(p, _)| p)),
+            Tool::BodyMirror(t) if !t.edits(MirrorField::Items) => (t.hovered, &[][..], t.plane.map(|(p, _)| p)),
             _ => return Vec::new(),
         };
         // In a sketch the mirror is a line of it: no plane tiles (s11-092).

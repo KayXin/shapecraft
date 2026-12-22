@@ -74,6 +74,10 @@ impl Workspace {
             self.toast(crate::tablet::VIEW_ONLY_NOTE);
             return;
         }
+        // A Mirror step's field being edited ends first: the tool starts on the model with the step in it.
+        if self.edits_mirror_step() {
+            super::step_card::mirror_edit_end(self, false);
+        }
         self.aim_hold = Some(None);
         // The key of the tool a pick already started leaves it as it is, now a picked tool.
         let same = match &self.tool {

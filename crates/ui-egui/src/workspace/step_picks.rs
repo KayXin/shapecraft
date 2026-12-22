@@ -32,7 +32,7 @@ pub(super) enum Held {
     Bodies,
     /// One body id.
     Body,
-    /// What Rotate Around Axis turns: whole bodies (`"items"`), faces by body (`"faces"`) and edges (`"edges"`).
+    /// What Rotate Around Axis turns or Mirror mirrors: whole bodies (`"items"`), faces by body (`"faces"`) and edges (`"edges"`).
     Turned,
 }
 
@@ -55,6 +55,7 @@ const TO: Slot = slot("To Object", "item", "to", Held::Target { bodies: true });
 const START: Slot = slot("Start Plane", "item", "start_plane", Held::Target { bodies: false });
 const ITEMS: Slot = slot("Items", "body", "items", Held::Bodies);
 const AXIS: Slot = slot("Axis", "axis", "about", Held::Axis);
+const MIRROR_PLANE: Slot = slot("Mirror Plane", "item", "plane", Held::Target { bodies: false });
 
 /// The settings a step's card can pick again, in order.
 pub(super) fn slots(kind: &str) -> &'static [Slot] {
@@ -71,7 +72,7 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         &[slot("Faces to Replace", "face", "faces", Held::Faces), slot("Replacing Face", "face", "to", Held::Target { bodies: false })];
     const THREAD: &[Slot] = &[slot("Faces to Thread", "face", "faces", Held::Faces)];
     const BOOLEAN: &[Slot] = &[slot("Target", "body", "target", Held::Body), slot("Tools", "body", "tools", Held::Bodies)];
-    const MIRROR: &[Slot] = &[ITEMS, slot("Mirror Plane", "item", "plane", Held::Target { bodies: false })];
+    const MIRROR: &[Slot] = &[ITEMS, MIRROR_PLANE];
     const ABOUT: &[Slot] = &[ITEMS, AXIS];
     // Bodies or faces of one body (a circular or linear pattern): a step has one or the other, so either may be empty.
     const PATTERN: &[Slot] = &[
@@ -121,14 +122,23 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
 }
 
 /// The settings a step's card can pick again: a turn made with Rotate Around Axis has its To Rotate (bodies, faces and
-/// edges) and Axis; any other step those of its kind ([`slots`]).
+/// edges) and Axis, a mirror of bodies and faces its To Mirror and Mirror Plane; any other step those of its kind
+/// ([`slots`]).
 pub(super) fn step_slots(h: &HistoryStep) -> &'static [Slot] {
     const TURNED: &[Slot] = &[Slot { label: "To Rotate", noun: "item", key: "items", held: Held::Turned, optional: false }, AXIS];
+    const MIRRORED: &[Slot] = &[Slot { label: "To Mirror", noun: "item", key: "items", held: Held::Turned, optional: false }, MIRROR_PLANE];
     if h.kind == "rotate" && h.entries.first().is_some_and(|e| shapecraft_engine::history::by_axis_tool(&e.params)) {
         TURNED
+    } else if mirrors_bodies(h) {
+        MIRRORED
     } else {
         slots(&h.kind)
     }
+}
+
+/// Whether a step mirrors bodies and faces, not sketch curves.
+pub(super) fn mirrors_bodies(h: &HistoryStep) -> bool {
+    h.kind == "mirror" && h.entries.first().is_some_and(|e| names_picks(&e.params) || e.selection.iter().any(|p| p.body().is_some()))
 }
 
 /// What a To Rotate pick is: 0 a face, 1 an edge, 2 a body (or plane).
@@ -242,32 +252,44 @@ pub(super) fn picks(step: &HistoryStep, slot: &Slot) -> Vec<Pick> {
                 Vec::new()
             }
             None => {
-                let mut seen: Vec<ItemId> = Vec::new();
-                for b in e.selection.iter().filter_map(Pick::body) {
-                    if !seen.contains(&b) {
-                        seen.push(b);
-                    }
-                }
                 // Union's tools are what's left after its target.
                 let skip = usize::from(slot.key == "tools" && p.get("target").is_none());
-                seen.into_iter().skip(skip).map(|body| Pick::Body { body }).collect()
+                selected_bodies(&e.selection).into_iter().skip(skip).collect()
             }
         },
         Held::Body => match v.and_then(Value::as_u64) {
             Some(id) => vec![Pick::Body { body: ItemId(id) }],
             None => e.selection.iter().filter_map(Pick::body).take(1).map(|body| Pick::Body { body }).collect(),
         },
-        Held::Turned => {
-            let given = |k: &str| p.get(k).filter(|v| !v.is_null());
-            if ["items", "faces", "edges"].iter().all(|k| given(k).is_none()) {
-                return picks(step, &Slot { held: Held::Bodies, ..*slot });
-            }
-            let bodies = ids(given("items")).into_iter().map(|body| Pick::Body { body });
-            let parts =
-                ["faces", "edges"].into_iter().flat_map(|k| given(k).and_then(Value::as_array).into_iter().flatten().flat_map(entry));
-            bodies.chain(parts).collect()
+        Held::Turned => turned(p, &e.selection),
+    }
+}
+
+/// The bodies these picks are of, each once.
+fn selected_bodies(selection: &[Pick]) -> Vec<Pick> {
+    let mut seen: Vec<Pick> = Vec::new();
+    for body in selection.iter().filter_map(Pick::body).map(|body| Pick::Body { body }) {
+        if !seen.contains(&body) {
+            seen.push(body);
         }
     }
+    seen
+}
+
+/// Whether a turn's or a mirror's parameters say what it works on, not the selection it was made with.
+fn names_picks(p: &Value) -> bool {
+    ["items", "faces", "edges"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
+
+/// What a turn or a mirror with these parameters works on: the bodies, faces and edges they name, else the bodies
+/// selected when it ran.
+pub(super) fn turned(p: &Value, selection: &[Pick]) -> Vec<Pick> {
+    if !names_picks(p) {
+        return selected_bodies(selection);
+    }
+    let bodies = ids(p.get("items")).into_iter().map(|body| Pick::Body { body });
+    let parts = ["faces", "edges"].into_iter().flat_map(|k| p.get(k).and_then(Value::as_array).into_iter().flatten().flat_map(entry));
+    bodies.chain(parts).collect()
 }
 
 /// The free line a turn goes about (an origin axis, or a sketch line as it lay) when nothing picked is its axis: a
@@ -385,14 +407,127 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
     m
 }
 
+/// The model rolled back to just before a step, and how it was before that.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RolledBack {
+    /// The step's place in the list while rolled back, right after the breakpoint.
+    pub(crate) step: usize,
+    /// Its place before and after.
+    pub(super) orig: usize,
+    /// The session's revision then: still the same, nothing was done since.
+    revision: u64,
+    /// The breakpoint there was already.
+    held: Option<usize>,
+    /// How many steps the breakpoint holds back, itself included.
+    after: usize,
+}
+
+/// A rollback asked for, which a long History makes in the background.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RollingBack {
+    pub(super) orig: usize,
+    held: Option<usize>,
+    /// The step's place without a breakpoint.
+    plain: usize,
+}
+
+/// Where the step at `i` is once the breakpoint at `from` is at `to` instead.
+fn renumbered(i: usize, from: Option<usize>, to: Option<usize>) -> usize {
+    let plain = i - usize::from(from.is_some_and(|b| b < i));
+    plain + usize::from(to.is_some_and(|b| b <= plain))
+}
+
+impl RollingBack {
+    /// Asks for the model from before `step`. None: it can't be had.
+    pub(super) fn start(ws: &mut Workspace, step: usize) -> Option<Self> {
+        let all = ws.session.all_steps();
+        all.get(step)?;
+        let held = all.iter().position(|h| h.kind == BREAKPOINT);
+        let plain = step - usize::from(held.is_some_and(|b| b < step));
+        let asked = ws.run("set_breakpoint", json!({ "before": plain })).is_some() || ws.working.is_some();
+        asked.then_some(Self { orig: step, held, plain })
+    }
+
+    /// The rollback once it is there, the open card following its step. None: it failed or was canceled.
+    pub(super) fn landed(self, ws: &mut Workspace) -> Option<RolledBack> {
+        let doc = &ws.session.doc;
+        if !ws.session.at_breakpoint() || doc.history.len() != self.plain {
+            return None;
+        }
+        let after = doc.future.len();
+        ws.history.open = ws.history.open.map(|i| renumbered(i, self.held, Some(self.plain)));
+        if let Some(d) = ws.history.open_depth.as_mut() {
+            d.0 = renumbered(d.0, self.held, Some(self.plain));
+        }
+        ws.history.editing = None;
+        ws.profile_edit = None;
+        ws.cut_edit = None;
+        Some(RolledBack { step: self.plain + 1, orig: self.orig, revision: ws.session.revision, held: self.held, after })
+    }
+}
+
+/// Rolls the model back to just before `step`. None: it failed, or it goes on in the background.
+pub(super) fn roll_back(ws: &mut Workspace, step: usize) -> Option<RolledBack> {
+    RollingBack::start(ws, step)?.landed(ws)
+}
+
+impl RolledBack {
+    /// Whether the breakpoint was right before the step already.
+    fn was_there(&self) -> bool {
+        self.held.is_some_and(|b| b + 1 == self.step)
+    }
+
+    /// Whether the model is still rolled back for the step.
+    pub(super) fn holds(&self, ws: &Workspace) -> bool {
+        !self.was_there() && ws.session.at_breakpoint() && ws.session.doc.history.len() + 1 == self.step
+    }
+
+    /// Follows the step past those made or deleted before it meanwhile, with the open card. False: the breakpoint was
+    /// moved or taken away, or a step after it is gone.
+    pub(super) fn follow(&mut self, ws: &mut Workspace) -> bool {
+        let doc = &ws.session.doc;
+        if !ws.session.at_breakpoint() || doc.future.len() != self.after {
+            return false;
+        }
+        let (was, now) = (self.step, doc.history.len() + 1);
+        if now != was {
+            let moved = |i: usize| (i + now).saturating_sub(was);
+            self.held = self.held.map(|b| if b + 1 >= was { moved(b) } else { b });
+            self.orig = moved(self.orig);
+            self.step = now;
+            ws.history.open = ws.history.open.map(|i| if i >= was { moved(i) } else { i });
+            if let Some(d) = ws.history.open_depth.as_mut().filter(|d| d.0 >= was) {
+                d.0 = moved(d.0);
+            }
+        }
+        true
+    }
+
+    /// Back to the model as it was: the rollback taken back exactly, or the breakpoint put back where it was. The open
+    /// card follows its step.
+    pub(super) fn restore(self, ws: &mut Workspace) {
+        if !self.was_there() && !(ws.session.revision == self.revision && ws.session.drop_last_step()) {
+            let _ = ws.run("set_breakpoint", self.held.map_or(json!({}), |b| json!({ "before": b })));
+        }
+        ws.session.selection.clear();
+        ws.history.open = ws.history.open.map(|i| renumbered(i, Some(self.step - 1), self.held));
+        if let Some(d) = ws.history.open_depth.as_mut() {
+            d.0 = renumbered(d.0, Some(self.step - 1), self.held);
+            // Another step's card was opened over the rollback.
+            if d.0 != self.orig {
+                d.1 = ws.session.undo_depth();
+            }
+        }
+    }
+}
+
 /// A setting being picked again.
 #[derive(Clone, Debug)]
 pub(crate) struct PickEdit {
-    /// The step's place in the list while rolled back (the open card's).
+    at: RolledBack,
+    /// The step's place in the list while rolled back (the open card's), and before and after.
     pub(crate) step: usize,
     pub(super) orig: usize,
-    depth: usize,
-    held: Option<usize>,
     pub(super) slot: Slot,
     pub(crate) picks: Vec<Pick>,
     /// A turn's axis as a free line, a point on it and its direction: an origin axis (then `picks` is empty) or the
@@ -434,22 +569,11 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     for k in other {
         extra.insert((*k).into(), Value::Null);
     }
-    let held = all.iter().position(|h| h.kind == BREAKPOINT);
-    let plain = step - usize::from(held.is_some_and(|b| b < step));
-    if ws.run("set_breakpoint", json!({ "before": plain })).is_none() {
-        return;
-    }
-    let rolled = plain + 1;
-    ws.history.open = Some(rolled);
-    if let Some(d) = ws.history.open_depth.as_mut() {
-        d.0 = rolled;
-    }
-    ws.history.editing = None;
-    ws.profile_edit = None;
-    ws.cut_edit = None;
+    let Some(at) = roll_back(ws, step) else { return };
+    ws.history.open = Some(at.step);
     // Sketches a feature hid show again by themselves here: the rollback shows the model as the step found it.
     ws.session.selection = picks.clone();
-    ws.pick_edit = Some(PickEdit { step: rolled, orig: step, depth: ws.session.undo_depth(), held, slot, picks, line, extra });
+    ws.pick_edit = Some(PickEdit { at, step: at.step, orig: at.orig, slot, picks, line, extra });
     ws.toast(if slot.held.single() { "Click what to use instead, then Done" } else { "Click to add or remove, then Done" });
 }
 
@@ -494,11 +618,7 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
         ws.toast("Pick at least one");
         return;
     }
-    // Back to the model as it was: the rollback taken back exactly, or the breakpoint put back where it was.
-    if !(ws.session.undo_depth() == ed.depth && ws.session.drop_last_step()) {
-        let _ = ws.run("set_breakpoint", ed.held.map_or(json!({}), |b| json!({ "before": b })));
-    }
-    ws.session.selection.clear();
+    ed.at.restore(ws);
     ws.history.open = Some(ed.orig);
     if let Some(d) = ws.history.open_depth.as_mut() {
         d.0 = ed.orig;
@@ -624,6 +744,23 @@ mod tests {
         let m = params(&slot, &[Pick::Body { body: b3 }]);
         assert_eq!((m["items"].clone(), m["faces"].clone(), m["edges"].clone()), (json!([3]), json!([]), json!([])));
         assert!(!Held::Turned.single());
+    }
+
+    #[test]
+    fn only_a_mirror_of_bodies_and_faces_has_the_to_mirror_slot() {
+        let step = |params: Value, selection: &[Pick]| {
+            let mut h = rotate_step(params);
+            h.kind = "mirror".into();
+            h.entries[0].selection = selection.to_vec();
+            h
+        };
+        let (body, plane) = (ItemId(3), json!({ "plane": { "world": "yz" } }));
+        let label = |h: &HistoryStep| step_slots(h)[0].label;
+        assert_eq!(label(&step(json!({ "items": [3], "origin": [0, 0, 0], "normal": [1, 0, 0] }), &[])), "To Mirror");
+        let of_selection = step(plane.clone(), &[Pick::Face { body, face: 2 }, Pick::Body { body }]);
+        assert_eq!(label(&of_selection), "To Mirror");
+        assert_eq!(picks(&of_selection, &step_slots(&of_selection)[0]), [Pick::Body { body }]);
+        assert_eq!(label(&step(plane, &[Pick::SketchEntity { sketch: ItemId(1), entity: 0 }])), "Items", "sketch curves");
     }
 
     #[test]

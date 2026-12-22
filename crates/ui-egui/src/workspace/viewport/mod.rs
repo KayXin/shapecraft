@@ -433,6 +433,17 @@ impl Workspace {
                 None => {}
             }
         }
+        // A Mirror step's card open, no field edited: Cancel takes back what was changed in it, Done keeps it.
+        if matches!(self.tool, Tool::Idle)
+            && self.open_step_alone()
+            && self.history.open.is_some_and(|i| crate::workspace::step_card::mirror_step_at(self, i))
+        {
+            match self.bottom_actions(ui, true) {
+                Some("Cancel") => self.escape(),
+                Some(_) => self.accept_open_step(),
+                None => {}
+            }
+        }
         // A touch screen has no Escape key: an unfinished line, rectangle or other shape gets Cancel at the bottom,
         // which drops just that shape and keeps the tool armed (#14).
         if self.by_hand()
@@ -529,6 +540,11 @@ impl Workspace {
 
     /// What Done at the bottom does.
     pub(super) fn press_done(&mut self) {
+        // A Mirror step's field: Done takes what is picked, or says why it can't.
+        if self.edits_mirror_step() {
+            self.commit_tool();
+            return;
+        }
         let live = self.is_live() && !matches!(self.tool, Tool::Idle);
         let boolean = self.done_ready();
         // Nothing pulled yet: Done just ends it.

@@ -5,6 +5,12 @@ use serde_json::{Map, Value, json};
 use shapecraft_doc::{ItemId, Pick, SketchEntity};
 use shapecraft_engine::Session;
 
+use super::AXES;
+use crate::workspace::step_picks;
+
+/// The origin planes as the command names them, numbered as [`MirrorPlane::World`] is.
+const WORLD: [&str; 3] = ["yz", "xz", "xy"];
+
 /// What 3D Mirror mirrors across.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MirrorPlane {
@@ -22,9 +28,55 @@ pub enum MirrorPlane {
         origin: DVec3,
         normal: DVec3,
     },
+    /// A saved step's plane that is no item: a point on it and its normal.
+    Free {
+        origin: DVec3,
+        normal: DVec3,
+    },
 }
 
 impl MirrorPlane {
+    /// The plane a `mirror` with these parameters goes across. A point and a normal that are an origin plane's are that.
+    pub fn of_params(params: &Value) -> Option<Self> {
+        let Some(v) = params.get("plane").filter(|v| !v.is_null()) else {
+            let vector = |k| {
+                let v: [f64; 3] = serde_json::from_value(params.get(k)?.clone()).ok()?;
+                Some(DVec3::from(v)).filter(|v| v.is_finite())
+            };
+            let (origin, normal) = (vector("origin")?, vector("normal")?);
+            let axis = normal.try_normalize()?.abs();
+            let world = AXES.iter().position(|a| *a == axis).filter(|_| origin == DVec3::ZERO);
+            return Some(world.map_or(Self::Free { origin, normal }, Self::World));
+        };
+        let id = |k| v.get(k).and_then(Value::as_u64);
+        if let Some(name) = v.get("world").and_then(Value::as_str) {
+            return WORLD.iter().position(|w| *w == name).map(Self::World);
+        }
+        if let Some(plane) = id("plane") {
+            return Some(Self::Plane(ItemId(plane)));
+        }
+        Some(Self::Face { body: ItemId(id("body")?), face: u32::try_from(id("face")?).ok()? })
+    }
+
+    /// What it is called on the card.
+    pub fn noun(&self) -> &'static str {
+        match self {
+            Self::World(_) | Self::Plane(_) | Self::Free { .. } => "plane",
+            Self::Face { .. } => "face",
+            Self::Line { .. } => "line",
+        }
+    }
+
+    /// Where its badge sits when it wasn't clicked.
+    fn spot(&self, s: &Session) -> Option<DVec3> {
+        match *self {
+            Self::World(_) => Some(DVec3::ZERO),
+            Self::Plane(plane) => s.doc.plane(plane).map(|p| p.plane.origin),
+            Self::Face { body, face } => super::badge_spot(s, Pick::Face { body, face }),
+            Self::Line { origin, .. } | Self::Free { origin, .. } => Some(origin),
+        }
+    }
+
     /// The plane `p` can be: a construction plane, a flat face or a straight sketch line.
     pub fn of(s: &Session, p: Pick) -> Option<Self> {
         match p {
@@ -83,6 +135,8 @@ pub struct BodyMirrorTool {
     pub from_badge: bool,
     /// The refusal last shown, until a half is let go or a preview works again.
     pub refused: Option<String>,
+    /// While a field of a saved step is edited ([`Self::field`] says which): the step as it is.
+    pub edit: Option<Box<BodyMirrorTool>>,
 }
 
 impl BodyMirrorTool {
@@ -110,28 +164,66 @@ impl BodyMirrorTool {
             plane_before: None,
             from_badge: false,
             refused: None,
+            edit: None,
         }
+    }
+
+    /// A saved step's bodies and faces, plane and Keep Original, as far as the model has them. `s`: the model from before
+    /// the step; `selection`: what was selected when it ran.
+    pub fn from_step(s: &Session, params: &Value, selection: &[Pick]) -> Self {
+        let picks = step_picks::turned(params, selection);
+        let picks = picks.into_iter().filter(|p| !matches!(p, Pick::Edge { .. }));
+        Self {
+            picks: picks.filter_map(|p| Some((p, super::badge_spot(s, p)?))).collect(),
+            plane: MirrorPlane::of_params(params).and_then(|p| Some((p, p.spot(s)?))),
+            keep: params.get("copy").and_then(Value::as_bool).unwrap_or(true),
+            hovered: None,
+            revision: s.content_revision,
+            field: None,
+            plane_before: None,
+            from_badge: false,
+            refused: None,
+            edit: None,
+        }
+    }
+
+    /// The parameters that make a step that is `was` what this is. Only what differs is in them, so anything else in the
+    /// step stays as it was given.
+    pub fn changes(&self, was: &Self) -> Map<String, Value> {
+        let mut m = Map::new();
+        if self.picks.len() != was.picks.len() || !self.picks.iter().all(|(p, _)| was.has(*p)) {
+            m.extend(Self::pick_params(&self.selection()));
+        }
+        if let Some((plane, _)) = self.plane.filter(|(p, _)| was.plane.is_none_or(|(q, _)| q != *p)) {
+            let mut given = Self::plane_params(&plane);
+            // The other way to give a plane goes.
+            m.extend(["plane", "origin", "normal"].map(|k| (k.to_string(), given.remove(k).unwrap_or(Value::Null))));
+        }
+        if self.keep != was.keep {
+            m.insert("copy".into(), json!(self.keep));
+        }
+        m
     }
 
     /// The command that mirrors, once both halves are picked.
     pub fn request(&self) -> Option<(&'static str, Value)> {
         let (plane, _) = self.plane.as_ref().filter(|_| !self.picks.is_empty())?;
         let mut params = Self::plane_params(plane);
-        params.extend(self.pick_params());
+        params.extend(Self::pick_params(&self.selection()));
         params.insert("copy".into(), json!(self.keep));
         Some(("mirror", Value::Object(params)))
     }
 
-    /// The plane as the command takes it: a sketch line as a point and a normal, anything else by name.
+    /// The plane as the command takes it: a sketch line or a free plane as a point and a normal, anything else by name.
     pub fn plane_params(p: &MirrorPlane) -> Map<String, Value> {
         let plane = match *p {
             MirrorPlane::World(i) => {
-                let name = ["yz", "xz", "xy"][i.min(2)];
+                let name = WORLD[i.min(2)];
                 json!({ "world": name })
             }
             MirrorPlane::Plane(plane) => json!({ "plane": plane.0 }),
             MirrorPlane::Face { body, face } => json!({ "body": body.0, "face": face }),
-            MirrorPlane::Line { origin, normal, .. } => {
+            MirrorPlane::Line { origin, normal, .. } | MirrorPlane::Free { origin, normal } => {
                 return Map::from_iter([("origin".into(), json!(origin.to_array())), ("normal".into(), json!(normal.to_array()))]);
             }
         };
@@ -139,10 +231,10 @@ impl BodyMirrorTool {
     }
 
     /// The bodies ("items") and the faces by body ("faces") to mirror, both always there.
-    pub fn pick_params(&self) -> Map<String, Value> {
+    pub fn pick_params(picks: &[Pick]) -> Map<String, Value> {
         let mut items: Vec<u64> = Vec::new();
         let mut faces: Vec<(ItemId, Vec<u32>)> = Vec::new();
-        for (p, _) in &self.picks {
+        for p in picks {
             match *p {
                 Pick::Body { body } => items.push(body.0),
                 Pick::Face { body, face } => match faces.iter_mut().find(|(b, _)| *b == body) {
@@ -246,7 +338,7 @@ impl BodyMirrorTool {
             p => p.body().is_some_and(|body| s.doc.body(body).is_some()),
         });
         self.plane = self.plane.filter(|(p, _)| match *p {
-            MirrorPlane::World(_) => true,
+            MirrorPlane::World(_) | MirrorPlane::Free { .. } => true,
             MirrorPlane::Plane(plane) => s.doc.plane(plane).is_some(),
             MirrorPlane::Face { body, face } => has_face(body, face),
             MirrorPlane::Line { sketch, entity, .. } => s.doc.sketch(sketch).is_some_and(|sk| sk.entities.get(entity as usize).is_some()),
@@ -255,16 +347,22 @@ impl BodyMirrorTool {
 
     /// What the plane is called on the card.
     pub fn plane_noun(&self) -> Option<&'static str> {
-        self.plane.map(|(p, _)| match p {
-            MirrorPlane::World(_) | MirrorPlane::Plane(_) => "plane",
-            MirrorPlane::Face { .. } => "face",
-            MirrorPlane::Line { .. } => "line",
-        })
+        self.plane.map(|(p, _)| p.noun())
     }
 
-    /// What is mirrored, as picks for the selection.
+    /// What is mirrored, as picks.
     pub fn selection(&self) -> Vec<Pick> {
         self.picks.iter().map(|(p, _)| *p).collect()
+    }
+
+    /// Whether this half of a saved step is the one being edited.
+    pub fn edits(&self, field: MirrorField) -> bool {
+        self.edit.is_some() && self.field == Some(field)
+    }
+
+    /// What is selected meanwhile: what is mirrored, but nothing while a step's plane is edited.
+    pub fn selected(&self) -> Vec<Pick> {
+        if self.edits(MirrorField::Plane) { Vec::new() } else { self.selection() }
     }
 }
 
@@ -286,6 +384,7 @@ mod tests {
             plane_before: None,
             from_badge: false,
             refused: None,
+            edit: None,
         }
     }
 
@@ -324,6 +423,41 @@ mod tests {
         assert_eq!(off.request().unwrap().1["copy"], json!(false));
         assert!(tool(&picks, None).request().is_none());
         assert!(tool(&[], Some(MirrorPlane::World(0))).request().is_none());
+    }
+
+    #[test]
+    fn a_steps_plane_is_read_as_it_was_given() {
+        let id = ItemId(4);
+        for plane in [MirrorPlane::World(0), MirrorPlane::World(1), MirrorPlane::World(2), MirrorPlane::Plane(id)] {
+            assert_eq!(MirrorPlane::of_params(&Value::Object(BodyMirrorTool::plane_params(&plane))), Some(plane));
+        }
+        let face = MirrorPlane::Face { body: id, face: 3 };
+        assert_eq!(MirrorPlane::of_params(&json!({ "plane": { "body": 4, "face": 3 } })), Some(face));
+        let free = |origin: [f64; 3], normal: [f64; 3]| MirrorPlane::of_params(&json!({ "origin": origin, "normal": normal }));
+        assert_eq!(free([0.0; 3], [0.0, -2.0, 0.0]), Some(MirrorPlane::World(1)), "an origin plane, either way round");
+        let bare = MirrorPlane::Free { origin: DVec3::X * 5.0, normal: DVec3::X };
+        assert_eq!(free([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]), Some(bare));
+        assert_eq!(bare.noun(), "plane");
+        assert_eq!(free([0.0; 3], [0.0; 3]), None);
+        for bad in
+            [json!({}), json!({ "origin": [0, 0], "normal": [1, 0, 0] }), json!({ "plane": 3 }), json!({ "plane": { "world": "up" } })]
+        {
+            assert_eq!(MirrorPlane::of_params(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_what_differs_changes_a_step() {
+        let (a, b) = (Pick::Body { body: ItemId(4) }, Pick::Face { body: ItemId(7), face: 1 });
+        let bare = MirrorPlane::Free { origin: DVec3::X, normal: DVec3::X };
+        let was = tool(&[a, b], Some(bare));
+        assert!(tool(&[b, a], Some(bare)).changes(&was).is_empty(), "the order says nothing");
+        assert_eq!(Value::Object(tool(&[b], Some(bare)).changes(&was)), json!({ "items": [], "faces": [{ "body": 7, "faces": [1] }] }));
+        let named = tool(&[a, b], Some(MirrorPlane::World(2)));
+        assert_eq!(Value::Object(named.changes(&was)), json!({ "plane": { "world": "xy" }, "origin": null, "normal": null }));
+        assert_eq!(Value::Object(was.changes(&named)), json!({ "plane": null, "origin": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] }));
+        let off = BodyMirrorTool { keep: false, ..was.clone() };
+        assert_eq!(Value::Object(off.changes(&was)), json!({ "copy": false }));
     }
 
     #[test]

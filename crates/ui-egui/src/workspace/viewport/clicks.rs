@@ -783,6 +783,11 @@ impl Workspace {
                 return true;
             }
         }
+        // A Mirror step's field: as its Done, which says what is missing.
+        if self.edits_mirror_step() {
+            self.press_done();
+            return true;
+        }
         // Both halves picked but refused: the picks and the message stay.
         if matches!(&self.tool, Tool::BodyMirror(t) if t.request().is_some()) {
             return true;
