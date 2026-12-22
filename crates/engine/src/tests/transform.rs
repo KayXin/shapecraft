@@ -1837,3 +1837,277 @@ fn a_turn_refused_at_run_time_leaves_the_listed_bodies_alone() {
     assert_eq!(s.doc.history.len(), steps);
     assert_eq!(box_and_volume(&mut s, ids[0]), a);
 }
+
+const HOLE: f64 = std::f64::consts::PI * 16.0 * 10.0;
+
+/// Adds a 40×40×10 block with its corner at (x, y) and a radius 4 hole through it centered at (x + 10, y + 20), cut
+/// 20 deep. Its id and the hole's wall.
+fn add_holed_plate(s: &mut Session, x: f64, y: f64) -> (u64, u32) {
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [x, y], "opposite": [x + 40.0, y + 40.0]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let body = s.doc.bodies.last().unwrap().id;
+    let top = faces_where(s, body.0, |lo, _| lo.z > 9.9)[0];
+    s.execute("sketch", &json!({"body": body.0, "face": top})).unwrap();
+    s.execute("circle", &json!({"center": [-10, 0], "radius": 4})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    let inner = s.doc.sketch(sk).unwrap().regions().iter().min_by(|a, b| a.area.total_cmp(&b.area)).map(|r| r.index).unwrap();
+    s.execute("extrude", &json!({"sketch": sk.0, "region": inner, "distance": -20})).unwrap();
+    let holes = holes_at(s, body.0);
+    assert!(holes.len() == 1 && (holes[0] - (x + 10.0)).abs() < 1e-3, "{holes:?}");
+    let shape = &s.doc.body(body).unwrap().shape;
+    let wall = (0..s.kernel.face_count(shape).unwrap()).find(|&f| s.kernel.face_plane(shape, f).unwrap().is_none()).unwrap();
+    (body.0, wall)
+}
+
+fn holed_plate() -> (Session, u64, u32) {
+    let mut s = session();
+    let (body, wall) = add_holed_plate(&mut s, 0.0, 0.0);
+    (s, body, wall)
+}
+
+/// The same 40×40×10 block without the hole and with a 6×6×5 boss at x 7..13 on its top: its id and the boss's faces.
+fn bossed_plate() -> (Session, u64, Vec<u32>) {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    s.execute(
+        "primitive",
+        &json!({"kind": "box", "at": [10, 20, 10], "length": 6, "width": 6, "height": 5, "result": "union", "from": [body]}),
+    )
+    .unwrap();
+    let boss = faces_where(&s, body, |lo, hi| lo.x > 6.9 && hi.x < 13.1 && lo.z > 9.9);
+    assert_eq!((s.doc.bodies.len(), boss.len()), (1, 5));
+    (s, body, boss)
+}
+
+/// The faces of a body whose bounding box satisfies `f` (lowest corner, highest corner).
+fn faces_where(s: &Session, body: u64, f: impl Fn(glam::DVec3, glam::DVec3) -> bool) -> Vec<u32> {
+    let shape = &s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape;
+    (0..s.kernel.face_count(shape).unwrap())
+        .filter(|&n| {
+            let b = s.kernel.bounds(&s.kernel.face(shape, n).unwrap()).unwrap();
+            f(b.min, b.max)
+        })
+        .collect()
+}
+
+/// The x of the middle of each round face, lowest first.
+fn holes_at(s: &Session, body: u64) -> Vec<f64> {
+    let shape = &s.doc.body(shapecraft_doc::ItemId(body)).unwrap().shape;
+    let mut out: Vec<f64> = (0..s.kernel.face_count(shape).unwrap())
+        .filter(|&n| s.kernel.face_plane(shape, n).unwrap().is_none())
+        .map(|n| {
+            let b = s.kernel.bounds(&s.kernel.face(shape, n).unwrap()).unwrap();
+            (b.min.x + b.max.x) / 2.0
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// `mirror` params: the given ones across the plane x = `x`.
+fn across_x(x: f64, mut params: serde_json::Value) -> serde_json::Value {
+    params["origin"] = json!([x, 0, 0]);
+    params["normal"] = json!([1, 0, 0]);
+    params
+}
+
+fn assert_near(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-3, "{got} vs {want}");
+}
+
+/// The call is refused and leaves the bodies and History as they were. The refusal's message.
+fn assert_mirror_refused(s: &mut Session, params: &serde_json::Value) -> String {
+    let (count, steps, before) = (s.doc.bodies.len(), s.doc.history.len(), volume(s));
+    let result = s.execute("mirror", params);
+    assert!(result.is_err(), "{params}");
+    assert_eq!((s.doc.bodies.len(), s.doc.history.len()), (count, steps), "{params}");
+    assert_near(volume(s), before);
+    result.unwrap_err().to_string()
+}
+
+#[test]
+fn mirror_copies_a_hole_within_its_body() {
+    let (mut s, body, wall) = holed_plate();
+    let steps = s.doc.history.len();
+    // The picked body isn't mirrored whole: only the faces are named.
+    s.selection = vec![Pick::Body { body: shapecraft_doc::ItemId(body) }, Pick::Face { body: shapecraft_doc::ItemId(body), face: wall }];
+    let out = s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [wall]}]}))).unwrap().value;
+    assert_eq!(out, json!({"bodies": []}));
+    assert_eq!((s.doc.bodies.len(), s.doc.history.len()), (1, steps + 1));
+    assert_near(volume(&mut s), 16000.0 - 2.0 * HOLE);
+    assert!(!s.selection.iter().any(|p| matches!(p, Pick::Face { .. })), "{:?}", s.selection);
+    s.execute("undo", &json!({})).unwrap();
+    assert_near(volume(&mut s), 16000.0 - HOLE);
+}
+
+#[test]
+fn mirror_without_a_copy_moves_the_hole() {
+    let (mut s, body, wall) = holed_plate();
+    s.execute("mirror", &across_x(20.0, json!({"items": [], "faces": [{"body": body, "faces": [wall]}], "copy": false}))).unwrap();
+    assert_near(volume(&mut s), 16000.0 - HOLE);
+    let holes = holes_at(&s, body);
+    assert_eq!(holes.len(), 1, "{holes:?}");
+    assert_near(holes[0], 30.0);
+}
+
+#[test]
+fn mirror_copies_and_moves_a_boss() {
+    for (copy, want) in [(true, 16360.0), (false, 16180.0)] {
+        let (mut s, body, boss) = bossed_plate();
+        s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": boss}], "copy": copy}))).unwrap();
+        assert_eq!(s.doc.bodies.len(), 1);
+        assert_near(volume(&mut s), want);
+        // The bosses' own tops, 5 above the block.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let old = faces_where(&s, body, |lo, hi| near(lo.z, 15.0) && near(lo.x, 7.0) && near(hi.x, 13.0));
+        let new = faces_where(&s, body, |lo, hi| near(lo.z, 15.0) && near(lo.x, 27.0) && near(hi.x, 33.0));
+        assert_eq!((old.len(), new.len()), (usize::from(copy), 1), "copy {copy}");
+    }
+}
+
+#[test]
+fn bodies_and_faces_mirror_as_one_step() {
+    let (mut s, body, wall) = holed_plate();
+    let (second, _) = add_holed_plate(&mut s, 60.0, 0.0);
+    let steps = s.doc.history.len();
+    let out = s.execute("mirror", &across_x(20.0, json!({"items": [second], "faces": [{"body": body, "faces": [wall]}]}))).unwrap().value;
+    assert_eq!((s.doc.bodies.len(), s.doc.history.len()), (3, steps + 1));
+    let copy = s.doc.bodies[2].id.0;
+    assert_eq!(out, json!({"bodies": [copy]}));
+    assert_near(box_and_volume(&mut s, copy).0[0], -60.0);
+    assert_near(box_and_volume(&mut s, body).2, 16000.0 - 2.0 * HOLE);
+    assert_near(box_and_volume(&mut s, second).2, 16000.0 - HOLE);
+}
+
+#[test]
+fn faces_of_two_bodies_mirror_together() {
+    let (mut s, a, wall_a) = holed_plate();
+    let (b, wall_b) = add_holed_plate(&mut s, 0.0, 60.0);
+    let steps = s.doc.history.len();
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": a, "faces": [wall_a]}, {"body": b, "faces": [wall_b]}]}))).unwrap();
+    assert_eq!((s.doc.bodies.len(), s.doc.history.len()), (2, steps + 1));
+    for body in [a, b] {
+        assert_near(box_and_volume(&mut s, body).2, 16000.0 - 2.0 * HOLE);
+        assert_eq!(holes_at(&s, body).len(), 2);
+    }
+}
+
+#[test]
+fn a_face_of_a_body_mirrored_whole_is_ignored() {
+    let (mut s, body, wall) = holed_plate();
+    let (mut twin, ..) = holed_plate();
+    s.execute("mirror", &across_x(-10.0, json!({"items": [body], "faces": [{"body": body, "faces": [wall]}]}))).unwrap();
+    twin.execute("mirror", &across_x(-10.0, json!({"items": [body]}))).unwrap();
+    assert_eq!((s.doc.bodies.len(), twin.doc.bodies.len()), (2, 2));
+    let copy = s.doc.bodies[1].id.0;
+    assert_same_body(&mut s, &mut twin, body, 1e-9);
+    assert_same_body(&mut s, &mut twin, copy, 1e-9);
+}
+
+#[test]
+fn each_kind_of_plane_mirrors_faces() {
+    // A world plane, on a block centered on it.
+    let centered = || {
+        let mut s = session();
+        let (body, wall) = add_holed_plate(&mut s, -20.0, -20.0);
+        (s, json!([{"body": body, "faces": [wall]}]), body)
+    };
+    let (mut s, faces, body) = centered();
+    let (mut twin, ..) = centered();
+    s.execute("mirror", &json!({"faces": faces, "plane": {"world": "yz"}})).unwrap();
+    twin.execute("mirror", &across_x(0.0, json!({"faces": faces}))).unwrap();
+    assert_same_body(&mut s, &mut twin, body, 1e-6);
+    assert_eq!(holes_at(&s, body).len(), 2);
+    // A construction plane.
+    let (mut s, body, wall) = holed_plate();
+    let (mut twin, ..) = holed_plate();
+    let faces = json!([{"body": body, "faces": [wall]}]);
+    s.execute("offset_plane", &json!({"from": "yz", "distance": 20})).unwrap();
+    let plane = s.doc.planes[0].id.0;
+    s.execute("mirror", &json!({"faces": faces, "plane": {"plane": plane}})).unwrap();
+    twin.execute("mirror", &across_x(20.0, json!({"faces": faces}))).unwrap();
+    assert_same_body(&mut s, &mut twin, body, 1e-6);
+    assert_eq!(holes_at(&s, body).len(), 2);
+    // The block's own side: the hole would land beside the block.
+    let (mut s, ..) = holed_plate();
+    let side = faces_where(&s, body, |lo, _| lo.x > 39.9)[0];
+    let e = assert_mirror_refused(&mut s, &json!({"faces": faces, "plane": {"body": body, "face": side}}));
+    assert!(e.contains("don't land on their body"), "{e}");
+    // A round face isn't a plane.
+    let e = assert_mirror_refused(&mut s, &json!({"faces": faces, "plane": {"body": body, "face": wall}}));
+    assert!(e.contains("pick a flat face"), "{e}");
+}
+
+#[test]
+fn a_feature_mirrored_off_its_body_is_refused() {
+    let (mut s, body, wall) = holed_plate();
+    let (mut b, boss_body, boss) = bossed_plate();
+    for copy in [true, false] {
+        for (s, body, faces) in [(&mut s, body, vec![wall]), (&mut b, boss_body, boss.clone())] {
+            let e = assert_mirror_refused(s, &across_x(100.0, json!({"faces": [{"body": body, "faces": faces}], "copy": copy})));
+            assert!(e.contains("don't land on their body"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn a_feature_mirrored_onto_itself_is_refused() {
+    let (mut s, body, wall) = holed_plate();
+    let (mut b, boss_body, boss) = bossed_plate();
+    for copy in [true, false] {
+        for (s, body, faces) in [(&mut s, body, vec![wall]), (&mut b, boss_body, boss.clone())] {
+            let e = assert_mirror_refused(s, &across_x(10.0, json!({"faces": [{"body": body, "faces": faces}], "copy": copy})));
+            assert!(e.contains("don't land on their body"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn a_wall_of_the_block_alone_is_refused() {
+    let (mut s, body, _) = holed_plate();
+    let side = faces_where(&s, body, |lo, _| lo.x > 39.9)[0];
+    let e = assert_mirror_refused(&mut s, &across_x(20.0, json!({"faces": [{"body": body, "faces": [side]}]})));
+    assert!(e.contains("pick the whole feature"), "{e}");
+}
+
+#[test]
+fn a_mirror_that_fails_halfway_changes_nothing() {
+    let (mut s, body, wall) = holed_plate();
+    let (second, _) = add_holed_plate(&mut s, 60.0, 0.0);
+    for faces in [
+        json!([{"body": body, "faces": [9999]}]),
+        json!([{"body": body, "faces": [wall]}, {"body": 9999, "faces": [0]}]),
+        json!([{"body": body}]),
+    ] {
+        assert_mirror_refused(&mut s, &across_x(20.0, json!({"items": [second], "faces": faces})));
+    }
+}
+
+#[test]
+fn mirror_with_nothing_named_is_refused() {
+    let (mut s, body, _) = holed_plate();
+    s.selection = vec![Pick::Body { body: shapecraft_doc::ItemId(body) }];
+    for faces in [json!([]), json!([{"body": body, "faces": []}])] {
+        assert_mirror_refused(&mut s, &across_x(20.0, json!({"items": [], "faces": faces})));
+    }
+}
+
+#[test]
+fn mirror_refuses_a_zero_or_endless_normal() {
+    let (mut s, body, wall) = holed_plate();
+    for normal in [json!([0, 0, 0]), json!([1e200, 0, 0])] {
+        let e = assert_mirror_refused(&mut s, &json!({"faces": [{"body": body, "faces": [wall]}], "origin": [20, 0, 0], "normal": normal}));
+        assert!(e.contains("normal"), "{e}");
+    }
+}
+
+#[test]
+fn a_mirrored_hole_follows_an_earlier_change() {
+    let (mut s, body, wall) = holed_plate();
+    s.execute("mirror", &across_x(20.0, json!({"faces": [{"body": body, "faces": [wall]}]}))).unwrap();
+    let step = s.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"distance": 20}})).unwrap();
+    assert_near(volume(&mut s), 32000.0 - 4.0 * HOLE);
+}
