@@ -1210,7 +1210,7 @@ impl Workspace {
         let _ = self.run("set_entity", json!({ "sketch": edit.sketch.0, "entities": edits }));
     }
 
-    fn set_dim(&mut self, mut edit: DimEdit, value: f64) {
+    pub(super) fn set_dim(&mut self, mut edit: DimEdit, value: f64) {
         if edit.kind == DimKind::Sides {
             self.set_sides(edit, value);
             return;
@@ -1221,7 +1221,7 @@ impl Workspace {
                 && self
                     .run(
                         "constrain",
-                        json!({ "kind": "point_distance", "value": value.abs(), "elements": [a, b], "sketch": edit.sketch.0 }),
+                        json!({ "kind": "point_distance", "value": value.abs(), "elements": [a, b], "sketch": edit.sketch.0, "from_center": true }),
                     )
                     .is_some()
             {
@@ -1336,12 +1336,20 @@ impl Workspace {
             } else {
                 g.height = v
             }
+            // Drawn from its middle, it grows both ways.
+            let shift = if sk.center_start(edit.entity).is_some() {
+                (f.corners()[0] + f.corners()[2] - g.corners()[0] - g.corners()[2]) / 2.0
+            } else {
+                DVec2::ZERO
+            };
             let (old, new) = (f.corners(), g.corners());
             let moved = |p: DVec2| old.iter().position(|c| c.distance(p) < 1e-6 * (1.0 + c.length())).map_or(p, |k| new[k]);
             let edits: Vec<serde_json::Value> = lp
                 .iter()
                 .filter_map(|&k| match sk.entities.get(k as usize) {
-                    Some(SketchEntity::Line { a, b }) => Some(json!([k, SketchEntity::Line { a: moved(*a), b: moved(*b) }])),
+                    Some(SketchEntity::Line { a, b }) => {
+                        Some(json!([k, SketchEntity::Line { a: moved(*a) + shift, b: moved(*b) + shift }]))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1354,7 +1362,9 @@ impl Workspace {
             if let (Some(a), Some(b)) = (side(true), side(false))
                 && sk.constraints.iter().any(|c| keeps_gap(&sk.entities, c, a, b))
             {
-                let _ = self.run("constrain", json!({ "kind": "point_distance", "value": v, "elements": [a, b], "sketch": edit.sketch.0 }));
+                let dimension =
+                    json!({ "kind": "point_distance", "value": v, "elements": [a, b], "sketch": edit.sketch.0, "from_center": true });
+                let _ = self.run("constrain", dimension);
                 return;
             }
             // Kept on this side or the one across from it already: the resize updates it.
@@ -1368,7 +1378,8 @@ impl Workspace {
             }
             // The size stays as a dimension on the side typed on, in one step with the resize; refused, neither stays.
             let resized = self.session.revision != before;
-            let dimension = json!({ "kind": "distance", "value": v, "entities": [edit.entity], "sketch": edit.sketch.0 });
+            let dimension =
+                json!({ "kind": "distance", "value": v, "entities": [edit.entity], "sketch": edit.sketch.0, "from_center": true });
             let kept_now = self.run("constrain", dimension).is_some();
             if resized && kept_now {
                 self.session.join_last_step();

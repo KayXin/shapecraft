@@ -219,7 +219,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge (one off the sketch plane counts straight onto it) and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "from_center": true? (distance and point_distance: a rectangle drawn from its center keeps it), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
@@ -969,6 +969,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
         }
         _ => shapecraft_doc::constraints::constraint_for(kind, &sketch.entities, &ents).map_err(|m| EngineError::NotAvailable(m.into()))?,
     };
+    let about = p.bool_or("from_center", false);
     // A new value for a dimension that's already there replaces it, and shows where the old one did.
     let c = keep_place(sketch, c);
     // A new angle between the same two lines replaces the old one, a right angle too.
@@ -992,7 +993,9 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
         pinned.insert(axis.entity());
     }
     let solved = match c {
-        Constraint::Distance { a, .. } => solve_length(&sketch.entities, &all, a),
+        Constraint::Distance { a, .. } => {
+            about.then(|| solve_centered(sketch, &all, &[a])).flatten().or_else(|| solve_length(&sketch.entities, &all, a))
+        }
         Constraint::Radius { a, .. } => {
             solve_size(&sketch.entities, &all, a.entity()).or_else(|| solve_added(&sketch.entities, &all, &pinned))
         }
@@ -1143,6 +1146,18 @@ fn solve_size(entities: &[SketchEntity], all: &[Constraint], circle: u32) -> Opt
     let mut held = all.to_vec();
     held.push(Constraint::Coincident { a: El::Point { entity: circle, index: 0 }, b: El::origin_at(*center)? });
     solve(entities, &held, &hosts)
+}
+
+/// Solves a sketch for a new size between sides `of` one rectangle that was drawn from its middle: that stays put.
+fn solve_centered(sketch: &Sketch, all: &[Constraint], of: &[shapecraft_doc::Element]) -> Option<Vec<SketchEntity>> {
+    use shapecraft_doc::constraints::{hosts, point_of, solve};
+    let center = sketch.center_start(of.first()?.entity())?;
+    if !of.iter().all(|e| center.curves().contains(&e.entity())) {
+        return None;
+    }
+    let mut held = all.to_vec();
+    held.push(Constraint::Coincident { a: center, b: shapecraft_doc::Element::origin_at(point_of(&sketch.entities, center)?)? });
+    solve(&sketch.entities, &held, &hosts(all))
 }
 
 /// Solves a sketch for a new length on `edge`, holding still what matters for as long as there's a solution.
@@ -1374,7 +1389,9 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     }
     all.push(c);
     let pinned = if b.on_body() { BTreeSet::new() } else { pinned_curves(&[a], &[b]) };
-    let solved = solve_added(&sketch.entities, &all, &pinned)
+    let centered = p.bool_or("from_center", false).then(|| solve_centered(sketch, &all, &[a, b])).flatten();
+    let solved = centered
+        .or_else(|| solve_added(&sketch.entities, &all, &pinned))
         .ok_or_else(|| EngineError::NotAvailable("Distance can't be added: it conflicts with the sketch's other constraints".into()))?;
     sketch.entities = solved;
     sketch.constraints = all;

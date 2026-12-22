@@ -628,6 +628,12 @@ impl PartialEq for Sketch {
 }
 
 impl Sketch {
+    /// The middle of the rectangle that line `entity` is a side of, if it was drawn from there.
+    pub fn center_start(&self, entity: u32) -> Option<crate::Element> {
+        let ours = |e: &&crate::Element| matches!(e, crate::Element::Center { lines } if lines.contains(&entity));
+        self.starts.iter().find(ours).copied().filter(|_| rectangle_loop(&self.entities, entity).is_some())
+    }
+
     pub fn new(id: ItemId, name: String, plane: SketchPlane, on_body: Option<ItemId>) -> Self {
         Self {
             id,
