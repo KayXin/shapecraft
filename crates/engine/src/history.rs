@@ -220,6 +220,13 @@ pub fn profile_count(step: &HistoryStep) -> Option<usize> {
     Some(e.selection.iter().filter(|p| matches!(p, Pick::Region { .. } | Pick::Face { .. })).count())
 }
 
+/// Whether a Move, Rotate, Scale, Mirror or Pattern call can work on picked sketch curves: it names no bodies, faces or
+/// edges itself.
+fn takes_picked_curves(params: &Value) -> bool {
+    let p = crate::Params::new(params);
+    !["items", "faces", "edges"].iter().any(|key| p.has(key))
+}
+
 impl Session {
     /// Logs a command that changed the document, as its own step or as part of the sketch step it edits.
     pub(crate) fn record(
@@ -253,7 +260,7 @@ impl Session {
         // their own.
         let sketch_edit = matches!(id, "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular")
             && open.is_some()
-            && params.get("items").is_none()
+            && takes_picked_curves(params)
             && !entry.selection.is_empty()
             && entry.selection.iter().all(|p| {
                 matches!(
@@ -779,7 +786,7 @@ impl Session {
         }
         let sketch = match id {
             "trim" | "extend" => params.get("sketch").and_then(Value::as_u64).map(ItemId)?,
-            "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular" if params.get("items").is_none() => {
+            "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular" if takes_picked_curves(params) => {
                 let mut of = self.selection.iter().map(|p| match *p {
                     Pick::SketchEntity { sketch, .. } | Pick::Region { sketch, .. } | Pick::Sketch { sketch } => Some(sketch),
                     _ => None,

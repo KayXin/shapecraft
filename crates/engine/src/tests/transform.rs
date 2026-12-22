@@ -2111,3 +2111,57 @@ fn a_mirrored_hole_follows_an_earlier_change() {
     s.execute("edit_step", &json!({"step": step, "params": {"distance": 20}})).unwrap();
     assert_near(volume(&mut s), 32000.0 - 4.0 * HOLE);
 }
+
+/// A holed plate and a later sketch with one circle, which is picked: the plate's id, the hole's wall and the circle's sketch.
+fn holed_plate_and_a_picked_circle(open: bool) -> (Session, u64, u32, shapecraft_doc::ItemId) {
+    let (mut s, body, wall) = holed_plate();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [100, 0], "radius": 5})).unwrap();
+    let sketch = s.active_sketch.unwrap();
+    if !open {
+        s.execute("exit_sketching", &json!({})).unwrap();
+    }
+    assert_eq!(s.active_sketch.is_some(), open);
+    s.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
+    (s, body, wall, sketch)
+}
+
+/// Runs a call that names only faces while a sketch's circle is picked: it makes a second hole as a step of its own,
+/// leaves the sketch and its step alone, and one undo takes it back.
+fn assert_faces_make_their_own_step(open: bool, command: &str, params: impl Fn(u64, u32) -> serde_json::Value, label: &str) {
+    let (mut s, body, wall, sketch) = holed_plate_and_a_picked_circle(open);
+    let steps = s.doc.history.len();
+    let entries = |s: &Session| s.doc.history.iter().find(|h| h.sketch == Some(sketch)).unwrap().entries.len();
+    let (drawn, curves) = (entries(&s), s.doc.sketch(sketch).unwrap().entities.clone());
+    s.execute(command, &params(body, wall)).unwrap();
+    assert_near(volume(&mut s), 16000.0 - 2.0 * HOLE);
+    assert_eq!(s.doc.history.len(), steps + 1);
+    assert_eq!(s.doc.history.last().unwrap().label, label);
+    assert_eq!(entries(&s), drawn, "the sketch's step has nothing added");
+    assert_eq!(s.doc.sketch(sketch).unwrap().entities, curves);
+    assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.doc.history.len(), steps);
+    assert_near(volume(&mut s), 16000.0 - HOLE);
+}
+
+fn second_hole(body: u64, wall: u32) -> serde_json::Value {
+    across_x(20.0, json!({"faces": [{"body": body, "faces": [wall]}]}))
+}
+
+#[test]
+fn mirrored_faces_are_their_own_step_while_an_open_sketchs_curve_is_picked() {
+    assert_faces_make_their_own_step(true, "mirror", second_hole, "Mirror 01");
+}
+
+#[test]
+fn mirrored_faces_are_their_own_step_while_a_closed_sketchs_curve_is_picked() {
+    assert_faces_make_their_own_step(false, "mirror", second_hole, "Mirror 01");
+}
+
+#[test]
+fn turned_faces_are_their_own_step_while_a_closed_sketchs_curve_is_picked() {
+    let params =
+        |body, wall| json!({"faces": [{"body": body, "faces": [wall]}], "origin": [20, 20, 0], "axis": Z_AXIS, "angle": 180, "copy": true});
+    assert_faces_make_their_own_step(false, "rotate", params, "Rotate 01");
+}
