@@ -3,7 +3,7 @@
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
 ## 0.14.29
-**3D mice, softer and warmer studio light, camera tours, and two geometry fixes.**
+**3D mice, softer and warmer studio light, camera tours, and Shell at rounded rims.**
 ### New
 - **3D mouse.** A 3Dconnexion SpaceMouse turns, pans and zooms the view, and its buttons fit the model and open the
   standard views. Speed and directions are in Preferences ▸ Input. It hasn't been tried on a real device yet, so
@@ -15,7 +15,8 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 ### Fixed
 - **Shell opens faces with a filleted, chamfered or round rim** that it used to refuse. Thanks
   [@Kennybo](https://github.com/Kennybo) (#190).
-- **Scaled domes keep their rim when a project is opened again.** Most of those that came back damaged are fixed. Thanks
+- **Scaled domes: one cause of a missing rim is fixed** when a project is opened again. A reopened dome can still
+  measure the wrong volume; the rest of the fix comes in the next version. Thanks
   [@jgjd691995](https://github.com/jgjd691995) (#157).
 - **Project's Cancel button** is no longer drawn over the selection's measurements.
 
