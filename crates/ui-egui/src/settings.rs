@@ -77,6 +77,8 @@ pub struct Settings {
     pub arrow_nudge: bool,
     /// Preferences ▸ Sketching: a Select button on top of the sketch column puts the tool down. Off by default.
     pub sketch_select_button: bool,
+    /// Preferences ▸ Sketching: picking the plane for a waiting sketch tool turns the view to face it. Off by default.
+    pub sketch_turns_view: bool,
     /// Preferences ▸ Tutorials (#48): the lessons show the whole tool column, not only the step's tools. Off by default.
     #[serde(default)]
     pub tutorial_full_column: bool,
@@ -241,6 +243,7 @@ impl Default for Settings {
             delete_step_key: false,
             arrow_nudge: false,
             sketch_select_button: false,
+            sketch_turns_view: false,
             tutorial_full_column: false,
             screen_points_per_mm: 0.0,
             items_width: 300.0,

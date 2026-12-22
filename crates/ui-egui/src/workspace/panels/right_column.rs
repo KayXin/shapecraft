@@ -545,7 +545,10 @@ impl Workspace {
                 _ => Some(StandardView::Left),
             };
             match view {
-                Some(v) => self.standard_view(v),
+                Some(v) => {
+                    self.standard_view(v);
+                    self.sketch_on_turned_view();
+                }
                 None => {
                     // An edge or corner goes orthographic too, at the same zoom (side by side, 2026-11-02); orbiting
                     // turns it back to perspective as for the faces.

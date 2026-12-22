@@ -844,6 +844,14 @@ impl Workspace {
         self.tool = Tool::PickPlane { hovered: None };
     }
 
+    /// Preferences ▸ Picking a plane for a sketch tool turns the view to it: a side of the view cube clicked while a
+    /// plane is asked for picks that plane.
+    pub(super) fn sketch_on_turned_view(&mut self) {
+        if self.settings.sketch_turns_view && matches!(self.tool, Tool::PickPlane { .. }) {
+            self.enter_plane_pick();
+        }
+    }
+
     /// The origin plane the view (or the view it is turning to) looks straight at, if any.
     pub(super) fn square_origin_plane(&self) -> Option<&'static str> {
         let cam = self.anim.as_ref().map_or(self.camera, |a| a.to);

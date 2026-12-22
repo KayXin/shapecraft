@@ -1633,7 +1633,7 @@ impl Workspace {
                 // picks the plane: no line starts from it. So does a pen on a plane square (a touch screen's Sketch
                 // button arms Line at once).
                 if let Some(params) = params.clone()
-                    && (self.pending_tool.is_none() || self.touch_square_under(c))
+                    && (self.pending_tool.is_none() || self.settings.sketch_turns_view || self.touch_square_under(c))
                 {
                     self.start_sketch_on(params);
                 } else if let Some(params) = params

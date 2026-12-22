@@ -1507,6 +1507,58 @@ mod picked_plane_tests {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod turn_to_plane_tests {
+    use super::super::in_app::{frame, tap};
+    use super::*;
+    use crate::workspace::ToolKind;
+    use shapecraft_engine::Session;
+    use shapecraft_render::StandardView;
+
+    fn waiting(turns: bool) -> (Workspace, egui::Context) {
+        let s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Turn");
+        let mut ws = Workspace::new(s, crate::settings::Settings { sketch_turns_view: turns, animate_camera: false, ..Default::default() });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.standard_view(StandardView::Default);
+        ws.start_tool(ToolKind::Circle);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(matches!(ws.tool, Tool::PickPlane { .. }));
+        (ws, ctx)
+    }
+
+    /// The plane picked for a waiting tool: the view stays and the click is the first point; with the preference on it
+    /// turns to the plane, and the click only picks it.
+    #[test]
+    fn picking_the_plane_turns_the_view_when_preferences_say_so() {
+        for turns in [false, true] {
+            let (mut ws, ctx) = waiting(turns);
+            let was = ws.camera.back();
+            let at = ws.view_rect.center() + vec2(-200.0, 180.0);
+            tap(&ctx, &mut ws, at);
+            let normal = ws.session.active_sketch().unwrap().plane.normal();
+            let Tool::Circle { center, .. } = ws.tool else { panic!("{:?}", ws.tool) };
+            assert_eq!(center.is_some(), !turns);
+            assert_eq!(ws.camera.back().dot(normal).abs() > 0.999_999, turns);
+            assert_eq!(ws.camera.back().distance(was) < 1e-9, !turns);
+        }
+    }
+
+    /// The view cube's side clicked while the plane is asked for picks that plane, with the same preference.
+    #[test]
+    fn a_side_of_the_view_cube_picks_the_plane() {
+        for turns in [false, true] {
+            let (mut ws, _) = waiting(turns);
+            ws.standard_view(StandardView::Front);
+            ws.sketch_on_turned_view();
+            let plane = ws.session.active_sketch().map(|s| s.plane.normal().y.abs() > 0.999);
+            assert_eq!(plane, turns.then_some(true));
+            assert_eq!(matches!(ws.tool, Tool::Circle { .. }), turns, "{:?}", ws.tool);
+        }
+    }
+}
+
 /// The shortest decimal that rounds to `v` in single precision, as a double: 10.3_f32 gives 10.3, not 10.3000004.
 fn exact(v: f32) -> f64 {
     v.to_string().parse().unwrap_or(v as f64)
