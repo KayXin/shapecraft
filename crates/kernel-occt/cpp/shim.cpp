@@ -1532,6 +1532,8 @@ static void set_shells(const TopoDS_Shape& solid) {
   };
   std::vector<Shell> shells;
   size_t outer = 0;
+  // One that lies reversed in what holds it has its shells the other way round.
+  const double way = solid.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
   for (TopoDS_Iterator it(solid.Oriented(TopAbs_FORWARD)); it.More(); it.Next()) {
     Shell s;
     s.shape = it.Value();
@@ -1542,7 +1544,7 @@ static void set_shells(const TopoDS_Shape& solid) {
       GProp_GProps props;
       if (dense) BRepGProp::VolumeProperties(meshed_copy(it.Value(), std::max(0.02, size * 2e-3), 0.35), props, Standard_False, Standard_False, Standard_True);
       else BRepGProp::VolumeProperties(it.Value(), props);
-      s.volume = props.Mass();
+      s.volume = way * props.Mass();
     }
     if (!shells.empty() && std::abs(s.volume) > std::abs(shells[outer].volume)) outer = shells.size();
     shells.push_back(s);
