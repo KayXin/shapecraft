@@ -2112,16 +2112,24 @@ fn a_mirrored_hole_follows_an_earlier_change() {
     assert_near(volume(&mut s), 32000.0 - 4.0 * HOLE);
 }
 
-/// A holed plate and a later sketch with one circle, which is picked: the plate's id, the hole's wall and the circle's sketch.
+/// A holed plate and a sketch with one circle, which is picked: the plate's id, the hole's wall and the circle's sketch.
+/// The sketch is open and drawn last, or closed and drawn before the plate.
 fn holed_plate_and_a_picked_circle(open: bool) -> (Session, u64, u32, shapecraft_doc::ItemId) {
-    let (mut s, body, wall) = holed_plate();
-    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
-    s.execute("circle", &json!({"center": [100, 0], "radius": 5})).unwrap();
-    let sketch = s.active_sketch.unwrap();
-    if !open {
+    let mut s = session();
+    let circle = |s: &mut Session| {
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [100, 0], "radius": 5})).unwrap();
+        s.active_sketch.unwrap()
+    };
+    let (sketch, (body, wall)) = if open {
+        let plate = add_holed_plate(&mut s, 0.0, 0.0);
+        (circle(&mut s), plate)
+    } else {
+        let sketch = circle(&mut s);
         s.execute("exit_sketching", &json!({})).unwrap();
-    }
-    assert_eq!(s.active_sketch.is_some(), open);
+        (sketch, add_holed_plate(&mut s, 0.0, 0.0))
+    };
+    assert_eq!(s.active_sketch, open.then_some(sketch));
     s.selection = vec![Pick::SketchEntity { sketch, entity: 0 }];
     (s, body, wall, sketch)
 }
