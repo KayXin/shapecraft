@@ -127,6 +127,11 @@ impl Workspace {
             return;
         }
         // Another tool ends the open History step as Done does, so that step's Cancel can't take back the tool's work.
+        // Picks of it being edited are let go of first, as Escape does.
+        super::step_card::edge_end(self, false);
+        super::step_picks::end(self, false);
+        self.cut_edit = None;
+        self.profile_edit = None;
         if self.open_step_alone() {
             self.accept_open_step();
         }

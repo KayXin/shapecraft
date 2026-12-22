@@ -1166,6 +1166,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             if step.kind == "sketch" && !on_chevron {
                 edit_sketch = Some(i);
             } else if open {
+                super::step_card::settle_typed(ws);
                 ws.history.open = None;
                 ws.history.editing = None;
             } else {

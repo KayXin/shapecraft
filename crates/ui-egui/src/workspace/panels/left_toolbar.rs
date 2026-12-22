@@ -2015,4 +2015,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn another_history_row_keeps_the_number_still_being_typed() {
+        for row in ["Extrude 01", "Offset Face 01"] {
+            let (mut ws, step) = offset_face_opened();
+            type_five_then_click(&mut ws, row);
+            assert_eq!(step_distance(&ws, step), Some(5.0), "{row}");
+            assert_ne!(ws.history.open, Some(step), "{row}");
+        }
+    }
+
+    #[test]
+    fn another_tool_closes_a_step_whose_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (mut ws, step) = offset_face_opened();
+        let steps = ws.session.all_steps().len();
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        ws.start_tool(ToolKind::Union);
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_none() && !matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!((ws.history.open, ws.session.all_steps().len(), step_distance(&ws, step)), (None, steps, Some(2.0)));
+    }
 }

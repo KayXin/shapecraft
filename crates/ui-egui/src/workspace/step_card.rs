@@ -1066,8 +1066,8 @@ fn axis_noun_of(about: Option<&Value>) -> &'static str {
 
 /// A plain feature step: its number fields.
 fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
-    let all = ws.session.all_steps();
-    let step = all.get(i)?;
+    let doc = &ws.session.doc;
+    let step = doc.history.iter().chain(&doc.future).nth(i)?;
     if step.kind == "extrude" {
         let mut e = step_extrude(ws, i)?;
         // Its distance or draft handle held on the canvas: the card shows the pull, as the handle's label does.
