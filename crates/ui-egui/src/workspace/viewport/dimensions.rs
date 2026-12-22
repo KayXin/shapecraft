@@ -4,7 +4,7 @@
 use egui::{Color32, Pos2, Stroke};
 use glam::DVec2;
 use serde_json::json;
-use shapecraft_doc::constraints::{Element, PlacedArc, keeps_gap, residuals};
+use shapecraft_doc::constraints::{Element, PlacedArc, keeps_gap, residuals, segment_of};
 use shapecraft_doc::{Along, Constraint, ItemId, Pick, PlacedDimension, Sketch, SketchEntity, SketchPlane, format_length};
 
 use super::dimension_plane::{LinearDim, PlaneArc, PlaneLabel, PlaneProjection, PlaneSpan, SpanStyle};
@@ -803,6 +803,7 @@ impl Workspace {
         let (sketch, p, q) = match (&pts[..], &lines[..], self.session.selection.len()) {
             ([a, b], [], 2) => (sk.id, *a, *b),
             ([a], [b], 2) => (sk.id, *a, *b),
+            ([a], [], 2) => (sk.id, *a, self.picked_body_edge().filter(|e| segment_of(&sk.entities, *e).is_some())?),
             _ => self.picked_gap()?,
         };
         let same = |c: &Constraint| matches!(*c, Constraint::PointDistance { a, b, .. } if (a, b) == (p, q) || (b, a) == (p, q));
@@ -848,12 +849,12 @@ impl Workspace {
                 let Some(p) = point(a) else { continue };
                 // The far end: the other point, or the foot of the perpendicular on the line.
                 let q = match b {
-                    Element::Segment { entity, .. } => match sk.entities.get(entity as usize) {
-                        Some(SketchEntity::Line { a: l0, b: l1 }) => {
-                            let d = (*l1 - *l0).normalize_or_zero();
-                            *l0 + d * (p - *l0).dot(d)
+                    Element::Segment { .. } | Element::BodyEdge { .. } => match segment_of(&sk.entities, b) {
+                        Some((l0, l1)) => {
+                            let d = (l1 - l0).normalize_or_zero();
+                            l0 + d * (p - l0).dot(d)
                         }
-                        _ => continue,
+                        None => continue,
                     },
                     _ => match point(b) {
                         Some(q) => q,

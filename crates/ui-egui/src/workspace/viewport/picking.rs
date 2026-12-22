@@ -39,16 +39,14 @@ impl Workspace {
         (!parallel).then_some((sk.id, e1, e2))
     }
 
-    /// Edge `edge` of `body` as an element of the open sketch, when it lies on the sketch's plane.
+    /// Edge `edge` of `body` as an element of the open sketch: where it is on the plane, or straight onto it.
     fn body_edge_on_sketch(&self, body: ItemId, edge: u32) -> Option<Element> {
         let sk = self.session.active_sketch()?;
-        let edges = self.body_edges_on(&sk.plane);
-        let picked = edges.iter().find(|e| e.body == body && e.edge == edge)?;
-        let shape = shapecraft_doc::EdgeShape::of(&picked.curve)?;
-        Some(Element::BodyEdge { body, edge, shape })
+        let body = self.session.doc.body(body).filter(|b| !b.is_mesh())?;
+        shapecraft_engine::links::edge_onto(&self.session, body, edge, &sk.plane)
     }
 
-    /// The one picked body edge, when it lies on the open sketch's plane.
+    /// The one picked body edge as the open sketch has it.
     pub(in crate::workspace) fn picked_body_edge(&self) -> Option<Element> {
         let mut edges = self.session.selection.iter().filter_map(|p| match *p {
             Pick::Edge { body, edge } => Some((body, edge)),
@@ -401,7 +399,7 @@ impl Workspace {
         (normal.length() > 0.5).then_some((at, normal))
     }
 
-    fn pick_context<'a>(&'a self, doc: &'a shapecraft_doc::Document) -> PickContext<'a> {
+    pub(super) fn pick_context<'a>(&'a self, doc: &'a shapecraft_doc::Document) -> PickContext<'a> {
         PickContext {
             doc,
             active_sketch: self.session.active_sketch,

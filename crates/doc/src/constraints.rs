@@ -29,9 +29,24 @@ pub enum Element {
     Center { lines: [u32; 4] },
     /// A body's edge as it lies in the sketch: a point drawn onto it slides along it (`body` and `edge` name the edge in
     /// the body, `shape` is where it lies now). Like the origin it belongs to no curve.
-    BodyEdge { body: ItemId, edge: u32, shape: EdgeShape },
+    /// `far` when the edge lies off the sketch's plane and `shape` is where it is straight onto it.
+    BodyEdge {
+        body: ItemId,
+        edge: u32,
+        shape: EdgeShape,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        far: bool,
+    },
     /// The corner where two of a body's edges meet, in nanometres along the sketch's axes: a point drawn onto it is held there.
-    BodyCorner { body: ItemId, edges: [u32; 2], u: i64, v: i64 },
+    /// `far` as for [`Element::BodyEdge`].
+    BodyCorner {
+        body: ItemId,
+        edges: [u32; 2],
+        u: i64,
+        v: i64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        far: bool,
+    },
 }
 
 /// A body edge's curve in the sketch, in nanometres, numbers in the order of [`params`]. An arc's middle number pair is
@@ -1324,19 +1339,18 @@ pub fn residuals(es: &[SketchEntity], c: &Constraint) -> Option<Vec<f64>> {
             vec![along.measure(s.0, s.1) - value]
         }
         Constraint::Radius { a, value, .. } => vec![curve_of(es, a)?.1 - value],
-        Constraint::PointDistance { a, b, value, .. } => {
-            let p = point_of(es, a)?;
-            match b {
-                Element::BodyEdge { .. } => {
-                    let (start, end) = segment_of(es, a)?;
-                    let edge = segment_of(es, b)?;
-                    let (d0, d1) = (line_distance(start, edge), line_distance(end, edge));
-                    vec![((d0 + d1) / 2.0).abs() - value, d1 - d0]
-                }
-                Element::Segment { .. } => vec![line_distance(p, segment_of(es, b)?).abs() - value],
-                _ => vec![p.distance(point_of(es, b)?) - value],
+        Constraint::PointDistance { a, b, value, .. } => match b {
+            Element::BodyEdge { .. } if matches!(a, Element::Segment { .. }) => {
+                let (start, end) = segment_of(es, a)?;
+                let edge = segment_of(es, b)?;
+                let (d0, d1) = (line_distance(start, edge), line_distance(end, edge));
+                vec![((d0 + d1) / 2.0).abs() - value, d1 - d0]
             }
-        }
+            Element::Segment { .. } | Element::BodyEdge { .. } => {
+                vec![line_distance(point_of(es, a)?, segment_of(es, b)?).abs() - value]
+            }
+            _ => vec![point_of(es, a)?.distance(point_of(es, b)?) - value],
+        },
         Constraint::Offset { ref pairs, value, .. } => {
             let mut out = Vec::with_capacity(pairs.len() * 4);
             for p in pairs {
@@ -2208,7 +2222,7 @@ mod tests {
 
     fn edge(a: [f64; 2], b: [f64; 2]) -> Element {
         let e = SketchEntity::Line { a: a.into(), b: b.into() };
-        Element::BodyEdge { body: ItemId(1), edge: 3, shape: EdgeShape::of(&e).unwrap() }
+        Element::BodyEdge { body: ItemId(1), edge: 3, shape: EdgeShape::of(&e).unwrap(), far: false }
     }
 
     /// A 10 × 6 rectangle of four lines from the origin, its corners joined, and an ellipse at (30, 3) as entity 4.
@@ -2314,7 +2328,7 @@ mod tests {
         let mid = Constraint::Midpoint { a: end, b: edge([0.0, 0.0], [50.0, 0.0]) };
         let corner = Constraint::Coincident {
             a: Element::Point { entity: 0, index: 1 },
-            b: Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 50_000_000, v: 10_000_000 },
+            b: Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 50_000_000, v: 10_000_000, far: false },
         };
         let out = solve(&es, &[mid.clone(), corner.clone()], &BTreeSet::new()).unwrap();
         assert!(points(&out[0])[0].distance(DVec2::new(25.0, 0.0)) < 1e-6 && points(&out[0])[1].distance(DVec2::new(50.0, 10.0)) < 1e-6);
@@ -2335,6 +2349,7 @@ mod tests {
             body: ItemId(1),
             edge: 3,
             shape: EdgeShape::of(&SketchEntity::Circle { center: c, radius: r }).unwrap(),
+            far: false,
         };
         let on = Constraint::Coincident { a: end, b: rim(DVec2::ZERO, 10.0) };
         assert!(placed(&on, DVec2::new(0.0, 10.0), rim(DVec2::new(5.0, 0.0), 20.0)).unwrap().distance(DVec2::new(5.0, 20.0)) < 1e-6);
@@ -2358,7 +2373,7 @@ mod tests {
         // An end that stays inside the arc keeps its direction from the center; one that falls outside goes to the
         // nearer end.
         let end = Element::Point { entity: 0, index: 0 };
-        let rim = |shape| Element::BodyEdge { body: ItemId(1), edge: 3, shape };
+        let rim = |shape| Element::BodyEdge { body: ItemId(1), edge: 3, shape, far: false };
         let on =
             Constraint::Coincident { a: end, b: rim(EdgeShape::of(&SketchEntity::Circle { center: DVec2::ZERO, radius: 10.0 }).unwrap()) };
         let go = |now: EdgeShape, deg: f64| placed(&on, at(deg, 10.0), rim(now)).unwrap();
@@ -2396,7 +2411,7 @@ mod tests {
     fn a_corner_holds_a_joint_and_the_origin_does_not() {
         let es = [line((0.0, 0.0), (10.0, 0.0)), line((10.0, 0.0), (10.0, 5.0))];
         let end = |entity, index| Element::Point { entity, index };
-        let corner = Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 10_000_000, v: 0 };
+        let corner = Element::BodyCorner { body: ItemId(1), edges: [3, 4], u: 10_000_000, v: 0, far: false };
         let cs = [
             Constraint::Coincident { a: end(0, 0), b: Element::Origin { u: 0, v: 0 } },
             Constraint::Coincident { a: end(0, 1), b: corner },
@@ -3048,11 +3063,13 @@ mod placing_tests {
             body: ItemId(1),
             edge: 3,
             shape: EdgeShape::of(&SketchEntity::Circle { center: DVec2::new(50.0, 0.0), radius: 5.0 }).unwrap(),
+            far: false,
         };
         let side = Element::BodyEdge {
             body: ItemId(1),
             edge: 4,
             shape: EdgeShape::of(&SketchEntity::Line { a: DVec2::new(-200.0, -100.0), b: DVec2::new(200.0, -100.0) }).unwrap(),
+            far: false,
         };
         let es = vec![
             SketchEntity::Circle { center: DVec2::new(60.0, 10.0), radius: 20.0 },

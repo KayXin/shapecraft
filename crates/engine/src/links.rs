@@ -24,17 +24,30 @@ pub struct BodyEdgeOn {
 
 /// The edges of the shown `bodies` that lie on `plane`, as curves in its coordinates.
 pub fn body_edges_on(s: &Session, bodies: &[Body], plane: &SketchPlane) -> Vec<BodyEdgeOn> {
-    bodies.iter().flat_map(|b| edges_of(s, b, plane, None)).collect()
+    bodies.iter().flat_map(|b| edges_of(s, b, plane, None, false)).collect()
+}
+
+/// Edge `edge` of `body` as an element of a sketch on `plane`: where it lies on it, or where it is straight onto it.
+/// `None` for an edge that isn't a line, circle or arc there (one square to the plane is only a point).
+pub fn edge_onto(s: &Session, body: &Body, edge: u32, plane: &SketchPlane) -> Option<Element> {
+    let k = body.mesh.edge_ids.iter().position(|e| *e == edge)?;
+    let far = !plane.contains_mesh_edge(body.mesh.edges.get(k)?);
+    let curve = edge_entity(plane, s.kernel.edge_curve(&body.shape, edge).ok()?).filter(sound)?;
+    Some(Element::BodyEdge { body: body.id, edge, shape: EdgeShape::of(&curve)?, far })
 }
 
 /// The edges of one body on the plane; with `near` (a world point and a reach), only those whose polyline's box, grown
-/// by its own diagonal and the reach, holds the point, so the kernel isn't asked for the others' curves.
-fn edges_of(s: &Session, b: &Body, plane: &SketchPlane, near: Option<(DVec3, f64)>) -> Vec<BodyEdgeOn> {
+/// by its own diagonal and the reach, holds the point, so the kernel isn't asked for the others' curves. With `far`, the
+/// edges off the plane instead, straight onto it.
+fn edges_of(s: &Session, b: &Body, plane: &SketchPlane, near: Option<(DVec3, f64)>, far: bool) -> Vec<BodyEdgeOn> {
     if b.is_mesh() || !s.doc.item_shown(b.id) {
         return Vec::new();
     }
     let close = |line: &[[f32; 3]], (p, reach): (DVec3, f64)| {
-        let v = |q: &[f32; 3]| DVec3::new(q[0].into(), q[1].into(), q[2].into());
+        let v = |q: &[f32; 3]| {
+            let q = DVec3::new(q[0].into(), q[1].into(), q[2].into());
+            if far { plane.to_world(plane.to_local(q)) } else { q }
+        };
         let lo = line.iter().map(v).fold(DVec3::INFINITY, DVec3::min);
         let hi = line.iter().map(v).fold(DVec3::NEG_INFINITY, DVec3::max);
         let grow = (hi - lo).length() + reach;
@@ -44,9 +57,9 @@ fn edges_of(s: &Session, b: &Body, plane: &SketchPlane, near: Option<(DVec3, f64
         .edges
         .iter()
         .zip(&b.mesh.edge_ids)
-        .filter(|(line, _)| !line.is_empty() && plane.contains_mesh_edge(line) && near.is_none_or(|n| close(line, n)))
+        .filter(|(line, _)| !line.is_empty() && plane.contains_mesh_edge(line) != far && near.is_none_or(|n| close(line, n)))
         .filter_map(|(_, &edge)| {
-            let curve = edge_entity(plane, s.kernel.edge_curve(&b.shape, edge).ok()?)?;
+            let curve = edge_entity(plane, s.kernel.edge_curve(&b.shape, edge).ok()?).filter(|e| !far || sound(e))?;
             Some(BodyEdgeOn { body: b.id, edge, curve })
         })
         .collect()
@@ -87,20 +100,39 @@ fn same_place(a: &EdgeShape, b: &EdgeShape) -> bool {
 }
 
 /// What the end `a`, at `at`, links to, and exactly where that puts it. While the sketch is edited in the past, that's an
-/// edge which the body has at the sketch's own step and still has in the same place after every step.
-pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2) -> Option<(Constraint, DVec2)> {
+/// edge which the body has at the sketch's own step and still has in the same place after every step. With `far`, an
+/// edge off the plane does too when there's none on it.
+pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2, far: bool) -> Option<(Constraint, DVec2)> {
+    touched_at(s, sketch, a, at, false).or_else(|| touched_at(s, sketch, a, at, true).filter(|_| far))
+}
+
+/// How far from the plane the edge is where it passes nearest to `at`, seen square to the plane.
+fn depth_at(b: &Body, edge: u32, plane: &SketchPlane, at: DVec2) -> Option<f64> {
+    let k = b.mesh.edge_ids.iter().position(|e| *e == edge)?;
+    let v = |q: &[f32; 3]| DVec3::new(q[0].into(), q[1].into(), q[2].into());
+    let line = b.mesh.edges.get(k)?;
+    let near = line.windows(2).map(|w| {
+        let (p, q) = (v(&w[0]), v(&w[1]));
+        let (a, d) = (plane.to_local(p), plane.to_local(q) - plane.to_local(p));
+        let t = if d.length_squared() > 0.0 { ((at - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        ((a + d * t).distance(at), (p.lerp(q, t) - plane.origin).dot(plane.normal()))
+    });
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, depth)| depth)
+}
+
+fn touched_at(s: &Session, sketch: ItemId, a: Element, at: DVec2, far: bool) -> Option<(Constraint, DVec2)> {
     let sk = s.doc.sketch(sketch)?;
     let world = sk.plane.to_world(at);
     let reach = reach(world);
     let bodies = s.bodies_at_sketch()?;
     let own = bodies.iter().find(|b| Some(b.id) == sk.on_body);
     let others = bodies.iter().filter(|b| Some(b.id) != sk.on_body);
-    let near = |b: &Body| edges_of(s, b, &sk.plane, Some((world, reach)));
+    let near = |b: &Body| edges_of(s, b, &sk.plane, Some((world, reach)), far);
     own.into_iter().chain(others).find_map(|b| {
         let shown: Option<Vec<EdgeShape>> = s
             .editing_past()
             .then(|| s.doc.body(b.id).map(near).unwrap_or_default().iter().filter_map(|e| EdgeShape::of(&e.curve)).collect());
-        let touching: Vec<_> = near(b)
+        let mut touching: Vec<_> = near(b)
             .into_iter()
             // (A replay finds an edge again by the faces beside it.)
             .filter(|e| refs::beside(b, e.edge).is_some())
@@ -110,7 +142,14 @@ pub(crate) fn link_at(s: &Session, sketch: ItemId, a: Element, at: DVec2) -> Opt
                 (nearest.distance(at) <= reach).then_some((e.edge, shape, nearest))
             })
             .collect();
-        link_on(b.id, &touching, a, at, reach)
+        if far {
+            // Edges at different heights meet only on paper: those nearest the plane are the ones meant.
+            let depths: Vec<f64> = touching.iter().map(|t| depth_at(b, t.0, &sk.plane, at).unwrap_or(f64::INFINITY)).collect();
+            let nearest = depths.iter().copied().min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+            let mut depths = depths.into_iter();
+            touching.retain(|_| depths.next().is_some_and(|d| (d - nearest).abs() <= reach));
+        }
+        link_on(b.id, &touching, a, at, reach, far)
     })
 }
 
@@ -119,14 +158,15 @@ pub(crate) fn dimension_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u3
     picked_edge(s, sketch, body, edge).filter(|e| matches!(e, Element::BodyEdge { shape: EdgeShape::Line(_), .. }))
 }
 
-/// The edge a new constraint can use at this sketch's step: one lying on its plane, straight or round.
+/// The edge a new constraint can use at this sketch's step, straight or round: one on its plane, or off it and taken
+/// straight onto it.
 pub(crate) fn picked_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) -> Option<Element> {
-    let shape = EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)?;
+    let plane = s.doc.sketch(sketch)?.plane;
+    let Element::BodyEdge { shape, far, .. } = edge_onto(s, s.doc.body(body)?, edge, &plane)? else { return None };
     let bodies = s.bodies_at_sketch()?;
     let b = bodies.iter().find(|b| b.id == body)?;
     let (edge, shape) = if s.editing_past() {
-        let plane = s.doc.sketch(sketch)?.plane;
-        let mut same = edges_of(s, b, &plane, None).into_iter().filter_map(|e| {
+        let mut same = edges_of(s, b, &plane, None, far).into_iter().filter_map(|e| {
             let past = EdgeShape::of(&e.curve)?;
             same_place(&past, &shape).then_some((e.edge, past))
         });
@@ -139,7 +179,7 @@ pub(crate) fn picked_edge(s: &Session, sketch: ItemId, body: ItemId, edge: u32) 
         (edge, shape)
     };
     refs::beside(b, edge)?;
-    Some(Element::BodyEdge { body, edge, shape })
+    Some(Element::BodyEdge { body, edge, shape, far })
 }
 
 /// Records which body edge a new dimension depends on.
@@ -148,20 +188,27 @@ pub(crate) fn record_dimension(s: &mut Session, p: &Params, a: Element, b: Eleme
 }
 
 /// The link among the edges of body `body` that the point touches: a corner, else a middle, else anywhere along.
-fn link_on(body: ItemId, touching: &[(u32, EdgeShape, DVec2)], a: Element, at: DVec2, reach: f64) -> Option<(Constraint, DVec2)> {
+fn link_on(
+    body: ItemId,
+    touching: &[(u32, EdgeShape, DVec2)],
+    a: Element,
+    at: DVec2,
+    reach: f64,
+    far: bool,
+) -> Option<(Constraint, DVec2)> {
     for (i, (first, shape, _)) in touching.iter().enumerate() {
         let Some(corner) = ends(shape).into_iter().find(|p| p.distance(at) <= reach) else { continue };
         let second = touching[i + 1..].iter().find(|(_, other, _)| ends(other).iter().any(|p| p.distance(corner) <= reach));
         let (Some((second, ..)), Some(Element::Origin { u, v })) = (second, Element::origin_at(corner)) else { continue };
         let edges = [*first.min(second), *first.max(second)];
         // `u` and `v` are the corner in nanometres, as `Element::BodyCorner` keeps it.
-        return Some((Constraint::Coincident { a, b: Element::BodyCorner { body, edges, u, v } }, spot(u, v)));
+        return Some((Constraint::Coincident { a, b: Element::BodyCorner { body, edges, u, v, far } }, spot(u, v)));
     }
     if let Some((edge, shape, _)) = touching.iter().find(|(_, shape, _)| shape.middle().is_some_and(|m| m.distance(at) <= reach)) {
-        return Some((Constraint::Midpoint { a, b: Element::BodyEdge { body, edge: *edge, shape: *shape } }, shape.middle()?));
+        return Some((Constraint::Midpoint { a, b: Element::BodyEdge { body, edge: *edge, shape: *shape, far } }, shape.middle()?));
     }
     let (edge, shape, nearest) = touching.first()?;
-    Some((Constraint::Coincident { a, b: Element::BodyEdge { body, edge: *edge, shape: *shape } }, *nearest))
+    Some((Constraint::Coincident { a, b: Element::BodyEdge { body, edge: *edge, shape: *shape, far } }, *nearest))
 }
 
 /// The point of a line, circle or arc nearest to `p`.
@@ -266,17 +313,21 @@ pub(crate) fn recorded(s: &mut Session, p: &Params, sketch: ItemId, drawn: &Sket
 /// model is at this point of the replay. `None` when the link has to let go.
 pub(crate) fn now(s: &Session, sketch: ItemId, el: Element) -> Option<Element> {
     let plane = s.doc.sketch(sketch)?.plane;
-    let shape = |body, edge| {
+    let shape = |body, edge, far: bool| {
         if s.lost_links.contains(&(body, edge)) {
             return None;
+        }
+        if far {
+            let Element::BodyEdge { shape, .. } = edge_onto(s, s.doc.body(body)?, edge, &plane)? else { return None };
+            return Some(shape);
         }
         EdgeShape::of(body_edge_entities(s, sketch, &[(body, edge)]).ok()?.first()?)
     };
     match el {
         Element::Origin { .. } => Element::origin_at(plane.to_local(DVec3::ZERO)),
-        Element::BodyEdge { body, edge, .. } => Some(Element::BodyEdge { body, edge, shape: shape(body, edge)? }),
-        Element::BodyCorner { body, edges, u, v } => {
-            let (first, second) = (ends(&shape(body, edges[0])?), ends(&shape(body, edges[1])?));
+        Element::BodyEdge { body, edge, far, .. } => Some(Element::BodyEdge { body, edge, shape: shape(body, edge, far)?, far }),
+        Element::BodyCorner { body, edges, u, v, far } => {
+            let (first, second) = (ends(&shape(body, edges[0], far)?), ends(&shape(body, edges[1], far)?));
             let shared = |p: &DVec2| second.iter().any(|q| q.distance(*p) <= reach(plane.to_world(*p)));
             let corners: Vec<DVec2> = first.into_iter().filter(shared).collect();
             let looped = edges.iter().all(|e| s.looped_links.contains(&(body, *e)));
@@ -287,7 +338,7 @@ pub(crate) fn now(s: &Session, sketch: ItemId, el: Element) -> Option<Element> {
                 _ => corners.into_iter().find(|p| p.distance(spot(u, v)) < 1e-5)?,
             };
             let Some(Element::Origin { u, v }) = Element::origin_at(corner) else { return None };
-            Some(Element::BodyCorner { body, edges, u, v })
+            Some(Element::BodyCorner { body, edges, u, v, far })
         }
         Element::Point { .. } | Element::Segment { .. } | Element::Curve { .. } | Element::Center { .. } => Some(el),
     }
@@ -496,7 +547,14 @@ fn joint(entities: &[SketchEntity], [entity, index]: [u32; 2]) -> Vec<[u32; 2]> 
 
 /// What the end `hold` links to where it was dropped with the rest of its `joint`, and exactly where that is. Nothing
 /// when something holds it already, or when another curve is there.
-fn dropped(s: &Session, sketch: ItemId, entities: &[SketchEntity], joint: &[[u32; 2]], hold: [u32; 2]) -> Option<(Constraint, DVec2)> {
+fn dropped(
+    s: &Session,
+    sketch: ItemId,
+    entities: &[SketchEntity],
+    joint: &[[u32; 2]],
+    hold: [u32; 2],
+    far: bool,
+) -> Option<(Constraint, DVec2)> {
     let sk = s.doc.sketch(sketch)?;
     let [entity, index] = hold;
     let at = points(entities.get(entity as usize)?).get(index as usize).copied()?;
@@ -507,7 +565,7 @@ fn dropped(s: &Session, sketch: ItemId, entities: &[SketchEntity], joint: &[[u32
     if others.into_iter().any(|(_, e)| lies_on(std::slice::from_ref(e), usize::MAX, at).is_some()) {
         return None;
     }
-    let (link, to) = link_at(s, sketch, Element::Point { entity, index }, at)?;
+    let (link, to) = link_at(s, sketch, Element::Point { entity, index }, at, far)?;
     let origin = sk.plane.to_local(DVec3::ZERO);
     let held = sk.constraints.iter().any(|c| on_origin(c, joint));
     // The origin is a key point: along an edge the end stays on it. Held on it, the end can't go anywhere else.
@@ -603,7 +661,7 @@ pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, S
         let Some(end) = end.filter(|_| !joint.is_empty()) else {
             return Err(EngineError::BadParams("'hold' must be an end of a line or arc: [element, 0 or 1]".into()));
         };
-        dropped_on(s, sk, edits, &given, &joint, end, keep)
+        dropped_on(s, sk, edits, &given, &joint, end, [keep, p.bool_or("far", false)])
     } else {
         None
     };
@@ -623,7 +681,8 @@ pub(crate) fn edit(s: &mut Session, p: &Params, sketch: ItemId, edits: &[(u32, S
 }
 
 /// The sketch with the end `hold`, dropped with the rest of its joint, linked to what's there, if everything can hold
-/// with that. `at_spot` are the points where it was dropped; `keep` leaves the dimensions' values as they are.
+/// with that. `at_spot` are the points where it was dropped; `keep` leaves the dimensions' values as they are and `far`
+/// lets it link to edges off the plane.
 fn dropped_on(
     s: &Session,
     sk: &Sketch,
@@ -631,11 +690,11 @@ fn dropped_on(
     given: &[SketchEntity],
     at_spot: &[[u32; 2]],
     hold: [u32; 2],
-    keep: bool,
+    [keep, far]: [bool; 2],
 ) -> Option<Edited> {
     let before = joint(&sk.entities, hold);
     let joint: Vec<[u32; 2]> = at_spot.iter().copied().filter(|a| before.contains(a)).collect();
-    let (link, to) = dropped(s, sk.id, given, &joint, hold)?;
+    let (link, to) = dropped(s, sk.id, given, &joint, hold, far)?;
     let (entities, mut constraints) = (with_joint(given, &joint, to), sk.constraints.clone());
     constraints.retain(|c| !on_origin(c, &joint));
     if !keep {
