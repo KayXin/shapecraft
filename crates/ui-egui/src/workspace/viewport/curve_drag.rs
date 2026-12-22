@@ -509,6 +509,7 @@ impl Workspace {
                 && matches!(drag.base.get(entity as usize), Some(SketchEntity::Line { .. } | SketchEntity::Arc { .. }))
             {
                 params["hold"] = json!([entity, index]);
+                params["far"] = json!(self.snap_opts.distant_edges);
             }
             self.run_live("set_entity", params, nothing);
             let held = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
@@ -878,9 +879,9 @@ mod tests {
             let snap = ws.sketch_snap().unwrap();
             assert!(snap.point && snap.body_edge.is_some() && snap.curve.is_none() && snap.p.distance(edge) < 1e-3, "{:?}", snap.p);
 
-            ws.snap_opts.guide_points = false;
+            ws.snap_opts.points_3d = false;
             assert!(ws.sketch_snap().unwrap().body_edge.is_none());
-            ws.snap_opts.guide_points = true;
+            ws.snap_opts.points_3d = true;
 
             let corner = uv(&ws, -200.0, 100.0);
             let near = screen(&ws, corner) + vec2(0.0, 5.0);

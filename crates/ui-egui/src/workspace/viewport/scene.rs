@@ -563,6 +563,11 @@ impl Workspace {
                 out.push(Overlay::Point { p: pl.to_world(c), color: Rgba::hex(0x2e68ff), size: 5.5 });
             }
             let purple = Rgba::hex(0x8b5cf6).with_alpha(210);
+            // Taken from off the plane: a line up to the point it came from.
+            if let Some(from) = snap.as_ref().and_then(|s| s.from) {
+                out.push(Overlay::Line { a: from, b: pl.to_world(c), color: purple, width: 1.0 });
+                out.push(Overlay::Point { p: from, color: Rgba::hex(0xb266ff), size: 6.0 });
+            }
             for (from, to) in snap.as_ref().map(|s| s.guides.as_slice()).unwrap_or(&[]) {
                 // Run the guide a little past both ends, like the reference's long inference lines.
                 let d = (*to - *from).normalize_or_zero() * self.camera.world_per_pixel(self.size().y) * 60.0;
@@ -570,7 +575,8 @@ impl Workspace {
             }
         }
         if let Some(pl) = plane {
-            for &(p, ..) in self.body_points_on(&pl).iter() {
+            let on_model = if self.snap_opts.points_3d { self.body_points_on(&pl) } else { Default::default() };
+            for &(p, ..) in on_model.iter() {
                 out.push(Overlay::Point { p: pl.to_world(p), color: Rgba::hex(0xb266ff), size: 4.5 });
             }
             // Where a drawing tool finds the other sketches' points (too many would only hide the view).

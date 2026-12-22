@@ -70,6 +70,8 @@ fn item_pick(s: &Session, id: ItemId) -> Pick {
         Pick::Plane { plane: id }
     } else if s.doc.image(id).is_some() {
         Pick::Image { image: id }
+    } else if s.doc.sketch(id).is_some() {
+        Pick::Sketch { sketch: id }
     } else {
         Pick::Body { body: id }
     }
@@ -356,6 +358,19 @@ pub(super) fn translate(s: &mut Session, p: &Params) -> Result<Value> {
     // Each round of copies, (original, copy), for the folders copied whole.
     let mut rounds: Vec<Vec<(ItemId, ItemId)>> = vec![Vec::new(); copies];
     for id in &ids {
+        // A whole sketch goes along with its plane.
+        if let Some(n) = s.doc.sketch(*id).map(|sk| sk.entities.len() as u32) {
+            let picked = s.selection.clone();
+            for k in 1..=copies {
+                let step = by * k as f64;
+                let v = lift_curves(s, (*id, (0..n).collect()), copy, |pl| SketchPlane { origin: pl.origin + step, ..pl })?;
+                if copy && let Some(c) = v["sketch"].as_u64().map(ItemId) {
+                    made.push(c);
+                }
+            }
+            s.selection = picked;
+            continue;
+        }
         if s.doc.body(*id).is_none() {
             for k in 1..=copies {
                 let step = by * k as f64;

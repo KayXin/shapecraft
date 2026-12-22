@@ -360,6 +360,7 @@ impl Workspace {
                 for p in &self.session.selection {
                     let id = match *p {
                         Pick::Plane { plane } => Some(plane),
+                        Pick::Sketch { sketch } => Some(sketch),
                         _ => p.body(),
                     };
                     if let Some(id) = id
