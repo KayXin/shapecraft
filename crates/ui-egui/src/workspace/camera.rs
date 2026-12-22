@@ -192,6 +192,11 @@ impl Workspace {
         }
     }
 
+    /// What's selected framed, else the whole model.
+    pub(super) fn zoom_to_fit(&mut self) {
+        if self.selection_bounds().is_some() { self.zoom_to_selection() } else { self.zoom_to(None) }
+    }
+
     /// The selected bodies' (and their faces' and edges' bodies') box, from their display meshes.
     ///
     /// Asked every frame (for the "Zoom to Selection" pill), so the box is kept for as long as the picked bodies and
@@ -379,6 +384,66 @@ impl Workspace {
             c.fit(min, max);
         }
         Camera::standard(StandardView::Default, c.target, c.distance * 0.9)
+    }
+
+    /// A 3D mouse's puck has nothing to move: a window or a name field is open, or a drawing's sheet shows.
+    pub(crate) fn puck_waits(&self) -> bool {
+        self.popup_takes_keys()
+            || self.drawings.is_some()
+            || self.drawing_prefs.is_some()
+            || self.export_choice.is_some()
+            || self.export.is_some()
+            || self.import_sheet.is_some()
+            || self.import_prefs.is_some()
+            || self.show_shortcuts
+            || self.calibrating.is_some()
+            || self.switcher
+            || self.screenshotting && !self.visualizing
+    }
+
+    /// The puck's movement this frame: the model goes where the hand does. Pushed and lifted it slides along the screen,
+    /// pushed away it gets smaller, turned it turns about the middle of the view. `aim`: closing in, look again
+    /// what's in the middle, so the zoom slows down at it rather than flying through.
+    pub(crate) fn puck_moves(&mut self, step: &shapecraft_spacemouse::Step, aim: bool) {
+        /// At full push and Speed 100%: view heights, zoom (e^this) and radians a second.
+        const PAN: f64 = 0.9;
+        const ZOOM: f64 = 1.5;
+        const TURN: f64 = 2.2;
+        /// A flat view (a sketch, Top) stays flat until it's really turned, not leaned on while panning.
+        const FROM_FLAT: f64 = 0.15;
+        let s = &self.settings;
+        let speed = s.puck_speed();
+        let sign = |inverted: bool| if inverted { -speed } else { speed };
+        let (pan, zoom, turn) = (sign(s.puck_invert_pan) * PAN, sign(s.puck_invert_zoom) * ZOOM, sign(s.puck_invert_turn) * TURN);
+        let level = s.puck_level;
+        let was = self.camera;
+        self.anim = None;
+        let size = self.size();
+        let [right, up, near] = step.slide;
+        self.camera.pan(right * pan * size.y, -up * pan * size.y, size.y);
+        let closer = near * zoom;
+        if closer != 0.0 {
+            if closer > 0.0
+                && aim
+                && let Some((_, p)) = self.pick_at(self.view_rect.center())
+            {
+                self.camera.aim_at_depth(p);
+            }
+            self.camera.zoom_at((-closer).exp(), size / 2.0, size);
+        }
+        let turned = DVec3::from_array(step.turn) * turn;
+        if turned != DVec3::ZERO && (!was.is_ortho() || was.always_ortho || step.turning > FROM_FLAT) {
+            if !level {
+                self.camera.turn_model(turned);
+            } else if turned.x != 0.0 || turned.y != 0.0 {
+                // In pixels of a drag, as the mouse orbits about Z.
+                self.camera.orbit(turned.y / 0.008, turned.x / 0.008);
+            }
+        }
+        let c = &self.camera;
+        if !(c.target.is_finite() && c.distance.is_finite() && c.yaw.is_finite() && c.pitch.is_finite() && c.roll.is_finite()) {
+            self.camera = was;
+        }
     }
 
     pub fn camera_eye(&self) -> DVec3 {

@@ -215,6 +215,7 @@ pub struct ShapeCraftApp {
     /// The tablet's copy of the app (no window, no system dialogs).
     hosted: bool,
     tablet_files: Option<TabletFiles>,
+    puck: crate::spacemouse::Puck,
     /// The desktop app's options, for starting the tablet's copy (Preferences ▸ Tablet); None in the copy itself.
     tablet_opts: Option<Options>,
     /// The tablet host as last set up: port, open to the network, and the host (None if it couldn't start).
@@ -307,6 +308,8 @@ impl ShapeCraftApp {
             "Low" => 0.12,
             _ => shapecraft_doc::project::DEFLECTION,
         });
+        // Only the app in its own window looks for a 3D mouse; elsewhere the control channel plays one.
+        let puck = crate::spacemouse::Puck::new(ctx, opts.native_menu && !opts.hosted);
         let start_projects = settings.start_with == "Projects";
         let mut app = Self {
             gpu_probe: None,
@@ -366,6 +369,7 @@ impl ShapeCraftApp {
             fitted: false,
             hosted: opts.hosted,
             tablet_files,
+            puck,
             tablet_opts,
             tablet: None,
         };
@@ -1810,6 +1814,9 @@ impl ShapeCraftApp {
                 ws.camera = c;
                 Ok(json!({ "target": c.target.to_array(), "yaw": c.yaw, "pitch": c.pitch, "distance": c.distance }))
             }
+            // A 3D mouse without one: {"slide": [right, up, towards you], "turn": [the same three], "seconds": 0.5} holds
+            // the puck there (−1..1), {"button": "fit" | "views"} presses, {"report": [bytes]} is a raw HID report.
+            "ui.spacemouse" => self.puck.control(params),
             "ui.tool" => {
                 let ws = self.ws.as_deref_mut().ok_or("no project open")?;
                 use crate::workspace::toolbar::ToolKind as K;
@@ -2264,6 +2271,8 @@ impl ShapeCraftApp {
         let first_run_open = self.first_run_open();
         let mut report_failure = None;
         let mut report_problem = false;
+        self.puck_listens(&ctx);
+        self.puck.frame(&ctx, self.ws.as_deref_mut());
         match self.ws.as_deref_mut() {
             Some(ws) => {
                 // The first-run windows sit over the workspace: its keys wait until they're answered.
@@ -2518,6 +2527,18 @@ impl ShapeCraftApp {
                 self.setup = Some(st);
             }
         }
+    }
+
+    /// The 3D mouse moves the open project's view, and only that: not with another window in front or a question open.
+    fn puck_listens(&self, ctx: &egui::Context) {
+        let covered = self.first_run_open()
+            || self.show_log
+            || self.report.takes_keys()
+            || crate::plugins::takes_keys()
+            || self.after_save.is_some()
+            || self.updates.asking
+            || self.crash_offer.is_some();
+        self.puck.listen(!covered && ctx.input(|i| i.focused) && self.ws.as_deref().is_some_and(|ws| !ws.puck_waits()));
     }
 
     /// The first-run questions (device, then navigation style) are showing or about to.
@@ -3164,6 +3185,7 @@ impl eframe::App for ShapeCraftApp {
         }
         self.autosave(ctx);
         self.update_logic(ctx);
+        self.puck_listens(ctx);
         // The project's name, as the reference titles its window ("Untitled Project" in Window ▸).
         let title = self.ws.as_ref().map_or("ShapeCraft", |ws| ws.session.doc.name.as_str());
         let title = if title.trim().is_empty() { "ShapeCraft" } else { title };

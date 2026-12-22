@@ -25,6 +25,7 @@ shapecraft-shapr = { path = "crates/shapr" }
 shapecraft-dwg = { path = "crates/dwg" }
 shapecraft-update = { path = "crates/update" }
 shapecraft-report = { path = "crates/report" }
+shapecraft-spacemouse = { path = "crates/spacemouse" }
 shapecraft-plugin-host = { path = "crates/plugin-host" }
 glam = { version = "0.30", features = ["serde"] }
 arris = "=0.11.1"

@@ -295,6 +295,15 @@ impl Workspace {
             UiAction::ShowHiddenSketches => self.show_hidden_sketches(),
             UiAction::InvertSketchVisibility => self.invert_sketch_visibility(),
             UiAction::ZoomToSelection => self.zoom_to_selection(),
+            UiAction::ZoomToFit => self.zoom_to_fit(),
+            UiAction::ViewsMenu => {
+                self.right_pop = match self.right_pop {
+                    Some((RightPop::View, ..)) => None,
+                    _ => Some((RightPop::View, self.view_menu_at, self.now)),
+                };
+                self.view_tab = 0;
+                self.popup_opened_at = self.now;
+            }
             UiAction::RevealInItems => match self.session.selection.iter().find_map(Pick::item) {
                 Some(id) => self.reveal_item(id),
                 None => self.show_items = true,

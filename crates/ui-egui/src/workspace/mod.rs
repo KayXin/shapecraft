@@ -530,6 +530,8 @@ pub struct Workspace {
     /// When the last popup (flyout, menu, window) opened, so the click that opened it doesn't close it.
     pub(crate) popup_opened_at: f64,
     pub(crate) display_menu_at: Pos2,
+    /// Where the View button is, for its popover opened without it.
+    pub(crate) view_menu_at: Pos2,
     /// The view's pixels per point, from the last frame (the Screenshot tool's Actual size).
     pub(crate) ppp: f32,
     /// Digits typed while a tool is running (a value box opens as soon as you type).
@@ -1128,6 +1130,7 @@ impl Workspace {
             variables_dialog: None,
             popup_opened_at: -1.0,
             display_menu_at: Pos2::ZERO,
+            view_menu_at: Pos2::ZERO,
             ppp: 0.0,
             numeric: None,
             numeric_fresh: false,

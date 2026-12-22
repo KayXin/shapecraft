@@ -42,6 +42,13 @@ pub struct Settings {
     pub orbit_invert_y: bool,
     pub pan_invert_x: bool,
     pub pan_invert_y: bool,
+    /// Preferences ▸ Input ▸ SpaceMouse (#191): a name from [`PUCK_SPEEDS`], each kind of movement turned round, and
+    /// the horizon kept level (off: the view leans with the puck).
+    pub puck_speed: String,
+    pub puck_invert_pan: bool,
+    pub puck_invert_zoom: bool,
+    pub puck_invert_turn: bool,
+    pub puck_level: bool,
     pub rendering_quality: String,
     pub tessellation_quality: String,
     /// Coarser While Moving: one of `viewport::detail::CHOICES`.
@@ -178,6 +185,9 @@ pub struct Settings {
     pub kernel: String,
 }
 
+/// Preferences ▸ Input ▸ SpaceMouse ▸ Speed.
+pub const PUCK_SPEEDS: [&str; 7] = ["25%", "50%", "75%", "100%", "150%", "200%", "300%"];
+
 /// The geometry kernel this run is using (set once at startup), so Preferences can say when a restart is needed.
 pub static RUNNING_KERNEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
@@ -209,6 +219,11 @@ impl Default for Settings {
             orbit_invert_y: false,
             pan_invert_x: false,
             pan_invert_y: false,
+            puck_speed: "100%".into(),
+            puck_invert_pan: false,
+            puck_invert_zoom: false,
+            puck_invert_turn: false,
+            puck_level: true,
             rendering_quality: "High".into(),
             tessellation_quality: "High (Default)".into(),
             coarse_moving: "Automatic".into(),
@@ -288,6 +303,12 @@ impl Settings {
     /// Multipliers for a pan's x and y movement.
     pub fn pan_signs(&self) -> (f64, f64) {
         (if self.pan_invert_x { -1.0 } else { 1.0 }, if self.pan_invert_y { -1.0 } else { 1.0 })
+    }
+
+    /// The 3D mouse's speed, 1 = 100%.
+    pub fn puck_speed(&self) -> f64 {
+        let v = self.puck_speed.trim_end_matches('%').parse::<f64>().unwrap_or(100.0);
+        if v.is_finite() { v.clamp(10.0, 500.0) / 100.0 } else { 1.0 }
     }
 
     pub fn default_path() -> Option<PathBuf> {

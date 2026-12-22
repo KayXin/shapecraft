@@ -434,7 +434,7 @@ const PAGE_WORDS: &[(usize, &str)] = &[
     (1, "theme dark light menu button labels icon size accent color circular annotations radius diameter animations lines points thicker"),
     (
         2,
-        "single key action hotkeys command search keyboard shortcuts navigation presets input device mouse trackpad zoom scroll orbit selection extension shift tutorial clicks",
+        "single key action hotkeys command search keyboard shortcuts navigation presets input device mouse trackpad zoom scroll orbit spacemouse 3d mouse 3dconnexion speed invert horizon selection extension shift tutorial clicks",
     ),
     (3, "rendering quality tessellation coarser moving level of detail"),
     (4, "import advanced"),
@@ -686,7 +686,19 @@ fn window_in(
     let body = Rect::from_min_max(pos2(pane.left(), r.top() + 48.0), pane.max);
     let look = CardLook { fill: card_fill, rim: card_rim };
     match *tab {
-        0..=4 => (customize, presets) = card_pages(ui, body, s, shortcuts, *tab, look),
+        2 => {
+            // Longer than the window with a 3D mouse's settings in it.
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+            let key = egui::Id::unique("prefs-input-height");
+            let tall: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(body.height());
+            egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
+                let (page, _) = ui.allocate_exact_size(vec2(body.width(), tall), Sense::hover());
+                let end;
+                (customize, presets, end) = card_pages(ui, page, s, shortcuts, *tab, look);
+                ui.ctx().data_mut(|d| d.insert_temp(key, end - page.top()));
+            });
+        }
+        0..=4 => (customize, presets, _) = card_pages(ui, body, s, shortcuts, *tab, look),
         _ => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
             egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
@@ -1801,8 +1813,8 @@ fn on_network(dir: &std::path::Path) -> bool {
 
 /// The General, User Interface, Input, Graphics and Import pages (`section` 0-4) in grouped cards;
 /// ShapeCraft's own switches get a card of their own under the others. Returns whether Keyboard Shortcuts or
-/// Navigation Presets was pressed.
-fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, section: usize, look: CardLook) -> (bool, bool) {
+/// Navigation Presets was pressed, and where the page ends.
+fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, section: usize, look: CardLook) -> (bool, bool, f32) {
     let p = ui.painter().clone();
     let mut c = Cards::new(body, look);
     let x = c.ctl();
@@ -1886,6 +1898,31 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             let y = c.row(&p, "Turn freely in every direction", None, 38.0);
             toggle(ui, x, y, "pref-free-orbit", &mut s.free_orbit);
             c.end(&p);
+            if crate::spacemouse::supported() {
+                use shapecraft_spacemouse::Status;
+                c.heading(&p, "SpaceMouse");
+                let status = crate::spacemouse::status(ui.ctx());
+                let (text, detail) = match &status {
+                    Status::Connected(name) => (format!("{} {name}", crate::i18n::tr("Connected:")), None),
+                    Status::NotFound => (crate::i18n::tr_s("No SpaceMouse found"), None),
+                    Status::NoAccess(_) => (crate::i18n::tr_s("Can't be read"), Some(crate::spacemouse::NO_ACCESS)),
+                };
+                let room = 250.0;
+                let y = c.row(&p, "Device", detail, if detail.is_some() { 110.0 } else { room });
+                let g = super::drawings::fit_text(&p, &text, 13.0, room, Tokens::text_dim());
+                p.galley(pos2(x - g.size().x, y - g.size().y / 2.0), g, Tokens::text_dim());
+                let y = c.row(&p, "Speed", None, 120.0);
+                pick(ui, x, y, 120.0, "pref-puck-speed", &mut s.puck_speed, &crate::settings::PUCK_SPEEDS);
+                let y = c.row(&p, "Keep the horizon level", None, 38.0);
+                toggle(ui, x, y, "pref-puck-level", &mut s.puck_level);
+                let y = c.row(&p, "Invert Pan", None, 38.0);
+                toggle(ui, x, y, "pref-puck-pan", &mut s.puck_invert_pan);
+                let y = c.row(&p, "Invert Zoom", None, 38.0);
+                toggle(ui, x, y, "pref-puck-zoom", &mut s.puck_invert_zoom);
+                let y = c.row(&p, "Invert Rotation", None, 38.0);
+                toggle(ui, x, y, "pref-puck-turn", &mut s.puck_invert_turn);
+                c.end(&p);
+            }
             c.heading(&p, "Tutorial Mode");
             let y = c.row(&p, "Display clicks", None, 38.0);
             toggle(ui, x, y, "pref-clicks", &mut s.tutorial_clicks);
@@ -1940,7 +1977,7 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             c.end(&p);
         }
     }
-    (customize, presets)
+    (customize, presets, c.y)
 }
 
 fn mouse_glyph(p: &egui::Painter, c: Pos2, scale: f32, lit: Option<Button>, wheel: bool) {

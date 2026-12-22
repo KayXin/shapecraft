@@ -191,6 +191,10 @@ pub enum UiAction {
     ShowHiddenSketches,
     InvertSketchVisibility,
     ZoomToSelection,
+    /// The selection framed, else everything (a 3D mouse's left button).
+    ZoomToFit,
+    /// The View popover's standard views, opened or closed (its right button).
+    ViewsMenu,
     RevealInItems,
     /// Item ▸ New Folder with Selection (⌘G): the picked items go into a new Items folder (#109).
     NewFolderWithSelection,

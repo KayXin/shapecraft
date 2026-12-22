@@ -57,6 +57,7 @@ impl Workspace {
             self.act(defs[i].action, defs[i].label);
         }
         self.display_menu_at = pos2(x, y);
+        self.view_menu_at = pos2(x, top);
     }
 
     /// Fillet | Chamfer segmented switch under the banner while the tool runs.
@@ -71,6 +72,7 @@ impl Workspace {
             self.vis_sidebar = !self.vis_sidebar;
         }
         let view_y = top + toolbar::group_height(1) + gap;
+        self.view_menu_at = pos2(x, view_y);
         let view_on = self.right_pop.is_some_and(|(p, ..)| p == RightPop::View);
         let view = ToolDef { icon: Icon::Origin, label: "", sub: None, keys: "", action: Action::Soon, flyout: false };
         if toolbar::group(ui, pos2(x, view_y), &[view], &[view_on], false, "vis-view").is_some() {
@@ -151,6 +153,7 @@ impl Workspace {
                     vec2(Tokens::tool_button(), Tokens::tool_pitch()),
                 )
             };
+            self.view_menu_at = cell(2).min;
             let pops = [RightPop::Snap, RightPop::Units, RightPop::View];
             for (i, pop) in pops.iter().enumerate() {
                 let r = cell(i);

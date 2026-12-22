@@ -115,6 +115,7 @@ It's an **alpha**, so keep backups of anything precious, and tell us when someth
   write one ([docs/plugins.md](docs/plugins.md)).
 - **Navigation presets** for twelve apps' mouse conventions, plus trackpad gestures; orbit and pan can be flipped
   per axis, and orbit can turn freely.
+- **3D mouse**: a 3Dconnexion SpaceMouse turns, pans and zooms the view ([docs/3d-mouse.md](docs/3d-mouse.md)).
 - **Twelve interface languages**, light and dark themes, Vulkan, Metal, DirectX 12 and OpenGL, with a software
   fallback. If a GPU drops out mid-session, it saves and restarts on another.
 

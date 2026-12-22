@@ -1,0 +1,11 @@
+# Lets the person at the computer read a 3D mouse (3Dconnexion SpaceMouse) without spacenavd, for ShapeCraft.
+# The .deb, .rpm and AUR packages install it. By hand: copy it to /etc/udev/rules.d/ and plug the device in again.
+# (Before 73-seat-late.rules, which acts on the tag.)
+ACTION=="remove", GOTO="shapecraft_spacemouse_end"
+SUBSYSTEM!="hidraw", GOTO="shapecraft_spacemouse_end"
+# 3Dconnexion, by cable or receiver, and over Bluetooth.
+ATTRS{idVendor}=="256f", TAG+="uaccess"
+KERNELS=="0005:256F:*", TAG+="uaccess"
+# The older ones under Logitech's id: these models only.
+ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c603|c605|c606|c621|c623|c625|c626|c627|c628|c629|c62b", TAG+="uaccess"
+LABEL="shapecraft_spacemouse_end"
