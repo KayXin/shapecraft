@@ -556,7 +556,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         let defs = &defs[..];
         // A list taller than the viewport (Tools on a 1280×800 tablet) goes on in a second column beside it.
         let fits = (((vp.height() - 20.0 - 2.0) / Tokens::tool_pitch()).floor() as usize).max(4);
-        let split = (defs.len() > fits).then_some(defs.len().div_ceil(2).max(defs.len() - fits));
+        let split = (defs.len() > fits).then(|| defs.len().div_ceil(2).max(defs.len() - fits));
         let first = split.unwrap_or(defs.len());
         let top = column(&defs[..first], at);
         let mut sub_begin = None;

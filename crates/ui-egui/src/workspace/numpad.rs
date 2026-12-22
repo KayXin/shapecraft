@@ -38,7 +38,7 @@ impl Workspace {
 
     /// Whether the numpad shows: no keyboard to type with, a value being entered.
     pub(crate) fn numpad_open(&self) -> bool {
-        self.no_keyboard() && self.numeric.is_some() && self.numpad_at.is_some() && (self.tool.takes_numbers() || self.dim_edit.is_some())
+        self.no_keyboard() && self.numeric.is_some() && self.numpad_at.is_some() && (self.takes_values() || self.dim_edit.is_some())
     }
 
     pub(super) fn numpad(&mut self, ui: &Ui) {

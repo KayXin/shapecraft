@@ -530,6 +530,10 @@ pub struct Workspace {
     pub numeric: Option<String>,
     /// `numeric` was filled from a clicked value pill and shows selected: the first key typed replaces it.
     pub numeric_fresh: bool,
+    /// The caret in `numeric` once it has been moved (else it is after the text), and whether the field's text was
+    /// pressed: a drag then selects.
+    pub(crate) numeric_caret: Option<viewport::Caret>,
+    pub(crate) field_press: bool,
     /// Why the typed value didn't work, shown under the value box after Return (it stays open to fix).
     pub numeric_error: Option<String>,
     /// Where the touch numpad opens: beside the value pill the pen tapped.
@@ -1119,6 +1123,8 @@ impl Workspace {
             ppp: 0.0,
             numeric: None,
             numeric_fresh: false,
+            numeric_caret: None,
+            field_press: false,
             numeric_error: None,
             numpad_at: None,
             rect_width: None,

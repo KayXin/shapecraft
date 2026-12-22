@@ -56,6 +56,14 @@ impl Workspace {
         if resp.double_clicked() && self.cursor.is_some_and(|p| self.unlocked_here(ui.ctx(), p)) {
             return;
         }
+        // The rest of a double-click on a pill whose field opened clear of it.
+        if (resp.double_clicked() || resp.triple_clicked())
+            && self.numeric_fresh
+            && self.numeric.is_some()
+            && self.numpad_at.zip(self.cursor).is_some_and(|(p, c)| p.distance(c) < 6.0)
+        {
+            return;
+        }
         if resp.double_clicked()
             && let Some(c) = self.cursor
             && self.double_click(c)
@@ -66,46 +74,6 @@ impl Workspace {
             return;
         }
         let Some(c) = self.cursor else { return };
-        // The value box's insert-variable button lists the project's variables (#11); the callout's Create makes
-        // the one it didn't know (#12).
-        // The real pointer: over the field the drawing's aim (`cursor`) is held where it was.
-        let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c);
-        if self.numeric.is_some() {
-            if let Some(r) = super::paint::var_button_rect(ui.ctx()).filter(|r| r.contains(at)) {
-                self.var_menu = if self.var_menu.is_some() { None } else { Some(r.right_center()) };
-                self.popup_opened_at = self.now;
-                return;
-            }
-            let doc = &self.session.doc;
-            if let Some(r) = super::paint::var_create_rect(ui.ctx()).filter(|r| r.contains(at))
-                && let Some(name) = self
-                    .numeric
-                    .as_deref()
-                    .and_then(|t| shapecraft_doc::expr::missing_variable(t, &doc.variables, self.typed_kind(), doc.units.scale()))
-            {
-                let kind = self.typed_kind();
-                self.var_create = Some(crate::workspace::VarCreate {
-                    name,
-                    value: String::new(),
-                    kind,
-                    at: r.left_bottom(),
-                    error: None,
-                    focused: false,
-                });
-                self.popup_opened_at = self.now;
-                return;
-            }
-            // On a touch screen a tap on the open field (its "123" key) is for the field: it puts the numpad beside
-            // it rather than reaching the drawing under it (#84).
-            if self.by_hand() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
-                self.numpad_at = Some(at);
-                return;
-            }
-            // Offset Plane's field lies over its origin squares: a click in it doesn't pick the one underneath.
-            if self.offset_plane_squares().is_some() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
-                return;
-            }
-        }
         self.numeric_fresh = false;
         // Thread's size pill, ≡, ↔ and ↕.
         if self.thread_click(ui, c) {
@@ -130,7 +98,7 @@ impl Workspace {
         // A tool's value pill ("19 mm", "R 2mm", "45°"): the value field opens with that value, selected, as if
         // it had been typed; the next key replaces it.
         if self.tool.takes_numbers()
-            && let Some((_, text)) = super::paint::value_pills(ui.ctx()).into_iter().find(|(r, _)| r.expand(3.0).contains(c))
+            && let Some(text) = super::paint::value_pill_at(ui.ctx(), c)
             && self.take_pattern_count()
         {
             // Back from Quantity to the spacing: the count is kept, the spacing opens.
@@ -141,8 +109,8 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
-        if self.tool.takes_numbers()
-            && let Some((_, text)) = super::paint::value_pills(ui.ctx()).into_iter().find(|(r, _)| r.expand(3.0).contains(c))
+        if self.takes_values()
+            && let Some(text) = super::paint::value_pill_at(ui.ctx(), c)
         {
             // Extrude has two: the distance and the draft angle.
             self.set_draft_active(text.ends_with('°'));
