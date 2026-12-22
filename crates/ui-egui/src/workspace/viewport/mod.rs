@@ -184,6 +184,7 @@ impl Workspace {
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;
+        shapecraft_render::set_hide_smooth_edges(self.settings.hide_smooth_edges);
         self.confirm_seen = self.confirm.take();
         self.seen_bottom.clear();
         if let Some(t) = self.tutorial.as_deref_mut() {

@@ -1714,3 +1714,27 @@ fn a_fillet_on_the_keyhole_follows_a_deeper_extrude() {
     let deep = volume(&mut s);
     assert!(deep > 3686.99112 && deep < 737.3982245762452 * 8.0, "{deep}");
 }
+
+/// Rounded letters and slots: the lines where a round runs on into a flat are told from the corners, on the shapes the
+/// kernel makes.
+#[test]
+fn a_slots_smooth_edges_are_known() {
+    let mut s = session();
+    let slot = json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 10, "height": 5});
+    s.execute("primitive", &slot).unwrap();
+    let upright = |s: &crate::Session| {
+        let m = &s.doc.bodies[0].mesh;
+        let up = |l: &Vec<[f32; 3]>| l.iter().all(|p| (p[0] - l[0][0]).abs() < 1e-4 && (p[1] - l[0][1]).abs() < 1e-4);
+        m.edges.iter().zip(&m.edge_ids).zip(m.smooth_edges()).filter(|((l, _), _)| up(l)).map(|((_, e), s)| (*e, *s)).collect::<Vec<_>>()
+    };
+    let corners = upright(&s);
+    assert_eq!(corners.len(), 4);
+    assert!(corners.iter().all(|(_, smooth)| !smooth));
+    let edges: Vec<u32> = corners.iter().map(|c| c.0).collect();
+    s.execute("fillet", &json!({"body": s.doc.bodies[0].id.0, "edges": edges, "radius": 2})).unwrap();
+    let joins = upright(&s);
+    assert_eq!(joins.len(), 8);
+    assert!(joins.iter().all(|(_, smooth)| *smooth), "{joins:?}");
+    let m = &s.doc.bodies[0].mesh;
+    assert_eq!(m.smooth_edges().iter().filter(|s| **s).count(), 8, "and none round the top and bottom");
+}

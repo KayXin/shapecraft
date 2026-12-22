@@ -430,7 +430,10 @@ const GROUPS: &[(&str, &[(usize, &str)])] = &[
 
 /// What the search box finds on each page, besides its name.
 const PAGE_WORDS: &[(usize, &str)] = &[
-    (0, "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version"),
+    (
+        0,
+        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges",
+    ),
     (1, "theme dark light menu button labels icon size accent color circular annotations radius diameter animations lines points thicker"),
     (
         2,
@@ -1961,6 +1964,8 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             c.heading(&p, "Modeling");
             let y = c.row(&p, "Sketches stay shown until every region is used", None, 38.0);
             toggle(ui, x, y, "pref-keep-sketches", &mut s.keep_sketches);
+            let y = c.row(&p, "Hide edges where faces join smoothly", None, 38.0);
+            toggle(ui, x, y, "pref-smooth-edges", &mut s.hide_smooth_edges);
             let y = c.row(&p, "Fillet and Chamfer stop at the biggest size that fits", None, 38.0);
             toggle(ui, x, y, "pref-fillet-limit", &mut s.fillet_limit);
             let del = if cfg!(target_os = "macos") {

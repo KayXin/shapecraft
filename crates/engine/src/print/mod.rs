@@ -52,6 +52,7 @@ pub fn posed_mesh(mesh: &Mesh, q: DQuat, at: Option<(f64, f64)>) -> Mesh {
         edge_ids: mesh.edge_ids.clone(),
         edge_faces: mesh.edge_faces.clone(),
         bounds_cache: Default::default(),
+        smooth_cache: Default::default(),
     }
 }
 

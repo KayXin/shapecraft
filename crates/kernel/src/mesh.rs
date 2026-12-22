@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Write;
 
 use crate::{KernelError, Result};
@@ -18,7 +19,12 @@ pub struct Mesh {
     pub edge_faces: Vec<[u32; 2]>,
     /// What `bounds` found. A mesh doesn't change once it's made and shared, so it's worked out once.
     pub bounds_cache: std::sync::OnceLock<Option<([f32; 3], [f32; 3])>>,
+    /// What `smooth_edges` found, worked out once as well.
+    pub smooth_cache: std::sync::OnceLock<Vec<bool>>,
 }
+
+/// Faces that turn less than this across an edge run on smoothly there: a font's curves meet a few degrees off.
+pub const SMOOTH_COS: f32 = 0.985; // 10°
 
 impl Mesh {
     /// The same mesh somewhere else.
@@ -46,6 +52,75 @@ impl Mesh {
                 (lo, hi)
             });
             lo.iter().chain(&hi).all(|v| v.is_finite()).then_some((lo, hi))
+        })
+    }
+
+    /// Where two faces meet: for each pair (smaller first), the corners they share, as an index into `positions` in
+    /// each. Neighbours are cut into triangles from the same points, which `edges` needn't go through.
+    pub fn seams(&self) -> HashMap<[u32; 2], Vec<[u32; 2]>> {
+        let bits = |p: &[f32; 3]| p.map(|v| (v + 0.0).to_bits());
+        let mut at: HashMap<[u32; 3], Vec<(u32, u32)>> = HashMap::new();
+        for (tri, &face) in self.indices.as_chunks::<3>().0.iter().zip(&self.triangle_faces) {
+            for &i in tri {
+                let Some(p) = self.positions.get(i as usize) else { continue };
+                let here = at.entry(bits(p)).or_default();
+                if !here.iter().any(|(f, _)| *f == face) {
+                    here.push((face, i));
+                }
+            }
+        }
+        let mut out: HashMap<[u32; 2], Vec<[u32; 2]>> = HashMap::new();
+        for here in at.values().filter(|h| h.len() > 1) {
+            for (k, x) in here.iter().enumerate() {
+                for y in &here[k + 1..] {
+                    let (x, y) = if x.0 < y.0 { (x, y) } else { (y, x) };
+                    out.entry([x.0, y.0]).or_default().push([x.1, y.1]);
+                }
+            }
+        }
+        out
+    }
+
+    /// For each polyline in `edges`, whether its two faces run on smoothly across it, all along: where a round meets the
+    /// flat it came from, or two pieces of a curved wall. Read off the normals both faces have at their shared corners.
+    pub fn smooth_edges(&self) -> &[bool] {
+        self.smooth_cache.get_or_init(|| {
+            let seams = self.seams();
+            let v = |p: &[f32; 3]| glam::Vec3::from_array(*p);
+            let off = |line: &[[f32; 3]], p: glam::Vec3| {
+                let one = |w: &[[f32; 3]]| {
+                    let (a, d) = (v(&w[0]), v(&w[1]) - v(&w[0]));
+                    let t = if d.length_squared() > 0.0 { ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                    p.distance(a + d * t)
+                };
+                line.windows(2).map(one).fold(f32::INFINITY, f32::min)
+            };
+            let mut lines: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+            for (k, &[a, b]) in self.edge_faces.iter().enumerate().take(self.edges.len()) {
+                if a != b && a != u32::MAX && b != u32::MAX {
+                    lines.entry([a.min(b), a.max(b)]).or_default().push(k);
+                }
+            }
+            let mut met = vec![0usize; self.edges.len()];
+            let mut sharp = vec![false; self.edges.len()];
+            for (pair, ks) in &lines {
+                for [i, j] in seams.get(pair).into_iter().flatten() {
+                    let (Some(p), Some(n), Some(m)) =
+                        (self.positions.get(*i as usize), self.normals.get(*i as usize), self.normals.get(*j as usize))
+                    else {
+                        continue;
+                    };
+                    let dot = v(n).dot(v(m));
+                    // Faces that meet along several lines: a corner counts for the nearest, or both where they join.
+                    let near = |k: usize| if ks.len() > 1 { off(&self.edges[k], v(p)) } else { 0.0 };
+                    let least = ks.iter().map(|k| near(*k)).fold(f32::INFINITY, f32::min);
+                    for &k in ks.iter().filter(|k| near(**k) <= least * 1.001) {
+                        met[k] += 1;
+                        sharp[k] |= dot.is_nan() || dot <= SMOOTH_COS;
+                    }
+                }
+            }
+            met.iter().zip(&sharp).map(|(n, sharp)| *n > 1 && !sharp).collect()
         })
     }
 
