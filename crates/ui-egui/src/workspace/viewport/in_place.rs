@@ -24,15 +24,40 @@ impl Workspace {
         }
     }
 
+    /// Where the Add Text card is: where it was dragged to, or the middle of the view (near the top on a touch screen,
+    /// clear of the on-screen keyboard), all of it in the view.
+    fn text_card_rect(&self) -> Rect {
+        let (vp, size) = (self.viewport_rect, vec2(320.0, 286.0));
+        let mut min = self.text_card.unwrap_or_else(|| {
+            let middle = Rect::from_center_size(vp.center(), size).min;
+            if crate::tablet::touch_ui() && !crate::tablet::shows_shortcuts() {
+                pos2(middle.x, middle.y.min(vp.top() + 92.0))
+            } else {
+                middle
+            }
+        });
+        min.x = min.x.min(vp.right() - size.x).max(vp.left());
+        min.y = min.y.min(vp.bottom() - size.y).max(vp.top());
+        Rect::from_min_size(min, size)
+    }
+
     fn text_dialog(&mut self, ui: &mut Ui) {
-        let vp = self.viewport_rect;
-        let rect = Rect::from_center_size(vp.center(), vec2(320.0, 286.0));
+        let rect = self.text_card_rect();
         // The dialog takes the pointer (wheel and clicks) before its own fields, so the view under it doesn't zoom
         // or pick through it (#57).
         ui.interact(rect, ui.scope_id().with("text-dialog-under"), Sense::click_and_drag());
         let p = ui.painter().clone();
         p.rect_filled(rect.expand(1.0), radius(12), theme::c(0x48474a));
         p.rect_filled(rect, radius(11), theme::c(0x232224));
+        // The title row drags the card off what it covers.
+        let title_bar = Rect::from_min_size(rect.min, vec2(rect.width(), 40.0));
+        let grip = ui.interact(title_bar, ui.scope_id().with("text-title"), Sense::drag());
+        if grip.dragged() {
+            self.text_card = Some(rect.min + grip.drag_delta());
+        }
+        if grip.hovered() {
+            ui.set_cursor_icon(if grip.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
         p.text(rect.min + vec2(16.0, 20.0), Align2::LEFT_CENTER, crate::i18n::tr("Add Text"), theme::strong(13.0), Tokens::text_strong());
         let ready = matches!(&self.tool, Tool::Text { text, .. } if !text.trim().is_empty());
         let cont = Rect::from_min_size(pos2(rect.right() - 92.0, rect.top() + 9.0), vec2(76.0, 22.0));
@@ -84,7 +109,10 @@ impl Workspace {
         if font_resp.clicked() {
             self.font_list = if self.font_list.is_some() { None } else { Some(String::new()) };
         }
-        self.font_picker(ui, pos2(rect.right() + 8.0, rect.top()));
+        // The fonts open beside it, on the side with room.
+        let (vp, list) = (self.viewport_rect, vec2(240.0, 320.0));
+        let x = if rect.right() + 8.0 + list.x <= vp.right() { rect.right() + 8.0 } else { (rect.left() - 8.0 - list.x).max(vp.left()) };
+        self.font_picker(ui, pos2(x, rect.top().min(vp.bottom() - list.y).max(vp.top())));
         p.text(
             pos2(rows.left() + 10.0, rows.bottom() - 21.0),
             Align2::LEFT_CENTER,
@@ -139,6 +167,9 @@ impl Workspace {
                 p.line_segment([pos2(x0, y), pos2(x0 + w, y)], Stroke::new(1.2, Tokens::text_strong()));
             }
         }
+        // It keeps the focus through a tap elsewhere: losing it for a frame closed the on-screen keyboard.
+        let surrender = ui.options(|o| o.input_options.surrender_focus_on);
+        ui.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
         let edit = ui.put(
             text_box.shrink2(vec2(8.0, 6.0)),
             egui::TextEdit::multiline(text)
@@ -147,7 +178,11 @@ impl Workspace {
                 .frame(egui::Frame::NONE)
                 .font(theme::body(13.0)),
         );
-        if !ui.memory(|m| m.has_focus(ui.scope_id().with("text-height")) || m.has_focus(ui.scope_id().with("font-search"))) {
+        ui.options_mut(|o| o.input_options.surrender_focus_on = surrender);
+        // Only when nothing here has the focus: asking again every frame made the on-screen keyboard go and come back.
+        if !edit.has_focus()
+            && !ui.memory(|m| m.has_focus(ui.scope_id().with("text-height")) || m.has_focus(ui.scope_id().with("font-search")))
+        {
             edit.request_focus();
         }
         // While the field has focus it keeps what was typed ("0", "1.", "0.5"), not the last number it could
@@ -565,6 +600,59 @@ mod text_dialog_tests {
             }
             assert_eq!(ws.camera.distance, before, "the view zoomed under {at:?}");
         }
+    }
+
+    /// The on-screen keyboard shows while a frame asks for text input, and closes and opens again when the frame says
+    /// to interrupt it: neither may change while the text is typed, or when the card itself is tapped.
+    #[test]
+    fn the_keyboard_stays_up_while_text_is_typed() {
+        let (ctx, mut ws, rect) = open_dialog();
+        let mut show = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            out.platform_output.ime.map(|i| i.should_interrupt_composition)
+        };
+        show(Vec::new());
+        let title = rect.min + vec2(40.0, 20.0);
+        let press = |pressed| Event::PointerButton { pos: title, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let steps = ["S", "h", "a", "p", "e"].map(|c| vec![Event::Text(c.into())]).into_iter().chain([
+            Vec::new(),
+            vec![Event::PointerMoved(title)],
+            vec![press(true)],
+            vec![press(false)],
+            Vec::new(),
+        ]);
+        for (k, events) in steps.enumerate() {
+            assert_eq!(show(events), Some(false), "frame {k} closes the keyboard");
+        }
+        assert!(matches!(&ws.tool, Tool::Text { text, .. } if text.contains("Shape")), "{:?}", ws.tool);
+    }
+
+    /// The card moves by its title row, stays in the view, and is where it was left the next time.
+    #[test]
+    fn the_text_card_moves_by_its_title_and_stays_in_view() {
+        let (ctx, mut ws, _) = open_dialog();
+        // The panels beside the view settle first.
+        super::super::in_app::pass(&ctx, &mut ws, 1.0);
+        frame(&ctx, &mut ws, Vec::new());
+        let rect = ws.text_card_rect();
+        let from = rect.min + vec2(60.0, 20.0);
+        super::super::in_app::drag(&ctx, &mut ws, from, from + vec2(-120.0, 90.0));
+        let moved = ws.text_card_rect();
+        assert!((moved.min - rect.min - vec2(-120.0, 90.0)).length() < 1.0, "from {rect:?} to {moved:?}");
+        ws.tool = Tool::Idle;
+        frame(&ctx, &mut ws, Vec::new());
+        ws.tool = Tool::Text { at: None, text: String::new(), size: 10.0, align: 0, angle: 0.0 };
+        frame(&ctx, &mut ws, Vec::new());
+        assert_eq!(ws.text_card_rect(), moved);
+        let from = moved.min + vec2(60.0, 20.0);
+        super::super::in_app::drag(&ctx, &mut ws, from, from + vec2(3000.0, 3000.0));
+        assert!(ws.viewport_rect.expand(0.5).contains_rect(ws.text_card_rect()), "{:?}", ws.text_card_rect());
     }
 
     /// #58: Capital Height takes values typed a key at a time, through "0." and "1." on the way.

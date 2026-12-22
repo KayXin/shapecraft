@@ -1156,6 +1156,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             let at = ui.input(|inp| inp.pointer.interact_pos()).unwrap_or(dots);
             ws.history.menu = Some((i, at));
             ws.popup_opened_at = ws.now;
+        } else if crate::tablet::menu_hold() {
+            // A held pen let go: only the menu opens, not the step.
         } else if resp.clicked() && ui.input(|inp| inp.modifiers.command || inp.modifiers.shift) && step.kind != BREAKPOINT {
             // ⌘/⇧-click picks steps (several make one group); a plain click lets them go.
             if !ws.history.picked.remove(&i) {

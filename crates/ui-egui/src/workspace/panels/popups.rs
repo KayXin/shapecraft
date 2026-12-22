@@ -166,6 +166,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         };
         let r = Rect::from_min_size(pos2(vp.center().x - w / 2.0, ws.banner_y()), vec2(w, h));
         banner_bottom = r.bottom();
+        ui.interact(r, ui.scope_id().with("hint-under"), Sense::click_and_drag());
         p.rect_filled(r, radius(8), Tokens::banner());
         if plain && !collapsed && body.is_empty() {
             p.text(
@@ -947,12 +948,12 @@ fn warning(p: &egui::Painter, c: Pos2) {
 }
 
 /// A hint reworded for a touch screen with no keyboard: taps instead of clicks, and the sentences about keys left out.
-/// Line says what the pencil does (a round stroke draws a circle).
+/// Line says what the pencil does (a round stroke draws a circle, a wiggle switches to an arc).
 pub(crate) fn touch_hint(tool: &Tool, pending: Option<crate::workspace::toolbar::ToolKind>, body: &str) -> String {
     use crate::workspace::toolbar::ToolKind;
     let line = matches!(tool, Tool::Line { .. }) || matches!(tool, Tool::PickPlane { .. }) && pending == Some(ToolKind::Line);
     if line {
-        return "Draw lines with the pen. A round stroke draws a circle.".to_string();
+        return "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc.".to_string();
     }
     let kept: Vec<String> = sentences(body).into_iter().filter(|s| !names_keys(s)).map(full_stop).collect();
     let out = if kept.is_empty() { body.to_string() } else { kept.join(" ") };
@@ -995,7 +996,10 @@ mod touch_hint_tests {
     #[test]
     fn touch_hints_tap_and_leave_out_keys() {
         let line = Tool::Line { first: None, last: None };
-        assert_eq!(touch_hint(&line, None, "Click to place the ends."), "Draw lines with the pen. A round stroke draws a circle.");
+        assert_eq!(
+            touch_hint(&line, None, "Click to place the ends."),
+            "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+        );
         let idle = Tool::Idle;
         assert_eq!(touch_hint(&idle, None, "Click a face to start. Return finishes; Escape cancels."), "Tap a face to start.");
         assert_eq!(touch_hint(&idle, None, "Press E to extrude"), "Press E to extrude", "nothing left: the original stays");

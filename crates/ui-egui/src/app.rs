@@ -2571,7 +2571,7 @@ impl ShapeCraftApp {
             return;
         }
         let Some(mut tab) = self.home_prefs else { return };
-        let full = ui.max_rect();
+        let full = ui.ctx().content_rect();
         let mut s = self.settings.clone();
         let mut nav = self.home_nav;
         let mut report = false;

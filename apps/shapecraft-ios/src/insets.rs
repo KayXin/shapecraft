@@ -75,6 +75,31 @@ fn root_view(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
     None
 }
 
+/// An iPad (UIUserInterfaceIdiomPad), not an iPhone.
+fn is_pad() -> bool {
+    let Some(class) = AnyClass::get(c"UIDevice") else { return false };
+    // SAFETY: +[UIDevice currentDevice] and -[UIDevice userInterfaceIdiom] (an NSInteger), on the main thread.
+    unsafe {
+        let device: Option<Retained<AnyObject>> = msg_send![class, currentDevice];
+        device.is_some_and(|d| {
+            let idiom: isize = msg_send![&*d, userInterfaceIdiom];
+            idiom == 1
+        })
+    }
+}
+
+/// How far down the status bar reaches over the view's window, 0 when it's hidden or somewhere else on the screen.
+fn status_bar_height(view: &UIView) -> f32 {
+    let Some(window) = view.window() else { return 0.0 };
+    // SAFETY: -[UIWindow windowScene], -[UIWindowScene statusBarManager] and -[UIStatusBarManager statusBarFrame] (iOS 13).
+    let frame: Option<CGRect> = unsafe {
+        let scene: Option<Retained<AnyObject>> = msg_send![&*window, windowScene];
+        let bar: Option<Retained<AnyObject>> = scene.and_then(|s| msg_send![&*s, statusBarManager]);
+        bar.map(|b| msg_send![&*b, statusBarFrame])
+    };
+    frame.map_or(0.0, |f| (f.origin.y + f.size.height) as f32).clamp(0.0, 60.0)
+}
+
 pub fn measure() -> Option<Measured> {
     let mtm = MainThreadMarker::new()?;
     let view = root_view(mtm)?;
@@ -92,6 +117,11 @@ pub fn measure() -> Option<Measured> {
         corner: None,
         inactive: 0,
     };
+    let pad = is_pad();
+    if pad {
+        // The date, Wi-Fi and battery sit along the whole top, and the status bar takes the touches there.
+        m.top = m.top.max(status_bar_height(&view));
+    }
     // iOS 27.1: -[UIView reservedRegionsOfKind:] with +[UIViewReservedRegionKind occlusionRegionKind].
     let Some(kind_class) = AnyClass::get(c"UIViewReservedRegionKind") else { return Some(m) };
     // SAFETY: both selectors are in the iOS 27.1 SDK headers (UIViewReservedRegion.h, UIView.h), and the class only
@@ -117,15 +147,9 @@ pub fn measure() -> Option<Measured> {
     }
     // Biggest first, so a camera inside the status block is already clear by the time it comes up.
     found.sort_by(|a, b| (b.2 * b.3).total_cmp(&(a.2 * a.3)));
-    // A corner block (narrow and short, touching the top or bottom and one side) becomes the corner rather than a whole
-    // edge's inset. At the top the status row's inset goes with it; held
-    // the other way up the block may sit at the bottom (the camera end), and the controls keep out of it there.
-    // Folded shut (upright, 466 wide) the Duo's status block is 200 × 82 in the top right: a corner too.
-    let narrow = if w > h { w / 3.0 } else { w / 2.0 };
-    if let Some(&c) = found
-        .iter()
-        .find(|(x, y, rw, rh)| (*y <= 1.0 || y + rh >= h - 1.0) && (*x <= 1.0 || x + rw >= w - 1.0) && *rw < narrow && *rh < h / 4.0)
-    {
+    // A corner block becomes the corner rather than a whole edge's inset. At the top the status row's inset goes with
+    // it; held the other way up the block may sit at the bottom (the camera end), and the controls keep out of it there.
+    if let Some(c) = shapecraft_ui::tablet::status_corner(pad, (w, h), &found) {
         m.corner = Some(c);
         if c.1 <= 1.0 {
             m.top = 0.0;

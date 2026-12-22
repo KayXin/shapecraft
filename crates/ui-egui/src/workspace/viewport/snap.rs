@@ -385,6 +385,9 @@ impl Workspace {
     /// with both ends placed it passes through the pointer, or takes the typed sweep on the pointer's side.
     pub(in crate::workspace) fn arc_preview(&self, a: DVec2, b: Option<DVec2>, cursor: DVec2) -> Option<(DVec2, DVec2, DVec2)> {
         let typed = self.numeric.as_deref().and_then(|t| self.eval_angle(t)).filter(|v| v.abs() > 1e-6 && v.abs() < 360.0);
+        if let (None, None, Some(dir)) = (b, typed, self.pen_stroke.arc) {
+            return super::pen_arc::tangent_arc(a, dir, cursor);
+        }
         let (end, bulge_sign) = match b {
             None => {
                 let pl = self.sketch_plane()?;
