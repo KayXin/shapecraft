@@ -139,6 +139,9 @@ impl Workspace {
                 p.line_segment([pos2(x0, y), pos2(x0 + w, y)], Stroke::new(1.2, Tokens::text_strong()));
             }
         }
+        // It keeps the focus through a tap elsewhere: losing it for a frame closed the on-screen keyboard.
+        let surrender = ui.options(|o| o.input_options.surrender_focus_on);
+        ui.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
         let edit = ui.put(
             text_box.shrink2(vec2(8.0, 6.0)),
             egui::TextEdit::multiline(text)
@@ -147,7 +150,11 @@ impl Workspace {
                 .frame(egui::Frame::NONE)
                 .font(theme::body(13.0)),
         );
-        if !ui.memory(|m| m.has_focus(ui.scope_id().with("text-height")) || m.has_focus(ui.scope_id().with("font-search"))) {
+        ui.options_mut(|o| o.input_options.surrender_focus_on = surrender);
+        // Only when nothing here has the focus: asking again every frame made the on-screen keyboard go and come back.
+        if !edit.has_focus()
+            && !ui.memory(|m| m.has_focus(ui.scope_id().with("text-height")) || m.has_focus(ui.scope_id().with("font-search")))
+        {
             edit.request_focus();
         }
         // While the field has focus it keeps what was typed ("0", "1.", "0.5"), not the last number it could
