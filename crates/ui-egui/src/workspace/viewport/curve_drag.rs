@@ -840,7 +840,7 @@ mod tests {
         use serde_json::json;
         use shapecraft_doc::{Pick, SketchEntity};
 
-        use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
+        use super::super::super::in_app::{button, drag, frame, pass, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
         use crate::workspace::constraints::{POINT_BUTTON_BELOW, POINT_BUTTON_PAIR};
 
@@ -1857,11 +1857,13 @@ mod tests {
             ws.settings.animate_camera = false;
             ws.standard_view(shapecraft_render::StandardView::Top);
             ws.start_tool(crate::workspace::toolbar::ToolKind::Trim);
+            // The panels beside the view settle first, so that the drag starts clear of their buttons.
+            pass(&ctx, &mut ws, 1.0);
             for _ in 0..3 {
                 frame(&ctx, &mut ws, Vec::new());
             }
             let depth = ws.session.undo_depth();
-            let (from, to) = (screen(&ws, DVec2::new(-25.0, 8.0)), screen(&ws, DVec2::new(25.0, 8.0)));
+            let (from, to) = (screen(&ws, DVec2::new(-20.0, 8.0)), screen(&ws, DVec2::new(20.0, 8.0)));
             drag(&ctx, &mut ws, from, to);
             for _ in 0..4 {
                 frame(&ctx, &mut ws, vec![Event::PointerMoved(to)]);

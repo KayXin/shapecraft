@@ -565,10 +565,12 @@ mod text_dialog_tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut ws, Vec::new());
         ws.tool = Tool::Text { at: None, text: "AB".into(), size: 10.0, align: 0, angle: 0.0 };
+        // The panels beside the view settle first: where they still slide in, the view is wider.
+        super::super::in_app::pass(&ctx, &mut ws, 1.0);
         for _ in 0..2 {
             frame(&ctx, &mut ws, Vec::new());
         }
-        let rect = Rect::from_center_size(ws.viewport_rect.center(), vec2(320.0, 286.0));
+        let rect = ws.text_card_rect();
         (ctx, ws, rect)
     }
 
@@ -586,7 +588,9 @@ mod text_dialog_tests {
         click(&ctx, &mut ws, pos2(rect.right() - 40.0, rect.top() + 126.0 + 21.0));
         assert!(ws.font_list.is_some(), "the font list opened");
         let before = ws.camera.distance;
-        for at in [pos2(rect.right() + 128.0, rect.top() + 180.0), rect.center()] {
+        // No room on the right: the list opened on the left.
+        assert!(rect.right() + 248.0 > ws.viewport_rect.right());
+        for at in [pos2(rect.left() - 100.0, rect.top() + 180.0), rect.center()] {
             frame(&ctx, &mut ws, vec![Event::PointerMoved(at)]);
             for _ in 0..3 {
                 let wheel = Event::MouseWheel {

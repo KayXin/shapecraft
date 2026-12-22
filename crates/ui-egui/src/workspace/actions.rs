@@ -1011,12 +1011,15 @@ mod align_then_slide {
         .unwrap();
         let (small, big) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
         let ctx = egui::Context::default();
-        let run = |ws: &mut Workspace, events: Vec<Event>| {
-            let screen_rect = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0, 900.0)));
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ws.ui(ui, None));
+        let run_at = |ws: &mut Workspace, events: Vec<Event>, time: Option<f64>| {
+            let screen_rect = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 900.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, time, ..Default::default() }, |ui| ws.ui(ui, None));
             out.textures_delta.clear();
         };
+        let run = |ws: &mut Workspace, events: Vec<Event>| run_at(ws, events, None);
         run(&mut ws, Vec::new());
+        // The panels beside the view settle first, so that no button lies over the clicks.
+        run_at(&mut ws, Vec::new(), Some(2.0));
         ws.camera.fit(DVec3::new(-10.0, -20.0, 0.0), DVec3::new(90.0, 20.0, 20.0));
         let bounds = |ws: &Workspace| shapecraft_engine::cmd::body_box(&ws.session, ws.session.doc.body(small).unwrap()).unwrap();
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
