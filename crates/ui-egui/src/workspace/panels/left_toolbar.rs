@@ -8,7 +8,7 @@ use shapecraft_engine::{SelectionKind, history};
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::step_card::carded_step;
+use crate::workspace::step_card::{carded_step, settle_typed};
 use crate::workspace::toolbar::{self, Action, ToolDef, ToolKind, UiAction};
 use crate::workspace::tools::Tool;
 
@@ -1031,14 +1031,16 @@ impl crate::workspace::Workspace {
     }
 
     /// Whether a click on the running tool's button opens its options now, or hides or shows an open History step's
-    /// card: its button shows ≡.
+    /// card: its button shows ≡. Not while the step's picks are edited, as Done is in the card then.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        carded_step(self).is_some() || self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
+        carded_step(self).is_some() && self.open_step_alone()
+            || self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
     }
 
     /// The running tool's options open at `at`, or close. An open History step's card hides or shows; the step stays open.
     fn toggle_options(&mut self, at: egui::Pos2) {
         if carded_step(self).is_some() {
+            settle_typed(self);
             self.card.toggle_hidden();
             return;
         }
@@ -1799,9 +1801,8 @@ mod tests {
         assert!(step_card_shown(&ws));
     }
 
-    #[test]
-    fn hiding_the_card_keeps_the_number_typed_in_it() {
-        let (mut ws, step) = offset_face_opened();
+    /// 5 typed in the open step's Distance, then a real click on the label `on`.
+    fn type_five_then_click(ws: &mut Workspace, on: &str) {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
         let draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
@@ -1810,16 +1811,16 @@ mod tests {
             out.textures_delta.clear();
             out.shapes
         };
-        draw(&mut ws, Vec::new());
+        draw(ws, Vec::new());
         assert!(ws.card.edit("distance"));
-        draw(&mut ws, Vec::new());
-        draw(&mut ws, vec![egui::Event::Text("5".into())]);
+        draw(ws, Vec::new());
+        draw(ws, vec![egui::Event::Text("5".into())]);
         // The label beside the button is part of it.
-        let shapes = draw(&mut ws, Vec::new());
+        let shapes = draw(ws, Vec::new());
         let at = shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "Offset Face" => Some(t.visual_bounding_rect().center()),
+                egui::Shape::Text(t) if t.galley.text() == on => Some(t.visual_bounding_rect().center()),
                 _ => None,
             })
             .unwrap();
@@ -1830,14 +1831,102 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
-            draw(&mut ws, vec![event]);
+            draw(ws, vec![event]);
         }
         for _ in 0..3 {
-            draw(&mut ws, Vec::new());
+            draw(ws, Vec::new());
         }
+    }
+
+    #[test]
+    fn hiding_the_card_keeps_the_number_typed_in_it() {
+        let (mut ws, step) = offset_face_opened();
+        type_five_then_click(&mut ws, "Offset Face");
         assert_eq!(step_distance(&ws, step), Some(5.0));
         assert!(!step_card_shown(&ws));
         assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn done_keeps_the_number_still_being_typed() {
+        for (mut ws, step) in [offset_face_opened(), scene_extrude_opened()] {
+            type_five_then_click(&mut ws, "Done");
+            assert_eq!(step_distance(&ws, step), Some(5.0));
+            assert_eq!(ws.history.open, None);
+        }
+    }
+
+    #[test]
+    fn after_cancel_mid_typing_the_button_still_hides_the_card() {
+        let (mut ws, step) = offset_face_opened();
+        type_five_then_click(&mut ws, "Cancel");
+        assert_eq!((step_distance(&ws, step), ws.history.open), (Some(2.0), None));
+        ws.open_history_step(step);
+        settle(&mut ws);
+        press(&mut ws, "Offset Face");
+        assert!(!step_card_shown(&ws));
+        assert_eq!(step_distance(&ws, step), Some(2.0));
+    }
+
+    #[test]
+    fn cancel_takes_back_a_new_wrap_and_emboss() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Wrap");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in [
+            ("sketch", json!({"plane": "xy"})),
+            ("circle", json!({"center": [0, 0], "radius": 10})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 20})),
+            ("sketch", json!({"plane": "xz"})),
+            ("rectangle", json!({"corner": [-2, 5], "opposite": [2, 15]})),
+            ("exit_sketching", json!({})),
+        ] {
+            ws.session.execute(id, &params).unwrap();
+        }
+        let body = shapecraft_doc::ItemId(2);
+        let round = {
+            let b = ws.session.doc.body(body).unwrap();
+            let mut faces = 0..ws.session.kernel.face_count(&b.shape).unwrap();
+            faces.find(|&f| ws.session.kernel.face_plane(&b.shape, f).ok().flatten().is_none()).unwrap()
+        };
+        ws.session.selection = vec![Pick::Region { sketch: shapecraft_doc::ItemId(3), region: 0 }, Pick::Face { body, face: round }];
+        let before = ws.session.all_steps().len();
+        ws.start_tool(ToolKind::WrapEmboss);
+        settle(&mut ws);
+        assert_eq!(ws.session.all_steps().len(), before + 1);
+        shows_its_button(&ws, "Wrap & Emboss");
+        ws.confirm_click = Some("Cancel");
+        settle(&mut ws);
+        assert_eq!((ws.session.all_steps().len(), ws.history.open), (before, None));
+    }
+
+    #[test]
+    fn another_tool_closes_the_open_step_and_keeps_its_edits() {
+        for (mut ws, step) in [offset_face_opened(), scene_extrude_opened()] {
+            ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+            ws.start_tool(ToolKind::Union);
+            settle(&mut ws);
+            assert_eq!((ws.history.open, step_distance(&ws, step)), (None, Some(5.0)));
+            assert!(!matches!(ws.tool, Tool::Idle));
+        }
+    }
+
+    #[test]
+    fn create_drawing_has_the_only_cancel() {
+        let (mut ws, _) = offset_face_opened();
+        ws.creating_drawing = true;
+        settle(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+    }
+
+    #[test]
+    fn the_card_stays_while_its_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (mut ws, step) = offset_face_opened();
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(!ws.has_options());
+        press(&mut ws, "Offset Face");
+        assert!(step_card_shown(&ws) && ws.pick_edit.is_some());
     }
 
     #[test]

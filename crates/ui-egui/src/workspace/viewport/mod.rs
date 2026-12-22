@@ -438,6 +438,7 @@ impl Workspace {
             && self.open_step_alone()
             && carded_step(self).is_some()
             && !self.printing
+            && !self.creating_drawing
             && !self.measuring
             && self.section_pick.is_none()
             && !self.section.is_some_and(|s| s.editing)

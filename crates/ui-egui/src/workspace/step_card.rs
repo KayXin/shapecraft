@@ -20,7 +20,7 @@ use shapecraft_engine::thread::Standard;
 #[derive(Default)]
 pub struct CardUi {
     popup: Option<&'static str>,
-    editing: Option<(&'static str, String, bool)>,
+    pub(super) editing: Option<(&'static str, String, bool)>,
     /// A number being scrubbed: its key, the value when the drag began, and how far it has gone (points).
     scrub: Option<(&'static str, f64, f32)>,
     /// The ⋯ menu is open.
@@ -1229,7 +1229,6 @@ fn show_value(kind: FieldKind, v: f64, units: shapecraft_doc::Units) -> String {
     }
 }
 
-/// Draws the card when there's one to show, and applies what was changed.
 /// The step open from History, with its tool on the canvas or only its card, when that card can show now.
 pub(in crate::workspace) fn carded_step(ws: &Workspace) -> Option<usize> {
     let step = match ws.tool.opened_step() {
@@ -1239,12 +1238,29 @@ pub(in crate::workspace) fn carded_step(ws: &Workspace) -> Option<usize> {
     step.filter(|&i| ws.show_history && ws.drawings.is_none() && !ws.visualizing && step_rows(ws, i).is_some())
 }
 
-/// Whether the open step's card is on screen. A field being typed in keeps it there until the field has given up its
-/// value: the toolbar's click that hides the card comes before the card is drawn.
+/// Whether the open step's card is on screen.
 pub(in crate::workspace) fn step_card_shown(ws: &Workspace) -> bool {
-    (!ws.card.hidden || ws.card.editing.is_some()) && carded_step(ws).is_some()
+    !ws.card.hidden && carded_step(ws).is_some()
 }
 
+/// Applies the number still being typed in the open step's card, if it's a valid one. A click that closes the step or
+/// hides its card is handled before the card is drawn, so the field wouldn't get to do it.
+pub(in crate::workspace) fn settle_typed(ws: &mut Workspace) {
+    let Some((key, text, _)) = ws.card.editing.take() else { return };
+    let Some(step) = carded_step(ws) else { return };
+    let kind = step_rows(ws, step).and_then(|(_, rows, _)| {
+        rows.iter().find_map(|r| match r {
+            Row::Number(_, k, kind, ..) if *k == key => Some(*kind),
+            _ => None,
+        })
+    });
+    let value = kind.and_then(|kind| super::history::parse_value(kind, &text, ws.session.doc.units, &ws.session.doc.variables));
+    if let Some(value) = value {
+        apply(ws, Source::Step(step), key, value);
+    }
+}
+
+/// Draws the card when there's one to show, and applies what was changed.
 pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Picking a step's profile, edges, bodies or picks again from its card takes over from the step's canvas tool.
     if ws.tool.opened_step().is_some()
@@ -2788,6 +2804,7 @@ pub(super) fn fix(ws: &mut Workspace, step: usize) {
     ws.history.open = Some(step);
     ws.history.open_depth = Some((step, ws.session.undo_depth()));
     ws.card.hidden = false;
+    ws.card.editing = None;
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);

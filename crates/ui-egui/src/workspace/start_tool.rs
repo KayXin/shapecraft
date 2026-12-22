@@ -126,6 +126,10 @@ impl Workspace {
             }
             return;
         }
+        // Another tool ends the open History step as Done does, so that step's Cancel can't take back the tool's work.
+        if self.open_step_alone() {
+            self.accept_open_step();
+        }
         let only_faces = !self.session.selection.is_empty() && self.session.selection.iter().all(|p| matches!(p, Pick::Face { .. }));
         match kind {
             // M over faces or edges waits for items to move, keeping the pick (s24 matrix). Faces of one body, or one
@@ -626,10 +630,13 @@ impl Workspace {
                 });
                 if regions && face {
                     self.tool = Tool::Idle;
+                    let before = self.session.undo_depth();
                     if self.run("wrap_emboss", json!({ "depth": 1.0 })).is_some() {
                         self.remember("wrap_emboss");
                         if let Some(step) = self.session.doc.history.len().checked_sub(1) {
                             self.open_history_step(step);
+                            // Cancel takes the new step back too, not only what's changed in its card.
+                            self.history.open_depth = Some((step, before));
                         }
                     }
                 } else if !matches!(self.tool, Tool::Await { kind: ToolKind::WrapEmboss, .. }) {
