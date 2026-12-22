@@ -6426,7 +6426,7 @@ msgid "Select a body to lay it down another way"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Select a body to split, then a face, plane or sketch line to split it with."
+msgid "Select a body and a flat face, plane or sketch line in either order. Double-click to select a whole body."
 msgstr ""
 
 #: crates/ui-egui/src/tutorials.rs

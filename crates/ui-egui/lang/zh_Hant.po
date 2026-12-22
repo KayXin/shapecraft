@@ -6431,8 +6431,8 @@ msgid "Select a body to lay it down another way"
 msgstr "選擇一個實體以換個方向擺放"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Select a body to split, then a face, plane or sketch line to split it with."
-msgstr "選擇要分割的實體，再選用來分割的面、平面或草圖線。"
+msgid "Select a body and a flat face, plane or sketch line in either order. Double-click to select a whole body."
+msgstr "選擇要分割的實體和切割工具（平坦的面、基準面或草圖線），順序不限。按兩下可選取整個實體。"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Select a color"
