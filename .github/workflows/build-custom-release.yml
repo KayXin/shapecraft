@@ -17,6 +17,7 @@ jobs:
     outputs:
       sha: ${{ steps.release.outputs.sha }}
       tag: ${{ steps.release.outputs.tag }}
+      already_built: ${{ steps.release.outputs.already_built }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,9 +39,14 @@ jobs:
           fi
           git check-ref-format "refs/tags/$tag"
           marker="refs/tags/custom-built/$tag"
-          if [[ -n "$(git ls-remote --refs origin "$marker")" ]]; then
-            echo "Already packaged $tag" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          existing=$(git ls-remote --refs origin "$marker")
+          if [[ -n "$existing" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+              echo "Already packaged $tag" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "already_built=true" >> "$GITHUB_OUTPUT"
+            echo "Manual rebuild of $tag" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           git fetch --no-tags https://github.com/jackharvest/shapecraft.git "refs/tags/$tag"
@@ -134,7 +140,7 @@ jobs:
 
   record:
     needs: [prepare, windows]
-    if: needs.prepare.outputs.sha != '' && needs.windows.result == 'success'
+    if: needs.prepare.outputs.sha != '' && needs.windows.result == 'success' && needs.prepare.outputs.already_built != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
