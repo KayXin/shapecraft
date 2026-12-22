@@ -206,6 +206,16 @@ impl Workspace {
                 *a = aim;
             }
         }
+        // The model changed under Mirror (an item hidden or deleted in Items, an undo): what is gone lets go, and the
+        // preview is made again.
+        if let Tool::BodyMirror(t) = &mut self.tool
+            && t.revision != self.session.content_revision
+        {
+            t.revision = self.session.content_revision;
+            t.keep_existing(&self.session);
+            self.session.selection = t.selection();
+            self.preview = None;
+        }
         match &self.tool {
             // A History step opened on the canvas shows the model as it is: each pull rebuilds it (#115), so a
             // picture of the part from when the tool started would go stale.

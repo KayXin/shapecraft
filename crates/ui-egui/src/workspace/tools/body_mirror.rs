@@ -36,6 +36,8 @@ pub struct BodyMirrorTool {
     pub keep: bool,
     /// The origin square under the pointer.
     pub hovered: Option<usize>,
+    /// The model's content revision the picks and the preview were last checked against.
+    pub revision: u64,
 }
 
 impl BodyMirrorTool {
@@ -53,7 +55,7 @@ impl BodyMirrorTool {
             [Pick::Plane { plane }] => s.doc.plane(plane).map(|p| (MirrorPlane::Plane(plane), p.plane.origin)),
             _ => None,
         };
-        Self { picks, plane, keep: true, hovered: None }
+        Self { picks, plane, keep: true, hovered: None, revision: s.content_revision }
     }
 
     /// The command that mirrors, once both halves are picked.
@@ -99,6 +101,21 @@ impl BodyMirrorTool {
         Map::from_iter([("items".into(), json!(items)), ("faces".into(), json!(faces))])
     }
 
+    /// Drops the picks and the plane that the model no longer has.
+    pub fn keep_existing(&mut self, s: &Session) {
+        let has_face = |body: ItemId, face: u32| s.doc.body(body).is_some_and(|b| s.kernel.face_count(&b.shape).is_ok_and(|n| face < n));
+        self.picks.retain(|(p, _)| match *p {
+            Pick::Face { body, face } => has_face(body, face),
+            p => p.body().is_some_and(|body| s.doc.body(body).is_some()),
+        });
+        self.plane = self.plane.filter(|(p, _)| match *p {
+            MirrorPlane::World(_) => true,
+            MirrorPlane::Plane(plane) => s.doc.plane(plane).is_some(),
+            MirrorPlane::Face { body, face } => has_face(body, face),
+            MirrorPlane::Line { sketch, entity, .. } => s.doc.sketch(sketch).is_some_and(|sk| sk.entities.get(entity as usize).is_some()),
+        });
+    }
+
     /// What is mirrored, as picks for the selection.
     pub fn selection(&self) -> Vec<Pick> {
         self.picks.iter().map(|(p, _)| *p).collect()
@@ -118,6 +135,7 @@ mod tests {
             plane: plane.map(|p| (p, DVec3::ZERO)),
             keep: true,
             hovered: None,
+            revision: 0,
         }
     }
 
@@ -186,5 +204,28 @@ mod tests {
         let other = Pick::Face { body: b, face: 0 };
         s.selection = vec![Pick::Face { body: a, face: 0 }, Pick::Body { body: a }, other];
         assert_eq!(BodyMirrorTool::from_selection(&s).selection(), [Pick::Body { body: a }, other]);
+    }
+
+    #[test]
+    fn picks_and_a_plane_that_are_gone_are_let_go() {
+        let s = session();
+        let (body, sketch, gone) = (s.doc.bodies[0].id, s.doc.sketches[0].id, ItemId(999));
+        let kept = [Pick::Body { body }, Pick::Face { body, face: 5 }];
+        let lost = [Pick::Body { body: gone }, Pick::Face { body, face: 6 }, Pick::Face { body: gone, face: 0 }];
+        let line = |sketch, entity| MirrorPlane::Line { sketch, entity, origin: DVec3::ZERO, normal: DVec3::X };
+        for (plane, stays) in [
+            (MirrorPlane::World(0), true),
+            (MirrorPlane::Plane(s.doc.planes[0].id), true),
+            (MirrorPlane::Plane(gone), false),
+            (MirrorPlane::Face { body, face: 5 }, true),
+            (MirrorPlane::Face { body, face: 6 }, false),
+            (line(sketch, 0), true),
+            (line(sketch, 99), false),
+            (line(gone, 0), false),
+        ] {
+            let mut t = tool(&[&kept[..], &lost[..]].concat(), Some(plane));
+            t.keep_existing(&s);
+            assert_eq!((t.selection(), t.plane.is_some()), (kept.to_vec(), stays), "{plane:?}");
+        }
     }
 }

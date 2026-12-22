@@ -12,6 +12,7 @@ impl Workspace {
     /// the plane, in place of any other; with nothing to mirror yet, a face picks its body.
     pub(super) fn click_mirror(&mut self, c: Pos2) {
         let Tool::BodyMirror(t) = &self.tool else { return };
+        let before = t.request();
         let plane = if let Some(i) = self.mirror_tile_under(c) {
             let middle = self.plane_tiles().get(i).map(|(_, tile)| tile.corners.iter().sum::<DVec3>() / 4.0);
             Some((MirrorPlane::World(i), middle.unwrap_or(DVec3::ZERO)))
@@ -44,10 +45,14 @@ impl Workspace {
                 _ => None,
             }
         };
-        if let (Some(p), Tool::BodyMirror(t)) = (plane, &mut self.tool) {
-            t.plane = Some(p);
+        let Tool::BodyMirror(t) = &mut self.tool else { return };
+        if plane.is_some() {
+            t.plane = plane;
         }
-        self.preview = None;
+        // A click that changes nothing keeps the preview, and a refusal already said.
+        if t.request() != before {
+            self.preview = None;
+        }
     }
 }
 
@@ -197,6 +202,63 @@ mod tests {
         let t = mirror(&mut ws);
         assert_eq!((t.selection(), t.plane.map(|p| p.0)), (vec![picked], Some(MirrorPlane::World(0))));
         assert_eq!(steps(&ws).len(), 2);
+    }
+
+    #[test]
+    fn a_refused_mirror_says_so_once_over_clicks_that_change_nothing() {
+        let mut ws = mirroring(wall);
+        assert_eq!(ws.toasts.len(), 1);
+        let edge = ws.to_screen(DVec3::new(15.0, 5.0, 5.0)).unwrap();
+        assert!(matches!(ws.pick_at(edge), Some((Pick::Edge { .. }, _))));
+        for c in [edge, ws.mirror_tile_spot(0).unwrap(), edge] {
+            ws.click_at(c, false);
+            draw(&mut ws);
+            assert!(ws.preview_failed());
+        }
+        assert_eq!(ws.toasts.len(), 1);
+    }
+
+    /// The Items list's eye, on the body being mirrored: the preview is what Done then makes.
+    #[test]
+    fn hiding_the_picked_body_shows_in_the_preview() {
+        let mut ws = mirroring(block);
+        let body = ws.session.doc.bodies[0].id;
+        ws.run("show_hide", json!({ "items": [body.0] })).unwrap();
+        draw(&mut ws);
+        assert!(!ws.shown_doc().body(body).unwrap().visible);
+        let eyes = |d: &shapecraft_doc::Document| d.bodies.iter().map(|b| b.visible).collect::<Vec<_>>();
+        let shown = eyes(&ws.shown_doc());
+        ws.press_done();
+        assert_eq!(shown, eyes(&ws.session.doc));
+    }
+
+    #[test]
+    fn deleting_the_picked_body_lets_go_of_it() {
+        let mut ws = mirroring(block);
+        let body = ws.session.doc.bodies[0].id;
+        ws.run("delete", json!({ "items": [body.0] })).unwrap();
+        draw(&mut ws);
+        assert!(ws.shown_doc().bodies.is_empty() && !ws.done_ready());
+        let t = mirror(&mut ws);
+        assert_eq!((t.selection(), t.plane.map(|p| p.0)), (vec![], Some(MirrorPlane::World(0))));
+        assert_eq!(ws.session.selection, []);
+    }
+
+    #[test]
+    fn deleting_the_plane_lets_go_of_it() {
+        let mut ws = ready(&[("offset_plane", json!({ "plane": "yz", "distance": -30 }))]);
+        let (body, plane) = (block(&ws), ws.session.doc.planes[0].id);
+        ws.session.selection = vec![body];
+        ws.start_tool(ToolKind::Mirror);
+        mirror(&mut ws).plane = Some((MirrorPlane::Plane(plane), DVec3::ZERO));
+        draw(&mut ws);
+        assert!(ws.done_ready() && ws.shown_doc().bodies.len() == 2);
+        ws.run("delete", json!({ "items": [plane.0] })).unwrap();
+        draw(&mut ws);
+        assert!(!ws.done_ready() && ws.shown_doc().bodies.len() == 1);
+        let t = mirror(&mut ws);
+        assert_eq!((t.selection(), t.plane), (vec![body], None));
+        assert_eq!(ws.session.selection, [body]);
     }
 
     #[test]
