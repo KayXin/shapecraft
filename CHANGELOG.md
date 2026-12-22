@@ -2,6 +2,23 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.29
+**3D mice, softer and warmer studio light, camera tours, and two geometry fixes.**
+### New
+- **3D mouse.** A 3Dconnexion SpaceMouse turns, pans and zooms the view, and its buttons fit the model and open the
+  standard views. Speed and directions are in Preferences ▸ Input. It hasn't been tried on a real device yet, so
+  tell us how yours does: [docs/3d-mouse.md](docs/3d-mouse.md). Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#191).
+- **Light Temperature and Light Softness** in an environment's settings: warm or cool light, and harder or softer
+  shadows. Thanks [@jgjd691995](https://github.com/jgjd691995) (#211).
+- **Turntable and Play Saved Views** in the View menu move the camera by themselves, handy for a screen recording.
+  Thanks [@jgjd691995](https://github.com/jgjd691995) (#212).
+### Fixed
+- **Shell opens faces with a filleted, chamfered or round rim** that it used to refuse. Thanks
+  [@Kennybo](https://github.com/Kennybo) (#190).
+- **Scaled domes keep their rim when a project is opened again.** Most of those that came back damaged are fixed. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#157).
+- **Project's Cancel button** is no longer drawn over the selection's measurements.
+
 ## 0.14.28
 **Align snaps, value fields you can click into, Project takes other sketches' curves, and a pacman repository.**
 ### New
