@@ -8,7 +8,7 @@ use shapecraft_engine::{SelectionKind, history};
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::step_card::{carded_step, step_card_shown};
+use crate::workspace::step_card::carded_step;
 use crate::workspace::toolbar::{self, Action, ToolDef, ToolKind, UiAction};
 use crate::workspace::tools::Tool;
 
@@ -1066,6 +1066,7 @@ fn any_mesh_picked(ws: &crate::workspace::Workspace) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::workspace::step_card::step_card_shown;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1622,8 +1623,8 @@ mod tests {
     /// The first box's side looking along -X.
     fn left_side() -> (u64, u32) {
         let ws = scene();
-        let Pick::Face { body, face } = flat_face(&ws, glam::DVec3::NEG_X) else { unreachable!() };
-        (body.0, face)
+        let side = flat_face(&ws, glam::DVec3::NEG_X);
+        if let Pick::Face { body, face } = side { Some((body.0, face)) } else { None }.unwrap()
     }
 
     /// The first box's side pushed out 2 mm with Offset Face, and that step opened: only its card comes up.
@@ -1803,7 +1804,7 @@ mod tests {
         let (mut ws, step) = offset_face_opened();
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
-        let mut draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
+        let draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
             out.textures_delta.clear();
