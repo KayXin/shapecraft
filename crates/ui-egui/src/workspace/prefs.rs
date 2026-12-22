@@ -1921,7 +1921,7 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
                     "繁體中文" => ("介面字型", "自動"),
                     _ => ("Interface font", "Automatic"),
                 };
-                let y = c.row(&p, label, None, 184.0);
+                let y = c.row(&p, label, None, 120.0);
                 let families = shapecraft_doc::text::families();
                 let selected = families.iter().position(|name| name == &s.ui_font).map_or(0, |i| i + 1);
                 let name = |i: usize| if i == 0 { automatic } else { families[i - 1].as_str() };

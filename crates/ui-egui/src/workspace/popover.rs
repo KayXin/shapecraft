@@ -522,7 +522,7 @@ fn pill_button(ui: &mut Ui, id: &str, right_center: Pos2, min_width: f32, max_wi
 pub(super) fn font_select(
     ui: &mut Ui, at: Pos2, shown: &str, families: &[String], automatic: &str, selected: usize,
 ) -> Option<usize> {
-    let response = pill_button(ui, "pref-ui-font", at, 184.0, 260.0, shown.to_owned());
+    let response = pill_button(ui, "pref-ui-font", at, 120.0, 260.0, shown.to_owned());
     let mut picked = None;
     egui::Popup::menu(&response).width(260.0).show(|ui| {
         egui::ScrollArea::vertical().max_height(288.0).show(ui, |ui| {
