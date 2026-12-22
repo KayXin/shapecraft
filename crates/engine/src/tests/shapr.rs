@@ -1012,7 +1012,9 @@ fn profiles_extruded_together_come_back_apart() {
     let sk = s.active_sketch.unwrap();
     s.execute("extrude", &json!({"sketch": sk.0, "region": 0, "regions": [0, 1], "distance": 10})).unwrap();
     assert_eq!(s.doc.bodies.len(), 2);
-    s.execute("export_shapr", &json!({"path": path})).unwrap();
+    let out = s.execute("export_shapr", &json!({"path": path})).unwrap().value;
+    // As they are: an Extrude step in the file would say both came from the first profile.
+    assert_eq!((&out["extrudes"], &out["imported"]), (&json!(0), &json!(2)), "{out}");
     let mut t = session();
     t.execute("import_file", &json!({"path": path})).unwrap();
     let middle = |b| (crate::cmd::body_box(&t, b).unwrap().min.x + crate::cmd::body_box(&t, b).unwrap().max.x) / 2.0;
