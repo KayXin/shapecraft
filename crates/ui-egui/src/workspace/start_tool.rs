@@ -775,6 +775,7 @@ impl Workspace {
             return;
         }
         let kind = match self.session.selection_kind() {
+            shapecraft_engine::SelectionKind::Faces if self.face_extrudes() => ToolKind::Extrude,
             shapecraft_engine::SelectionKind::Faces => ToolKind::OffsetFace,
             // A sketch region starts Extrude right away, arrow and all, as observed.
             shapecraft_engine::SelectionKind::Regions => ToolKind::Extrude,
@@ -788,6 +789,13 @@ impl Workspace {
         };
         self.start_tool(kind);
         self.predicted = true;
+    }
+
+    /// Whether the picked face brings up Extrude: one flat face, with Preferences set so.
+    fn face_extrudes(&self) -> bool {
+        self.settings.face_starts == "Extrude"
+            && matches!(self.session.selection.as_slice(), [Pick::Face { .. }])
+            && tools::ExtrudeTool::from_selection(&self.session, self.last_hit).is_some()
     }
 
     /// What Scale waits for: bodies, or in a sketch its curves.

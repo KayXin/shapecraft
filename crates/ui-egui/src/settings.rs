@@ -177,6 +177,8 @@ pub struct Settings {
     pub keep_sketches: bool,
     /// Preferences ▸ General: edges between faces that run on smoothly into each other aren't drawn. Off by default.
     pub hide_smooth_edges: bool,
+    /// Preferences ▸ General: what a picked flat face starts, "Offset Face" (as observed) or "Extrude".
+    pub face_starts: String,
     /// Preferences ▸ General: a fillet or chamfer pulled farther than the part can take stays at the biggest that works
     /// (off: the edge goes sharp while it's too big, and letting go there leaves it so).
     pub fillet_limit: bool,
@@ -282,6 +284,7 @@ impl Default for Settings {
             pen_hold_menu: false,
             keep_sketches: false,
             hide_smooth_edges: false,
+            face_starts: "Offset Face".into(),
             fillet_limit: false,
             touch_plane_squares: false,
             kernel: "occt".into(),

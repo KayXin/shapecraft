@@ -3909,6 +3909,41 @@ mod world_axis_tests {
         assert!(t.about.is_none() && t.items() == [body], "{t:?}");
     }
 
+    /// Preferences ▸ A picked flat face starts: Offset Face, or Extrude for one flat face.
+    #[test]
+    fn a_picked_face_starts_what_preferences_say() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let pull = |ws: &mut Workspace, at: DVec3, shift| {
+            let p = on_screen(ws, at);
+            ws.click_at(p, shift);
+        };
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)) && ws.predicted, "as it was: {:?}", ws.tool);
+        ws.settings.face_starts = "Extrude".into();
+        pull(&mut ws, DVec3::new(35.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::Extrude(_)) && ws.predicted, "{:?}", ws.tool);
+        // Another face picked with it: both offset; on its own again, it extrudes.
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), true);
+        assert_eq!(ws.session.selection.len(), 2);
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)), "{:?}", ws.tool);
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::Extrude(_)), "{:?}", ws.tool);
+        // A round face has no profile to extrude.
+        ws.session.execute("primitive", &json!({"kind": "cylinder", "at": [25, 20, 0], "diameter": 4, "height": 10})).unwrap();
+        let body = ws.session.doc.bodies[2].id;
+        let round = |f: &u32| {
+            matches!(ws.session.kernel.axis_of(&ws.session.doc.bodies[2].shape, shapecraft_kernel::SubShape::Face(*f)), Ok(Some(_)))
+        };
+        let face = (0..3)
+            .find(|f| {
+                round(f) && crate::workspace::tools::ExtrudeTool::profile_middle(&ws.session, Pick::Face { body, face: *f }).is_none()
+            })
+            .unwrap();
+        ws.session.selection = vec![Pick::Face { body, face }];
+        ws.repredict();
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)), "{:?}", ws.tool);
+    }
+
     #[test]
     fn a_face_click_joins_what_turns_and_a_second_click_takes_it_out() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);

@@ -432,7 +432,7 @@ const GROUPS: &[(&str, &[(usize, &str)])] = &[
 const PAGE_WORDS: &[(usize, &str)] = &[
     (
         0,
-        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges",
+        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges picked face offset extrude",
     ),
     (1, "theme dark light menu button labels icon size accent color circular annotations radius diameter animations lines points thicker"),
     (
@@ -1964,6 +1964,8 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             c.heading(&p, "Modeling");
             let y = c.row(&p, "Sketches stay shown until every region is used", None, 38.0);
             toggle(ui, x, y, "pref-keep-sketches", &mut s.keep_sketches);
+            let y = c.row(&p, "A picked flat face starts", None, 120.0);
+            pick(ui, x, y, 120.0, "pref-face-starts", &mut s.face_starts, &["Offset Face", "Extrude"]);
             let y = c.row(&p, "Hide edges where faces join smoothly", None, 38.0);
             toggle(ui, x, y, "pref-smooth-edges", &mut s.hide_smooth_edges);
             let y = c.row(&p, "Fillet and Chamfer stop at the biggest size that fits", None, 38.0);
