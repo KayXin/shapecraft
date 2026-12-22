@@ -257,10 +257,20 @@ impl Workspace {
                 if self.session.active_sketch.is_some() {
                     self.tool = self.sketch_tool(kind);
                 } else {
-                    // The click picks the plane and the first point; what was picked lets go (s24 matrix).
-                    self.session.selection.clear();
                     self.pending_tool = Some(kind);
-                    self.enter_plane_pick();
+                    // Use the Sketch button's view and plane handling, arming the requested tool.
+                    let started = match self.session.selection.as_slice() {
+                        [Pick::Face { body, face }] => self.sketch_on_face(*body, *face),
+                        [Pick::Plane { plane }] => self.start_sketch_on(json!({ "construction": plane.0 })),
+                        _ => {
+                            self.session.selection.clear();
+                            self.enter_plane_pick();
+                            return;
+                        }
+                    };
+                    if !started {
+                        self.pending_tool = None;
+                    }
                 }
             }
             ToolKind::Extrude => match tools::ExtrudeTool::from_selection(&self.session, self.last_hit) {
