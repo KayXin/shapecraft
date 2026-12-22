@@ -167,6 +167,30 @@ fn reopened(steps: Vec<(&str, serde_json::Value)>) -> Session {
     let (cut, joined) = (with("subtract"), with("union"));
     let pin = std::f64::consts::PI * d * d / 4.0 * h;
     assert!(cut < now && now < joined && (joined - cut - pin).abs() < 5e-3 * now, "{cut} {now} {joined} {pin}");
+
+    // As a closed hollow in a block, and each face by itself.
+    let k = &s.kernel;
+    let dome = &s.doc.bodies[0].shape;
+    let block = k.make_box(b.min - 10.0, size + 20.0).unwrap();
+    let hollow = k.boolean(shapecraft_kernel::BoolOp::Subtract, &block, dome).unwrap();
+    let mut shapes = vec![hollow];
+    shapes.extend((0..k.face_count(dome).unwrap()).map(|f| k.face(dome, f).unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let read: Vec<_> = shapes
+        .iter()
+        .map(|shape| {
+            k.write_step(std::slice::from_ref(shape), &step).unwrap();
+            k.read_step_roots(&step).unwrap().remove(0)
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    let left = sound(&s, &read[0], "hollow");
+    let block = k.mass_props(&block).unwrap().volume;
+    assert!((block - left - was).abs() < 5e-3 * was, "{block} less {was}: {left}");
+    for (a, b) in shapes.iter().zip(&read).skip(1) {
+        let (a, b) = (k.mass_props(a).unwrap().area, k.mass_props(b).unwrap().area);
+        assert!((a - b).abs() < 0.01 * a, "sheet {a} {b}");
+    }
     back
 }
 

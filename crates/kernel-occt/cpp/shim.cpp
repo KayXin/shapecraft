@@ -1353,19 +1353,23 @@ static void turn_parts(TopoDS_Shape parent, Turned&& turned) {
   parent.Free(was_free);
 }
 
-// A seam's two curves on the face's surface go to each other's direction.
-static void swap_seams(const TopoDS_Face& whole) {
-  const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+// The seams of a face, each once.
+static std::vector<TopoDS_Edge> seams_of(const TopoDS_Face& face) {
   TopTools_IndexedMapOfShape edges;
   TopExp::MapShapes(face, TopAbs_EDGE, edges);
-  for (int i = 1; i <= edges.Extent(); ++i) {
-    const TopoDS_Edge e = TopoDS::Edge(edges(i).Oriented(TopAbs_FORWARD));
-    if (!BRep_Tool::IsClosed(e, face)) continue;
-    double f, l;
-    const Handle(Geom2d_Curve) up = BRep_Tool::CurveOnSurface(e, face, f, l);
-    const Handle(Geom2d_Curve) down = BRep_Tool::CurveOnSurface(TopoDS::Edge(e.Reversed()), face, f, l);
-    BRep_Builder().UpdateEdge(e, down, up, face, BRep_Tool::Tolerance(e));
-  }
+  std::vector<TopoDS_Edge> seams;
+  for (int i = 1; i <= edges.Extent(); ++i)
+    if (BRep_Tool::IsClosed(TopoDS::Edge(edges(i)), face)) seams.push_back(TopoDS::Edge(edges(i).Oriented(TopAbs_FORWARD)));
+  return seams;
+}
+
+// A seam's two curves on the face's surface go to each other's direction.
+static void swap_seam(const TopoDS_Face& whole, const TopoDS_Edge& e) {
+  const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+  double f, l;
+  const Handle(Geom2d_Curve) up = BRep_Tool::CurveOnSurface(e, face, f, l);
+  const Handle(Geom2d_Curve) down = BRep_Tool::CurveOnSurface(TopoDS::Edge(e.Reversed()), face, f, l);
+  BRep_Builder().UpdateEdge(e, down, up, face, BRep_Tool::Tolerance(e));
 }
 
 // Twice the area the face's one wire goes round on its spline surface, below 0 when it goes the wrong way. Nothing when the
@@ -1417,13 +1421,24 @@ static bool inside_out(const TopoDS_Face& face) {
   int wires = 0;
   for (TopoDS_Iterator w(face); w.More(); w.Next())
     if (w.Value().ShapeType() != TopAbs_WIRE || ++wires > 1) return false;
-  // As it is, with the seams swapped, with the tips turned too, with only the tips turned, and as it was.
+  // As it is, then with some or all of the seams swapped and the tips turned.
   std::optional<double> area = gone_round(face);
-  for (int i = 0; i < 4 && !area; ++i) {
-    if (i % 2 == 0) swap_seams(face);
-    else turn_tips(face);
+  if (area) return *area < 0;
+  const std::vector<TopoDS_Edge> seams = seams_of(face);
+  if (seams.size() > 4) return false;
+  const unsigned tips = 1u << seams.size(), all = 2 * tips;
+  unsigned now = 0;
+  auto set = [&](unsigned to) {
+    for (size_t k = 0; k < seams.size(); ++k)
+      if ((now ^ to) >> k & 1) swap_seam(face, seams[k]);
+    if ((now ^ to) & tips) turn_tips(face);
+    now = to;
+  };
+  for (unsigned m = 1; m < all && !area; ++m) {
+    set(m);
     area = gone_round(face);
   }
+  if (!area) set(0);
   return area && *area < 0;
 }
 
@@ -1464,7 +1479,7 @@ static void cover_corners(const TopoDS_Face& whole) {
 }
 
 // Turns the faces of a shell that don't go with their neighbours: an edge runs one way in one of its two faces and the other
-// way in the other.
+// way in the other. The first face is taken as it is, as OCCT does when it reads them.
 static void agree(const TopoDS_Shape& shell) {
   std::vector<TopoDS_Shape> faces;
   for (TopoDS_Iterator it(shell.Oriented(TopAbs_FORWARD)); it.More(); it.Next()) faces.push_back(it.Value());
@@ -1507,30 +1522,73 @@ static void agree(const TopoDS_Shape& shell) {
     turn_parts(shell, [&](size_t i, const TopoDS_Shape&) { return turn[i] == 1; });
 }
 
+// Turns the shells of a solid that are inside out: the outer one goes round what's in it, and one inside that, a void, the
+// other way.
+static void set_shells(const TopoDS_Shape& solid) {
+  struct Shell {
+    TopoDS_Shape shape;
+    double volume = 0;
+    Bnd_Box box;
+  };
+  std::vector<Shell> shells;
+  size_t outer = 0;
+  for (TopoDS_Iterator it(solid.Oriented(TopAbs_FORWARD)); it.More(); it.Next()) {
+    Shell s;
+    s.shape = it.Value();
+    if (it.Value().ShapeType() == TopAbs_SHELL && BRep_Tool::IsClosed(it.Value())) {
+      BRepBndLib::Add(it.Value(), s.box);
+      const bool dense = dense_bsplines(it.Value());
+      const double size = s.box.IsVoid() ? 0.0 : std::sqrt(s.box.SquareExtent());
+      GProp_GProps props;
+      if (dense) BRepGProp::VolumeProperties(meshed_copy(it.Value(), std::max(0.02, size * 2e-3), 0.35), props, Standard_False, Standard_False, Standard_True);
+      else BRepGProp::VolumeProperties(it.Value(), props);
+      s.volume = props.Mass();
+    }
+    if (!shells.empty() && std::abs(s.volume) > std::abs(shells[outer].volume)) outer = shells.size();
+    shells.push_back(s);
+  }
+  // By its corners: the box round a spline face can be a good deal bigger than the face.
+  auto within = [](const TopoDS_Shape& shell, const Bnd_Box& out) {
+    if (out.IsVoid()) return false;
+    for (TopExp_Explorer v(shell, TopAbs_VERTEX); v.More(); v.Next())
+      if (out.IsOut(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())))) return false;
+    return true;
+  };
+  std::vector<bool> turn;
+  for (size_t i = 0; i < shells.size(); ++i) {
+    const bool is_void = i != outer && within(shells[i].shape, shells[outer].box);
+    turn.push_back(is_void ? shells[i].volume > 0 : shells[i].volume < 0);
+  }
+  if (std::find(turn.begin(), turn.end(), true) != turn.end())
+    turn_parts(solid, [&](size_t i, const TopoDS_Shape&) { return bool(turn[i]); });
+}
+
 // Turns the wires of these faces round, and then what no longer goes together: the faces in their shells, and shells that
-// are left with their inside out.
+// are left with their inside out. OCCT can also turn a whole void of free-form faces round by itself.
 static void turn_round(const TopoDS_Shape& shape, const TopTools_MapOfShape& faces) {
   for (TopTools_MapIteratorOfMapOfShape it(faces); it.More(); it.Next()) {
     const TopoDS_Face face = TopoDS::Face(it.Value());
     turn_parts(face, [](size_t, const TopoDS_Shape& w) { return w.ShapeType() == TopAbs_WIRE; });
-    swap_seams(face);
+    for (const TopoDS_Edge& e : seams_of(face)) swap_seam(face, e);
   }
-  auto holds = [&](const TopoDS_Shape& s) {
+  auto any_face = [](const TopoDS_Shape& s, auto&& is) {
     for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
-      if (faces.Contains(f.Current().Located(TopLoc_Location()))) return true;
+      if (is(TopoDS::Face(f.Current()))) return true;
     return false;
+  };
+  auto is_turned = [&](const TopoDS_Face& f) { return faces.Contains(f.Located(TopLoc_Location())); };
+  auto is_free = [](const TopoDS_Face& f) {
+    TopLoc_Location loc;
+    const Handle(Geom_Surface)& s = BRep_Tool::Surface(f, loc);
+    return !s.IsNull() && free_form(s);
   };
   TopTools_IndexedMapOfShape shells, solids;
   TopExp::MapShapes(shape, TopAbs_SHELL, shells);
   for (int i = 1; i <= shells.Extent(); ++i)
-    if (holds(shells(i))) agree(shells(i));
+    if (any_face(shells(i), is_turned)) agree(shells(i));
   TopExp::MapShapes(shape, TopAbs_SOLID, solids);
-  for (int i = 1; i <= solids.Extent(); ++i) {
-    if (!holds(solids(i))) continue;
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(solids(i).Oriented(TopAbs_FORWARD), props);
-    if (props.Mass() < 0) turn_parts(solids(i), [](size_t, const TopoDS_Shape&) { return true; });
-  }
+  for (int i = 1; i <= solids.Extent(); ++i)
+    if (any_face(solids(i), is_turned) || (solids(i).NbChildren() > 1 && any_face(solids(i), is_free))) set_shells(solids(i));
 }
 
 static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
@@ -1546,14 +1604,16 @@ static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
       loose |= part_seam(TopoDS::Face(faces(i)));
       if (inside_out(TopoDS::Face(faces(i)))) wrong.Add(faces(i).Located(TopLoc_Location()));
     } catch (const Standard_Failure&) {
+      loose = true;
     }
   }
-  if (loose || !wrong.IsEmpty()) {
-    try {
-      if (!wrong.IsEmpty()) turn_round(shape, wrong);
-      if (loose) BRepLib::UpdateTolerances(shape);
-    } catch (const Standard_Failure&) {
-    }
+  try {
+    turn_round(shape, wrong);
+  } catch (const Standard_Failure&) {
+  }
+  try {
+    if (loose) BRepLib::UpdateTolerances(shape);
+  } catch (const Standard_Failure&) {
   }
   for (int i = 1; i <= faces.Extent(); ++i) {
     try {
