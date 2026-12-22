@@ -1140,7 +1140,7 @@ static void close_dome(const TopoDS_Face& whole) {
   if (wires.size() != 1 || wires[0].ShapeType() != TopAbs_WIRE) return;
   for (TopoDS_Iterator e(wires[0]); e.More(); e.Next()) edges.push_back(e.Value());
   if (edges.size() != 1) return;
-  const TopoDS_Edge rim = TopoDS::Edge(edges[0]);
+  TopoDS_Edge rim = TopoDS::Edge(edges[0]);
   if (BRep_Tool::Degenerated(rim) || BRep_Tool::IsClosed(rim, s, loc)) return;
   const TopoDS_Vertex corner = TopExp::FirstVertex(rim);
   if (corner.IsNull() || !corner.IsSame(TopExp::LastVertex(rim))) return;
@@ -1152,13 +1152,44 @@ static void close_dome(const TopoDS_Face& whole) {
   if (rim.Orientation() == TopAbs_REVERSED) std::swap(from, to);
   const double turn = u1 - u0, flat = 1e-6 * (v1 - v0);
   if (std::abs(std::abs(to.X() - from.X()) - turn) > 1e-6 * turn || std::abs(to.Y() - from.Y()) > flat) return;
-  // The face is on the left of its rim.
-  const double v = from.Y(), tip = to.X() < from.X() ? v0 : v1;
+  const double same = 1e-4, v = from.Y();
+  auto width = [&](double at) {
+    const gp_Pnt p = s->Value(u0, at);
+    double w = 0;
+    for (int i = 1; i < 16; ++i) w = std::max(w, s->Value(u0 + turn * i / 16, at).Distance(p));
+    return w;
+  };
+  // Where the surface first closes to a point on the way to one of its ends. An offset one can run on past it.
+  auto find_tip = [&](double end, double& tip) {
+    const int steps = 256;
+    const double step = (end - v) / steps;
+    double before = width(v), here = width(v + step);
+    for (int i = 1; i <= steps; ++i) {
+      const double after = i < steps ? width(v + step * (i + 1)) : Precision::Infinite();
+      if (here <= before && here <= after) {
+        double a = v + step * (i - 1), b = i < steps ? v + step * (i + 1) : end;
+        for (int k = 0; k < 80; ++k) {
+          const double m = a + (b - a) / 3, n = b - (b - a) / 3;
+          if (width(m) < width(n)) b = n;
+          else a = m;
+        }
+        tip = width(end) <= width(a) && i == steps ? end : (a + b) / 2;
+        if (width(tip) < same) return true;
+      }
+      before = here, here = after;
+    }
+    return false;
+  };
+  // The face is on the left of its rim, and must end in a point there: without its seam the rim may have been turned round.
+  const double left = to.X() < from.X() ? v0 : v1;
+  double tip = left;
+  if (!find_tip(left, tip)) {
+    if (!find_tip(v0 + v1 - left, tip)) return;
+    rim.Reverse();
+    std::swap(from, to);
+  }
   if (std::abs(v - tip) < flat) return;
-  const double same = 1e-4;
-  const gp_Pnt top = s->Value(u0, tip);
   for (int i = 1; i <= 16; ++i) {
-    if (s->Value(u0 + turn * i / 16, tip).Distance(top) > same) return;
     const double at = tip + (v - tip) * i / 16;
     if (s->Value(u0, at).Distance(s->Value(u1, at)) > same) return;
   }
@@ -1166,7 +1197,7 @@ static void close_dome(const TopoDS_Face& whole) {
   const double low = std::min(v, tip), high = std::max(v, tip);
   BRep_Builder bb;
   TopoDS_Vertex end;
-  bb.MakeVertex(end, top.Transformed(loc.Transformation()), tol);
+  bb.MakeVertex(end, s->Value(u0, tip).Transformed(loc.Transformation()), tol);
   auto up = [](double u) -> Handle(Geom2d_Curve) { return new Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1)); };
   const bool rises = tip < v;
   TopoDS_Edge seam;

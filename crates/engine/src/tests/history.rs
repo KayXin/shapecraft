@@ -215,6 +215,24 @@ fn a_scaled_domes_band_comes_back_whole() {
     ]);
 }
 
+/// #157: a dome that was offset can close to its tip before its surface ends.
+#[test]
+fn an_offset_domes_tip_comes_back_whole() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        ("arc", json!({"a":[0,78.02078807539867],"b":[88.72322678155086,0],"mid":[48.79777472985298,54.61455165277906]})),
+        ("line", json!({"a":[88.72322678155086,0],"b":[0,0]})),
+        ("line", json!({"a":[0,0],"b":[0,78.02078807539867]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":-1.5222687660184997,"faces":[0]})),
+        ("translate", json!({"by":[-15.323027811506705,32.562838861460904,15.92933660743985],"items":[2]})),
+        ("scale", json!({"factors":[0.9841939042515058,0.9841939042515058,0.56152351474659],"items":[2]})),
+        ("scale", json!({"factors":[0.9476994436289267,0.9476994436289267,0.9476994436289267],"items":[2]})),
+        ("rotate", json!({"angle":94.40982695250284,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[36.859929091785574,0.0,-11.425889432596392],"items":[2]})),
+    ]);
+}
+
 #[test]
 fn editing_a_sketch_in_the_past_rebuilds_later_steps() {
     let mut s = session();
