@@ -37,7 +37,10 @@ enum ExtrudeTarget {
 fn extrude_target(s: &Session, p: &Params) -> Result<ExtrudeTarget> {
     if p.has("sketch") {
         let regions: Vec<u32> = if p.has("regions") { p.parse("regions")? } else { vec![p.f64_or("region", 0.0)? as u32] };
-        if regions.is_empty() || regions.len() > 10_000 {
+        if regions.is_empty() {
+            return Err(EngineError::NotAvailable("Pick at least one sketch profile".into()));
+        }
+        if regions.len() > 10_000 {
             return Err(EngineError::BadParams("give 1–10000 regions".into()));
         }
         return Ok(ExtrudeTarget::Regions { sketch: p.id("sketch")?, regions });

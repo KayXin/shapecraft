@@ -569,7 +569,9 @@ impl Session {
                 params.insert(k.clone(), v.clone());
             }
         }
-        self.rebuild(steps, Strict::Step(index))
+        // An Extrude left without a profile stays, marked as failing, until one is picked again.
+        let emptied = step.kind == "extrude" && changes.get("regions").and_then(Value::as_array).is_some_and(Vec::is_empty);
+        self.rebuild(steps, if emptied { Strict::No } else { Strict::Step(index) })
     }
 
     /// Sets a variable (adding it if new, renaming it when `rename` is given) and rebuilds the model, since steps

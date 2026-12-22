@@ -7618,6 +7618,10 @@ msgstr ""
 msgid "Select bodies..."
 msgstr ""
 
+#: crates/engine/src/cmd/model/extrude.rs
+msgid "Pick at least one sketch profile"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "The bodies are found when the pattern is made: open its step to pick them"
 msgstr ""

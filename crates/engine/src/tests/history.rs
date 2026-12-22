@@ -1062,3 +1062,48 @@ fn only_an_axis_tool_turn_has_what_it_left() {
     assert!(s.step_turned_from(step).is_none(), "another turn");
     assert!(s.step_turned_from(step - 1).is_none(), "a box");
 }
+
+/// Two squares side by side in one sketch, the first pulled up to a 10 mm cube; the Extrude step's index with it.
+fn cube_beside_a_square() -> (Session, usize) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("rectangle", &json!({"corner": [20, 0], "opposite": [30, 10]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+    let step = s.all_steps().len() - 1;
+    (s, step)
+}
+
+#[test]
+fn an_extrude_step_can_lose_its_last_profile_and_get_one_back() {
+    let (mut s, step) = cube_beside_a_square();
+    s.execute("edit_step", &json!({"step": step, "params": {"region": null, "regions": []}})).unwrap();
+    assert!(s.doc.bodies.is_empty());
+    let why = s.all_steps()[step].error.clone().unwrap();
+    assert!(why.contains("Pick at least one sketch profile"), "{why}");
+    s.execute("edit_step", &json!({"step": step, "params": {"region": 1, "regions": [1]}})).unwrap();
+    assert!(s.all_steps()[step].error.is_none());
+    assert_eq!(s.doc.bodies.len(), 1);
+}
+
+#[test]
+fn a_fillet_after_an_emptied_extrude_comes_back_with_its_profile() {
+    let (mut s, step) = cube_beside_a_square();
+    let body = s.doc.bodies[0].id;
+    s.execute("fillet", &json!({"body": body.0, "edges": [0], "radius": 1})).unwrap();
+    let was = volume(&mut s);
+    s.execute("edit_step", &json!({"step": step, "params": {"region": null, "regions": []}})).unwrap();
+    assert!(s.all_steps()[step..].iter().all(|h| h.error.is_some()));
+    s.execute("edit_step", &json!({"step": step, "params": {"region": 0, "regions": [0]}})).unwrap();
+    assert!(s.all_steps().iter().all(|h| h.error.is_none()));
+    assert!((volume(&mut s) - was).abs() < 1e-6);
+}
+
+#[test]
+fn other_failing_step_edits_are_still_refused() {
+    let (mut s, step) = cube_beside_a_square();
+    assert!(s.execute("edit_step", &json!({"step": step, "params": {"regions": [99]}})).is_err());
+    assert!(s.execute("edit_step", &json!({"step": step, "params": {"distance": 0}})).is_err());
+    assert!(s.all_steps()[step].error.is_none());
+    assert_eq!(s.doc.bodies.len(), 1);
+}
