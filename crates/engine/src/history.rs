@@ -561,6 +561,11 @@ impl Session {
         let Value::Object(params) = &mut entry.params else {
             return Err(EngineError::BadParams(format!("{} has no parameters", step.label)));
         };
+        // An extrude given its first further profile makes a body of each, as a new one does.
+        let several = |p: &Map<String, Value>| p.get("regions").and_then(Value::as_array).is_some_and(|r| r.len() > 1);
+        if entry.command == "extrude" && several(changes) && !several(params) {
+            params.insert("separate".into(), Value::Bool(true));
+        }
         // A null takes the parameter out (back to the command's default).
         for (k, v) in changes {
             if v.is_null() {

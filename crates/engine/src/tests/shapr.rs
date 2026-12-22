@@ -998,3 +998,26 @@ fn shapr_folders_keep_their_sketches_pictures_and_eyes() {
     assert!(u.doc.folders[0].visible && u.doc.folders[0].items.iter().all(|&i| u.doc.item_shown(i)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Two equal circles extruded at once are two bodies, and each comes back from a .shapr where it was.
+#[test]
+fn profiles_extruded_together_come_back_apart() {
+    let dir = std::env::temp_dir().join(format!("shapecraft-shapr-apart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.shapr");
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("circle", &json!({"center": [30, 0], "radius": 5})).unwrap();
+    let sk = s.active_sketch.unwrap();
+    s.execute("extrude", &json!({"sketch": sk.0, "region": 0, "regions": [0, 1], "distance": 10})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+    s.execute("export_shapr", &json!({"path": path})).unwrap();
+    let mut t = session();
+    t.execute("import_file", &json!({"path": path})).unwrap();
+    let middle = |b| (crate::cmd::body_box(&t, b).unwrap().min.x + crate::cmd::body_box(&t, b).unwrap().max.x) / 2.0;
+    let mut at: Vec<i64> = t.doc.bodies.iter().map(|b| middle(b).round() as i64).collect();
+    at.sort_unstable();
+    assert_eq!(at, [0, 30]);
+    let _ = std::fs::remove_dir_all(dir);
+}

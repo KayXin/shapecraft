@@ -45,6 +45,64 @@ fn sketch_on_face_merges_and_cuts() {
     assert!((volume(&mut s) - expected).abs() < 1e-3);
 }
 
+/// Two profiles apart from each other, extruded at once, make a body each (kryptoniite): moving one leaves the other,
+/// and a rebuild with another distance or a further profile keeps every body's id. Profiles that touch make one. A step
+/// from an older project (without "separate") still replays as one body.
+#[test]
+fn separate_profiles_extrude_to_a_body_each() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("circle", &json!({"center": [40, 5], "radius": 5})).unwrap();
+    s.execute("rectangle", &json!({"corner": [60, 0], "opposite": [65, 5]})).unwrap();
+    let sk = s.active_sketch.unwrap().0;
+    let round = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x > 30.0 && r.centroid.x < 50.0).unwrap().index;
+    let square = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x < 30.0).unwrap().index;
+    let small = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x > 50.0).unwrap().index;
+    let out = s.execute("extrude", &json!({"sketch": sk, "regions": [round, square], "distance": 10})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2, "a body each");
+    assert_eq!(out.value["bodies"].as_array().unwrap().len(), 2, "{}", out.value);
+    let ids: Vec<_> = s.doc.bodies.iter().map(|b| b.id).collect();
+    let min_x = |s: &crate::Session, i: usize| crate::cmd::body_box(s, &s.doc.bodies[i]).unwrap().min.x;
+    assert!((min_x(&s, 0) - 35.0).abs() < 1e-3 && min_x(&s, 1).abs() < 1e-3, "in the order the profiles were picked");
+    s.execute("translate", &json!({"items": [ids[1].0], "by": [0, 0, 50]})).unwrap();
+    let step = s.doc.history.iter().position(|h| h.kind == "extrude").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"distance": 20}})).unwrap();
+    assert_eq!(s.doc.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+    let z = |s: &crate::Session, i: usize| crate::cmd::body_box(s, &s.doc.bodies[i]).unwrap().min.z;
+    assert!(z(&s, 0).abs() < 1e-3 && (z(&s, 1) - 50.0).abs() < 1e-3, "only the moved one moved: {} {}", z(&s, 0), z(&s, 1));
+    s.execute("edit_step", &json!({"step": step, "params": {"regions": [round, square, small]}})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!((z(&s, 1) - 50.0).abs() < 1e-3 && ids.iter().all(|id| s.doc.body(*id).is_some()));
+
+    // As an older project has it.
+    let mut old = s.doc.history.clone();
+    let params = old[step].entries[0].params.as_object_mut().unwrap();
+    assert_eq!(params.remove("separate"), Some(json!(true)));
+    params["regions"] = json!([round, square]);
+    old.truncate(step + 1);
+    s.replay(old).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1, "one body, as it was");
+
+    // One profile grown to two by its card.
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("circle", &json!({"center": [20, 0], "radius": 5})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let step = s.doc.history.iter().position(|h| h.kind == "extrude").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"region": 0, "regions": [0, 1]}})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+
+    // Two halves of a circle touch along the line between them: one body.
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("line", &json!({"a": [0, -5], "b": [0, 5]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "regions": [0, 1], "distance": 10})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+}
+
 /// #185: a sketch on a body that's hidden makes a body of its own when extruded; the hidden one stays as it was, and
 /// showing it again doesn't change the step on the next rebuild (as observed).
 #[test]
