@@ -9,6 +9,7 @@ use shapecraft_kernel::Feature;
 use shapecraft_render::StandardView;
 
 use crate::theme::{self, Tokens};
+use crate::workspace::TourKind;
 use crate::workspace::export::Format;
 use crate::workspace::toolbar::{ToolKind, UiAction};
 
@@ -501,6 +502,8 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 item("Nearest Ortho View", Some("CmdOrCtrl+8"), Ui(UiAction::NearestOrtho), InProject),
                 item("Actual Size", None, Ui(UiAction::ActualSize), InProject),
                 item("Calibrate Actual Size…", None, Ui(UiAction::CalibrateActualSize), InProject),
+                item("Turntable", None, Ui(UiAction::Tour(TourKind::Turntable)), InProject),
+                item("Play Saved Views", None, Ui(UiAction::Tour(TourKind::SavedViews)), InProject),
                 Entry::Sub {
                     label: "Rotate View",
                     items: vec![

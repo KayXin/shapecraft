@@ -38,6 +38,7 @@ pub(crate) mod step_card;
 mod step_picks;
 pub mod toolbar;
 mod tools;
+mod tour;
 pub mod tutorial;
 mod viewport;
 mod visual;
@@ -59,6 +60,7 @@ use shapecraft_render::{Camera, StandardView};
 pub(crate) use panels::select_all;
 use toolbar::{Action, Category, ToolKind};
 pub use tools::Tool;
+pub use tour::TourKind;
 pub use viewport::ViewportGpu;
 pub(crate) use viewport::unmix;
 
@@ -336,6 +338,8 @@ pub struct Workspace {
     /// does nothing (it doesn't turn the view).
     align_let_go: bool,
     pub(crate) anim: Option<Anim>,
+    /// The view goes round by itself, or through the saved views.
+    tour: Option<tour::Tour>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
     pub(super) pending_tool: Option<ToolKind>,
@@ -1013,6 +1017,7 @@ impl Workspace {
             session,
             camera,
             anim: None,
+            tour: None,
             selection_box: Default::default(),
             plane_points: Default::default(),
             plane_edges: Default::default(),

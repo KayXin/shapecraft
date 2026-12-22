@@ -94,6 +94,8 @@ pub enum UiAction {
     ActualSize,
     /// View ▸ Calibrate Actual Size…: match a card on the screen to a real one.
     CalibrateActualSize,
+    /// View ▸ Turntable and Play Saved Views (ours, #212).
+    Tour(super::TourKind),
     /// Rotate View: 0–3 left/right/up/down by 15°, 4–7 the same by 45°.
     RotateView(u8),
     /// Grid Position: 0 XY, 1 YZ, 2 ZX.

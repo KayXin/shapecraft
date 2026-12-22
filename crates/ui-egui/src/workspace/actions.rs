@@ -105,6 +105,7 @@ impl Workspace {
             UiAction::NearestOrtho => self.nearest_ortho_view(),
             UiAction::ActualSize => self.actual_size(),
             UiAction::CalibrateActualSize => self.calibrate_actual_size(false),
+            UiAction::Tour(kind) => self.toggle_tour(kind),
             UiAction::RotateView(i) => self.rotate_view(i % 4, i >= 4),
             UiAction::GridPosition(i) => {
                 self.grid_plane = (i as usize).min(2);

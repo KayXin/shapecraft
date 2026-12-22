@@ -348,6 +348,20 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         }
     }
 
+    // A camera tour says how to end it (moving the view does too).
+    if ws.touring().is_some() {
+        let ink = theme::c(0x1c1c1e);
+        let g = p.layout_no_wrap(crate::i18n::tr_s("Stop"), theme::strong(12.5), ink);
+        let r = Rect::from_center_size(pos2(vp.center().x, banner_bottom + 13.0 + 15.0), vec2(g.size().x + 48.0, 30.0));
+        let resp = ui.interact(r, ui.scope_id().with("stop-tour"), Sense::click());
+        p.rect_filled(r, radius(10), if resp.hovered() { theme::c(0xe6e6ea) } else { theme::c(0xffffff) });
+        p.rect_filled(Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), vec2(9.0, 9.0)), radius(2), ink);
+        p.galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, ink);
+        if resp.clicked() {
+            ws.stop_tour();
+        }
+    }
+
     // Selection pill.
     // Tools with Cancel / Done down there take the pill's place.
     let sketch_move = ws.sketch_transform().is_some()

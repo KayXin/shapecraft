@@ -236,6 +236,10 @@ impl Workspace {
             }
             return;
         }
+        if key == Key::Escape && self.touring().is_some() {
+            self.stop_tour();
+            return;
+        }
         // Print: no tools here. Escape stops laying a body on a face, else lets go of the selection.
         if self.printing && !cmd {
             if key == Key::Escape {

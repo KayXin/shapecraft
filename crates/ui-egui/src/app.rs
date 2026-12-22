@@ -15,7 +15,7 @@ use crate::menubar::{AppAction, MenuAction, MenuState, Menus, WindowMenu};
 use crate::saving::After;
 use crate::theme;
 use crate::workspace::export::{ExportDialog, Format};
-use crate::workspace::{Tool, Workspace};
+use crate::workspace::{Tool, TourKind, Workspace};
 
 /// Files the system asked ShapeCraft to open: given at start (`shapecraft FILE…`, as Windows and Linux pass a
 /// double-clicked file) or later, from `set_opened_files` (macOS sends them as events).
@@ -1772,6 +1772,19 @@ impl ShapeCraftApp {
                 };
                 ws.standard_view(v);
                 Ok(Value::Null)
+            }
+            // Turns the view round and round, or plays the saved views: {"play": "turntable" | "views" | "stop"}.
+            "ui.tour" => {
+                let ws = self.ws.as_deref_mut().ok_or("no project open")?;
+                ws.stop_tour();
+                match params.get("play").and_then(Value::as_str) {
+                    Some("turntable") => ws.toggle_tour(TourKind::Turntable),
+                    Some("views") if !ws.can_tour_views() => return Err("save at least two views first (save_view)".into()),
+                    Some("views") => ws.toggle_tour(TourKind::SavedViews),
+                    Some("stop") => {}
+                    _ => return Err("'play' is turntable, views or stop".into()),
+                }
+                Ok(json!({ "playing": ws.touring().is_some() }))
             }
             "ui.camera" => {
                 // Puts the camera somewhere at once: {"target": [x,y,z]?, "yaw": rad?, "pitch": rad?, "distance": d?,

@@ -250,6 +250,9 @@ impl Workspace {
     }
 
     pub(super) fn step_animation(&mut self) -> bool {
+        if self.tour.is_some() && self.step_tour() {
+            return true;
+        }
         let Some(a) = self.anim else { return false };
         let t = ((self.now - a.start) / a.duration).clamp(0.0, 1.0);
         self.camera = if a.settle {
