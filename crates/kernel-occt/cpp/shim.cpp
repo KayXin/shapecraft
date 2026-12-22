@@ -199,6 +199,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_TVertex.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TColgp_Array1OfPnt2d.hxx>
 #include <gp_Ax2.hxx>
@@ -1198,14 +1199,85 @@ static void close_dome(const TopoDS_Face& whole) {
   open.Free(was_free);
 }
 
+// The seam of a band lies on its surface twice, a turn apart. On a spline surface that runs past its whole turn OCCT can read
+// both from a file onto the same side, and widens the corners until they reach over the gap (#157). The one that doesn't
+// start where the edge before it stopped goes to the other side. True when the corners' tolerances need working out again.
+static bool part_seam(const TopoDS_Face& whole) {
+  const TopoDS_Face face = TopoDS::Face(whole.Oriented(TopAbs_FORWARD));
+  TopLoc_Location loc;
+  const Handle(Geom_Surface)& s = BRep_Tool::Surface(face, loc);
+  if (s.IsNull() || !s->IsKind(STANDARD_TYPE(Geom_BSplineSurface))) return false;
+  struct Piece {
+    TopoDS_Edge edge;
+    Handle(Geom2d_Curve) on;
+    gp_Pnt2d from, to;
+  };
+  double u0, u1, v0, v1;
+  s->Bounds(u0, u1, v0, v1);
+  const double slack = 1e-5 * (u1 - u0);
+  bool parted = false;
+  for (TopoDS_Iterator w(face); w.More(); w.Next()) {
+    if (w.Value().ShapeType() != TopAbs_WIRE) continue;
+    std::vector<Piece> pieces;
+    for (TopoDS_Iterator e(w.Value()); e.More(); e.Next()) {
+      Piece p{TopoDS::Edge(e.Value()), {}, {}, {}};
+      double f, l;
+      p.on = BRep_Tool::CurveOnSurface(p.edge, s, loc, f, l);
+      if (p.on.IsNull()) return parted;
+      p.from = p.on->Value(f), p.to = p.on->Value(l);
+      if (p.edge.Orientation() == TopAbs_REVERSED) std::swap(p.from, p.to);
+      pieces.push_back(p);
+    }
+    const size_t n = pieces.size();
+    if (n < 3) continue;
+    for (size_t i = 0; i < n; ++i)
+      for (size_t j = i + 1; j < n; ++j) {
+        Piece &a = pieces[i], &b = pieces[j];
+        if (!a.edge.IsSame(b.edge) || a.edge.Orientation() == b.edge.Orientation()) continue;
+        if (a.from.Distance(b.to) > slack || a.to.Distance(b.from) > slack) continue;
+        // How far each is from where it should be.
+        auto gap = [&](size_t k) {
+          const gp_Vec2d in(pieces[k].from, pieces[(k + n - 1) % n].to), out(pieces[k].to, pieces[(k + 1) % n].from);
+          return (in - out).Magnitude() < slack && std::abs(in.Y()) < 1e-5 * (v1 - v0) ? in.X() : Precision::Infinite();
+        };
+        const double ga = gap(i), gb = gap(j);
+        const bool first = std::abs(ga) > std::abs(gb);
+        const double shift = first ? ga : gb;
+        if (std::abs(first ? gb : ga) > slack || std::abs(shift) < 0.5 * (u1 - u0) || Precision::IsInfinite(shift)) continue;
+        Piece& stray = first ? a : b;
+        bool same = true;
+        for (int k = 0; k <= 16 && same; ++k) {
+          const double t = k / 16.0, u = stray.from.X() * (1 - t) + stray.to.X() * t, v = stray.from.Y() * (1 - t) + stray.to.Y() * t;
+          same = u + shift > u0 - slack && u + shift < u1 + slack && s->Value(u, v).Distance(s->Value(u + shift, v)) < 1e-4;
+        }
+        if (!same) continue;
+        stray.on = Handle(Geom2d_Curve)::DownCast(stray.on->Translated(gp_Vec2d(shift, 0)));
+        const Piece &up = a.edge.Orientation() == TopAbs_FORWARD ? a : b, &down = &up == &a ? b : a;
+        BRep_Builder().UpdateEdge(a.edge, up.on, down.on, s, loc, BRep_Tool::Tolerance(a.edge));
+        for (TopExp_Explorer x(a.edge, TopAbs_VERTEX); x.More(); x.Next())
+          Handle(BRep_TVertex)::DownCast(x.Current().TShape())->Tolerance(BRep_Tool::Tolerance(a.edge));
+        parted = true;
+      }
+  }
+  return parted;
+}
+
 static const TopoDS_Shape& unwound(const TopoDS_Shape& shape) {
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(shape, TopAbs_FACE, faces);
+  bool loose = false;
   for (int i = 1; i <= faces.Extent(); ++i) {
     try {
       unwind_band(TopoDS::Face(faces(i)));
       redraw_strays(TopoDS::Face(faces(i)));
       close_dome(TopoDS::Face(faces(i)));
+      loose |= part_seam(TopoDS::Face(faces(i)));
+    } catch (const Standard_Failure&) {
+    }
+  }
+  if (loose) {
+    try {
+      BRepLib::UpdateTolerances(shape);
     } catch (const Standard_Failure&) {
     }
   }

@@ -190,6 +190,31 @@ fn a_scaled_domes_tip_comes_back_whole() {
     assert!(cut > 60.0 && cut < 300.0, "{whole} less {cut}");
 }
 
+/// #157: a dome's rim band keeps its seam on both sides of its surface.
+#[test]
+fn a_scaled_domes_band_comes_back_whole() {
+    reopened(vec![
+        ("sketch", json!({"plane":"yz"})),
+        (
+            "spline",
+            json!({"points":[[0,61.298657779929485],[27.878567334732146,53.94281884633795],[55.75713466946429,24.519463111971795],[69.69641833683036,0]]}),
+        ),
+        (
+            "spline",
+            json!({"points":[[0,57.50551067959112],[27.878567334732146,50.14967174599958],[55.75713466946429,20.726316011633433],[69.69641833683036,-3.7931471003383637]]}),
+        ),
+        ("line", json!({"a":[69.69641833683036,0],"b":[69.69641833683036,-3.7931471003383637]})),
+        ("line", json!({"a":[0,61.298657779929485],"b":[0,57.50551067959112]})),
+        ("revolve", json!({"angle":360.0,"axis":{"dir":[0,0,1],"origin":[0,0,0]},"region":0,"result":"new","sketch":1})),
+        ("offset_face", json!({"body":2,"distance":1.8174855493262765,"faces":[1]})),
+        ("translate", json!({"by":[47.04493638020229,14.544933700616767,3.6101386404832283],"items":[2]})),
+        ("scale", json!({"factors":[1.445940204310177,0.8489530451448313,0.5336532247649384],"items":[2]})),
+        ("scale", json!({"factors":[1.1367184658412328,1.1367184658412328,0.35475527264070794],"items":[2]})),
+        ("rotate", json!({"angle":90.0,"axis":[1,0,0],"items":[2],"origin":[0,0,0]})),
+        ("translate", json!({"by":[21.55295625676672,0.0,14.77884334252402],"items":[2]})),
+    ]);
+}
+
 #[test]
 fn editing_a_sketch_in_the_past_rebuilds_later_steps() {
     let mut s = session();
