@@ -275,6 +275,33 @@ fn amend_replaces_the_last_step() {
 }
 
 #[test]
+fn a_step_taken_back_leaves_redo_as_it_was() {
+    let mut s = session();
+    let block = |x: f64| json!({"kind": "box", "at": [x, 0, 0], "length": 5, "width": 5, "height": 5});
+    for x in [0.0, 20.0, 40.0] {
+        s.execute("primitive", &block(x)).unwrap();
+    }
+    s.execute("undo", &json!({})).unwrap();
+    let depth = s.undo_depth();
+    // Taken back and made again, as often as it likes, also on a copy.
+    for _ in 0..2 {
+        s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+        assert!(!s.can_redo());
+        s = s.fork();
+        assert!(s.take_back_last_step());
+        assert_eq!((s.can_redo(), s.undo_depth(), s.doc.bodies.len()), (true, depth, 2));
+    }
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!((s.doc.bodies.len(), s.can_redo()), (3, false));
+    // Something done since: what was cleared doesn't belong there any more.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+    s.execute("primitive", &block(60.0)).unwrap();
+    assert!(s.take_back_last_step() && s.take_back_last_step());
+    assert_eq!((s.can_redo(), s.doc.bodies.len()), (false, 2));
+}
+
+#[test]
 fn undo_steps_back_selections() {
     let mut s = session();
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();

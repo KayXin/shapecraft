@@ -408,7 +408,7 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
 }
 
 /// The model rolled back to just before a step, and how it was before that.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RolledBack {
     /// The step's place in the list while rolled back, right after the breakpoint.
     pub(crate) step: usize,
@@ -418,8 +418,23 @@ pub(crate) struct RolledBack {
     revision: u64,
     /// The breakpoint there was already.
     held: Option<usize>,
-    /// How many steps the breakpoint holds back, itself included.
-    after: usize,
+    /// The rollback's own breakpoint.
+    at: usize,
+    /// The names and kinds of the steps without the breakpoint: what tells the steps changing from the breakpoint moving.
+    steps: Vec<(String, String)>,
+    /// The step is deleted, or no longer right after the breakpoint.
+    gone: bool,
+}
+
+/// What became of a rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Followed {
+    /// The model is still the one from before the step.
+    Holds,
+    /// The step is gone from there; the rollback is still to be taken back.
+    StepGone,
+    /// The user moved the breakpoint or took it away: it is theirs now.
+    Released,
 }
 
 /// A rollback asked for, which a long History makes in the background.
@@ -435,6 +450,54 @@ pub(super) struct RollingBack {
 fn renumbered(i: usize, from: Option<usize>, to: Option<usize>) -> usize {
     let plain = i - usize::from(from.is_some_and(|b| b < i));
     plain + usize::from(to.is_some_and(|b| b <= plain))
+}
+
+/// The steps but for the breakpoint, by name and kind.
+fn named(ws: &Workspace) -> Vec<(String, String)> {
+    let doc = &ws.session.doc;
+    doc.history.iter().chain(&doc.future).filter(|h| h.kind != BREAKPOINT).map(|h| (h.label.clone(), h.kind.clone())).collect()
+}
+
+/// Where each step of `old` is in `new` after one was renamed or moved, or some were deleted or added, and which was
+/// moved. The breakpoint tells steps of one name apart: it was at `was` and is at `at`.
+fn places(old: &[(String, String)], new: &[(String, String)], was: usize, at: usize) -> (Vec<Option<usize>>, Option<usize>) {
+    if let Some(more) = new.len().checked_sub(old.len()).filter(|n| *n > 0) {
+        // New steps go in right before the breakpoint.
+        return ((0..old.len()).map(|i| Some(if i < was { i } else { i + more })).collect(), None);
+    }
+    let fewer = old.len() - new.len();
+    if fewer > 0 {
+        let before = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let after = old.iter().rev().zip(new[before..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let (mut next, end) = (before, new.len() - after);
+        let place = |i: usize| {
+            if i < before {
+                return Some(i);
+            }
+            if i >= old.len() - after {
+                return Some(i - fewer);
+            }
+            let j = next + new[next..end].iter().position(|k| *k == old[i])?;
+            next = j + 1;
+            Some(j)
+        };
+        return ((0..old.len()).map(place).collect(), None);
+    }
+    let differs = |i: &usize| old[*i] != new[*i];
+    let same = (0..old.len()).map(Some).collect();
+    let (Some(p), Some(q)) = ((0..old.len()).find(differs), (0..old.len()).rfind(differs)) else { return (same, None) };
+    if p == q {
+        return (same, None);
+    }
+    let down = if at == was { old[p + 1..=q] == new[p..q] } else { at < was };
+    let (from, to) = if down { (p, q) } else { (q, p) };
+    let place = |i: usize| match i {
+        i if i == from => to,
+        i if !(p..=q).contains(&i) => i,
+        i if down => i - 1,
+        i => i + 1,
+    };
+    ((0..old.len()).map(|i| Some(place(i))).collect(), Some(from))
 }
 
 impl RollingBack {
@@ -454,15 +517,20 @@ impl RollingBack {
         if !ws.session.at_breakpoint() || doc.history.len() != self.plain {
             return None;
         }
-        let after = doc.future.len();
-        ws.history.open = ws.history.open.map(|i| renumbered(i, self.held, Some(self.plain)));
-        if let Some(d) = ws.history.open_depth.as_mut() {
-            d.0 = renumbered(d.0, self.held, Some(self.plain));
-        }
         ws.history.editing = None;
         ws.profile_edit = None;
         ws.cut_edit = None;
-        Some(RolledBack { step: self.plain + 1, orig: self.orig, revision: ws.session.revision, held: self.held, after })
+        let at = RolledBack {
+            step: self.plain + 1,
+            orig: self.orig,
+            revision: ws.session.revision,
+            held: self.held,
+            at: self.plain,
+            steps: named(ws),
+            gone: false,
+        };
+        at.renumber_open(ws, at.held, Some(at.at));
+        Some(at)
     }
 }
 
@@ -474,49 +542,64 @@ pub(super) fn roll_back(ws: &mut Workspace, step: usize) -> Option<RolledBack> {
 impl RolledBack {
     /// Whether the breakpoint was right before the step already.
     fn was_there(&self) -> bool {
-        self.held.is_some_and(|b| b + 1 == self.step)
+        self.held == Some(self.at)
     }
 
-    /// Whether the model is still rolled back for the step.
+    /// Whether the model is still rolled back.
     pub(super) fn holds(&self, ws: &Workspace) -> bool {
-        !self.was_there() && ws.session.at_breakpoint() && ws.session.doc.history.len() + 1 == self.step
+        !self.was_there() && ws.session.at_breakpoint() && ws.session.doc.history.len() == self.at
     }
 
-    /// Follows the step past those made or deleted before it meanwhile, with the open card. False: the breakpoint was
-    /// moved or taken away, or a step after it is gone.
-    pub(super) fn follow(&mut self, ws: &mut Workspace) -> bool {
-        let doc = &ws.session.doc;
-        if !ws.session.at_breakpoint() || doc.future.len() != self.after {
-            return false;
+    /// Follows the steps made, deleted, moved or renamed meanwhile, with the open card. To be asked after each change.
+    pub(super) fn follow(&mut self, ws: &mut Workspace) -> Followed {
+        let (steps, at) = (named(ws), ws.session.doc.history.len());
+        let same = steps == self.steps;
+        if !ws.session.at_breakpoint() || same && at != self.at {
+            return Followed::Released;
         }
-        let (was, now) = (self.step, doc.history.len() + 1);
-        if now != was {
-            let moved = |i: usize| (i + now).saturating_sub(was);
-            self.held = self.held.map(|b| if b + 1 >= was { moved(b) } else { b });
-            self.orig = moved(self.orig);
-            self.step = now;
-            ws.history.open = ws.history.open.map(|i| if i >= was { moved(i) } else { i });
-            if let Some(d) = ws.history.open_depth.as_mut().filter(|d| d.0 >= was) {
-                d.0 = moved(d.0);
+        if !same {
+            let (place, moved) = places(&self.steps, &steps, self.at, at);
+            // The breakpoint there was stays before the first step it held back that is still there.
+            let next = |b: usize| (b..place.len()).filter(|i| Some(*i) != moved).find_map(|i| place[i]).unwrap_or(steps.len());
+            let held = if self.was_there() { Some(at) } else { self.held.map(next) };
+            let was = self.at;
+            let row = |i: usize| place.get(renumbered(i, Some(was), None)).copied().flatten().map(|j| renumbered(j, None, Some(at)));
+            ws.history.open = ws.history.open.and_then(row);
+            ws.history.open_depth = ws.history.open_depth.and_then(|(i, depth)| Some((row(i)?, depth)));
+            match row(self.step) {
+                Some(step) => self.step = step,
+                None => self.gone = true,
             }
+            self.orig = renumbered(self.step, Some(at), held);
+            (self.held, self.at, self.steps) = (held, at, steps);
         }
-        true
+        self.gone |= self.step != self.at + 1;
+        if self.gone { Followed::StepGone } else { Followed::Holds }
     }
 
     /// Back to the model as it was: the rollback taken back exactly, or the breakpoint put back where it was. The open
     /// card follows its step.
-    pub(super) fn restore(self, ws: &mut Workspace) {
-        if !self.was_there() && !(ws.session.revision == self.revision && ws.session.drop_last_step()) {
+    pub(super) fn restore(&self, ws: &mut Workspace) {
+        ws.session.selection.clear();
+        if !self.was_there() && !(ws.session.revision == self.revision && ws.session.take_back_last_step()) {
             let _ = ws.run("set_breakpoint", self.held.map_or(json!({}), |b| json!({ "before": b })));
         }
-        ws.session.selection.clear();
-        ws.history.open = ws.history.open.map(|i| renumbered(i, Some(self.step - 1), self.held));
+        self.renumber_open(ws, Some(self.at), self.held);
+        // Another step's card was opened over the rollback.
+        if let Some(d) = ws.history.open_depth.as_mut().filter(|d| d.0 != self.orig) {
+            d.1 = ws.session.undo_depth();
+        }
+    }
+
+    /// Taking the rollback back was canceled: the open card is again where its step is.
+    pub(super) fn restore_canceled(&self, ws: &mut Workspace) {
+        self.renumber_open(ws, self.held, Some(self.at));
+    }
+
+    fn renumber_open(&self, ws: &mut Workspace, from: Option<usize>, to: Option<usize>) {
+        ws.history.open = ws.history.open.map(|i| renumbered(i, from, to));
         if let Some(d) = ws.history.open_depth.as_mut() {
-            d.0 = renumbered(d.0, Some(self.step - 1), self.held);
-            // Another step's card was opened over the rollback.
-            if d.0 != self.orig {
-                d.1 = ws.session.undo_depth();
-            }
+            d.0 = renumbered(d.0, from, to);
         }
     }
 }
@@ -573,7 +656,7 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     ws.history.open = Some(at.step);
     // Sketches a feature hid show again by themselves here: the rollback shows the model as the step found it.
     ws.session.selection = picks.clone();
-    ws.pick_edit = Some(PickEdit { at, step: at.step, orig: at.orig, slot, picks, line, extra });
+    ws.pick_edit = Some(PickEdit { step: at.step, orig: at.orig, at, slot, picks, line, extra });
     ws.toast(if slot.held.single() { "Click what to use instead, then Done" } else { "Click to add or remove, then Done" });
 }
 
@@ -744,6 +827,28 @@ mod tests {
         let m = params(&slot, &[Pick::Body { body: b3 }]);
         assert_eq!((m["items"].clone(), m["faces"].clone(), m["edges"].clone()), (json!([3]), json!([]), json!([])));
         assert!(!Held::Turned.single());
+    }
+
+    #[test]
+    fn steps_are_found_again_after_the_list_changes() {
+        let list = |s: &str| s.chars().map(|c| (c.to_string(), String::new())).collect::<Vec<_>>();
+        let at = |old, new, was, now| {
+            let (places, moved) = places(&list(old), &list(new), was, now);
+            let text = places.iter().map(|p| p.map_or("-".to_string(), |i| i.to_string())).collect::<String>();
+            (text, moved)
+        };
+        let none = |s: &str| (s.to_string(), None);
+        // One name twice is told apart by where it is.
+        assert_eq!(at("abmc", "abmmc", 2, 3), none("0134"), "added before the breakpoint");
+        assert_eq!(at("abcdb", "acdb", 2, 1), none("0-123"));
+        assert_eq!(at("abcdb", "abcd", 2, 2), none("0123-"));
+        assert_eq!(at("abcde", "ace", 2, 1), none("0-1-2"), "a group");
+        assert_eq!(at("abc", "abx", 2, 2), none("012"), "renamed");
+        assert_eq!(at("abcd", "adbc", 1, 2), ("0231".into(), Some(3)));
+        assert_eq!(at("abcd", "bcad", 2, 1), ("2013".into(), Some(0)));
+        // Two neighbors that changed places across the breakpoint.
+        assert_eq!(at("ab", "ba", 1, 2), ("10".into(), Some(1)));
+        assert_eq!(at("ab", "ba", 1, 0), ("10".into(), Some(0)));
     }
 
     #[test]

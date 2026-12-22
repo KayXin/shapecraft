@@ -1426,10 +1426,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                     ws.animate_to(c);
                 }
             }
-            Some("Delete") => {
-                ws.history.open = None;
-                let _ = ws.run("delete_step", json!({ "step": step }));
-            }
+            Some("Delete") => delete_step(ws, step),
             Some(l) if l == group_label => {
                 let _ = ws.run("group_steps", json!({ "steps": group_these }));
                 ws.history.picked.clear();
@@ -1525,6 +1522,15 @@ fn breakpoint_row(ws: &mut Workspace, ui: &mut Ui, p: &egui::Painter, row: Rect,
         ws.history.bp_drag = true;
         ws.history.menu = None;
     }
+}
+
+/// Delete in a step's menu.
+pub(super) fn delete_step(ws: &mut Workspace, step: usize) {
+    // The field being edited of another step stays open.
+    if !ws.edits_mirror_step() || ws.history.open == Some(step) {
+        ws.history.open = None;
+    }
+    let _ = ws.run("delete_step", json!({ "step": step }));
 }
 
 /// Dragging the breakpoint (s14-006): a see-through copy follows the pointer and a blue line shows where it lands;

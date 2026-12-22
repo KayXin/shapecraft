@@ -65,6 +65,8 @@ pub struct Session {
     pub content_revision: u64,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// What the last change cleared from `redo`, and the revision it made.
+    cleared_redo: (u64, Vec<Snapshot>),
     /// Steps a command asks for after it is logged (a Shapr3D import's extrudes, redone as our own steps).
     pub(crate) followups: Vec<cmd::file::Followup>,
     /// A `.shapr` file's own history, taken once its import has been recorded.
@@ -131,6 +133,7 @@ impl Session {
             content_revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
+            cleared_redo: Default::default(),
             followups: Vec::new(),
             adopt: None,
             shapr_steps: Vec::new(),
@@ -185,6 +188,7 @@ impl Session {
             content_revision: self.content_revision,
             undo: self.undo.clone(),
             redo: self.redo.clone(),
+            cleared_redo: self.cleared_redo.clone(),
             followups: Vec::new(),
             adopt: None,
             shapr_steps: Vec::new(),
@@ -221,6 +225,7 @@ impl Session {
             content_revision: self.content_revision,
             undo: Vec::new(),
             redo: Vec::new(),
+            cleared_redo: Default::default(),
             followups: Vec::new(),
             adopt: None,
             shapr_steps: Vec::new(),
@@ -349,7 +354,7 @@ impl Session {
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
                     }
-                    self.redo.clear();
+                    self.cleared_redo = (self.revision, std::mem::take(&mut self.redo));
                     self.dirty = true;
                 }
                 self.prune_selection();
@@ -425,6 +430,20 @@ impl Session {
         self.prune_selection();
         self.revision += 1;
         self.content_revision += 1;
+        true
+    }
+
+    /// [`Session::drop_last_step`] as if the step had never been: what Redo had before it is there again, as long as
+    /// nothing was done since.
+    pub fn take_back_last_step(&mut self) -> bool {
+        let (revision, redo) = std::mem::take(&mut self.cleared_redo);
+        let is_last = revision == self.revision;
+        if !self.drop_last_step() {
+            return false;
+        }
+        if is_last {
+            self.redo = redo;
+        }
         true
     }
 

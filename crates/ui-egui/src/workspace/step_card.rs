@@ -70,6 +70,8 @@ struct MirrorOpen {
 enum MirrorNext {
     /// Rolled back: the field opens.
     Open(step_picks::RollingBack, MirrorOpen),
+    /// The rollback is being taken back, the field closed: canceled, it opens again.
+    Restore(step_picks::RolledBack, Option<MirrorOpen>),
     /// The rollback is taken back: these changes go into the step. Refused, `refused` opens; else `then` does.
     Write { at: step_picks::RolledBack, changes: Map<String, Value>, refused: MirrorOpen, then: Option<MirrorField> },
     /// The step was asked to change.
@@ -2348,30 +2350,54 @@ pub(super) fn mirror_edit_end(ws: &mut Workspace, apply: bool) {
 /// step's is opened or another tool is up.
 fn mirror_tend(ws: &mut Workspace) {
     mirror_go_on(ws);
-    if is_busy(ws) {
+    if is_busy(ws) || ws.card.mirror_at.is_none() {
         return;
     }
-    let Some(mut at) = ws.card.mirror_at else { return };
-    let holds = at.follow(ws);
-    ws.card.mirror_at = Some(at);
-    if !(holds && ws.edits_mirror_step() && ws.history.open == Some(at.step)) {
+    // An earlier sketch was opened: the rollback is taken back once it's left.
+    if ws.session.active_sketch.is_some() {
+        mirror_put_away(ws);
+        return;
+    }
+    let holds = mirror_follow(ws).is_some_and(|at| ws.history.open == Some(at.step));
+    if !(holds && ws.edits_mirror_step()) {
         mirror_roll_forward(ws);
     }
 }
 
+/// The rollback for the field being edited, wherever its step is by now. None: the step is gone from there, or the
+/// breakpoint was moved.
+fn mirror_follow(ws: &mut Workspace) -> Option<step_picks::RolledBack> {
+    let mut at = ws.card.mirror_at.take()?;
+    let followed = at.follow(ws);
+    if followed == step_picks::Followed::Released {
+        // The breakpoint stays where it was put.
+        ws.history.open = None;
+        return None;
+    }
+    ws.card.mirror_at = Some(at.clone());
+    (followed == step_picks::Followed::Holds).then_some(at)
+}
+
+/// The tool goes; what it takes to open the field again as it is.
+fn mirror_put_away(ws: &mut Workspace) -> Option<MirrorOpen> {
+    let Tool::BodyMirror(t) = &ws.tool else { return None };
+    t.edit.as_ref()?;
+    let open = t.field.map(|field| MirrorOpen { field, tool: Some(t.clone()), off: None });
+    ws.tool = Tool::Idle;
+    ws.preview = None;
+    open
+}
+
 /// The model as it was before a field's editing. A breakpoint moved meanwhile stays where it was put.
 fn mirror_roll_forward(ws: &mut Workspace) {
-    let Some(mut at) = ws.card.mirror_at.take() else { return };
-    if ws.edits_mirror_step() {
-        ws.tool = Tool::Idle;
-        ws.preview = None;
-    }
-    if at.follow(ws) {
-        at.restore(ws);
-        // The picks going is no change of selection to undo.
-        ws.sel_seen = (ws.session.selection.clone(), ws.session.active_sketch, ws.session.revision);
-    } else {
-        ws.history.open = None;
+    let open = mirror_put_away(ws);
+    mirror_follow(ws);
+    let Some(at) = ws.card.mirror_at.take() else { return };
+    at.restore(ws);
+    // The picks going is no change of selection to undo.
+    ws.sel_seen = (ws.session.selection.clone(), ws.session.active_sketch, ws.session.revision);
+    if ws.working.is_some() {
+        ws.card.mirror_next = Some(MirrorNext::Restore(at, open));
     }
 }
 
@@ -2390,7 +2416,7 @@ fn mirror_done(ws: &mut Workspace, then: Option<MirrorField>) {
     if is_busy(ws) {
         return;
     }
-    let (Tool::BodyMirror(t), Some(mut at)) = (&ws.tool, ws.card.mirror_at) else { return };
+    let Tool::BodyMirror(t) = &ws.tool else { return };
     let (Some(was), Some(field)) = (&t.edit, t.field) else { return };
     let Some((id, params)) = t.request() else {
         say_once(ws, "Pick at least one".into());
@@ -2407,11 +2433,9 @@ fn mirror_done(ws: &mut Workspace, then: Option<MirrorField>) {
         say_once(ws, why);
         return;
     }
-    let holds = at.follow(ws);
+    let holds = mirror_follow(ws);
     mirror_roll_forward(ws);
-    if !holds {
-        return;
-    }
+    let Some(at) = holds else { return };
     if changes.is_empty() {
         if let Some(field) = then {
             mirror_open(ws, at.orig, MirrorOpen { field, tool: None, off: None });
@@ -2439,30 +2463,32 @@ fn mirror_go_on(ws: &mut Workspace) {
                     mirror_put(ws, at, open);
                 }
             }
-            // Taking the rollback back was canceled: the field is still open.
-            MirrorNext::Write { at, refused, .. } if at.holds(ws) => {
-                ws.history.open = Some(at.step);
-                if let Some(d) = ws.history.open_depth.as_mut() {
-                    d.0 = at.step;
-                }
-                mirror_put(ws, at, refused);
-            }
+            MirrorNext::Write { at, refused, .. } if at.holds(ws) => mirror_restore_canceled(ws, at, Some(refused)),
+            MirrorNext::Restore(at, open) if at.holds(ws) => mirror_restore_canceled(ws, at, open),
+            MirrorNext::Restore(..) => {}
             MirrorNext::Write { at, changes, refused, then } => mirror_write(ws, at.orig, changes, Some(refused), then),
             MirrorNext::Written(w) => mirror_written(ws, w),
         }
     }
 }
 
+/// Taking a rollback back was canceled: the field is still open. With its card closed the next frame tries again.
+fn mirror_restore_canceled(ws: &mut Workspace, at: step_picks::RolledBack, open: Option<MirrorOpen>) {
+    at.restore_canceled(ws);
+    match open.filter(|_| ws.history.open == Some(at.step)) {
+        Some(open) => mirror_put(ws, at, open),
+        None => ws.card.mirror_at = Some(at),
+    }
+}
+
 /// Puts the tool up for a field of the step the model was rolled back for.
 fn mirror_put(ws: &mut Workspace, at: step_picks::RolledBack, open: MirrorOpen) {
+    let step = at.step;
     ws.card.mirror_at = Some(at);
     let all = ws.session.all_steps();
     // Something else began while it rolled back: the next frame takes it back.
-    let Some(e) = all.get(at.step).and_then(|h| h.entries.first()).filter(|_| matches!(ws.tool, Tool::Idle)) else { return };
-    let mut t = open.tool.unwrap_or_else(|| {
-        let was = BodyMirrorTool::from_step(&ws.session, &e.params, &e.selection);
-        BodyMirrorTool { edit: Some(Box::new(was.clone())), ..was }
-    });
+    let Some(e) = all.get(step).and_then(|h| h.entries.first()).filter(|_| matches!(ws.tool, Tool::Idle)) else { return };
+    let mut t = open.tool.unwrap_or_else(|| BodyMirrorTool::from_step(&ws.session, &e.params, &e.selection));
     if let Some(pick) = open.off {
         t.let_go(pick);
     }
@@ -2496,7 +2522,7 @@ fn mirror_written(ws: &mut Workspace, w: MirrorWritten) {
     // A later step that worked until now and doesn't with the change.
     let broken = all.iter().zip(&w.failing).skip(w.step + 1).find(|(h, failed)| h.error.is_some() && !**failed);
     if let Some((h, _)) = broken.filter(|_| taken) {
-        ws.session.drop_last_step();
+        ws.session.take_back_last_step();
         say_once(ws, format!("{} would fail: {}", h.label, h.error.as_deref().unwrap_or_default()));
         taken = false;
     }
@@ -6159,6 +6185,228 @@ mod cut_tests {
         }
     }
 
+    /// The mirror with a fillet on its copy and a box after it, To Mirror being edited, with the breakpoint the user had
+    /// `held` steps after the mirror (None: there was none). Also the steps' names from before.
+    fn edited_with_later_steps(held: Option<usize>) -> (Workspace, usize, Pick, Vec<String>) {
+        let (mut ws, step, block) = with_a_fillet_on_the_copy();
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        if let Some(held) = held {
+            ws.session.execute("set_breakpoint", &json!({"before": step + held})).unwrap();
+        }
+        ws.open_history_step(step + usize::from(held == Some(0)));
+        frames(&mut ws);
+        let before = names(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        frames(&mut ws);
+        assert!(is_editing(&ws));
+        (ws, step, block, before)
+    }
+
+    fn names(ws: &Workspace) -> Vec<String> {
+        ws.session.all_steps().into_iter().map(|h| h.label).collect()
+    }
+
+    fn place(ws: &Workspace, name: &str) -> usize {
+        names(ws).iter().position(|n| n == name).unwrap()
+    }
+
+    #[test]
+    fn deleting_the_step_whose_field_is_edited_leaves_no_breakpoint_of_its_own() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let mirror = place(&ws, "Mirror 01");
+            crate::workspace::history::delete_step(&mut ws, mirror);
+            frames(&mut ws);
+            let want: Vec<_> = before.into_iter().filter(|n| n != "Mirror 01").collect();
+            assert_eq!(names(&ws), want, "{held:?}");
+            assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none(), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_step_deleted_keeps_the_field_open() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            for gone in ["Fillet 01", "Box 03"] {
+                for apply in [false, true] {
+                    let (mut ws, _, block, before) = edited_with_later_steps(held);
+                    let was = step_params(&ws, place(&ws, "Mirror 01"));
+                    let later = place(&ws, gone);
+                    crate::workspace::history::delete_step(&mut ws, later);
+                    frames(&mut ws);
+                    assert!(is_editing(&ws), "{held:?} {gone}");
+                    if gone == "Fillet 01" {
+                        without_the_block(&mut ws, block);
+                    }
+                    mirror_edit_end(&mut ws, apply);
+                    frames(&mut ws);
+                    let mut want: Vec<_> = before.iter().filter(|n| *n != gone).cloned().collect();
+                    // With nothing left after it a breakpoint holds nothing back.
+                    if want.last().is_some_and(|n| n == "Breakpoint") {
+                        want.pop();
+                    }
+                    assert_eq!(names(&ws), want, "{held:?} {gone}");
+                    let step = place(&ws, "Mirror 01");
+                    assert_eq!(ws.history.open, Some(step), "{held:?} {gone}");
+                    let changed = apply && gone == "Fillet 01";
+                    assert_eq!(step_params(&ws, step) != was, changed, "{held:?} {gone} {apply}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_step_moved_above_the_edited_one_keeps_the_field_open() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let (from, to) = (place(&ws, "Box 03"), place(&ws, "Breakpoint"));
+            ws.run("move_step", json!({"step": from, "before": to})).unwrap();
+            frames(&mut ws);
+            assert!(is_editing(&ws), "{held:?}");
+            ws.escape();
+            frames(&mut ws);
+            let mut want: Vec<_> = before.into_iter().filter(|n| n != "Box 03").collect();
+            if want.last().is_some_and(|n| n == "Breakpoint") {
+                want.pop();
+            }
+            // With the breakpoint right before the mirror it goes in before both.
+            let at = want.iter().position(|n| *n == if held == Some(0) { "Breakpoint" } else { "Mirror 01" }).unwrap();
+            want.insert(at, "Box 03".into());
+            assert_eq!(names(&ws), want, "{held:?}");
+            assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_renamed_while_editing_keeps_the_field_open() {
+        for name in ["Mirror 01", "Fillet 01"] {
+            let (mut ws, _, _, before) = edited_with_later_steps(Some(2));
+            let at = place(&ws, name);
+            ws.run("rename_step", json!({"step": at, "name": "Other"})).unwrap();
+            frames(&mut ws);
+            assert!(is_editing(&ws), "{name}");
+            ws.escape();
+            let want: Vec<_> = before.iter().map(|n| if n == name { "Other".to_string() } else { n.clone() }).collect();
+            assert_eq!(names(&ws), want);
+        }
+    }
+
+    #[test]
+    fn a_breakpoint_the_user_moves_while_editing_stays_there() {
+        for held in [None, Some(0), Some(2)] {
+            let (mut ws, step, _, before) = edited_with_later_steps(held);
+            ws.run("set_breakpoint", json!({"before": step + 1})).unwrap();
+            frames(&mut ws);
+            assert!(!is_editing(&ws), "{held:?}");
+            let mut want: Vec<_> = before.iter().filter(|n| *n != "Breakpoint").cloned().collect();
+            want.insert(step + 1, "Breakpoint".into());
+            assert_eq!(names(&ws), want, "{held:?}");
+            // Or takes away.
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let at = place(&ws, "Breakpoint");
+            crate::workspace::history::delete_step(&mut ws, at);
+            frames(&mut ws);
+            assert!(!is_editing(&ws), "{held:?}");
+            assert_eq!(names(&ws), before.into_iter().filter(|n| n != "Breakpoint").collect::<Vec<_>>(), "{held:?}");
+        }
+    }
+
+    /// An earlier sketch opened from History while a field is edited: the model is whole again once the sketch is left.
+    #[test]
+    fn a_sketch_opened_while_editing_leaves_no_breakpoint() {
+        for last in [true, false] {
+            let (mut s, _, block, _) = plate_and_block(hole());
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("line", &json!({"a": [2, -30], "b": [2, 30]})).unwrap();
+            s.execute("exit_sketching", &json!({})).unwrap();
+            if !last {
+                s.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+            }
+            let (mut ws, _) = opened_mirror(s, json!({"items": [block.0], "plane": {"world": "yz"}}));
+            let before = names(&ws);
+            click_row_link(&mut ws, MirrorField::Items);
+            let sketch = place(&ws, "Sketch 01");
+            ws.edit_sketch_step(sketch);
+            frames(&mut ws);
+            assert!(!is_editing(&ws) && ws.session.active_sketch.is_some(), "{last}");
+            ws.run("exit_sketching", json!({})).unwrap();
+            frames(&mut ws);
+            assert_eq!(names(&ws), before, "{last}");
+        }
+    }
+
+    /// A box made after everything and undone, so Redo brings it back; the step's card open.
+    fn with_redo(ws: &mut Workspace, step: usize) {
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        ws.session.execute("undo", &json!({})).unwrap();
+        ws.session.selection.clear();
+        ws.open_history_step(step);
+        frames(ws);
+        assert!(ws.session.can_redo());
+    }
+
+    #[test]
+    fn redo_is_still_there_after_an_edit_that_changes_nothing() {
+        let escape: fn(&mut Workspace, Pick) = |ws, block| {
+            click_row_link(ws, MirrorField::Items);
+            without_the_block(ws, block);
+            ws.escape();
+        };
+        let unchanged: fn(&mut Workspace, Pick) = |ws, _| {
+            click_row_link(ws, MirrorField::Items);
+            click_row_link(ws, MirrorField::Plane);
+            click_row_link(ws, MirrorField::Plane);
+        };
+        // The fillet can't do without the copy.
+        let refused: fn(&mut Workspace, Pick) = |ws, block| {
+            click_row_link(ws, MirrorField::Items);
+            without_the_block(ws, block);
+            click_row_link(ws, MirrorField::Items);
+            assert!(is_editing(ws));
+            ws.escape();
+        };
+        let refused_chip: fn(&mut Workspace, Pick) = |ws, _| {
+            click_text(ws, "×", 1);
+            assert!(is_editing(ws));
+            ws.escape();
+        };
+        for (way, leave) in [("Esc", escape), ("Done", unchanged), ("refused Done", refused), ("refused ×", refused_chip)] {
+            let (mut ws, step, block) = with_a_fillet_on_the_copy();
+            with_redo(&mut ws, step);
+            let before = as_it_is(&ws);
+            leave(&mut ws, block);
+            frames(&mut ws);
+            assert_eq!(as_it_is(&ws), before, "{way}");
+            assert!(ws.session.can_redo(), "{way}");
+            ws.run("redo", json!({})).unwrap();
+            assert_eq!(ws.session.doc.bodies.len(), before.1.len() + 1, "{way}: the box again");
+            assert!(!ws.session.can_redo(), "{way}");
+        }
+        // A change made ends it, as any does.
+        let (mut ws, step, block, _) = mirror_step(true);
+        with_redo(&mut ws, step);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert!(!ws.session.can_redo());
+    }
+
+    /// A step that names a body the model no longer has: Escape leaves it, a Done takes the body out of it.
+    #[test]
+    fn a_done_takes_lost_picks_out_of_the_step() {
+        let (mut ws, step) = old_mirror_step();
+        let block = step_params(&ws, step)["items"][0].clone();
+        ws.session.doc.history[step].entries[0].params["items"] = json!([block, 999]);
+        let before = as_it_is(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1);
+        ws.escape();
+        assert_eq!(as_it_is(&ws), before);
+        click_row_link(&mut ws, MirrorField::Items);
+        click_row_link(&mut ws, MirrorField::Items);
+        let p = step_params(&ws, step);
+        assert_eq!((&p["items"], &p["origin"]), (&json!([block]), &json!([5, 0, 0])));
+    }
+
     #[test]
     fn another_tool_started_while_editing_finds_the_model_restored() {
         let (mut ws, _, _, _) = mirror_step(true);
@@ -6255,6 +6503,40 @@ mod cut_tests {
         settle(&mut ws);
         assert_eq!(step_params(&ws, step)["faces"], json!([]));
         assert_eq!((ws.session.undo_depth(), ws.history.open), (before.2 + 1, Some(step)));
+    }
+
+    /// Something done meanwhile, so leaving the field rebuilds the History, in the background; that is canceled. The field
+    /// is open again, or with its card closed the History is rebuilt after all: no breakpoint is left behind.
+    #[test]
+    fn a_canceled_way_out_of_a_field_leaves_no_breakpoint_behind() {
+        for closed in [false, true] {
+            let (mut ws, _, block, before) = edited_with_later_steps(Some(2));
+            without_the_block(&mut ws, block);
+            ws.run("primitive", json!({"kind": "box", "at": [0, 90, 0], "length": 5, "width": 5, "height": 5, "result": "new"})).unwrap();
+            frames(&mut ws);
+            ws.heavy_wait = std::time::Duration::ZERO;
+            if closed {
+                ws.history.open = None;
+                mirror_tend(&mut ws);
+            } else {
+                ws.escape();
+            }
+            assert!(ws.working.is_some());
+            ws.cancel_working();
+            if !closed {
+                frames(&mut ws);
+                assert_eq!(mirroring(&mut ws).picks.len(), 1, "the field again, as it was");
+                assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")));
+                ws.heavy_wait = crate::workspace::working::WAIT_INLINE;
+                ws.escape();
+            }
+            ws.heavy_wait = crate::workspace::working::WAIT_INLINE;
+            frames(&mut ws);
+            let mut want = before.clone();
+            want.insert(want.iter().position(|n| n == "Mirror 01").unwrap(), "Box 03".into());
+            assert_eq!(names(&ws), want);
+            assert!(matches!(ws.tool, Tool::Idle));
+        }
     }
 
     /// Another refusal takes the place of the one in the red bar at once; only the passing message waits.

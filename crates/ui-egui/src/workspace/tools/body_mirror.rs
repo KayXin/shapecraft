@@ -168,13 +168,13 @@ impl BodyMirrorTool {
         }
     }
 
-    /// A saved step's bodies and faces, plane and Keep Original, as far as the model has them. `s`: the model from before
-    /// the step; `selection`: what was selected when it ran.
+    /// A saved step's bodies and faces, plane and Keep Original, as far as the model has them, to edit it. `s`: the model
+    /// from before the step; `selection`: what was selected when it ran.
     pub fn from_step(s: &Session, params: &Value, selection: &[Pick]) -> Self {
         let picks = step_picks::turned(params, selection);
-        let picks = picks.into_iter().filter(|p| !matches!(p, Pick::Edge { .. }));
-        Self {
-            picks: picks.filter_map(|p| Some((p, super::badge_spot(s, p)?))).collect(),
+        let named: Vec<Pick> = picks.into_iter().filter(|p| !matches!(p, Pick::Edge { .. })).collect();
+        let t = Self {
+            picks: named.iter().filter_map(|p| Some((*p, super::badge_spot(s, *p)?))).collect(),
             plane: MirrorPlane::of_params(params).and_then(|p| Some((p, p.spot(s)?))),
             keep: params.get("copy").and_then(Value::as_bool).unwrap_or(true),
             hovered: None,
@@ -184,7 +184,10 @@ impl BodyMirrorTool {
             from_badge: false,
             refused: None,
             edit: None,
-        }
+        };
+        // The step as it is names those the model has lost too: a Done takes them out.
+        let was = Self { picks: named.into_iter().map(|p| (p, DVec3::ZERO)).collect(), ..t.clone() };
+        Self { edit: Some(Box::new(was)), ..t }
     }
 
     /// The parameters that make a step that is `was` what this is. Only what differs is in them, so anything else in the
