@@ -338,9 +338,14 @@ impl Workspace {
         }
         let made = if self.is_live() { self.session.preview_amend(id, &params) } else { self.session.preview(id, &params) };
         let preview = Preview::new(key, self.now, made);
-        // Picks that can't be mirrored stay, and why is said once.
-        if let (Tool::BodyMirror(_), Some(e)) = (&self.tool, &preview.error) {
-            self.toast(e.clone());
+        // Picks that can't be mirrored stay, and why is said once, until a preview works again.
+        if let Tool::BodyMirror(t) = &mut self.tool
+            && t.refused != preview.error
+        {
+            t.refused.clone_from(&preview.error);
+            if let Some(e) = &preview.error {
+                self.toast(e.clone());
+            }
         }
         self.preview = Some(preview);
     }

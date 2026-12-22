@@ -577,7 +577,7 @@ impl Workspace {
     /// Double-clicks, as observed (413–419): on a body's face or edge the whole body is selected (Move/Rotate comes
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
-    fn double_click(&mut self, c: Pos2) -> bool {
+    pub(super) fn double_click(&mut self, c: Pos2) -> bool {
         // A step's picks being picked again: its first click was the pick.
         if self.pick_edit.is_some() {
             return true;
@@ -649,6 +649,10 @@ impl Workspace {
                 self.tool = Tool::RotateAxis(t);
                 self.preview = None;
             }
+            return true;
+        }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.double_click_mirror(c);
             return true;
         }
         // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
@@ -723,13 +727,16 @@ impl Workspace {
         }
     }
 
-    /// Whether nothing is under `c`: no model, origin square, world axis, plane square or Subtract role badge.
+    /// Whether nothing is under `c`: no model, origin square, world axis, plane square, Subtract role badge, or badge or
+    /// copy of 3D Mirror.
     pub(super) fn empty_canvas_at(&self, c: Pos2) -> bool {
         self.pick_at(c).is_none()
             && self.tile_under(c).is_none()
             && self.world_axis_under(c).is_none()
             && self.mirror_tile_under(c).is_none()
             && self.subtract_badge_at(c).is_none()
+            && self.mirror_badge_at(c).is_none()
+            && !self.on_mirrored_copy(c)
     }
 
     /// The body whose Subtract role badge (at the middle of its box) is under `c`.

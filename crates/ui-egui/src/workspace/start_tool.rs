@@ -820,6 +820,10 @@ impl Workspace {
             t.take_selection(&self.session);
             return;
         }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.mirror_selected_bodies();
+            return;
+        }
         if self.predicted {
             self.end_model_tool();
         }

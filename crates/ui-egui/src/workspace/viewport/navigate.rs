@@ -4,7 +4,7 @@ use egui::Ui;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AxisPick, Tool};
+use crate::workspace::tools::{AxisPick, MirrorPlane, Tool};
 
 impl Workspace {
     pub(super) fn navigate(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -260,7 +260,10 @@ impl Workspace {
                     t.hovered = tile;
                 }
                 self.hover = if tile.is_none() {
-                    self.pick_at(c).map(|(p, _)| p).filter(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }))
+                    let s = &self.session;
+                    self.pick_at(c)
+                        .map(|(p, _)| p)
+                        .filter(|p| matches!(p, Pick::Body { .. } | Pick::Face { .. }) || MirrorPlane::of(s, *p).is_some())
                 } else {
                     None
                 };

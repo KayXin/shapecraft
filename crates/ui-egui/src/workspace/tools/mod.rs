@@ -16,7 +16,7 @@ mod body_mirror;
 mod commit;
 mod setup;
 
-pub use body_mirror::{BodyMirrorTool, MirrorPlane};
+pub use body_mirror::{BodyMirrorTool, MirrorField, MirrorHit, MirrorPlane};
 pub(crate) use setup::{first_scale_handle, on_curve, picked_faces};
 use setup::{selected_items_bounds, v3, with_items};
 

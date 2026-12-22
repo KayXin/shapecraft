@@ -2,57 +2,86 @@
 
 use egui::Pos2;
 use glam::DVec3;
-use shapecraft_doc::{Pick, SketchEntity};
+use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{MirrorPlane, Tool};
+use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, Tool, badge_spot};
 
 impl Workspace {
-    /// A click while 3D Mirror runs: an origin square, a construction plane, a straight sketch line or a flat face is
-    /// the plane, in place of any other; with nothing to mirror yet, a face picks its body.
+    /// 3D Mirror's badges on screen, one per pick and then the plane's (None), each where its pick was clicked.
+    pub(in crate::workspace) fn mirror_badges(&self) -> Vec<(Option<Pick>, Pos2)> {
+        let Tool::BodyMirror(t) = &self.tool else { return Vec::new() };
+        let picks = t.picks.iter().map(|(p, at)| (Some(*p), *at));
+        picks.chain(t.plane.map(|(_, at)| (None, at))).filter_map(|(p, at)| Some((p, self.to_screen(at)?))).collect()
+    }
+
+    /// The badge under `c`, the nearest where they overlap.
+    pub(super) fn mirror_badge_at(&self, c: Pos2) -> Option<Option<Pick>> {
+        let near = self.mirror_badges().into_iter().map(|(p, at)| (p, at.distance(c))).filter(|(_, d)| *d <= 18.0);
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(p, _)| p)
+    }
+
+    /// What a click at `c` finds under the badges: an origin square, then the model from before the mirror.
+    fn mirror_hit(&self, c: Pos2) -> Option<(MirrorHit, DVec3)> {
+        if let Some(i) = self.mirror_tile_under(c) {
+            let (o, d) = self.camera.ray(self.local(c), self.size());
+            let at = self.plane_tiles().get(i)?.0.intersect_ray(o, d)?;
+            return Some((MirrorHit::World(i), at));
+        }
+        self.pick_at(c).map(|(p, at)| (MirrorHit::Pick(p), at))
+    }
+
+    /// A click while 3D Mirror runs: a badge lets go of its pick before anything under it is picked.
     pub(super) fn click_mirror(&mut self, c: Pos2) {
         let Tool::BodyMirror(t) = &self.tool else { return };
-        let before = t.request();
-        let plane = if let Some(i) = self.mirror_tile_under(c) {
-            let middle = self.plane_tiles().get(i).map(|(_, tile)| tile.corners.iter().sum::<DVec3>() / 4.0);
-            Some((MirrorPlane::World(i), middle.unwrap_or(DVec3::ZERO)))
-        } else {
-            match self.pick_at(c) {
-                Some((Pick::Face { body, .. }, at)) if t.picks.is_empty() => {
-                    if let Tool::BodyMirror(t) = &mut self.tool {
-                        t.picks.push((Pick::Body { body }, at));
-                        self.session.selection = t.selection();
-                    }
-                    None
-                }
-                Some((Pick::Face { body, face }, at)) => self
-                    .session
-                    .doc
-                    .body(body)
-                    .and_then(|b| self.session.kernel.face_plane(&b.shape, face).ok().flatten())
-                    .map(|_| (MirrorPlane::Face { body, face }, at)),
-                Some((Pick::Plane { plane }, at)) => Some((MirrorPlane::Plane(plane), at)),
-                Some((Pick::SketchEntity { sketch, entity }, at)) => {
-                    self.session.doc.sketch(sketch).and_then(|sk| match sk.entities.get(entity as usize) {
-                        Some(SketchEntity::Line { a, b }) => {
-                            let (origin, end) = (sk.plane.to_world(*a), sk.plane.to_world(*b));
-                            let normal = sk.plane.normal().cross(end - origin).try_normalize()?;
-                            Some((MirrorPlane::Line { sketch, entity, origin, normal }, at))
-                        }
-                        _ => None,
-                    })
-                }
-                _ => None,
-            }
-        };
-        let Tool::BodyMirror(t) = &mut self.tool else { return };
-        if plane.is_some() {
-            t.plane = plane;
+        let mut t = t.clone();
+        let badge = self.mirror_badge_at(c);
+        t.from_badge = badge.is_some();
+        if let Some(pick) = badge {
+            t.let_go(pick);
+        } else if let Some((hit, at)) = self.mirror_hit(c) {
+            t.click(&self.session, hit, at);
         }
-        // A click that changes nothing keeps the preview, and a refusal already said.
-        if t.request() != before {
+        self.set_mirror(t);
+    }
+
+    /// The second click of a double-click: the whole body under it joins. The badge its first click made is no bar.
+    pub(super) fn double_click_mirror(&mut self, c: Pos2) {
+        let Tool::BodyMirror(t) = &self.tool else { return };
+        if t.from_badge {
+            return;
+        }
+        let mut t = t.clone();
+        match self.mirror_hit(c) {
+            Some((MirrorHit::Pick(Pick::Face { body, face }), at)) => t.double_click(body, face, at),
+            Some((MirrorHit::Pick(Pick::Body { body }), at)) if t.field != Some(MirrorField::Plane) => t.take_body(body, at),
+            _ => return,
+        }
+        self.set_mirror(t);
+    }
+
+    /// The bodies selected (in Items, say) join what is mirrored; the selection is then all of it.
+    pub(in crate::workspace) fn mirror_selected_bodies(&mut self) {
+        let Tool::BodyMirror(t) = &self.tool else { return };
+        let mut t = t.clone();
+        for &p in &self.session.selection {
+            if let Pick::Body { body } = p
+                && let Some(at) = badge_spot(&self.session, p)
+            {
+                t.take_body(body, at);
+            }
+        }
+        self.set_mirror(t);
+    }
+
+    fn set_mirror(&mut self, t: BodyMirrorTool) {
+        let Tool::BodyMirror(old) = &self.tool else { return };
+        // A click that changes nothing keeps the preview.
+        if t.request() != old.request() {
             self.preview = None;
         }
+        self.session.selection = t.selection();
+        self.tool = Tool::BodyMirror(t);
     }
 }
 
@@ -67,7 +96,7 @@ mod tests {
     use shapecraft_doc::Pick;
 
     use crate::workspace::toolbar::UiAction;
-    use crate::workspace::tools::{BodyMirrorTool, MirrorPlane, Tool};
+    use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorPlane, Tool};
     use crate::workspace::{ToolKind, Workspace};
 
     fn draw(ws: &mut Workspace) {
@@ -124,10 +153,13 @@ mod tests {
         ws.click_at(ws.to_screen(p).unwrap(), false);
     }
 
+    fn empty(ws: &Workspace) -> Pos2 {
+        let mut spots = (0..14).flat_map(|x| (0..9).map(move |y| pos2(x as f32 * 100.0 + 50.0, y as f32 * 100.0 + 50.0)));
+        spots.find(|c| ws.empty_canvas_at(*c)).unwrap()
+    }
+
     fn click_empty(ws: &mut Workspace) {
-        let spots = (0..14).flat_map(|x| (0..9).map(move |y| pos2(x as f32 * 100.0 + 50.0, y as f32 * 100.0 + 50.0)));
-        let c = spots.into_iter().find(|c| ws.empty_canvas_at(*c)).unwrap();
-        ws.click_at(c, false);
+        ws.click_at(empty(ws), false);
     }
 
     fn steps(ws: &Workspace) -> Vec<String> {
@@ -210,8 +242,8 @@ mod tests {
         assert_eq!(ws.toasts.len(), 1);
         let edge = ws.to_screen(DVec3::new(15.0, 5.0, 5.0)).unwrap();
         assert!(matches!(ws.pick_at(edge), Some((Pick::Edge { .. }, _))));
-        for c in [edge, ws.mirror_tile_spot(0).unwrap(), edge] {
-            ws.click_at(c, false);
+        for _ in 0..2 {
+            ws.click_at(edge, false);
             draw(&mut ws);
             assert!(ws.preview_failed());
         }
@@ -246,7 +278,7 @@ mod tests {
 
     #[test]
     fn deleting_the_plane_lets_go_of_it() {
-        let mut ws = ready(&[("offset_plane", json!({ "plane": "yz", "distance": -30 }))]);
+        let mut ws = ready(&[("offset_plane", json!({ "from": "yz", "distance": -30 }))]);
         let (body, plane) = (block(&ws), ws.session.doc.planes[0].id);
         ws.session.selection = vec![body];
         ws.start_tool(ToolKind::Mirror);
@@ -305,38 +337,306 @@ mod tests {
         assert!(matches!(&ws.tool, Tool::Mirror(t) if t.split), "{:?}", ws.tool);
     }
 
-    /// The first face clicked picks its body; squares, flat faces, straight sketch lines and planes are the plane, and
-    /// none of them makes the step.
+    /// A face, then a square, a face, a sketch line and a construction plane, each the plane in turn; none of them makes
+    /// the step.
     #[test]
-    fn clicks_pick_a_body_then_the_plane() {
+    fn clicks_pick_a_face_then_the_plane() {
         let mut ws = ready(&[
-            ("offset_plane", json!({ "plane": "yz", "distance": -30 })),
+            ("offset_plane", json!({ "from": "yz", "distance": -30 })),
             ("sketch", json!({ "plane": "xy" })),
             ("line", json!({ "a": [30, 0], "b": [30, 20] })),
         ]);
         ws.start_tool(ToolKind::Mirror);
-        let top = DVec3::new(10.0, 10.0, 10.0);
-        click(&mut ws, top);
-        let body = block(&ws);
+        click(&mut ws, TOP);
+        let top = face_at(&ws, TOP);
         let t = mirror(&mut ws);
-        assert_eq!((t.selection(), t.plane), (vec![body], None));
-        assert_eq!(ws.session.selection, [body]);
+        assert_eq!((t.selection(), t.plane), (vec![top], None));
+        assert_eq!(ws.session.selection, [top]);
 
-        ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
-        assert_eq!(mirror(&mut ws).plane.map(|p| p.0), Some(MirrorPlane::World(0)));
-        click(&mut ws, top);
-        assert!(matches!(mirror(&mut ws).plane, Some((MirrorPlane::Face { .. }, at)) if at.distance(top) < 0.1));
+        let square = ws.mirror_tile_spot(0).unwrap();
+        ws.click_at(square, false);
+        assert_eq!(plane(&mut ws), Some(MirrorPlane::World(0)));
+        assert!(ws.mirror_badges()[1].1.distance(square) < 0.1, "its badge is where it was clicked");
+        let lit: Vec<bool> = ws.plane_tiles().iter().map(|(_, tile)| tile.picked.is_some()).collect();
+        assert_eq!(lit, [true, false, false]);
+        ws.click_at(square, false);
+        let front = face_at(&ws, FRONT);
+        click(&mut ws, FRONT);
+        assert!(matches!((plane(&mut ws), front), (Some(MirrorPlane::Face { face, .. }), Pick::Face { face: f, .. }) if face == f));
         click(&mut ws, DVec3::new(30.0, 10.0, 0.0));
-        let line = mirror(&mut ws).plane.map(|p| p.0);
+        let line = plane(&mut ws);
         assert!(
             matches!(line, Some(MirrorPlane::Line { origin, normal, .. }) if origin == DVec3::X * 30.0 && normal.x.abs() == 1.0),
             "{line:?}"
         );
-        let plane = &ws.session.doc.planes[0];
-        let (id, middle) = (plane.id, plane.plane.origin);
+        let made = &ws.session.doc.planes[0];
+        let (id, middle) = (made.id, made.plane.origin);
         click(&mut ws, middle);
-        assert_eq!(mirror(&mut ws).plane.map(|p| p.0), Some(MirrorPlane::Plane(id)));
-        assert_eq!(mirror(&mut ws).selection(), [body]);
+        assert_eq!(plane(&mut ws), Some(MirrorPlane::Plane(id)));
+        assert_eq!(mirror(&mut ws).selection(), [top]);
         assert_eq!(ws.session.doc.bodies.len(), 1);
+    }
+
+    /// Points on the block's top and front faces.
+    const TOP: DVec3 = DVec3::new(10.0, 10.0, 10.0);
+    const FRONT: DVec3 = DVec3::new(10.0, 5.0, 5.0);
+
+    fn face_at(ws: &Workspace, p: DVec3) -> Pick {
+        let hit = ws.pick_at(ws.to_screen(p).unwrap()).unwrap().0;
+        assert!(matches!(hit, Pick::Face { .. }), "{hit:?}");
+        hit
+    }
+
+    fn plane(ws: &mut Workspace) -> Option<MirrorPlane> {
+        mirror(ws).plane.map(|p| p.0)
+    }
+
+    fn double(ws: &mut Workspace, p: DVec3) {
+        click(ws, p);
+        draw(ws);
+        assert!(ws.double_click(ws.to_screen(p).unwrap()), "the second click is taken");
+    }
+
+    /// A second block, over x 25 to 35.
+    fn second() -> [(&'static str, Value); 3] {
+        [
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [25, 5], "opposite": [35, 15] })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 10 })),
+        ]
+    }
+
+    #[test]
+    fn a_double_click_takes_the_body_and_not_the_plane() {
+        let mut ws = ready(&second());
+        let bodies: Vec<Pick> = ws.session.doc.bodies.iter().map(|b| Pick::Body { body: b.id }).collect();
+        ws.start_tool(ToolKind::Mirror);
+        double(&mut ws, TOP);
+        assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (vec![bodies[0]], None));
+        double(&mut ws, TOP + DVec3::X * 20.0);
+        assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (bodies.clone(), None));
+        assert_eq!(ws.session.selection, bodies);
+        // Picking the plane, it counts as one click.
+        mirror(&mut ws).field = Some(MirrorField::Plane);
+        let front = face_at(&ws, FRONT);
+        double(&mut ws, FRONT);
+        assert!(matches!((plane(&mut ws), front), (Some(MirrorPlane::Face { face, .. }), Pick::Face { face: f, .. }) if face == f));
+        assert_eq!(mirror(&mut ws).selection(), bodies);
+    }
+
+    #[test]
+    fn a_double_click_on_a_square_or_an_edge_is_one_click() {
+        let mut ws = ready(&[]);
+        ws.start_tool(ToolKind::Mirror);
+        let square = ws.mirror_tile_spot(0).unwrap();
+        ws.click_at(square, false);
+        assert!(ws.double_click(square));
+        let t = mirror(&mut ws);
+        assert_eq!((t.selection(), t.plane.map(|p| p.0)), (vec![], Some(MirrorPlane::World(0))));
+        double(&mut ws, DVec3::new(15.0, 5.0, 5.0));
+        assert_eq!(mirror(&mut ws).selection(), []);
+    }
+
+    #[test]
+    fn a_badge_lets_go_of_its_pick_only() {
+        let mut ws = ready(&[]);
+        let faces = [face_at(&ws, TOP), face_at(&ws, FRONT)];
+        ws.session.selection = faces.to_vec();
+        ws.start_tool(ToolKind::Mirror);
+        ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
+        let badges = ws.mirror_badges();
+        assert_eq!(badges.iter().map(|b| b.0).collect::<Vec<_>>(), [Some(faces[0]), Some(faces[1]), None]);
+        let left = [(vec![faces[1]], Some(MirrorPlane::World(0))), (vec![faces[0]], Some(MirrorPlane::World(0))), (faces.to_vec(), None)];
+        for ((_, at), want) in badges.into_iter().zip(left) {
+            let before = mirror(&mut ws).clone();
+            // Within 18 px of its middle.
+            ws.click_at(at + vec2(0.0, 17.0), false);
+            assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), want);
+            assert_eq!(ws.session.selection, want.0);
+            *mirror(&mut ws) = before;
+        }
+    }
+
+    /// The view turned so that a pick's badge is over nothing: a click on it isn't an empty click.
+    #[test]
+    fn a_badge_over_empty_canvas_still_lets_go() {
+        let mut ws = mirroring(block);
+        let c = empty(&ws);
+        let (o, d) = ws.camera.ray(ws.local(c), ws.size());
+        mirror(&mut ws).picks[0].1 = o + d * 50.0;
+        ws.click_at(c, false);
+        assert_eq!((mirror(&mut ws).selection(), steps(&ws).len()), (vec![], 2));
+    }
+
+    #[test]
+    fn a_double_click_never_lets_go_through_a_badge() {
+        let mut ws = ready(&[]);
+        let body = block(&ws);
+        ws.start_tool(ToolKind::Mirror);
+        double(&mut ws, TOP);
+        assert_eq!(mirror(&mut ws).selection(), [body], "through the badge its first click made");
+        assert_eq!(ws.mirror_badges()[0].0, Some(body));
+        // On a badge it is one click: that pick only, and nothing under it.
+        double(&mut ws, TOP);
+        assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (vec![], None));
+        double(&mut ws, TOP);
+        assert_eq!(mirror(&mut ws).selection(), [body]);
+    }
+
+    #[test]
+    fn a_body_picked_in_items_joins() {
+        let mut ws = ready(&second());
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        let top = face_at(&ws, TOP);
+        ws.start_tool(ToolKind::Mirror);
+        click(&mut ws, TOP);
+        ws.session.selection = vec![Pick::Body { body: b }];
+        ws.repredict();
+        assert_eq!(mirror(&mut ws).selection(), [top, Pick::Body { body: b }]);
+        assert_eq!(ws.session.selection, [top, Pick::Body { body: b }]);
+        ws.run("select", json!({ "picks": [Pick::Body { body: a }] })).unwrap();
+        assert_eq!(mirror(&mut ws).selection(), [Pick::Body { body: b }, Pick::Body { body: a }], "its face leaves");
+        // Nothing picked there changes nothing.
+        ws.run("select", json!({ "picks": [] })).unwrap();
+        assert_eq!(ws.session.selection, [Pick::Body { body: b }, Pick::Body { body: a }]);
+    }
+
+    /// A block 60 by 20 with a hole at x 15, and across x 30: the copy of the hole shows at x 45.
+    #[test]
+    fn clicks_land_on_the_original_while_the_copy_shows() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in [
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [0, 0], "opposite": [60, 20] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 5 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("circle", json!({ "center": [15, 10], "radius": 6 })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 5, "result": "subtract" })),
+            ("offset_plane", json!({ "from": "yz", "distance": 30, "size": 10 })),
+        ] {
+            ws.session.execute(id, &params).unwrap();
+        }
+        ws.session.active_sketch = None;
+        ws.session.selection.clear();
+        for k in 0..ws.session.doc.sketches.len() {
+            ws.session.doc.sketches[k].visible = false;
+        }
+        draw(&mut ws);
+        let made = ws.session.doc.planes[0].id;
+        // The far side of each hole's wall, seen through its opening.
+        let (_, d) = ws.camera.ray(ws.local(pos2(700.0, 450.0)), ws.size());
+        let away = DVec3::new(d.x, d.y, 0.0).normalize() * 6.0;
+        let wall_of = |x: f64| DVec3::new(x, 10.0, 4.0) + away;
+        let wall = face_at(&ws, wall_of(15.0));
+        ws.start_tool(ToolKind::Mirror);
+        click(&mut ws, wall_of(15.0));
+        mirror(&mut ws).plane = Some((MirrorPlane::Plane(made), DVec3::ZERO));
+        draw(&mut ws);
+        assert!(ws.has_live_preview() && ws.done_ready(), "{:?}", ws.preview.as_ref().map(|p| &p.error));
+        // Clear of the wall's own badge.
+        mirror(&mut ws).picks[0].1 = DVec3::Z * 500.0;
+        assert_eq!(face_at(&ws, wall_of(15.0)), wall);
+        click(&mut ws, wall_of(15.0));
+        assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (vec![], Some(MirrorPlane::Plane(made))));
+    }
+
+    #[test]
+    fn a_click_on_the_copy_does_nothing() {
+        let mut ws = mirroring(block);
+        let picked = block(&ws);
+        let copy = ws.to_screen(DVec3::new(-12.0, 5.0, 3.0)).unwrap();
+        let shown = ws.preview.take();
+        assert!(ws.empty_canvas_at(copy), "only the copy is there");
+        ws.preview = shown;
+        ws.click_at(copy, false);
+        assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (vec![picked], Some(MirrorPlane::World(0))));
+        assert_eq!(steps(&ws).len(), 2);
+        assert!(ws.has_live_preview());
+    }
+
+    #[test]
+    fn with_picking_kept_to_bodies_a_click_takes_the_body() {
+        let mut ws = ready(&[]);
+        let body = block(&ws);
+        ws.pick_filter = "bodies";
+        ws.start_tool(ToolKind::Mirror);
+        click(&mut ws, TOP);
+        assert_eq!(mirror(&mut ws).selection(), [body]);
+        click(&mut ws, FRONT);
+        assert_eq!(mirror(&mut ws).selection(), []);
+        for _ in 0..2 {
+            double(&mut ws, FRONT);
+            assert_eq!(mirror(&mut ws).selection(), [body]);
+            mirror(&mut ws).picks[0].1 = DVec3::Z * 500.0;
+        }
+    }
+
+    #[test]
+    fn a_straight_sketch_line_lights_up_under_the_pointer() {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("line", json!({ "a": [30, 0], "b": [30, 20] })),
+            ("arc", json!({ "a": [40, 0], "mid": [50, 10], "b": [40, 20] })),
+        ]);
+        let sketch = ws.session.doc.sketches[1].id;
+        ws.start_tool(ToolKind::Mirror);
+        for (p, want) in
+            [(DVec3::new(30.0, 10.0, 0.0), Some(Pick::SketchEntity { sketch, entity: 0 })), (DVec3::new(50.0, 10.0, 0.0), None)]
+        {
+            ws.cursor = ws.to_screen(p);
+            assert!(matches!(ws.pick_at(ws.cursor.unwrap()), Some((Pick::SketchEntity { .. }, _))));
+            ws.update_hover();
+            assert_eq!(ws.hover, want);
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_not_said_again_when_the_model_changes() {
+        let mut ws = ready(&second());
+        let (first, other) = (wall(&ws), ws.session.doc.bodies[1].id);
+        ws.session.selection = vec![first];
+        ws.start_tool(ToolKind::Mirror);
+        mirror(&mut ws).plane = Some((MirrorPlane::World(0), DVec3::ZERO));
+        draw(&mut ws);
+        assert_eq!(ws.toasts.len(), 1);
+        ws.run("show_hide", json!({ "items": [other.0] })).unwrap();
+        draw(&mut ws);
+        assert!(ws.preview_failed());
+        assert_eq!(ws.toasts.len(), 1, "still the same refusal");
+        // It worked in between: said again.
+        mirror(&mut ws).picks[0].0 = block(&ws);
+        ws.preview = None;
+        draw(&mut ws);
+        assert!(ws.has_live_preview());
+        let said = ws.toasts.len();
+        mirror(&mut ws).picks[0].0 = first;
+        ws.preview = None;
+        draw(&mut ws);
+        assert!(ws.preview_failed());
+        assert_eq!(ws.toasts.len(), said + 1);
+    }
+
+    #[test]
+    fn started_with_a_plane_the_body_comes_next() {
+        let mut ws = ready(&[("offset_plane", json!({ "from": "yz", "distance": -30 }))]);
+        let made = ws.session.doc.planes[0].id;
+        ws.session.selection = vec![Pick::Plane { plane: made }];
+        ws.start_tool(ToolKind::Mirror);
+        assert_eq!(plane(&mut ws), Some(MirrorPlane::Plane(made)));
+        double(&mut ws, TOP);
+        draw(&mut ws);
+        assert_eq!(plane(&mut ws), Some(MirrorPlane::Plane(made)));
+        assert_eq!((ws.shown_doc().bodies.len(), ws.session.doc.bodies.len()), (2, 1));
+        assert!(ws.done_ready());
+    }
+
+    #[test]
+    fn in_a_sketch_a_plane_alone_waits_for_a_pick() {
+        let mut ws = ready(&[("offset_plane", json!({ "from": "yz", "distance": -30 }))]);
+        ws.session.active_sketch = Some(ws.session.doc.sketches[0].id);
+        ws.session.selection = vec![Pick::Plane { plane: ws.session.doc.planes[0].id }];
+        ws.start_tool(ToolKind::Mirror);
+        assert!(matches!(ws.tool, Tool::Await { kind: ToolKind::Mirror, .. }), "{:?}", ws.tool);
     }
 }
