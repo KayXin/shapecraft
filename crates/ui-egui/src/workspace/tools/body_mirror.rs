@@ -77,10 +77,12 @@ pub struct BodyMirrorTool {
     pub revision: u64,
     /// The half clicks pick for; None: either.
     pub field: Option<MirrorField>,
+    /// The plane from before the last click, with where its badge sat.
+    pub plane_before: Option<(MirrorPlane, DVec3)>,
     /// The last click let go through a badge: a double-click it starts does nothing more.
     pub from_badge: bool,
-    /// The refusal last shown, until a preview works again.
-    pub refused: Option<String>,
+    /// The refusal last shown and the preview it was for, until a half is let go or a preview works again.
+    pub refused: Option<(String, String)>,
 }
 
 impl BodyMirrorTool {
@@ -98,7 +100,17 @@ impl BodyMirrorTool {
             [Pick::Plane { plane }] => s.doc.plane(plane).map(|p| (MirrorPlane::Plane(plane), p.plane.origin)),
             _ => None,
         };
-        Self { picks, plane, keep: true, hovered: None, revision: s.content_revision, field: None, from_badge: false, refused: None }
+        Self {
+            picks,
+            plane,
+            keep: true,
+            hovered: None,
+            revision: s.content_revision,
+            field: None,
+            plane_before: None,
+            from_badge: false,
+            refused: None,
+        }
     }
 
     /// The command that mirrors, once both halves are picked.
@@ -151,6 +163,7 @@ impl BodyMirrorTool {
     /// A click on `hit` at `at`, where its badge then sits. A face joins what is mirrored, or leaves it; with something
     /// to mirror and no plane yet, a flat one is the plane. Edges and curves other than straight lines do nothing.
     pub fn click(&mut self, s: &Session, hit: MirrorHit, at: DVec3) {
+        self.plane_before = self.plane;
         let plane = match hit {
             MirrorHit::World(i) => Some(MirrorPlane::World(i)),
             MirrorHit::Pick(p) => MirrorPlane::of(s, p),
@@ -189,19 +202,13 @@ impl BodyMirrorTool {
         self.plane = if self.plane.is_some_and(|(p, _)| p == plane) { None } else { Some((plane, at)) };
     }
 
-    /// The second click of a double-click on `face`: its body joins whole, and the face lets go as the plane if the
-    /// first click made it that. While clicks pick the plane it does nothing.
-    pub fn double_click(&mut self, body: ItemId, face: u32, at: DVec3) {
-        if self.field == Some(MirrorField::Plane) {
-            return;
+    /// The second click of a double-click on a body: it joins whole, and the plane is again the one from before the first
+    /// click. While clicks pick the plane it does nothing.
+    pub fn double_click(&mut self, body: ItemId, at: DVec3) {
+        if self.field != Some(MirrorField::Plane) {
+            self.plane = self.plane_before;
+            self.take_body(body, at);
         }
-        // A first click that made the face the plane left it out of what is mirrored; one that added it there found it
-        // the plane already.
-        let taken = self.field.is_none() && !self.has(Pick::Face { body, face });
-        if taken && self.plane.is_some_and(|(p, _)| p == MirrorPlane::Face { body, face }) {
-            self.plane = None;
-        }
-        self.take_body(body, at);
     }
 
     /// The body joins whole, unless it is in already, and its single faces leave.
@@ -257,6 +264,7 @@ mod tests {
             hovered: None,
             revision: 0,
             field: None,
+            plane_before: None,
             from_badge: false,
             refused: None,
         }
@@ -554,12 +562,12 @@ mod tests {
     }
 
     /// Each start, clicked and then double-clicked on a face: the whole body is in, its faces out, and the plane is
-    /// the one from before.
+    /// the one from before, its badge where it was.
     #[test]
     fn a_double_click_takes_the_whole_body() {
         let s = with_cylinder();
         let (block, other, flat) = (body(&s, 0), body(&s, 1), face(&s, 0, true));
-        let Pick::Face { body: id, face } = flat else { panic!("{flat:?}") };
+        let Pick::Face { body: id, .. } = flat else { panic!("{flat:?}") };
         let (world, own) = (Some(MirrorPlane::World(0)), Some(across(flat)));
         for (picks, plane, want) in [
             (vec![], None, (vec![block], None)),
@@ -567,24 +575,41 @@ mod tests {
             (vec![], own, (vec![block], own)),
             (vec![other], None, (vec![other, block], None)),
             (vec![other], world, (vec![other, block], world)),
+            (vec![other], own, (vec![other, block], own)),
+            (vec![block], own, (vec![block], own)),
             (vec![flat], None, (vec![block], None)),
             (vec![block], None, (vec![block], None)),
             (vec![block], world, (vec![block], world)),
         ] {
             let mut t = tool(&picks, plane);
             clicked(&mut t, &s, flat);
-            t.double_click(id, face, AT);
+            t.double_click(id, AT);
             assert_eq!(state(&t), want, "from {picks:?} and {plane:?}");
+            assert!(t.plane.is_none_or(|(_, at)| at == DVec3::ZERO), "from {picks:?} and {plane:?}");
+        }
+        // A round face.
+        let (cylinder, side) = (body(&s, 2), face(&s, 2, false));
+        let Pick::Face { body: round, .. } = side else { panic!("{side:?}") };
+        for (picks, plane, want) in [
+            (vec![], None, vec![cylinder]),
+            (vec![other], None, vec![other, cylinder]),
+            (vec![other, side], world, vec![other, cylinder]),
+            (vec![cylinder], own, vec![cylinder]),
+        ] {
+            let mut t = tool(&picks, plane);
+            clicked(&mut t, &s, side);
+            t.double_click(round, AT);
+            assert_eq!(state(&t), (want, plane), "from {picks:?} and {plane:?}");
         }
         // The plane there before stays while clicks pick what is mirrored.
         let mut t = BodyMirrorTool { field: Some(MirrorField::Items), ..tool(&[flat], own) };
         clicked(&mut t, &s, flat);
-        t.double_click(id, face, AT);
+        t.double_click(id, AT);
         assert_eq!(state(&t), (vec![block], own));
         // Clicks picking the plane: the second one does nothing more.
         let mut t = BodyMirrorTool { field: Some(MirrorField::Plane), ..tool(&[other], None) };
         clicked(&mut t, &s, flat);
-        t.double_click(id, face, AT);
+        t.double_click(id, AT);
         assert_eq!(state(&t), (vec![other], own));
     }
 }

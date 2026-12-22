@@ -1570,6 +1570,7 @@ impl Workspace {
         }
         self.forget_label_spots();
         self.update_preview();
+        self.say_mirror_refusal(ui.ctx());
         if self.printing {
             let _ = self.print_scene();
             self.print_frame();

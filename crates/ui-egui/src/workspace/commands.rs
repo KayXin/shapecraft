@@ -337,17 +337,7 @@ impl Workspace {
             return;
         }
         let made = if self.is_live() { self.session.preview_amend(id, &params) } else { self.session.preview(id, &params) };
-        let preview = Preview::new(key, self.now, made);
-        // Picks that can't be mirrored stay, and why is said once, until a preview works again.
-        if let Tool::BodyMirror(t) = &mut self.tool
-            && t.refused != preview.error
-        {
-            t.refused.clone_from(&preview.error);
-            if let Some(e) = &preview.error {
-                self.toast(e.clone());
-            }
-        }
-        self.preview = Some(preview);
+        self.preview = Some(Preview::new(key, self.now, made));
     }
 
     /// A body face pushed out (Extrude on a face, not a cut) once it has a result, live or previewed: it shows the

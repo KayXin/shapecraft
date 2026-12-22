@@ -5,7 +5,7 @@ use glam::DVec3;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, Tool, badge_spot};
+use crate::workspace::tools::{BodyMirrorTool, MirrorHit, Tool, badge_spot};
 
 impl Workspace {
     /// 3D Mirror's badges on screen, one per pick and then the plane's (None), each where its pick was clicked.
@@ -53,8 +53,9 @@ impl Workspace {
         }
         let mut t = t.clone();
         match self.mirror_hit(c) {
-            Some((MirrorHit::Pick(Pick::Face { body, face }), at)) => t.double_click(body, face, at),
-            Some((MirrorHit::Pick(Pick::Body { body }), at)) if t.field != Some(MirrorField::Plane) => t.take_body(body, at),
+            Some((MirrorHit::Pick(Pick::Body { body } | Pick::Face { body, .. } | Pick::Edge { body, .. }), at)) => {
+                t.double_click(body, at)
+            }
             _ => return,
         }
         self.set_mirror(t);
@@ -72,6 +73,27 @@ impl Workspace {
             }
         }
         self.set_mirror(t);
+    }
+
+    /// Says why the picks can't be mirrored, once for the same picks. It waits until a second click would no longer make
+    /// a double-click: the first may pick what can't be mirrored without the rest of its body.
+    pub(in crate::workspace) fn say_mirror_refusal(&mut self, ctx: &egui::Context) {
+        let Tool::BodyMirror(t) = &mut self.tool else { return };
+        let Some((p, error)) = self.preview.as_ref().and_then(|p| Some((p, p.error.as_ref()?))) else {
+            t.refused = None;
+            return;
+        };
+        if t.refused.as_ref().is_some_and(|(key, said)| *key == p.key && said == error) {
+            return;
+        }
+        let left = p.computed_at + ctx.options(|o| o.input_options.max_double_click_delay) - self.now;
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            return;
+        }
+        let error = error.clone();
+        t.refused = Some((p.key.clone(), error.clone()));
+        self.toast(error);
     }
 
     fn set_mirror(&mut self, t: BodyMirrorTool) {
@@ -99,10 +121,22 @@ mod tests {
     use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorPlane, Tool};
     use crate::workspace::{ToolKind, Workspace};
 
-    fn draw(ws: &mut Workspace) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
-        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+    /// One frame, this many seconds after the last; returns how soon the next one is asked for.
+    fn frame(ctx: &egui::Context, ws: &mut Workspace, after: f64) -> std::time::Duration {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0)));
+        let input = egui::RawInput { screen_rect, time: Some(ws.now + after), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
         out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    fn draw(ws: &mut Workspace) {
+        frame(&egui::Context::default(), ws, 0.0);
+    }
+
+    /// Draws again once a second click would no longer make a double-click.
+    fn wait(ws: &mut Workspace) {
+        frame(&egui::Context::default(), ws, 0.31);
     }
 
     /// A block over x 5 to 15, y 5 to 15, 10 high, then these commands run and the open sketch left; drawn once so
@@ -224,9 +258,12 @@ mod tests {
     #[test]
     fn a_refused_mirror_keeps_its_picks() {
         let mut ws = mirroring(wall);
-        assert!(ws.preview_failed());
-        draw(&mut ws);
-        assert_eq!(ws.toasts.len(), 1, "said once");
+        assert!(ws.preview_failed() && !ws.done_ready());
+        assert!(ws.toasts.is_empty(), "it may be a double-click yet");
+        for _ in 0..3 {
+            wait(&mut ws);
+            assert_eq!(ws.toasts.len(), 1, "said once");
+        }
         let picked = wall(&ws);
         click_empty(&mut ws);
         assert_eq!(ws.toasts.len(), 1, "an empty click does nothing");
@@ -239,12 +276,13 @@ mod tests {
     #[test]
     fn a_refused_mirror_says_so_once_over_clicks_that_change_nothing() {
         let mut ws = mirroring(wall);
+        wait(&mut ws);
         assert_eq!(ws.toasts.len(), 1);
         let edge = ws.to_screen(DVec3::new(15.0, 5.0, 5.0)).unwrap();
         assert!(matches!(ws.pick_at(edge), Some((Pick::Edge { .. }, _))));
         for _ in 0..2 {
             ws.click_at(edge, false);
-            draw(&mut ws);
+            wait(&mut ws);
             assert!(ws.preview_failed());
         }
         assert_eq!(ws.toasts.len(), 1);
@@ -425,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_click_on_a_square_or_an_edge_is_one_click() {
+    fn a_double_click_on_a_square_is_one_click() {
         let mut ws = ready(&[]);
         ws.start_tool(ToolKind::Mirror);
         let square = ws.mirror_tile_spot(0).unwrap();
@@ -433,8 +471,23 @@ mod tests {
         assert!(ws.double_click(square));
         let t = mirror(&mut ws);
         assert_eq!((t.selection(), t.plane.map(|p| p.0)), (vec![], Some(MirrorPlane::World(0))));
-        double(&mut ws, DVec3::new(15.0, 5.0, 5.0));
-        assert_eq!(mirror(&mut ws).selection(), []);
+    }
+
+    #[test]
+    fn a_double_click_on_an_edge_takes_the_body() {
+        let edge = DVec3::new(15.0, 5.0, 5.0);
+        for field in [None, Some(MirrorField::Items), Some(MirrorField::Plane)] {
+            let mut ws = ready(&[]);
+            let body = block(&ws);
+            ws.start_tool(ToolKind::Mirror);
+            mirror(&mut ws).field = field;
+            assert!(matches!(ws.pick_at(ws.to_screen(edge).unwrap()), Some((Pick::Edge { .. }, _))));
+            click(&mut ws, edge);
+            assert_eq!(mirror(&mut ws).selection(), [], "one click does nothing");
+            double(&mut ws, edge);
+            let want = if field == Some(MirrorField::Plane) { vec![] } else { vec![body] };
+            assert_eq!((mirror(&mut ws).selection(), plane(&mut ws)), (want, None), "{field:?}");
+        }
     }
 
     #[test]
@@ -599,9 +652,11 @@ mod tests {
         ws.start_tool(ToolKind::Mirror);
         mirror(&mut ws).plane = Some((MirrorPlane::World(0), DVec3::ZERO));
         draw(&mut ws);
+        wait(&mut ws);
         assert_eq!(ws.toasts.len(), 1);
         ws.run("show_hide", json!({ "items": [other.0] })).unwrap();
         draw(&mut ws);
+        wait(&mut ws);
         assert!(ws.preview_failed());
         assert_eq!(ws.toasts.len(), 1, "still the same refusal");
         // It worked in between: said again.
@@ -613,8 +668,55 @@ mod tests {
         mirror(&mut ws).picks[0].0 = first;
         ws.preview = None;
         draw(&mut ws);
+        wait(&mut ws);
         assert!(ws.preview_failed());
         assert_eq!(ws.toasts.len(), said + 1);
+    }
+
+    /// The same plane let go and picked again, and another picked in its place: the refusal reads the same each time.
+    #[test]
+    fn a_new_pick_refused_for_the_same_reason_says_it_again() {
+        let mut ws = mirroring(wall);
+        wait(&mut ws);
+        for (n, squares) in [(2, &[0, 0][..]), (3, &[1])] {
+            for i in squares {
+                // Clear of the badge its last click left.
+                ws.click_at(ws.mirror_tile_spot(*i).unwrap(), false);
+                draw(&mut ws);
+            }
+            assert!(ws.preview_failed());
+            wait(&mut ws);
+            let said: Vec<&str> = ws.toasts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(said, vec![said[0]; n]);
+        }
+    }
+
+    #[test]
+    fn a_double_click_with_the_plane_picked_shows_no_refusal() {
+        let mut ws = ready(&[]);
+        ws.start_tool(ToolKind::Mirror);
+        ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
+        click(&mut ws, TOP);
+        draw(&mut ws);
+        assert!(ws.preview_failed() && !ws.done_ready(), "the top on its own");
+        frame(&egui::Context::default(), &mut ws, 0.25);
+        assert!(ws.double_click(ws.to_screen(TOP).unwrap()));
+        draw(&mut ws);
+        wait(&mut ws);
+        assert!(ws.has_live_preview() && ws.done_ready());
+        assert!(ws.toasts.is_empty(), "{:?}", ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    }
+
+    /// The pointer resting: the frame that says it comes by itself.
+    #[test]
+    fn a_waiting_refusal_asks_for_the_frame_that_says_it() {
+        let next = |pick: fn(&Workspace) -> Pick| {
+            let mut ws = mirroring(pick);
+            let ctx = egui::Context::default();
+            (0..4).map(|_| frame(&ctx, &mut ws, 0.0)).last().unwrap().as_secs_f64()
+        };
+        let (refused, works) = (next(wall), next(block));
+        assert!(refused > 0.0 && refused <= 0.3 && works > 0.3, "{refused} {works}");
     }
 
     #[test]
