@@ -147,8 +147,9 @@ impl Workspace {
             }
         }
         // Profile ▸ Edit...: the sketch's regions, the picked ones lit.
-        if let Some((_, sketch, regions)) = &self.profile_edit
-            && let Some(sk) = self.session.doc.sketch(*sketch)
+        if let Some((step, sketch)) = self.profile_edit
+            && let Some(sk) = self.session.doc.sketch(sketch)
+            && let Some((_, regions)) = crate::workspace::step_card::step_profiles(self, step)
         {
             for r in sk.regions() {
                 let picked = regions.contains(&r.index);

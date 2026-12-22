@@ -159,6 +159,7 @@ impl Workspace {
                 self.numeric = None;
                 self.tool = Tool::Idle;
                 self.history.open = None;
+                self.profile_edit = None;
             }
             UiAction::ToolCancel => {
                 // Abandons the tool, taking back a step it already made (Align, observed 389; a pulled Extrude
@@ -597,7 +598,8 @@ impl Workspace {
         {
             return;
         }
-        // Picking a step's profile or the bodies it cuts ends first, then the open step's card.
+        // Picking the bodies a step cuts ends first, then the open step's card. Its profiles are the step's own
+        // changes: they go with it.
         if self.cut_edit.take().is_some() {
             self.session.selection.clear();
             return;
@@ -610,9 +612,7 @@ impl Workspace {
             super::step_picks::end(self, false);
             return;
         }
-        if self.profile_edit.take().is_some() {
-            return;
-        }
+        self.profile_edit = None;
         if self.history.open.is_some() && matches!(self.tool, Tool::Idle) && self.session.active_sketch.is_none() {
             self.undo_open_step();
             self.history.open = None;

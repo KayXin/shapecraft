@@ -1020,6 +1020,15 @@ impl Workspace {
         self.preview = None;
     }
 
+    /// The region of the sketch whose profiles are picked (Profile ▸ Edit...) under this point.
+    pub(in crate::workspace) fn profile_region_at(&self, c: Pos2) -> Option<u32> {
+        let (_, sketch) = self.profile_edit?;
+        let (o, d) = self.camera.ray(self.local(c), self.size());
+        let sk = self.session.doc.sketch(sketch)?;
+        let local = sk.plane.to_local(sk.plane.intersect_ray(o, d)?);
+        sk.regions().iter().find(|r| r.contains(local)).map(|r| r.index)
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
         match self.edited_field() {
             Some(TurnField::Turned) => return self.edit_turned_at(c),
@@ -1099,19 +1108,9 @@ impl Workspace {
             return;
         }
         // A step's Profile ▸ Edit...: a click on one of its sketch's regions picks it or lets it go.
-        if let Some((_, sketch, _)) = self.profile_edit.clone() {
-            let (o, d) = self.camera.ray(self.local(c), self.size());
-            let hit = self.session.doc.sketch(sketch).and_then(|sk| {
-                let at = sk.plane.intersect_ray(o, d)?;
-                let local = sk.plane.to_local(at);
-                sk.regions().iter().find(|r| r.contains(local)).map(|r| r.index)
-            });
-            if let (Some(r), Some((_, _, regions))) = (hit, self.profile_edit.as_mut()) {
-                if let Some(k) = regions.iter().position(|x| *x == r) {
-                    regions.remove(k);
-                } else {
-                    regions.push(r);
-                }
+        if self.profile_edit.is_some() {
+            if let Some(region) = self.profile_region_at(c) {
+                crate::workspace::step_card::toggle_profile(self, region);
             }
             return;
         }
@@ -2640,6 +2639,26 @@ mod world_axis_tests {
         ws.cursor = ws.to_screen(p);
         assert!(ws.cursor.is_some());
         ws.update_hover();
+    }
+
+    #[test]
+    fn a_click_in_the_view_adds_and_removes_a_profile() {
+        let mut ws = ready(&[
+            ("sketch", json!({"plane": "xy"})),
+            ("rectangle", json!({"corner": [0, 0], "opposite": [10, 10]})),
+            ("rectangle", json!({"corner": [20, 0], "opposite": [30, 10]})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 1, "result": "new"})),
+        ]);
+        let step = ws.session.all_steps().len() - 1;
+        let picked = |ws: &Workspace| crate::workspace::step_card::step_profiles(ws, step).unwrap().1;
+        ws.open_history_step(step);
+        ws.profile_edit = Some((step, ws.session.doc.sketches[0].id));
+        click(&mut ws, DVec3::new(25.0, 5.0, 0.0));
+        assert_eq!(picked(&ws), [0, 1]);
+        click(&mut ws, DVec3::new(25.0, 5.0, 0.0));
+        assert_eq!(picked(&ws), [0]);
+        click(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert!(picked(&ws).is_empty() && ws.session.all_steps()[step].error.is_some());
     }
 
     /// Revolve started on a rectangle in this plane.
