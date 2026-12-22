@@ -1451,6 +1451,62 @@ mod off_plane_tests {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod picked_plane_tests {
+    use super::super::in_app::{frame, tap};
+    use super::*;
+    use crate::workspace::ToolKind;
+    use serde_json::json;
+    use shapecraft_engine::Session;
+
+    fn press(ctx: &egui::Context, ws: &mut Workspace, key: egui::Key) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(ctx, ws, vec![event(true)]);
+        frame(ctx, ws, vec![event(false)]);
+    }
+
+    /// A round disc, and the pointer's click on it at `at`.
+    fn clicked(at: glam::DVec3) -> (Workspace, egui::Context) {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Picked plane");
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 10})).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.anim = None;
+        let at = ws.to_screen(at).unwrap();
+        tap(&ctx, &mut ws, at);
+        assert!(matches!(ws.session.selection[..], [Pick::Face { .. }]), "{:?}", ws.session.selection);
+        (ws, ctx)
+    }
+
+    /// A drawing tool's key with a flat face picked: a sketch opens on that face, the view turns to it, the tool runs
+    /// and the face's rim and points are there to snap to.
+    #[test]
+    fn a_drawing_tool_starts_on_the_picked_face() {
+        let (mut ws, ctx) = clicked(glam::DVec3::new(3.0, -3.0, 10.0));
+        press(&ctx, &mut ws, egui::Key::C);
+        let plane = ws.session.active_sketch().unwrap().plane;
+        assert!((plane.origin.z - 10.0).abs() < 1e-6 && plane.normal().z.abs() > 0.999, "{plane:?}");
+        assert!(matches!(ws.tool, Tool::Circle { .. }) && ws.animating());
+        assert!(ws.body_points_on(&plane).iter().any(|p| p.1 == "Center") && ws.session.selection.is_empty());
+    }
+
+    /// With a curved face picked the tool waits for a plane, as with nothing picked.
+    #[test]
+    fn a_curved_face_leaves_the_plane_to_the_next_click() {
+        let mut s = clicked(glam::DVec3::new(3.0, -3.0, 10.0));
+        let (ws, ctx) = (&mut s.0, &s.1);
+        let Pick::Face { body, face } = ws.session.selection[0] else { unreachable!() };
+        let wall =
+            (0..8).find(|f| *f != face && ws.session.doc.body(body).unwrap().mesh.triangle_faces.contains(f) && !ws.flat_face(body, *f));
+        ws.session.selection = vec![Pick::Face { body, face: wall.unwrap() }];
+        press(ctx, ws, egui::Key::R);
+        assert!(ws.session.active_sketch.is_none() && matches!(ws.tool, Tool::PickPlane { .. }));
+        assert_eq!(ws.pending_tool, Some(ToolKind::Rectangle));
+    }
+}
+
 /// The shortest decimal that rounds to `v` in single precision, as a double: 10.3_f32 gives 10.3, not 10.3000004.
 fn exact(v: f32) -> f64 {
     v.to_string().parse().unwrap_or(v as f64)

@@ -209,7 +209,8 @@ impl Workspace {
                     self.pending_tool = Some(kind);
                     // Use the Sketch button's view and plane handling, arming the requested tool.
                     let started = match self.session.selection.as_slice() {
-                        [Pick::Face { body, face }] => self.sketch_on_face(*body, *face),
+                        // (A curved face has no plane of its own: the next click picks one, as with nothing picked.)
+                        [Pick::Face { body, face }] if self.flat_face(*body, *face) => self.sketch_on_face(*body, *face),
                         [Pick::Plane { plane }] => self.start_sketch_on(json!({ "construction": plane.0 })),
                         _ => {
                             self.session.selection.clear();
@@ -799,6 +800,10 @@ impl Workspace {
         };
         self.start_tool(kind);
         self.predicted = true;
+    }
+
+    pub(super) fn flat_face(&self, body: ItemId, face: u32) -> bool {
+        self.session.doc.body(body).is_some_and(|b| matches!(self.session.kernel.face_plane(&b.shape, face), Ok(Some(_))))
     }
 
     /// What Scale waits for: bodies, or in a sketch its curves.
