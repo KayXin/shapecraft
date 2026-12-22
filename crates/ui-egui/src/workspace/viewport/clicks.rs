@@ -50,6 +50,10 @@ impl Workspace {
             self.context_menu = Some((c, under, self.now));
             return;
         }
+        // The pen let go after a hold: the menu comes next, and the click before it picks and draws nothing.
+        if resp.clicked() && crate::tablet::menu_hold() {
+            return;
+        }
         if resp.clicked() && self.lock_click(ui.ctx()) {
             self.unlock_dimension();
             return;

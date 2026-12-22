@@ -1113,6 +1113,8 @@ impl Landing {
             if resp.secondary_clicked() {
                 self.menu = resp.interact_pointer_pos().map(|pos| (t.clone(), pos, now));
                 self.sort_menu = None;
+            } else if crate::tablet::menu_hold() {
+                // A held pen let go: only the menu opens, not the card.
             } else if (resp.double_clicked() || resp.clicked() && (crate::tablet::touch_ui() || crate::tablet::finger_tap(ui.ctx())))
                 && !editing
                 && !trash
@@ -2346,6 +2348,46 @@ mod tests {
             }
             assert!(made, "a tap at {at:?} makes a project");
         }
+        crate::tablet::set_on_tablet_for_test(false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pen held on a card and let go opens the card's menu; a plain tap opens the project.
+    #[test]
+    fn a_held_pen_opens_a_cards_menu_and_not_the_project() {
+        crate::tablet::set_on_tablet_for_test(true);
+        let root = std::env::temp_dir().join(format!("sc-landing-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(std::fs::create_dir_all(root.join("P")).is_ok());
+        assert!(std::fs::write(root.join("P/project.json"), "{\"name\":\"P\"}").is_ok());
+        for hold in [true, false] {
+            let ctx = egui::Context::default();
+            let mut l = super::Landing::new(root.clone());
+            l.section = super::Section::All;
+            let at = egui::pos2(330.0, 170.0);
+            let mut opened = false;
+            use egui::PointerButton::{Primary, Secondary};
+            let lift = [(Primary, true), (Primary, false), (Secondary, true), (Secondary, false)];
+            crate::tablet::set_menu_hold(hold);
+            for press in [None, None].into_iter().chain(lift.into_iter().take(if hold { 4 } else { 2 }).map(Some)) {
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                events.extend(press.map(|(button, pressed)| egui::Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 820.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| opened |= l.ui(ui).is_some());
+                out.textures_delta.clear();
+            }
+            assert_eq!((l.menu.is_some(), opened), (hold, !hold), "held: {hold}");
+        }
+        crate::tablet::set_menu_hold(false);
         crate::tablet::set_on_tablet_for_test(false);
         let _ = std::fs::remove_dir_all(&root);
     }

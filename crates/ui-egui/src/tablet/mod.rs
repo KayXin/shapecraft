@@ -37,6 +37,8 @@ thread_local! {
     static ON_TABLET: Cell<bool> = const { Cell::new(false) };
     /// A pen has touched or hovered this copy of the app (each tablet page has its own thread).
     static PEN_SEEN: Cell<bool> = const { Cell::new(false) };
+    /// The pen was just lifted after a hold that opens the right-click menu.
+    static MENU_HOLD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a pen (Apple Pencil, a stylus) has been used here yet.
@@ -50,7 +52,7 @@ pub(crate) fn mark_pen_seen() {
 
 /// The app is on a touch screen of its own (Android): see `touch_ui`.
 /// Preferences ▸ Tablet ▸ Pen: holding the pen still and letting go is a right-click (pens without a button).
-static PEN_HOLD_MENU: AtomicBool = AtomicBool::new(false);
+static PEN_HOLD_MENU: AtomicBool = AtomicBool::new(true);
 
 pub fn set_pen_hold_menu(on: bool) {
     PEN_HOLD_MENU.store(on, Ordering::Relaxed);
@@ -58,6 +60,15 @@ pub fn set_pen_hold_menu(on: bool) {
 
 pub(crate) fn pen_hold_menu() -> bool {
     PEN_HOLD_MENU.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_menu_hold(on: bool) {
+    MENU_HOLD.with(|c| c.set(on));
+}
+
+/// The click that just came is the pen let go after a hold, which asks for the menu: it opens or draws nothing itself.
+pub(crate) fn menu_hold() -> bool {
+    MENU_HOLD.with(Cell::get)
 }
 
 static TOUCH_SCREEN: AtomicBool = AtomicBool::new(false);

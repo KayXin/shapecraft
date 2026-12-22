@@ -171,7 +171,9 @@ pub struct Settings {
     pub setup_done: bool,
     /// Preferences ▸ Tablet: a quick round pen stroke with Line draws a circle.
     pub pen_circles: bool,
-    /// Holding the pen still and letting go opens the right-click menu (for a pen without a button).
+    /// Holding the pen still and letting go opens the right-click menu (for a pen without a button). Saved under a new
+    /// name when it became the default, so the old "off" that nobody chose doesn't stick.
+    #[serde(rename = "pen_hold_opens_menu")]
     pub pen_hold_menu: bool,
     /// Preferences ▸ General: a sketch stays shown until every one of its regions has been used, not just every curve.
     pub keep_sketches: bool,
@@ -277,7 +279,7 @@ impl Default for Settings {
             backup_after_change: false,
             setup_done: false,
             pen_circles: true,
-            pen_hold_menu: false,
+            pen_hold_menu: true,
             keep_sketches: false,
             fillet_limit: false,
             touch_plane_squares: false,
