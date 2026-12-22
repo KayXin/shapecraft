@@ -70,6 +70,17 @@ impl Workspace {
                         self.key(egui::Key::Space, egui::Modifiers::NONE);
                     }
                 }
+                // An open value field has the clipboard, as any text field.
+                egui::Event::Copy | egui::Event::Cut if self.numeric.is_some() => {
+                    let text = self.field_selected();
+                    if !text.is_empty() {
+                        self.clip_out = Some(text);
+                        if matches!(ev, egui::Event::Cut) {
+                            self.type_at_caret("");
+                        }
+                    }
+                }
+                egui::Event::Paste(text) if self.numeric.is_some() => self.paste_value(&text),
                 // ⌘C / ⌘V reach us as Copy / Paste (text fields have had their turn above).
                 egui::Event::Cut
                     if self.drawings.is_none() && !self.visualizing && !self.printing && !self.session.selection.is_empty() =>
@@ -116,35 +127,32 @@ impl Workspace {
 
     /// One typed character into the value field. A digit, point, minus or "(" opens it (a letter alone doesn't, as
     /// observed: letters are shortcuts); once open it takes anything an expression holds: variable names, units,
-    /// operators, brackets, feet ' and inches ". A value filled from a clicked pill is replaced by the first key.
+    /// operators, brackets, feet ' and inches ". A value filled from a clicked pill is replaced by the first key;
+    /// otherwise the character goes in at the caret.
     pub(super) fn type_numeric(&mut self, ch: char) {
         let opens = ch.is_ascii_digit() || matches!(ch, '.' | '-' | ',' | '(');
         let open = self.numeric.is_some();
         let more = open && (ch.is_ascii_alphanumeric() || " +-*/^()_.,'\"°×÷−".contains(ch));
         if opens || more {
-            if std::mem::take(&mut self.numeric_fresh) {
-                self.numeric = None;
-            }
-            let t = self.numeric.get_or_insert_with(String::new);
-            // A leading space does nothing; a field is capped like any typed text.
-            if !(ch == ' ' && t.is_empty()) && t.len() < 256 {
-                t.push(ch);
-            }
-            self.numeric_error = None;
+            // A leading space does nothing.
+            let (a, b) = self.field_caret();
+            let blank = ch == ' ' && a.min(b) == 0;
+            let mut buf = [0; 4];
+            self.type_at_caret(if blank { "" } else { ch.encode_utf8(&mut buf) });
         }
     }
 
     /// The variable picked in the value box's list goes in where the typing is (a value filled from a pill is
     /// replaced) (#11).
     pub(super) fn insert_variable(&mut self, name: &str) {
-        if std::mem::take(&mut self.numeric_fresh) {
-            self.numeric = None;
+        self.type_at_caret(name);
+    }
+
+    /// Pasted text goes into the open value field at the caret, leaving out what a value can't hold.
+    fn paste_value(&mut self, text: &str) {
+        for ch in text.trim().chars() {
+            self.type_numeric(ch);
         }
-        let t = self.numeric.get_or_insert_with(String::new);
-        if t.len() + name.len() <= 256 {
-            t.push_str(name);
-        }
-        self.numeric_error = None;
     }
 
     /// Makes the variable the value box named before it existed, its value read like a value box's (a bare
@@ -279,6 +287,9 @@ impl Workspace {
                 return;
             }
         }
+        if typing && self.field_key(key, m) {
+            return;
+        }
         match key {
             Key::Escape if self.show_shortcuts => self.show_shortcuts = false,
             Key::Escape if self.dim_edit.is_some() => {
@@ -310,17 +321,6 @@ impl Workspace {
             // A pattern's open field takes its value and the pattern goes on; the next Return applies it (#96).
             Key::Enter if self.take_pattern_value() => {}
             Key::Enter => self.commit_tool(),
-            Key::Backspace if typing && self.numeric.as_deref() == Some("") && self.dim_edit.is_some() => {}
-            // A value filled from a clicked pill goes all at once, leaving the field open and empty.
-            Key::Backspace if typing && std::mem::take(&mut self.numeric_fresh) => self.numeric = Some(String::new()),
-            Key::Backspace if typing => {
-                if let Some(n) = &mut self.numeric {
-                    n.pop();
-                    if n.is_empty() {
-                        self.numeric = None;
-                    }
-                }
-            }
             Key::Tab if typing || matches!(self.tool, Tool::Pattern(_) | Tool::CircularPattern(_)) => self.next_numeric_field(),
             Key::Backspace | Key::Delete if matches!(&self.tool, Tool::Spline { points, .. } if !points.is_empty()) => self.escape(),
             // A History step opened (its card up, nothing picked): Backspace suppresses it, as observed (#118).
