@@ -1806,7 +1806,8 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
         let draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            // Frames far enough apart that the side columns have slid in before the label's place is read.
+            let input = egui::RawInput { screen_rect: Some(screen), predicted_dt: 0.25, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
             out.textures_delta.clear();
             out.shapes
