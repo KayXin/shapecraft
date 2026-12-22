@@ -2,12 +2,13 @@
 //! and drawing the column.
 
 use egui::{Color32, Rect, Stroke, Ui, pos2, vec2};
-use shapecraft_doc::Pick;
-use shapecraft_engine::SelectionKind;
+use shapecraft_doc::{HistoryStep, Pick};
+use shapecraft_engine::{SelectionKind, history};
 
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, radius};
 use crate::workspace::Workspace;
+use crate::workspace::step_card::carded_step;
 use crate::workspace::toolbar::{self, Action, ToolDef, ToolKind, UiAction};
 use crate::workspace::tools::Tool;
 
@@ -21,6 +22,32 @@ const EXIT_VISUALIZATION: ToolDef =
 /// The Print workspace's way back.
 const EXIT_PRINT: ToolDef =
     ToolDef { icon: Icon::Close, label: "Exit Print", sub: None, keys: "", action: Action::Ui(UiAction::Print), flyout: false };
+
+/// Scale in 3D (the first one the lists have is a sketch's).
+const SCALE: ToolDef =
+    ToolDef { icon: Icon::Scale, label: "Scale", sub: None, keys: "S", action: Action::Tool(ToolKind::Scale), flyout: false };
+
+/// The button of the tool that makes a step like this one. None for a step no tool makes (an import, a copy).
+fn step_tool_def(h: &HistoryStep) -> Option<ToolDef> {
+    let param = |key: &str| h.entries.first().and_then(|e| e.params.get(key));
+    let by_axis_tool = || h.entries.first().is_some_and(|e| history::by_axis_tool(&e.params));
+    let def = match h.kind.as_str() {
+        // Named for its shape: "Box", "Cylinder"…
+        "primitive" => toolbar::def_for_label(param("kind").and_then(|k| k.as_str()).unwrap_or("box")),
+        "translate" | "move_faces" => toolbar::def_for(ToolKind::Move),
+        "rotate" if !by_axis_tool() => toolbar::def_for(ToolKind::Move),
+        "scale" => Some(SCALE),
+        kind => {
+            let name = history::feature(kind)?.name;
+            match super::command_search::tool_for(kind) {
+                Some(tool) => toolbar::def_for(tool),
+                None if name.starts_with("Plane - ") || name.starts_with("Axis - ") => toolbar::def_for_label(name),
+                None => None,
+            }
+        }
+    };
+    def.map(|d| ToolDef { sub: None, flyout: false, ..d })
+}
 
 /// The contextual middle group of the toolbar, and the run-time sub-label of its first button.
 pub(in crate::workspace) fn context_tools(ws: &Workspace) -> (Vec<ToolDef>, Option<String>) {
@@ -543,10 +570,11 @@ impl Workspace {
             && !self.printing
             && mode.is_none()
             && !matches!(self.tool, Tool::Project)
-            && (!(self.running_tool().is_some()
-                || self.picked_modify_tool()
-                || self.is_live() && !matches!(self.tool, Tool::Idle)
-                || matches!(self.tool, Tool::Await { .. }))
+            && (carded_step(self).is_some()
+                || !(self.running_tool().is_some()
+                    || self.picked_modify_tool()
+                    || self.is_live() && !matches!(self.tool, Tool::Idle)
+                    || matches!(self.tool, Tool::Await { .. }))
                 || self.sketch_column_no_plane() && !matches!(&self.tool, Tool::Onto(t) if t.sketch)
                 || self.session.active_sketch.is_some() && matches!(self.tool, Tool::Await { .. }))
         {
@@ -917,6 +945,7 @@ impl Workspace {
 
 impl crate::workspace::Workspace {
     /// The running modeling tool's button: it stands alone under the normal list from the tool's start to its end.
+    /// A step open from History has the button of the tool that made it, also when it opens only its card.
     /// None for a tool a pick brought up by itself (until it changes the model), and for the sketch tools, which light
     /// up in their own list.
     pub(in crate::workspace) fn running_tool(&self) -> Option<ToolDef> {
@@ -924,6 +953,10 @@ impl crate::workspace::Workspace {
         let only_predicted = self.predicted && !self.is_live() && self.tool.opened_step().is_none();
         if elsewhere || only_predicted || self.session.active_sketch.is_some() || self.sketch_column_no_plane() {
             return None;
+        }
+        if matches!(self.tool, Tool::Idle) {
+            let doc = &self.session.doc;
+            return carded_step(self).and_then(|i| doc.history.iter().chain(&doc.future).nth(i)).and_then(step_tool_def);
         }
         let kind = match &self.tool {
             Tool::Await { kind, .. } => *kind,
@@ -991,7 +1024,7 @@ impl crate::workspace::Workspace {
                 def.icon = toolbar::variant_icon("Primitives", t.kind).unwrap_or(def.icon);
             }
             // The first Scale listed is a sketch's.
-            (ToolKind::Scale | ToolKind::ScaleNonUniform, _) => (def.icon, def.label, def.keys) = (Icon::Scale, "Scale", "S"),
+            (ToolKind::Scale | ToolKind::ScaleNonUniform, _) => def = SCALE,
             _ => {}
         }
         Some(def)
@@ -1565,5 +1598,150 @@ mod tests {
             assert_eq!(ws.is_live(), faces);
             cancels(&mut ws, "Midplane", steps);
         }
+    }
+
+    /// The scene with this command run on it, and the step it made opened from History.
+    fn step_opened(id: &str, params: serde_json::Value) -> (Workspace, usize) {
+        let mut ws = scene();
+        ws.session.execute(id, &params).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        settle(&mut ws);
+        ws.open_history_step(step);
+        settle(&mut ws);
+        (ws, step)
+    }
+
+    /// The first box's side looking along -X.
+    fn left_side() -> (u64, u32) {
+        let ws = scene();
+        let Pick::Face { body, face } = flat_face(&ws, glam::DVec3::NEG_X) else { unreachable!() };
+        (body.0, face)
+    }
+
+    fn scene_extrude_opened() -> (Workspace, usize) {
+        let mut ws = scene();
+        let step = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        settle(&mut ws);
+        ws.open_history_step(step);
+        settle(&mut ws);
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    #[track_caller]
+    fn keeps_section_view_and_measure(ws: &Workspace) {
+        for stays in ["Section View (Off)", "Measure"] {
+            assert!(ws.seen_column.iter().any(|l| l == stays), "{stays}: {:?}", ws.seen_column);
+        }
+    }
+
+    #[test]
+    fn each_kind_of_step_names_its_tool() {
+        let label = |kind: &str, params: serde_json::Value| {
+            let entry: shapecraft_doc::LogEntry = serde_json::from_value(json!({"command": kind, "params": params})).unwrap();
+            step_tool_def(&HistoryStep { kind: kind.into(), entries: vec![entry], ..Default::default() }).map(|d| d.label)
+        };
+        for (kind, want) in [
+            ("extrude", "Extrude"),
+            ("revolve", "Revolve"),
+            ("loft", "Loft"),
+            ("sweep", "Sweep"),
+            ("fill", "Fill (Beta)"),
+            ("fillet", "Fillet"),
+            ("chamfer", "Chamfer"),
+            ("shell", "Shell"),
+            ("union", "Union"),
+            ("subtract", "Subtract"),
+            ("intersect", "Intersect"),
+            ("offset_face", "Offset Face"),
+            ("replace_face", "Replace Face"),
+            ("project_edge", "Project as Edge"),
+            ("scale", "Scale"),
+            ("translate", "Move/Rotate"),
+            ("rotate", "Move/Rotate"),
+            ("move_faces", "Move/Rotate"),
+            ("mirror", "Mirror"),
+            ("align", "Align"),
+            ("pattern", "Pattern - Linear"),
+            ("pattern_circular", "Pattern - Circular"),
+            ("split_body", "Split Body"),
+            ("wrap_emboss", "Wrap & Emboss"),
+            ("thread", "Thread"),
+            ("offset_plane", "Plane - Offset"),
+            ("midplane", "Plane - Midplane"),
+            ("plane_3points", "Plane Through 3 Points"),
+            ("plane_through_edge", "Plane - Through Edge"),
+            ("plane_on_curve", "Plane - On Curve at Point"),
+            ("plane_perp_edge", "Plane Perpendicular to Edge at Point"),
+            ("plane_parallel_face", "Plane Parallel to Face at Point"),
+            ("axis_perp_face", "Axis - Perp. to Face"),
+            ("axis_along_edge", "Axis - Along Edge"),
+            ("axis_cylinder", "Axis - Cylinder/Cone"),
+            ("axis_2points", "Axis Through 2 Points"),
+            ("axis_2planes", "Axis - 2 Planes"),
+        ] {
+            assert_eq!(label(kind, json!({})), Some(want), "{kind}");
+        }
+        assert_eq!(label("rotate", json!({"tool": "axis"})), Some("Rotate Around Axis"));
+        for (kind, want) in [("box", "Box"), ("sphere", "Sphere"), ("cone", "Cone"), ("cylinder", "Cylinder")] {
+            assert_eq!(label("primitive", json!({"kind": kind})), Some(want));
+        }
+        for kind in ["import_file", "import_project", "unlinked_copy", "delete", "sketch", "merged", "print_fit_test"] {
+            assert_eq!(label(kind, json!({})), None, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_card_only_step_has_its_tools_button() {
+        let (body, face) = left_side();
+        for (id, params, label) in [
+            ("offset_face", json!({"body": body, "faces": [face], "distance": 2}), "Offset Face"),
+            ("mirror", json!({"items": [body], "origin": [-50, 0, 0], "normal": [1, 0, 0], "copy": true}), "Mirror"),
+        ] {
+            let (mut ws, _) = step_opened(id, params);
+            assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+            shows_its_button(&ws, label);
+            keeps_section_view_and_measure(&ws);
+            ws.show_history = false;
+            settle(&mut ws);
+            assert!(ws.running_tool().is_none(), "{label}: no card can show");
+        }
+    }
+
+    #[test]
+    fn an_opened_extrude_step_keeps_section_view_and_measure() {
+        let (ws, _) = scene_extrude_opened();
+        shows_its_button(&ws, "Extrude");
+        keeps_section_view_and_measure(&ws);
+    }
+
+    #[test]
+    fn the_button_stays_while_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (body, face) = left_side();
+        let (mut ws, step) = step_opened("shell", json!({"body": body, "faces": [face], "thickness": 1}));
+        step_picks::begin(&mut ws, step, step_picks::slots("shell")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_some());
+        shows_its_button(&ws, "Shell");
+        ws.escape();
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_none());
+        shows_its_button(&ws, "Shell");
+    }
+
+    #[test]
+    fn section_view_works_with_a_step_open() {
+        let (mut ws, step) = scene_extrude_opened();
+        ws.ui_action(UiAction::SectionView);
+        settle(&mut ws);
+        assert!(ws.section_pick.is_some());
+        // The cylinder's top, clear of the sidebars.
+        let at = ws.to_screen(glam::DVec3::new(-20.0, 0.0, 15.0)).unwrap();
+        assert!(ws.viewport_rect.contains(at));
+        click(&mut ws, at);
+        assert!(ws.section.is_some());
+        assert_eq!(ws.history.open, Some(step));
     }
 }

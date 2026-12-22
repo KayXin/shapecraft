@@ -1220,6 +1220,15 @@ fn show_value(kind: FieldKind, v: f64, units: shapecraft_doc::Units) -> String {
 }
 
 /// Draws the card when there's one to show, and applies what was changed.
+/// The step open from History, with its tool on the canvas or only its card, when that card can show now.
+pub(in crate::workspace) fn carded_step(ws: &Workspace) -> Option<usize> {
+    let step = match ws.tool.opened_step() {
+        Some((i, _)) => Some(i),
+        None => ws.history.open.filter(|_| matches!(ws.tool, Tool::Idle)),
+    };
+    step.filter(|&i| ws.show_history && ws.drawings.is_none() && !ws.visualizing && step_rows(ws, i).is_some())
+}
+
 pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Picking a step's profile, edges, bodies or picks again from its card takes over from the step's canvas tool.
     if ws.tool.opened_step().is_some()
@@ -1272,9 +1281,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         }
     }
     let source = match &ws.tool {
-        t if t.opened_step().is_some() => match t.opened_step() {
-            Some((i, _)) if ws.show_history && ws.settings.card_on_history_edit && step_rows(ws, i).is_some() => Source::Step(i),
-            _ => return,
+        t if t.opened_step().is_some() || matches!(t, Tool::Idle) => match carded_step(ws).filter(|_| ws.settings.card_on_history_edit) {
+            Some(i) => Source::Step(i),
+            None => return,
         },
         Tool::Extrude(t) if ws.options_menu.is_some() => Source::Tool(Box::new(t.clone())),
         Tool::Fillet(t) if ws.options_menu.is_some() => Source::Fillet(Box::new(t.clone())),
@@ -1286,12 +1295,6 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         Tool::Mirror(t) if ws.options_menu.is_some() && t.split => Source::Split { items: t.items.len(), with: t.with.len(), keep: t.keep },
         _ if ws.options_menu.is_some() && options_card(ws).is_some() => Source::Options,
         Tool::Primitive(t) if ws.options_menu.is_some() && t.at.is_some() => Source::Primitive(Box::new(t.clone())),
-        Tool::Idle if ws.show_history && ws.drawings.is_none() && !ws.visualizing && ws.settings.card_on_history_edit => {
-            match ws.history.open {
-                Some(i) if step_rows(ws, i).is_some() => Source::Step(i),
-                _ => return,
-            }
-        }
         _ => return,
     };
     let (title, rows, result_sub) = match &source {
