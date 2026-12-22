@@ -767,6 +767,12 @@ impl Workspace {
                 self.press_sketch_done();
                 return true;
             }
+            // Asked for in Preferences: with no tool on, the first click off everything lets go of what is picked and
+            // the next leaves the sketch.
+            if self.settings.sketch_tap_leaves && matches!(self.tool, Tool::Idle) && self.session.selection.is_empty() {
+                self.ui_action(crate::workspace::toolbar::UiAction::ExitSketching);
+                return true;
+            }
         } else if let Tool::OffsetEdge(t) = &self.tool {
             // Offset Edge has its own Done, once pulled.
             if t.distance.abs() > 1e-9 {

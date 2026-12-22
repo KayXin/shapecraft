@@ -175,6 +175,8 @@ pub struct Settings {
     /// name when it became the default, so the old "off" that nobody chose doesn't stick.
     #[serde(rename = "pen_hold_opens_menu")]
     pub pen_hold_menu: bool,
+    /// Preferences ▸ General: in a sketch with no tool on and nothing picked, a click on nothing leaves the sketch.
+    pub sketch_tap_leaves: bool,
     /// Preferences ▸ General: a sketch stays shown until every one of its regions has been used, not just every curve.
     pub keep_sketches: bool,
     /// Preferences ▸ General: a fillet or chamfer pulled farther than the part can take stays at the biggest that works
@@ -280,6 +282,7 @@ impl Default for Settings {
             setup_done: false,
             pen_circles: true,
             pen_hold_menu: true,
+            sketch_tap_leaves: false,
             keep_sketches: false,
             fillet_limit: false,
             touch_plane_squares: false,
