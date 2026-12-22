@@ -367,6 +367,14 @@ impl Kernel for OcctKernel {
         mass_props_mode(shape, 0).map(|(m, _)| m)
     }
 
+    fn is_valid(&self, shape: &Shape) -> Result<bool> {
+        let s = raw(shape)?;
+        let mut valid = 0;
+        // SAFETY: shape alive for the call; out-pointer valid.
+        check("check", unsafe { ffi::sk_is_valid(s, &mut valid) })?;
+        Ok(valid != 0)
+    }
+
     fn mass_props_mesh(&self, shape: &Shape) -> Result<MassProps> {
         mass_props_mode(shape, 1).map(|(m, _)| m)
     }
