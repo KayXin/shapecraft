@@ -6674,6 +6674,40 @@ mod cut_tests {
         assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
     }
 
+    /// A 10 mm box at x 30..40 mirrored across x = 20, to x 0..10. Returns the workspace and the step.
+    fn mirrored_box(copy: bool) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror");
+        s.execute("primitive", &json!({"kind": "box", "at": [35, 5, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("mirror", &json!({"items": [body.0], "origin": [20, 0, 0], "normal": [1, 0, 0], "copy": copy})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    #[test]
+    fn a_mirror_step_shows_its_copy_hovered_or_open() {
+        let (mut ws, step) = mirrored_box(true);
+        let open = step_look_of(&mut ws, step, false);
+        let hovered = step_look_of(&mut ws, step, true);
+        assert_eq!(open.made, hovered.made);
+        for l in [open, hovered] {
+            let (lo, hi) = l.made.iter().flatten().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+            assert!(lo.abs() < 1e-3 && (hi - 10.0).abs() < 1e-3, "{lo}..{hi}");
+            assert!(!l.outline.is_empty() && l.was.is_empty() && l.gone.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_mirror_step_without_a_copy_shows_where_it_was() {
+        let (mut ws, step) = mirrored_box(false);
+        let l = step_look_of(&mut ws, step, false);
+        assert_block_where_it_was(&l);
+        assert!(!l.made.is_empty() && l.made.iter().flatten().all(|p| p.x < 10.001) && l.gone.is_empty());
+        let outlined = |x: f64| l.outline.iter().flatten().any(|p| (p.x - x).abs() < 1e-3);
+        assert!(outlined(0.0) && outlined(40.0), "both have their edges");
+    }
+
     #[test]
     fn a_turn_made_another_way_keeps_the_plain_look() {
         let (mut ws, step) = plain_turn();

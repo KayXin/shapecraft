@@ -72,7 +72,8 @@ pub struct HistoryUi {
 /// How a hovered step that took material away is shown (as observed): the faces it made green, what it took a
 /// dark see-through ghost. A pattern: its copies green (joined on: only faintly), the bodies it repeated
 /// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through. A turn
-/// made with Rotate Around Axis: what it turned as it was, see-through, and the turned bodies green.
+/// made with Rotate Around Axis: what it turned as it was, see-through, and the turned bodies green. A mirror: what it
+/// made green, and without a copy what it moved as it was, see-through.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
@@ -132,6 +133,15 @@ fn rotate_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> 
     Some(StepLook { made: all_triangles(&result), was: all_triangles(&was), outline: all_edges(&was), ..Default::default() })
 }
 
+/// A mirror of bodies or faces: what it made green, and without a copy what it moved as it was before, see-through, both
+/// outlined. `None` for any other step, or when the models aren't kept.
+fn mirror_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+    let m = s.step_mirrored(step)?;
+    let mut outline = all_edges(&m.made);
+    outline.extend(all_edges(&m.was));
+    Some(StepLook { made: all_triangles(&m.made), was: all_triangles(&m.was), outline, ..Default::default() })
+}
+
 /// A pattern of bodies (linear or circular), by its Result. New Body: the copies green. Union: the copies faint. Subtract:
 /// what they cut away a dark ghost, outlined. Intersect: the bodies worked on, as they were, see-through, the
 /// pieces left of them outlined. All but New Body: the bodies repeated green. `None` for any other step, a
@@ -174,7 +184,7 @@ fn pattern_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook>
 /// What a step took away, and the faces of its result that lie on that (the ones it made). `None` when it took
 /// nothing away, so the step's whole result is shown.
 pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
-    if let Some(look) = pattern_look(s, step).or_else(|| rotate_look(s, step)) {
+    if let Some(look) = pattern_look(s, step).or_else(|| rotate_look(s, step)).or_else(|| mirror_look(s, step)) {
         return Some(look);
     }
     let removed = s.step_removed(step)?;

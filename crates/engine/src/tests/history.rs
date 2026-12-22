@@ -4,6 +4,7 @@
 use serde_json::json;
 use shapecraft_doc::Pick;
 
+use super::transform::{add_holed_plate, holed_plate};
 use super::{session, top_face, volume};
 use crate::{EngineError, Session};
 
@@ -1011,8 +1012,17 @@ fn span_xz(m: &shapecraft_kernel::Mesh) -> [f32; 4] {
 }
 
 fn assert_span(m: &shapecraft_kernel::Mesh, want: [f32; 4]) {
+    assert_span_within(m, want, 1e-3);
+}
+
+fn assert_span_within(m: &shapecraft_kernel::Mesh, want: [f32; 4], tol: f32) {
     let got = span_xz(m);
-    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{got:?}, not {want:?}");
+    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < tol), "{got:?}, not {want:?}");
+}
+
+/// A round hole's mesh is made of flat strips, which can stop just short of its widest place.
+fn assert_hole_span(m: &shapecraft_kernel::Mesh, want: [f32; 4]) {
+    assert_span_within(m, want, 1e-2);
 }
 
 /// The second box where it stood.
@@ -1061,4 +1071,104 @@ fn only_an_axis_tool_turn_has_what_it_left() {
     let (s, step) = axis_turned(|_, second, _| json!({"items": [second], "tool": null}));
     assert!(s.step_turned_from(step).is_none(), "another turn");
     assert!(s.step_turned_from(step - 1).is_none(), "a box");
+}
+
+/// Mirrors across the plane x = 20 with `params` merged in; the step it makes.
+fn mirror_across_20(s: &mut Session, mut params: serde_json::Value) -> usize {
+    params["origin"] = json!([20, 0, 0]);
+    params["normal"] = json!([1, 0, 0]);
+    s.execute("mirror", &params).unwrap();
+    s.all_steps().len() - 1
+}
+
+/// Two 10 mm boxes at x 0..10 and 30..40, the second mirrored across x = 20, onto the first. The mirror's step.
+fn mirrored_box(copy: bool) -> (Session, usize) {
+    let mut s = session();
+    for x in [5, 35] {
+        s.execute("primitive", &json!({"kind": "box", "at": [x, 5, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    }
+    let second = s.doc.bodies[1].id;
+    let step = mirror_across_20(&mut s, json!({"items": [second.0], "copy": copy}));
+    (s, step)
+}
+
+/// The second box mirrored, where the first one stands.
+const BOX_MADE: [f32; 4] = [0.0, 10.0, 0.0, 10.0];
+/// The block's hole where it was, and mirrored.
+const HOLE_WAS: [f32; 4] = [6.0, 14.0, 0.0, 10.0];
+const HOLE_MADE: [f32; 4] = [26.0, 34.0, 0.0, 10.0];
+
+#[test]
+fn a_mirrored_body_is_what_the_step_made() {
+    let (s, step) = mirrored_box(true);
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_span(&m.made[0], BOX_MADE);
+}
+
+#[test]
+fn a_body_mirrored_without_a_copy_was_where_it_stood() {
+    let (s, step) = mirrored_box(false);
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 1));
+    assert_span(&m.made[0], BOX_MADE);
+    assert_span(&m.was[0], BOX_WAS);
+}
+
+#[test]
+fn a_mirror_of_the_selection_made_its_copy_too() {
+    let (mut s, _) = mirrored_box(true);
+    s.selection = vec![Pick::Body { body: s.doc.bodies[1].id }];
+    let step = mirror_across_20(&mut s, json!({}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_span(&m.made[0], BOX_MADE);
+}
+
+#[test]
+fn a_mirrored_hole_is_only_the_new_hole() {
+    let (mut s, body, wall) = holed_plate();
+    let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": [wall]}]}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_hole_span(&m.made[0], HOLE_MADE);
+}
+
+#[test]
+fn a_hole_mirrored_without_a_copy_left_its_place() {
+    let (mut s, body, wall) = holed_plate();
+    let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": [wall]}], "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 1));
+    assert_hole_span(&m.made[0], HOLE_MADE);
+    assert_hole_span(&m.was[0], HOLE_WAS);
+}
+
+#[test]
+fn a_mirror_of_a_body_and_a_hole_made_both() {
+    let (mut s, body, wall) = holed_plate();
+    let (second, _) = add_holed_plate(&mut s, 60.0, 0.0);
+    let step = mirror_across_20(&mut s, json!({"items": [second], "faces": [{"body": body, "faces": [wall]}], "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (2, 2));
+    assert_span(&m.made[0], [-60.0, -20.0, 0.0, 10.0]);
+    assert_span(&m.was[0], [60.0, 100.0, 0.0, 10.0]);
+    assert_hole_span(&m.made[1], HOLE_MADE);
+    assert_hole_span(&m.was[1], HOLE_WAS);
+}
+
+#[test]
+fn only_a_mirror_has_a_mirrored_look() {
+    let (s, step) = mirrored_box(true);
+    assert!(s.step_result(step - 1).is_some() && s.step_mirrored(step - 1).is_none(), "a box");
+    let (mut s, ..) = holed_plate();
+    let extrude = s.all_steps().len() - 1;
+    assert_eq!(s.doc.history[extrude].kind, "extrude");
+    assert!(s.step_result(extrude).is_some() && s.step_mirrored(extrude).is_none(), "an extrude");
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [100, 0], "radius": 5})).unwrap();
+    s.selection = vec![Pick::SketchEntity { sketch: s.active_sketch.unwrap(), entity: 0 }];
+    let step = mirror_across_20(&mut s, json!({}));
+    assert!(s.doc.history[step].entries.iter().any(|e| e.command == "mirror"));
+    assert!(s.step_result(step).is_some() && s.step_mirrored(step).is_none(), "curves of a sketch");
 }

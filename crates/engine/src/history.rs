@@ -187,6 +187,14 @@ pub fn feature(command: &str) -> Option<&'static Feature> {
 /// The most mesh indices a body may have for what a step took from it to be worked out while History is hovered.
 const MAX_SUBTRACTED: usize = 600_000;
 
+/// What a Mirror step made, and what it moved, where that was before ([`Session::step_mirrored`]).
+#[derive(Clone, Debug, Default)]
+pub struct Mirrored {
+    pub made: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
+    /// Empty when the step made a copy.
+    pub was: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
+}
+
 /// Whether a `rotate` call comes from the Rotate Around Axis tool (it sends `"tool": "axis"`; the command ignores it).
 pub fn by_axis_tool(params: &Value) -> bool {
     params.get("tool").and_then(Value::as_str) == Some("axis")
@@ -1412,6 +1420,73 @@ impl Session {
                 return None;
             } else {
                 out.extend(self.left_over(&b.shape, &a.shape));
+            }
+        }
+        Some(out)
+    }
+
+    /// What the Mirror step at `index` made, and what left its place: of a body mirrored whole all of it, of a body with
+    /// mirrored faces only the material added, cut or gone. `None` for any other step or a mirror of sketch curves, when
+    /// the models kept don't fit the history, when a body is too big to work out quickly, or when running the step again fails.
+    pub fn step_mirrored(&self, index: usize) -> Option<Mirrored> {
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let step = &self.doc.history[index];
+        let e = step.entries.iter().find(|e| e.command == "mirror")?;
+        let p = crate::Params::new(&e.params);
+        // (With nothing named, the selection was mirrored.)
+        let whole: Vec<ItemId> = if p.has("items") {
+            p.ids("items").ok()?
+        } else if p.has("faces") {
+            Vec::new()
+        } else {
+            e.selection.iter().filter_map(Pick::body).collect()
+        };
+        let faces = e.params.get("faces").and_then(Value::as_array).into_iter().flatten();
+        let in_part: Vec<ItemId> = faces.filter_map(|f| f.get("body")?.as_u64()).map(ItemId).filter(|id| !whole.contains(id)).collect();
+        if whole.is_empty() && in_part.is_empty() {
+            return None;
+        }
+        let copy = p.bool_or("copy", true);
+        let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
+        let mut out = Mirrored::default();
+        if copy {
+            out.made.extend(after.bodies.iter().filter(|b| before.body(b.id).is_none()).map(|b| b.mesh.clone()));
+        } else {
+            for b in before.bodies.iter().filter(|b| whole.contains(&b.id)) {
+                out.was.push(b.mesh.clone());
+                out.made.extend(after.body(b.id).map(|a| a.mesh.clone()));
+            }
+        }
+        if in_part.is_empty() {
+            return Some(out);
+        }
+        // The model with the mirrored features made and the old ones still there: without a copy, the step run again.
+        let mut fork;
+        let both = if copy {
+            after
+        } else {
+            let mut step = step.clone();
+            for params in step.entries.iter_mut().filter(|e| e.command == "mirror").filter_map(|e| e.params.as_object_mut()) {
+                params.insert("copy".into(), serde_json::json!(true));
+            }
+            fork = self.fork();
+            fork.doc = before.clone();
+            fork.run_step(&mut step).ok()?;
+            &fork.doc
+        };
+        for b in before.bodies.iter().filter(|b| in_part.contains(&b.id)) {
+            if b.mesh.indices.len() > MAX_SUBTRACTED {
+                return None;
+            }
+            let (with, a) = (both.body(b.id)?, after.body(b.id)?);
+            // (A boss adds material, a hole cuts it.)
+            out.made.extend(self.left_over(&b.shape, &with.shape));
+            out.made.extend(self.left_over(&with.shape, &b.shape));
+            if !copy {
+                out.was.extend(self.left_over(&with.shape, &a.shape));
+                out.was.extend(self.left_over(&a.shape, &with.shape));
             }
         }
         Some(out)

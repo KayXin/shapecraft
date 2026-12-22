@@ -1842,7 +1842,7 @@ const HOLE: f64 = std::f64::consts::PI * 16.0 * 10.0;
 
 /// Adds a 40×40×10 block with its corner at (x, y) and a radius 4 hole through it centered at (x + 10, y + 20), cut
 /// 20 deep. Its id and the hole's wall.
-fn add_holed_plate(s: &mut Session, x: f64, y: f64) -> (u64, u32) {
+pub(super) fn add_holed_plate(s: &mut Session, x: f64, y: f64) -> (u64, u32) {
     s.execute("sketch", &json!({"plane": "xy"})).unwrap();
     s.execute("rectangle", &json!({"corner": [x, y], "opposite": [x + 40.0, y + 40.0]})).unwrap();
     s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
@@ -1860,7 +1860,7 @@ fn add_holed_plate(s: &mut Session, x: f64, y: f64) -> (u64, u32) {
     (body.0, wall)
 }
 
-fn holed_plate() -> (Session, u64, u32) {
+pub(super) fn holed_plate() -> (Session, u64, u32) {
     let mut s = session();
     let (body, wall) = add_holed_plate(&mut s, 0.0, 0.0);
     (s, body, wall)
