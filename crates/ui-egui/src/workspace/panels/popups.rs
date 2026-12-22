@@ -166,6 +166,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
         };
         let r = Rect::from_min_size(pos2(vp.center().x - w / 2.0, ws.banner_y()), vec2(w, h));
         banner_bottom = r.bottom();
+        ui.interact(r, ui.scope_id().with("hint-under"), Sense::click_and_drag());
         p.rect_filled(r, radius(8), Tokens::banner());
         if plain && !collapsed && body.is_empty() {
             p.text(

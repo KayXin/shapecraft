@@ -45,6 +45,7 @@ pub(in crate::workspace) mod paint;
 mod pattern_copies;
 mod pen_arc;
 mod picking;
+mod presses;
 mod scene;
 pub(in crate::workspace) use scene::UNDO_FLASH_S;
 pub(in crate::workspace) mod snap;
@@ -200,6 +201,9 @@ impl Workspace {
         }
         let rect = self.view_rect;
         let resp = ui.interact(rect, ui.scope_id().with("viewport"), Sense::click_and_drag());
+        // Fingers turn the view from anywhere; what picks and draws leaves a press on another control alone.
+        let raw = resp;
+        let resp = self.own_presses(ui, &raw);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let field = self.field_pointer(ui);
         let cursor = pointer.filter(|p| rect.contains(*p) && (resp.hovered() || field.is_some()) || resp.dragged());
@@ -230,7 +234,7 @@ impl Workspace {
         if !over_field && !finger {
             self.cursor = cursor;
         }
-        self.viewport_hot = resp.hovered() || resp.dragged() || field.is_some();
+        self.viewport_hot = raw.hovered() || raw.dragged() || field.is_some();
         self.track_lock(ui, &resp);
         if self.finger_moves_only() {
             // A finger on a touch screen only moves the view, as on iPad: no picking, no hover, no
@@ -238,15 +242,15 @@ impl Workspace {
             self.hover = None;
             self.hover_axis = None;
             self.align_hover = None;
-            if resp.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
+            if raw.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
                 self.pen_nudged = Some(self.now);
             }
-            if resp.double_clicked()
+            if raw.double_clicked()
                 && let Some(c) = cursor
             {
                 self.zoom_to_face(c);
             }
-            self.navigate(ui, &resp);
+            self.navigate(ui, &raw);
         } else {
             self.track_hover(ui, &resp);
             self.align_hover = self.cursor.and_then(|c| self.align_face_under(c).or_else(|| self.center_face_under(c)));

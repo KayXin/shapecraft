@@ -521,6 +521,8 @@ pub struct Workspace {
     items_w_here: Option<f32>,
     /// The pointer was over the 3D view itself last frame, with no panel or control on top.
     pub viewport_hot: bool,
+    /// A press is on, and whether it began on something over the view (a button, a label, a card).
+    press_covered: Option<bool>,
     /// Help popover, Preferences window, and the Navigation Presets modal (with the preset being looked at).
     pub help_open: bool,
     pub prefs_open: bool,
@@ -1128,6 +1130,7 @@ impl Workspace {
             pick_slop: 1.0,
             items_w_here: None,
             viewport_hot: false,
+            press_covered: None,
             prefs_tab: 0,
             nav_presets: None,
             variables_dialog: None,

@@ -173,6 +173,8 @@ pub(in crate::workspace) fn touch_title(ws: &mut Workspace, ui: &mut Ui, bar: Re
         p.rect_stroke(pill, radius(13), Stroke::new(1.0, theme::c(0x3c3c3e)), egui::StrokeKind::Inside);
         (pill, pos2(pill.left() + 33.0, pill.center().y), pill.left() + 66.0, pos2(pill.right() - 31.0, pill.center().y))
     };
+    // Between the title's buttons it takes the press itself, so none goes through to the view.
+    ui.interact(frame, ui.scope_id().with("touch-title-under"), Sense::click_and_drag());
     ws.pill_bottom = if bar.height() > 0.0 { 0.0 } else { frame.bottom() };
     ws.title_right = frame.right();
     if ws.touch_opened.is_none() {
