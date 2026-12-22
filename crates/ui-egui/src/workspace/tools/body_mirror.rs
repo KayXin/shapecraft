@@ -81,8 +81,8 @@ pub struct BodyMirrorTool {
     pub plane_before: Option<(MirrorPlane, DVec3)>,
     /// The last click let go through a badge: a double-click it starts does nothing more.
     pub from_badge: bool,
-    /// The refusal last shown and the preview it was for, until a half is let go or a preview works again.
-    pub refused: Option<(String, String)>,
+    /// The refusal last shown, until a half is let go or a preview works again.
+    pub refused: Option<String>,
 }
 
 impl BodyMirrorTool {

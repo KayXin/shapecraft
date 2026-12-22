@@ -75,15 +75,15 @@ impl Workspace {
         self.set_mirror(t);
     }
 
-    /// Says why the picks can't be mirrored, once for the same picks. It waits until a second click would no longer make
-    /// a double-click: the first may pick what can't be mirrored without the rest of its body.
+    /// Says why the picks can't be mirrored, once until a half is let go or a preview works again. It waits until a second
+    /// click would no longer make a double-click: the first may pick what can't be mirrored without the rest of its body.
     pub(in crate::workspace) fn say_mirror_refusal(&mut self, ctx: &egui::Context) {
         let Tool::BodyMirror(t) = &mut self.tool else { return };
         let Some((p, error)) = self.preview.as_ref().and_then(|p| Some((p, p.error.as_ref()?))) else {
             t.refused = None;
             return;
         };
-        if t.refused.as_ref().is_some_and(|(key, said)| *key == p.key && said == error) {
+        if t.refused.as_ref() == Some(error) {
             return;
         }
         let left = p.computed_at + ctx.options(|o| o.input_options.max_double_click_delay) - self.now;
@@ -92,7 +92,7 @@ impl Workspace {
             return;
         }
         let error = error.clone();
-        t.refused = Some((p.key.clone(), error.clone()));
+        t.refused = Some(error.clone());
         self.toast(error);
     }
 
@@ -118,7 +118,7 @@ mod tests {
     use shapecraft_doc::Pick;
 
     use crate::workspace::toolbar::UiAction;
-    use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorPlane, Tool};
+    use crate::workspace::tools::{BodyMirrorTool, MirrorField, MirrorHit, MirrorPlane, Tool};
     use crate::workspace::{ToolKind, Workspace};
 
     /// One frame, this many seconds after the last; returns how soon the next one is asked for.
@@ -673,14 +673,13 @@ mod tests {
         assert_eq!(ws.toasts.len(), said + 1);
     }
 
-    /// The same plane let go and picked again, and another picked in its place: the refusal reads the same each time.
+    /// The plane let go and another picked says the same refusal again; one that directly takes its place doesn't.
     #[test]
-    fn a_new_pick_refused_for_the_same_reason_says_it_again() {
+    fn a_refusal_is_said_again_once_the_plane_was_let_go() {
         let mut ws = mirroring(wall);
         wait(&mut ws);
-        for (n, squares) in [(2, &[0, 0][..]), (3, &[1])] {
+        for (n, squares) in [(2, &[0, 1][..]), (2, &[2])] {
             for i in squares {
-                // Clear of the badge its last click left.
                 ws.click_at(ws.mirror_tile_spot(*i).unwrap(), false);
                 draw(&mut ws);
             }
@@ -689,6 +688,45 @@ mod tests {
             let said: Vec<&str> = ws.toasts.iter().map(|t| t.text.as_str()).collect();
             assert_eq!(said, vec![said[0]; n]);
         }
+    }
+
+    /// A plate with a boss, its faces picked one after another: why they can't be mirrored is said once, until the last
+    /// one makes the boss whole.
+    #[test]
+    fn a_boss_picked_face_by_face_says_its_refusal_once() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in [
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [-20, -10], "opposite": [20, 10] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 5 })),
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, -3], "opposite": [11, 3] })),
+            ("extrude", json!({ "sketch": 3, "region": 0, "distance": 10, "result": "union" })),
+        ] {
+            ws.session.execute(id, &params).unwrap();
+        }
+        ws.session.active_sketch = None;
+        ws.session.selection.clear();
+        assert_eq!(ws.session.doc.bodies.len(), 1);
+        let (body, shape) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[0].shape.clone());
+        let kernel = ws.session.kernel.clone();
+        let top = |f: &u32| kernel.bounds(&kernel.face(&shape, *f).unwrap()).unwrap().max.z > 9.0;
+        let boss: Vec<u32> = (0..kernel.face_count(&shape).unwrap()).filter(top).collect();
+        assert_eq!(boss.len(), 5);
+        ws.start_tool(ToolKind::Mirror);
+        ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
+        for (k, &face) in boss.iter().enumerate() {
+            let mut t = mirror(&mut ws).clone();
+            t.click(&ws.session, MirrorHit::Pick(Pick::Face { body, face }), DVec3::ZERO);
+            ws.set_mirror(t);
+            draw(&mut ws);
+            wait(&mut ws);
+            assert_eq!(mirror(&mut ws).picks.len(), k + 1);
+            assert_eq!(ws.preview_failed(), k < 4, "{} faces", k + 1);
+            assert_eq!(ws.toasts.len(), 1, "{} faces", k + 1);
+        }
+        assert!(ws.has_live_preview() && ws.done_ready());
     }
 
     #[test]
