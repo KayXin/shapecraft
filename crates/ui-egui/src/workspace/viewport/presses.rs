@@ -184,6 +184,7 @@ mod tests {
     #[test]
     fn a_pen_held_and_let_go_opens_the_menu_and_draws_nothing() {
         use crate::tablet::{NativeTouch, Pointer, PointerPhase, PointerTool};
+        let _one = crate::tablet::PEN_HOLD_TEST.lock();
         let (mut ws, ctx) = sketch_with(&[]);
         ws.tool = Tool::Line { first: None, last: None };
         let mut touch = NativeTouch::default();

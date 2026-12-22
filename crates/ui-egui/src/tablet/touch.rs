@@ -579,6 +579,7 @@ mod tests {
 
     #[test]
     fn a_pencil_held_and_lifted_is_a_right_click_unless_turned_off() {
+        let _one = crate::tablet::PEN_HOLD_TEST.lock();
         let t = Instant::now();
         let hold = |drag: bool| {
             let mut r = Router::default();

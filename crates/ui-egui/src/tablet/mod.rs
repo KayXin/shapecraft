@@ -53,6 +53,9 @@ pub(crate) fn mark_pen_seen() {
 /// The app is on a touch screen of its own (Android): see `touch_ui`.
 /// Preferences ▸ Tablet ▸ Pen: holding the pen still and letting go is a right-click (pens without a button).
 static PEN_HOLD_MENU: AtomicBool = AtomicBool::new(true);
+/// Held by the tests that hold a pen still: one of them turns the switch off, for all of them.
+#[cfg(test)]
+pub(crate) static PEN_HOLD_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn set_pen_hold_menu(on: bool) {
     PEN_HOLD_MENU.store(on, Ordering::Relaxed);
