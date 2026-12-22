@@ -323,6 +323,38 @@ pub(crate) fn extrude_block(s: &Session, faces: &[Shape], dir: DVec3, draft: f64
     block.ok_or_else(|| EngineError::BadParams("no profile to extrude".into()))
 }
 
+/// The solids of a block that don't touch each other, in the order of the profiles they stand on (so a rebuild hands
+/// out the same ids).
+fn apart(s: &Session, block: Shape, faces: &[Shape]) -> Result<Vec<Shape>> {
+    use shapecraft_kernel::SubShape;
+    if faces.len() < 2 {
+        return Ok(vec![block]);
+    }
+    let pieces = s.kernel.solids(&block)?;
+    if pieces.len() < 2 {
+        return Ok(vec![block]);
+    }
+    let boxes = faces.iter().map(|f| s.kernel.bounds(f)).collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut placed = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let bb = s.kernel.bounds(&piece)?;
+        let near = (bb.max - bb.min).length().max(1.0) * 1e-6;
+        let mut on = faces.len();
+        for (i, (face, o)) in faces.iter().zip(&boxes).enumerate() {
+            if (o.min - near).cmple(bb.max).all()
+                && (bb.min - near).cmple(o.max).all()
+                && s.kernel.distance(face, SubShape::Whole, &piece, SubShape::Whole)?.distance <= near
+            {
+                on = i;
+                break;
+            }
+        }
+        placed.push((on, piece));
+    }
+    placed.sort_by_key(|(on, _)| *on);
+    Ok(placed.into_iter().map(|(_, piece)| piece).collect())
+}
+
 /// A feature's Result choice (the badges of the reference's feature cards): `None` = auto.
 pub(super) fn result_param(p: &Params) -> Result<Option<Option<BoolOp>>> {
     Ok(match p.opt_str("result").unwrap_or("auto") {
@@ -658,9 +690,24 @@ pub(super) fn extrude(s: &mut Session, p: &Params) -> Result<Value> {
             t
         }
     };
+    // The step keeps that its profiles make a body each: one from an older project replays as the single body its later
+    // steps know.
+    if faces.len() > 1 && !s.replaying {
+        let mut logged = s.log_params.take().unwrap_or_else(|| p.all().clone());
+        logged["separate"] = json!(true);
+        s.log_params = Some(logged);
+    }
+    let mut made = targets.clone();
     let body = match op {
         Some(op) => combine(s, op, &targets, &block)?,
-        None => add_body(s, block)?,
+        None => {
+            // Profiles apart from each other make a body each.
+            let pieces = if s.replaying && !p.bool_or("separate", false) { vec![block] } else { apart(s, block, &faces)? };
+            for piece in pieces {
+                made.push(add_body(s, piece)?);
+            }
+            made.first().copied().ok_or_else(|| EngineError::BadParams("no profile to extrude".into()))?
+        }
     };
     if let Some(sketch) = sketch {
         // A sketch hides once all of it has been used; one with something left stays shown (#53).
@@ -677,6 +724,6 @@ pub(super) fn extrude(s: &mut Session, p: &Params) -> Result<Value> {
     let normal = plane_normal * length.signum();
     let cap = find_cap(s, body, start + dir, normal);
     s.selection = cap.map(|face| vec![Pick::Face { body, face }]).unwrap_or_default();
-    let changed: Vec<u64> = if targets.is_empty() { vec![body.0] } else { targets.iter().map(|b| b.0).collect() };
+    let changed: Vec<u64> = made.iter().map(|b| b.0).collect();
     Ok(json!({ "body": body.0, "bodies": changed, "face": cap }))
 }

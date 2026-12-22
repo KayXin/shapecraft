@@ -45,6 +45,64 @@ fn sketch_on_face_merges_and_cuts() {
     assert!((volume(&mut s) - expected).abs() < 1e-3);
 }
 
+/// Two profiles apart from each other, extruded at once, make a body each (kryptoniite): moving one leaves the other,
+/// and a rebuild with another distance or a further profile keeps every body's id. Profiles that touch make one. A step
+/// from an older project (without "separate") still replays as one body.
+#[test]
+fn separate_profiles_extrude_to_a_body_each() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+    s.execute("circle", &json!({"center": [40, 5], "radius": 5})).unwrap();
+    s.execute("rectangle", &json!({"corner": [60, 0], "opposite": [65, 5]})).unwrap();
+    let sk = s.active_sketch.unwrap().0;
+    let round = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x > 30.0 && r.centroid.x < 50.0).unwrap().index;
+    let square = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x < 30.0).unwrap().index;
+    let small = s.active_sketch().unwrap().regions().iter().find(|r| r.centroid.x > 50.0).unwrap().index;
+    let out = s.execute("extrude", &json!({"sketch": sk, "regions": [round, square], "distance": 10})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2, "a body each");
+    assert_eq!(out.value["bodies"].as_array().unwrap().len(), 2, "{}", out.value);
+    let ids: Vec<_> = s.doc.bodies.iter().map(|b| b.id).collect();
+    let min_x = |s: &crate::Session, i: usize| crate::cmd::body_box(s, &s.doc.bodies[i]).unwrap().min.x;
+    assert!((min_x(&s, 0) - 35.0).abs() < 1e-3 && min_x(&s, 1).abs() < 1e-3, "in the order the profiles were picked");
+    s.execute("translate", &json!({"items": [ids[1].0], "by": [0, 0, 50]})).unwrap();
+    let step = s.doc.history.iter().position(|h| h.kind == "extrude").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"distance": 20}})).unwrap();
+    assert_eq!(s.doc.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+    let z = |s: &crate::Session, i: usize| crate::cmd::body_box(s, &s.doc.bodies[i]).unwrap().min.z;
+    assert!(z(&s, 0).abs() < 1e-3 && (z(&s, 1) - 50.0).abs() < 1e-3, "only the moved one moved: {} {}", z(&s, 0), z(&s, 1));
+    s.execute("edit_step", &json!({"step": step, "params": {"regions": [round, square, small]}})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 3);
+    assert!((z(&s, 1) - 50.0).abs() < 1e-3 && ids.iter().all(|id| s.doc.body(*id).is_some()));
+
+    // As an older project has it.
+    let mut old = s.doc.history.clone();
+    let params = old[step].entries[0].params.as_object_mut().unwrap();
+    assert_eq!(params.remove("separate"), Some(json!(true)));
+    params["regions"] = json!([round, square]);
+    old.truncate(step + 1);
+    s.replay(old).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1, "one body, as it was");
+
+    // One profile grown to two by its card.
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("circle", &json!({"center": [20, 0], "radius": 5})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10})).unwrap();
+    let step = s.doc.history.iter().position(|h| h.kind == "extrude").unwrap();
+    s.execute("edit_step", &json!({"step": step, "params": {"region": 0, "regions": [0, 1]}})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 2);
+
+    // Two halves of a circle touch along the line between them: one body.
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+    s.execute("line", &json!({"a": [0, -5], "b": [0, 5]})).unwrap();
+    s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "regions": [0, 1], "distance": 10})).unwrap();
+    assert_eq!(s.doc.bodies.len(), 1);
+}
+
 /// #185: a sketch on a body that's hidden makes a body of its own when extruded; the hidden one stays as it was, and
 /// showing it again doesn't change the step on the next rebuild (as observed).
 #[test]
@@ -1655,4 +1713,28 @@ fn a_fillet_on_the_keyhole_follows_a_deeper_extrude() {
     assert_eq!(v["failed_steps"].as_array().map(Vec::len), Some(0), "{}", v["failed_steps"]);
     let deep = volume(&mut s);
     assert!(deep > 3686.99112 && deep < 737.3982245762452 * 8.0, "{deep}");
+}
+
+/// Rounded letters and slots: the lines where a round runs on into a flat are told from the corners, on the shapes the
+/// kernel makes.
+#[test]
+fn a_slots_smooth_edges_are_known() {
+    let mut s = session();
+    let slot = json!({"kind": "box", "at": [0, 0, 0], "length": 20, "width": 10, "height": 5});
+    s.execute("primitive", &slot).unwrap();
+    let upright = |s: &crate::Session| {
+        let m = &s.doc.bodies[0].mesh;
+        let up = |l: &Vec<[f32; 3]>| l.iter().all(|p| (p[0] - l[0][0]).abs() < 1e-4 && (p[1] - l[0][1]).abs() < 1e-4);
+        m.edges.iter().zip(&m.edge_ids).zip(m.smooth_edges()).filter(|((l, _), _)| up(l)).map(|((_, e), s)| (*e, *s)).collect::<Vec<_>>()
+    };
+    let corners = upright(&s);
+    assert_eq!(corners.len(), 4);
+    assert!(corners.iter().all(|(_, smooth)| !smooth));
+    let edges: Vec<u32> = corners.iter().map(|c| c.0).collect();
+    s.execute("fillet", &json!({"body": s.doc.bodies[0].id.0, "edges": edges, "radius": 2})).unwrap();
+    let joins = upright(&s);
+    assert_eq!(joins.len(), 8);
+    assert!(joins.iter().all(|(_, smooth)| *smooth), "{joins:?}");
+    let m = &s.doc.bodies[0].mesh;
+    assert_eq!(m.smooth_edges().iter().filter(|s| **s).count(), 8, "and none round the top and bottom");
 }

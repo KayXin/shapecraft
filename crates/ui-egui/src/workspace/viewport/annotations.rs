@@ -550,7 +550,9 @@ impl Workspace {
             // As observed (26.230): the items' snap points purple; the point under the pointer a bigger one; a
             // white dot in a dark ring with a soft halo on the start and on where the items now go, a dashed arrow
             // between them (its Copy capsule is drawn with the canvas widgets).
-            for p in self.dots_in_view(dots).filter_map(|p| self.to_screen(p)) {
+            // With the start picked, the points of the face under the pointer too, for the end.
+            let target = self.cursor.filter(|_| from.is_some()).map_or(Vec::new(), |c| self.face_points_under(c));
+            for p in self.dots_in_view(dots).chain(target).filter_map(|p| self.to_screen(p)) {
                 painter.circle_filled(p, 3.5, theme::c(0x8b5cf6));
                 painter.circle_stroke(p, 3.5, Stroke::new(1.0, Color32::WHITE));
             }

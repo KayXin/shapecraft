@@ -619,17 +619,45 @@ impl Workspace {
             .map(|(p, _)| *p)
     }
 
-    /// Where a Translate point lands: on the nearest snap point within 12 px (the items' own dots, or any corner or
-    /// edge middle), else on the model under the pointer, else on the ground grid in front of the camera.
+    /// The snap points of the flat face under the pointer, for Translate: its center too, and the centers of its round
+    /// edges (DavidB63).
+    pub(super) fn face_points_under(&self, c: Pos2) -> Vec<DVec3> {
+        let Some((body, face)) = self.face_through_edges(c) else { return Vec::new() };
+        self.align_face_dots(body, face).map_or(Vec::new(), |f| f.dots.iter().map(|d| d.at).collect())
+    }
+
+    /// The body face nearest the viewer under the pointer, its edges and what is sketched on it aside.
+    fn face_through_edges(&self, c: Pos2) -> Option<(shapecraft_doc::ItemId, u32)> {
+        self.hits_through(c).into_iter().find_map(|(p, _)| match p {
+            Pick::Face { body, face } => Some((body, face)),
+            _ => None,
+        })
+    }
+
+    /// Whether the model is in front of `p`, seen at its place on screen `s`.
+    fn covered(&self, p: DVec3, s: Pos2) -> bool {
+        let (o, d) = self.camera.ray(self.local(s), self.size());
+        let front = self.hits_through(s).into_iter().find(|(p, _)| matches!(p, Pick::Face { .. }));
+        front.is_some_and(|(_, at)| at + self.camera.distance * 0.002 < (p - o).dot(d))
+    }
+
+    /// Where a Translate point lands: on the nearest snap point within 12 px (the items' own dots, any corner, edge
+    /// middle or round edge's center, or the middle of the face under the pointer), else on the model under the
+    /// pointer, else on the ground grid in front of the camera.
     pub(in crate::workspace) fn translate_snap(&self, c: Pos2, dots: &[(DVec3, Vec<DVec3>)]) -> Option<DVec3> {
         let own = self
             .dots_in_view(dots)
+            .chain(self.face_points_under(c))
             .filter_map(|p| self.to_screen(p).map(|s| ((s - c).length(), p)))
             .filter(|(d, _)| *d < 12.0)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let key = self.snap_key_point(c).and_then(|p| self.to_screen(p).map(|s| ((s - c).length(), p)));
         match (own, key) {
-            (Some((d, p)), Some((k, q))) => return Some(if k + 0.5 < d { q } else { p }),
+            // One hidden behind the face doesn't take it from the face's own.
+            (Some((d, p)), Some((k, q))) => {
+                let nearer = k + 0.5 < d && !self.to_screen(q).is_some_and(|s| self.covered(q, s));
+                return Some(if nearer { q } else { p });
+            }
             (Some((_, p)), None) => return Some(p),
             (None, Some((_, q))) => return Some(q),
             (None, None) => {}

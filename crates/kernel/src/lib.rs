@@ -19,7 +19,7 @@ pub mod nurbs;
 pub mod patch;
 pub mod skin;
 pub mod spline;
-pub use mesh::Mesh;
+pub use mesh::{Mesh, SMOOTH_COS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {

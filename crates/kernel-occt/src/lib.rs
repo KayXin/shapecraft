@@ -256,6 +256,7 @@ fn mesh_of(shape: &Shape, deflection: f64, angle: f64, fresh: bool) -> Result<Me
         }
         let mesh = Mesh {
             bounds_cache: Default::default(),
+            smooth_cache: Default::default(),
             positions: triples(copy_slice(ffi::sk_mesh_positions(m), np)),
             normals: triples(copy_slice(ffi::sk_mesh_normals(m), np)),
             indices: copy_slice(ffi::sk_mesh_indices(m), ni),

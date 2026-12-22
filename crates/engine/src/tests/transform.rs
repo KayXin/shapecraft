@@ -933,16 +933,36 @@ fn faces_patterns_default_to_the_selected_faces() {
     assert!(close(volume(&mut s), cyl + 6.0 * r, cyl));
 }
 
+/// kryptoniite: one face of a rib or a groove (or some of them) patterns all of it, as picking each of its faces does.
 #[test]
-fn a_partial_rib_pick_is_refused() {
+fn a_part_of_a_feature_patterns_the_whole_of_it() {
+    let ring = |body: shapecraft_doc::ItemId, faces: &[u32]| json!({"body": body.0, "faces": faces, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6});
+    for rib in [true, false] {
+        let mut s = session();
+        let (body, faces, cyl) = if rib { ribbed_cylinder(&mut s) } else { grooved_cylinder(&mut s) };
+        let one = volume(&mut s) - cyl;
+        let parts: Vec<Vec<u32>> = faces.iter().map(|f| vec![*f]).chain([faces[1..].to_vec()]).collect();
+        for part in parts {
+            s.execute("pattern_circular", &ring(body, &part)).unwrap_or_else(|e| panic!("rib {rib}, {part:?} of {faces:?}: {e}"));
+            assert!(close(volume(&mut s), cyl + 6.0 * one, cyl), "rib {rib}, {part:?}: {} not {cyl} + 6 x {one}", volume(&mut s));
+            // The same again from the History.
+            let step = s.doc.history.len() - 1;
+            s.execute("edit_step", &json!({"step": step, "params": {"count": 4}})).unwrap();
+            assert!(close(volume(&mut s), cyl + 4.0 * one, cyl), "rib {rib}, {part:?}, 4: {}", volume(&mut s));
+            s.execute("undo", &json!({})).unwrap();
+            s.execute("undo", &json!({})).unwrap();
+        }
+    }
+    // The wall it stands on is no feature.
     let mut s = session();
     let (body, rib, _) = ribbed_cylinder(&mut s);
-    let (v, faces) = (volume(&mut s), face_total(&mut s));
-    let partial: Vec<u32> = rib[1..].to_vec();
-    let e = s.execute("pattern_circular", &json!({"body": body.0, "faces": partial, "origin": [0, 0, 0], "axis": [0, 0, 1], "count": 6}));
-    assert_eq!(e.unwrap_err().to_string(), REFUSED);
+    let (v, count) = (volume(&mut s), face_total(&mut s));
+    for f in (0..count as u32).filter(|f| !rib.contains(f)) {
+        let e = s.execute("pattern_circular", &ring(body, &[f]));
+        assert_eq!(e.unwrap_err().to_string(), REFUSED, "face {f}");
+    }
     assert!((volume(&mut s) - v).abs() < 1e-9);
-    assert_eq!(face_total(&mut s), faces);
+    assert_eq!(face_total(&mut s), count);
 }
 
 #[test]

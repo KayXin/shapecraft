@@ -178,6 +178,7 @@ impl<'a> Reader<'a> {
             edge_ids,
             edge_faces: sides.as_chunks::<2>().0.to_vec(),
             bounds_cache: Default::default(),
+            smooth_cache: Default::default(),
         })
     }
 }

@@ -1419,6 +1419,10 @@ fn native_extrude(
     {
         return None;
     }
+    // Several profiles made a body each: which one is this body's isn't told apart here.
+    if p.get("regions").and_then(Value::as_array).is_some_and(|r| r.len() > 1) {
+        return None;
+    }
     let (sketch, region) = match (p.get("sketch").and_then(Value::as_u64), p.get("region").and_then(Value::as_u64), p.get("regions")) {
         (Some(k), Some(r), _) => (shapecraft_doc::ItemId(k), r as u32),
         (Some(k), None, Some(Value::Array(rs))) if rs.len() == 1 => (shapecraft_doc::ItemId(k), rs[0].as_u64()? as u32),

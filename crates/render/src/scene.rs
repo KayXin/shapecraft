@@ -260,12 +260,17 @@ impl Built {
 /// default.
 static LINE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
+/// Edges where no face hides them (Wireframe).
+const PLAIN_WIRE: Rgba = Rgba::hex(0xbdbdc0);
+
 thread_local! {
     /// How much bigger points are drawn on this thread's view: more on a touch screen, under a finger or a pen (each
     /// tablet copy draws on a thread of its own, beside the desktop's).
     static DOT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
     /// How many pixels a point has on this thread's view.
     static PIXEL_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// Whether this thread's view leaves out smooth edges.
+    static HIDE_SMOOTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn set_pixel_scale(scale: f32) {
@@ -286,6 +291,12 @@ pub(crate) fn line_px(width: f32) -> f32 {
 fn hash_scales(h: &mut DefaultHasher) {
     line_scale().to_bits().hash(h);
     pixel_scale().to_bits().hash(h);
+    HIDE_SMOOTH.with(std::cell::Cell::get).hash(h);
+}
+
+/// Leaves out the edges where a body's faces run on smoothly ([`Mesh::smooth_edges`]), unless they're lit.
+pub fn set_hide_smooth_edges(on: bool) {
+    HIDE_SMOOTH.with(|d| d.set(on));
 }
 
 pub fn set_dot_scale(scale: f32) {
@@ -376,6 +387,8 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
         _ => None,
     };
     let solid_view = scene.display.solid() && scene.active_sketch.is_none();
+    // A coarser copy has the same edges, but not every corner of them.
+    let smooth = HIDE_SMOOTH.with(std::cell::Cell::get).then(|| body.mesh.smooth_edges());
     // Lit edges go over the plain ones they meet.
     let mut lit = Vec::new();
     for (i, (line, &edge)) in mesh.edges.iter().zip(&mesh.edge_ids).enumerate() {
@@ -421,10 +434,13 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
         } else if scene.display.solid() {
             (c.edge, 1.0)
         } else {
-            (Rgba::hex(0xbdbdc0), 1.0)
+            (PLAIN_WIRE, 1.0)
         };
         let highlighted = color != c.edge || !scene.display.solid();
         if !scene.show_edges && !highlighted {
+            continue;
+        }
+        if (color == c.edge || color == PLAIN_WIRE) && smooth.is_some_and(|s| s.get(i) == Some(&true)) {
             continue;
         }
         // Without opaque faces every edge shows, so they go on top.
@@ -476,12 +492,12 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         let chosen = Chosen::of(scene.selection);
         for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
             let Some(f) = &body.facets else { continue };
-            let color = if chosen.whole(body) { c.selected } else { Rgba::hex(0xbdbdc0) };
+            let color = if chosen.whole(body) { c.selected } else { PLAIN_WIRE };
             mesh_outline(&mut out, f, camera, color);
         }
         // An exact body's round faces show their outlines: they can't be picked.
         for body in scene.doc.bodies.iter().filter(|b| b.facets.is_none() && scene.doc.item_shown(b.id)) {
-            let color = if chosen.whole(body) { c.selected } else { Rgba::hex(0xbdbdc0) };
+            let color = if chosen.whole(body) { c.selected } else { PLAIN_WIRE };
             silhouettes(&mut out, &body.mesh, camera, color);
         }
     }
@@ -1389,5 +1405,75 @@ mod tests {
             assert_eq!(middle(&[*side]), [colors.sketch_point], "{side:?}");
         }
         assert_eq!(middle(&sides), [colors.selected_pre.with_alpha(SOFT), colors.selected_pre], "the whole rectangle");
+    }
+
+    /// A quarter round between two flats: the lines where they meet it are smooth, the flats' far ends aren't.
+    #[test]
+    fn smooth_edges_can_be_left_out() {
+        let (z0, z1) = (0.0f32, 5.0f32);
+        let mut m = Mesh::default();
+        // Three walls seen from above, with the normals at their ends: a flat, a round and a flat turned 90°.
+        for (face, (a, b, na, nb)) in [
+            ([-5.0, 0.0], [0.0, 0.0], [0.0, -1.0], [0.0, -1.0]),
+            ([0.0, 0.0], [2.0, 2.0], [0.02, -1.0], [1.0, 0.0]),
+            ([2.0, 2.0], [2.0, 7.0], [1.0, 0.0], [1.0, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = m.positions.len() as u32;
+            for (p, n, z) in [(a, na, z0), (b, nb, z0), (b, nb, z1), (a, na, z1)] {
+                m.positions.push([p[0], p[1], z]);
+                m.normals.push([n[0], n[1], 0.0]);
+            }
+            m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            m.triangle_faces.extend([face as u32; 2]);
+        }
+        // A floor under them, square to all three.
+        for (k, p) in [[-5.0, 0.0], [0.0, 0.0], [2.0, 2.0]].into_iter().enumerate() {
+            m.positions.push([p[0], p[1], z0]);
+            m.normals.push([0.0, 0.0, -1.0]);
+            m.indices.push(12 + k as u32);
+        }
+        m.triangle_faces.push(3);
+        let up = |x: f32, y: f32| vec![[x, y, z0], [x, y, z1]];
+        m.edges = vec![up(0.0, 0.0), up(2.0, 2.0), up(2.0, 7.0), vec![[-5.0, 0.0, z0], [0.0, 0.0, z0]], up(0.0, 0.0)];
+        m.edge_ids = vec![0, 1, 2, 3, 4];
+        m.edge_faces = vec![[0, 1], [1, 2], [2, u32::MAX], [0, 3], [0, 2]];
+        assert_eq!(m.smooth_edges(), [true, true, false, false, false]);
+
+        let mut doc = Document::new("t");
+        doc.bodies.push(shapecraft_doc::Body {
+            id: ItemId(1),
+            name: "Body 01".into(),
+            shape: shapecraft_kernel::Shape::new(NoShape),
+            mesh: Arc::new(m),
+            visible: true,
+            appearance: None,
+            face_colors: Vec::new(),
+            facets: None,
+        });
+        let drawn = |hide: bool, selection: &[Pick], display| {
+            set_hide_smooth_edges(hide);
+            let scene = SceneInput { display, ..scene_of(&doc, ItemId(9), selection) };
+            let key = edges_key(&scene);
+            let mut out = Vec::new();
+            edges_of(&scene, &doc.bodies[0], &doc.bodies[0].mesh, &Chosen::of(selection), &mut out);
+            set_hide_smooth_edges(false);
+            (out.iter().filter(|s| !s.overlay || !display.solid()).count(), key)
+        };
+        let (all, few) = (drawn(false, &[], DisplayMode::Shaded), drawn(true, &[], DisplayMode::Shaded));
+        assert_eq!((all.0, few.0), (5, 3));
+        assert_ne!(all.1, few.1, "the switch redraws them");
+        assert_eq!(drawn(true, &[], DisplayMode::Wireframe).0, 3);
+        let picked = [Pick::Edge { body: ItemId(1), edge: 0 }];
+        assert_eq!(drawn(true, &picked, DisplayMode::Shaded).0, 4, "a picked one still shows");
+    }
+
+    struct NoShape;
+    impl shapecraft_kernel::ShapeData for NoShape {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
     }
 }
