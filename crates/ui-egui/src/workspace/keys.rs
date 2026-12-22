@@ -305,6 +305,8 @@ impl Workspace {
             Key::Enter if self.dim_edit.is_some() => self.commit_dim_edit(),
             Key::Enter if typing && self.section_typing() => self.commit_section_value(),
             Key::Escape => self.escape(),
+            // A step's profiles being picked and nothing typed: Return is the row's Done.
+            Key::Enter if !typing && self.profile_edit.is_some() => self.profile_edit = None,
             // A History step's card open and nothing typed: Return keeps its edits and closes it.
             Key::Enter if !typing && self.open_step_alone() => self.accept_open_step(),
             // Align picking its bodies: Return is Next.

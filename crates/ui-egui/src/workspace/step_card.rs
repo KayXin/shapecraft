@@ -1227,9 +1227,11 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if ws.tool.opened_step().is_some() && (ws.cut_edit.is_some() || ws.edge_edit.is_some() || ws.pick_edit.is_some()) {
         ws.tool = Tool::Idle;
     }
-    // Picking a profile ends with its card; the step's own handles stay up meanwhile.
-    if ws.profile_edit.is_some_and(|(s, _)| {
-        Some(s) != ws.history.open || !(matches!(ws.tool, Tool::Idle) || ws.tool.opened_step().is_some_and(|(i, _)| i == s))
+    // Picking a profile ends with its card, or when the step is gone (undone); the step's own handles stay up meanwhile.
+    if ws.profile_edit.is_some_and(|(s, sketch)| {
+        Some(s) != ws.history.open
+            || step_profiles(ws, s).is_none_or(|(now, _)| now != sketch)
+            || !(matches!(ws.tool, Tool::Idle) || ws.tool.opened_step().is_some_and(|(i, _)| i == s))
     }) {
         ws.profile_edit = None;
     }
@@ -2818,8 +2820,11 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 /// A failing step's "Fix…": a step built from sketch regions picks them again in the view (the ones still there
 /// stay picked; Done in its card applies), anything else says what to do.
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
-    ws.history.open = Some(step);
-    ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    // Already open: Cancel still goes back to how it was when it opened.
+    if ws.history.open != Some(step) || ws.history.open_depth.is_none_or(|(s, _)| s != step) {
+        ws.history.open = Some(step);
+        ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    }
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);
@@ -3885,6 +3890,77 @@ mod cut_tests {
         step_tool(&mut ws);
         assert_eq!(picked(&ws, step), [0, 1]);
         assert!(matches!(&ws.tool, Tool::Extrude(t) if matches!(t.target, Target::Region { region: 0, .. })), "{:?}", ws.tool);
+    }
+
+    /// One frame of the whole window, so what ends with a card has ended.
+    fn frame(ws: &mut Workspace) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn return_while_editing_ends_the_picking_and_changes_nothing() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        let (depth, params) = (ws.session.undo_depth(), ws.session.all_steps()[step].entries[0].params.clone());
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.undo_depth(), depth, "no edit of its own");
+        assert_eq!(ws.session.all_steps()[step].entries[0].params, params);
+        assert!(ws.profile_edit.is_none(), "picking is done");
+        assert_eq!(ws.history.open, Some(step), "the card stays, as with the row's Done");
+    }
+
+    #[test]
+    fn return_while_editing_keeps_a_variable_distance() {
+        let (mut s, sketch) = two_squares();
+        s.execute("set_variable", &json!({"name": "h", "value": 10})).unwrap();
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": "h", "result": "new"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        profile_edit(&mut ws, step);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["distance"], json!("h"));
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn return_with_no_profile_left_ends_the_picking_without_search() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn undoing_the_step_itself_ends_the_picking() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_some());
+        ws.run("undo", json!({})).unwrap();
+        assert!(ws.session.all_steps().get(step).is_none());
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn escape_after_fix_on_the_open_step_puts_it_back() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        fix(&mut ws, step);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
     }
 
     #[test]
