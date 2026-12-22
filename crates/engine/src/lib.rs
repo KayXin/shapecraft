@@ -506,8 +506,9 @@ impl Session {
         if let Some(doc) = snap.doc {
             self.doc = doc;
         }
+        // (Unless more of those made since fit: a project just opened had none before the step.)
         if let Some(kept) = snap.replayed {
-            self.replayed = kept;
+            self.keep_models(history::KeptModels(kept));
         }
         self.active_sketch = snap.active_sketch;
         self.selection = selection;

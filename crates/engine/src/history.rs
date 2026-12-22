@@ -1017,7 +1017,7 @@ const LINEAR: &str = "pattern";
 
 /// The models after each step, made on another thread by [`Session::models_rebuilt`].
 #[derive(Clone)]
-pub struct KeptModels(std::sync::Arc<Vec<Replayed>>);
+pub struct KeptModels(pub(crate) std::sync::Arc<Vec<Replayed>>);
 
 /// The model as it stood after one step of a rebuild, and what the step came out as.
 #[derive(Clone)]

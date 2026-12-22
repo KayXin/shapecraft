@@ -314,6 +314,20 @@ fn a_step_taken_back_or_refused_leaves_the_models_kept() {
     assert!(s.step_mirrored(step).is_some(), "refused");
 }
 
+/// A project just opened keeps no models: those made since the step stay when it is taken back or refused.
+#[test]
+fn a_step_taken_back_or_refused_leaves_the_models_made_since() {
+    let (s, step) = mirrored_box(true);
+    let opened = || Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+    let mut taken_back = opened();
+    taken_back.execute("set_breakpoint", &json!({"before": step})).unwrap();
+    assert!(taken_back.take_back_last_step());
+    assert!(taken_back.model_before(step).is_some(), "taken back");
+    let mut refused = opened();
+    assert!(refused.execute("edit_step", &json!({"step": step, "params": {"items": []}})).is_err());
+    assert!(refused.model_before(step).is_some(), "refused");
+}
+
 #[test]
 fn undo_steps_back_selections() {
     let mut s = session();
