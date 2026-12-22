@@ -31,8 +31,9 @@ Tell us how they feel on yours: [open an issue](https://github.com/jackharvest/s
 - **Hold a pen still and lift for the right-click menu,** now on from the start, for pens without a button. Thanks
   BAR x SUK.
 ### Fixed
-- **Domes come back whole when a project is opened again.** Their rims and tips are kept, their volume is right, and
-  they cut, join and export as before. Thanks [@jgjd691995](https://github.com/jgjd691995) (#157).
+- **Scaled and offset domes keep their rims, tips and volume** when a project is opened again, and can be cut, joined and
+  exported. A hollow of that shape inside a body stays hollow. A rare dome can still give a bad cut. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#157).
 - **A rectangle drawn from its center stays centered** when you change its size. Thanks kryptoniite and Shinzo Abe.
 - **Distances from a sketch to a body's edge** work for points too, and for edges above or below the sketch. Thanks
   Shinzo Abe.
