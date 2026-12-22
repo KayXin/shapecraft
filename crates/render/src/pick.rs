@@ -69,6 +69,11 @@ fn segment_distance(p: DVec2, a: DVec2, b: DVec2) -> (f64, f64) {
 }
 
 fn sketch_entity_under(ctx: &PickContext, sketch: &Sketch, cursor: DVec2) -> Option<u32> {
+    nearest_entity(ctx, sketch, cursor).map(|(_, i)| i)
+}
+
+/// The sketch's curve under the cursor and how many pixels away it is.
+fn nearest_entity(ctx: &PickContext, sketch: &Sketch, cursor: DVec2) -> Option<(f64, u32)> {
     let mut best: Option<(f64, u32)> = None;
     for (i, e) in sketch.entities.iter().enumerate() {
         let (reach, weight) = ctx.reach(SKETCH_PX, Pick::SketchEntity { sketch: sketch.id, entity: i as u32 });
@@ -83,7 +88,7 @@ fn sketch_entity_under(ctx: &PickContext, sketch: &Sketch, cursor: DVec2) -> Opt
             }
         }
     }
-    best.map(|(_, i)| i)
+    best
 }
 
 /// Whether a ray can reach a body at all: picking tests every triangle otherwise, and this runs each frame for what's under
@@ -154,6 +159,11 @@ fn along(ctx: &PickContext, za: f64, zb: f64, t: f64) -> f64 {
 
 /// The nearest visible body edge within a few pixels, optionally restricted to a sketch plane.
 fn nearest_edge(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -> Option<(Pick, DVec3)> {
+    edge_under(ctx, cursor, plane).map(|(_, pick, at)| (pick, at))
+}
+
+/// The same, with how many pixels away it is.
+fn edge_under(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -> Option<(f64, Pick, DVec3)> {
     let mut edge_hit: Option<(f64, ItemId, u32, DVec3)> = None;
     let widest = EDGE_PX * ctx.slop * if ctx.slop > 1.0 { STICK } else { 1.0 };
     for body in ctx.doc.bodies.iter().filter(|b| b.visible && near_on_screen(ctx, b, cursor, widest)) {
@@ -194,7 +204,7 @@ fn nearest_edge(ctx: &PickContext, cursor: DVec2, plane: Option<&SketchPlane>) -
             }
         }
     }
-    edge_hit.map(|(_, body, edge, point)| (Pick::Edge { body, edge }, point))
+    edge_hit.map(|(px, body, edge, point)| (px, Pick::Edge { body, edge }, point))
 }
 
 /// What's under the cursor, and the world point there.
@@ -205,6 +215,31 @@ pub fn pick(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
 /// Picks active sketch curves first, then visible body edges on that sketch's plane.
 pub fn pick_with_sketch_edges(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
     pick_impl(ctx, cursor, true)
+}
+
+/// What Project can copy into the active sketch: another shown sketch's curve, a body's edge or face, whatever regions,
+/// planes or pictures lie in front. Nothing on the active sketch's own curves, unless another one's is clearly nearer.
+pub fn pick_to_project(ctx: &PickContext, cursor: DVec2) -> Option<(Pick, DVec3)> {
+    let (o, d) = ctx.camera.ray(cursor, ctx.size);
+    let own = ctx.active_sketch.and_then(|id| ctx.doc.sketch(id)).and_then(|sk| nearest_entity(ctx, sk, cursor));
+    let others = ctx.doc.sketches.iter().filter(|s| Some(s.id) != ctx.active_sketch && ctx.doc.item_shown(s.id));
+    let other = others.filter_map(|s| nearest_entity(ctx, s, cursor).map(|(px, i)| (px, i, s))).min_by(|a, b| a.0.total_cmp(&b.0));
+    let edge = edge_under(ctx, cursor, None);
+    if let Some((px, entity, sketch)) = other
+        && own.is_none_or(|(near, _)| px + 1.0 < near)
+        // A body made from the sketch: its edge along the curve is the one that shows.
+        && edge.as_ref().is_none_or(|(near, ..)| px + 1.0 < *near)
+    {
+        return Some((Pick::SketchEntity { sketch: sketch.id, entity }, sketch.plane.intersect_ray(o, d).unwrap_or(o)));
+    }
+    if own.is_some() {
+        return None;
+    }
+    edge.map(|(_, pick, at)| (pick, at)).or_else(|| {
+        let (dist, body, face) = nearest_face(ctx, o, d)?;
+        let mesh = ctx.doc.body(body).is_some_and(|b| b.is_mesh());
+        (!mesh).then_some((Pick::Face { body, face }, o + d * dist))
+    })
 }
 
 fn pick_impl(ctx: &PickContext, cursor: DVec2, sketch_edges: bool) -> Option<(Pick, DVec3)> {

@@ -152,7 +152,7 @@ pub enum Tool {
     RotateAxis(RotateAxisTool),
     OffsetPlane(OffsetPlaneTool),
     CircularPattern(CircularPatternTool),
-    /// Project: click body edges or faces to copy them into the sketch.
+    /// Project: click body edges, faces or another sketch's curves to copy them into the sketch.
     Project,
     /// Text: where it starts (after the first click) and what's typed so far.
     /// Text (26.200): `at` None while the Add Text dialog is up; then the block sits centered on `at`, turned by
@@ -2447,7 +2447,7 @@ impl Tool {
             }
             Tool::SketchFillet { .. } => ("Fillet", "Drag the arrow to set the radius; click corners to add or take them away."),
             Tool::Trim { .. } => ("Trim (T)", "Click any piece of a curve between crossings to cut it away."),
-            Tool::Project => ("Project (P)", "Click body edges or faces to copy them into the sketch"),
+            Tool::Project => ("Project (P)", "Click body edges, faces or another sketch's curves to copy them into the sketch"),
             Tool::Text { at: None, .. } => return None,
             Tool::Text { .. } => ("Drag the handles to move or turn the text", ""),
             Tool::OffsetPlane(_) => ("Plane - Offset", "Pick a face or plane to start from, then set how far away."),

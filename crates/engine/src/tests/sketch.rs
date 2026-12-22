@@ -3257,3 +3257,124 @@ fn rectangles_hold_right_angles_and_can_turn() {
     assert!(d0.y.abs() > 4.0, "it turned: {d0}");
     assert!(d0.normalize().dot(d1.normalize()).abs() < 1e-6, "still square: {d0} {d1}");
 }
+
+/// A line and an arc closing a half disc of radius 10 on XY (sketch 1), then an open sketch 20 above it on an offset
+/// plane.
+fn half_disc_and_a_sketch_above() -> (Session, shapecraft_doc::ItemId, shapecraft_doc::ItemId) {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("line", &json!({"a": [-10, 0], "b": [10, 0]})).unwrap();
+    s.execute("arc", &json!({"a": [10, 0], "mid": [0, 10], "b": [-10, 0]})).unwrap();
+    let low = s.active_sketch.unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("offset_plane", &json!({"from": "xy", "distance": 20})).unwrap();
+    let plane = s.doc.planes[0].id.0;
+    s.execute("sketch", &json!({"construction": plane})).unwrap();
+    let high = s.active_sketch.unwrap();
+    (s, low, high)
+}
+
+/// #201: another sketch's curves are copied straight up onto the open sketch, as the curves they are; a wall lofted
+/// between the two follows guides drawn from one to the other.
+#[test]
+fn project_copies_another_sketchs_curves() {
+    use shapecraft_doc::{Pick, SketchEntity as E};
+    let (mut s, low, high) = half_disc_and_a_sketch_above();
+    s.execute("project", &json!({"curves": [{"sketch": low.0, "entity": 0}]})).unwrap();
+    s.selection = vec![Pick::SketchEntity { sketch: low, entity: 1 }];
+    s.execute("project", &json!({})).unwrap();
+    assert_eq!(s.selection, [Pick::SketchEntity { sketch: high, entity: 1 }], "the copy is picked");
+    let (a, b) = (s.doc.sketch(low).unwrap().clone(), s.doc.sketch(high).unwrap().clone());
+    assert!(matches!(b.entities[..], [E::Line { .. }, E::Arc { .. }]), "{:?}", b.entities);
+    for (e, f) in a.entities.iter().zip(&b.entities) {
+        for (p, q) in e.outline().iter().zip(f.outline()) {
+            assert!((a.plane.to_world(*p) + 20.0 * glam::DVec3::Z).distance(b.plane.to_world(q)) < 1e-9);
+        }
+    }
+    assert_eq!(b.regions().len(), 1, "the copies close the same outline");
+    // Again: they're there already, so they're only picked.
+    let again = s.execute("project", &json!({"curves": [{"sketch": low.0}]})).unwrap();
+    assert!(!again.changed && s.selection.len() == 2 && s.doc.sketch(high).unwrap().entities.len() == 2);
+    // The sketch's own curves, one that isn't there and one of no sketch.
+    for bad in [json!({"sketch": high.0, "entity": 0}), json!({"sketch": low.0, "entity": 9}), json!({"sketch": 999})] {
+        assert!(s.execute("project", &json!({"curves": [bad]})).is_err());
+    }
+    s.selection = vec![Pick::SketchEntity { sketch: high, entity: 0 }];
+    assert!(s.execute("project", &json!({})).is_err());
+    assert_eq!(s.doc.sketch(high).unwrap().entities.len(), 2);
+    s.execute("exit_sketching", &json!({})).unwrap();
+
+    // Guides from corner to corner, bulging 4 mm.
+    s.execute("sketch", &json!({"plane": "xz"})).unwrap();
+    let side = s.active_sketch.unwrap();
+    let pl = s.doc.sketch(side).unwrap().plane;
+    let uv = |x: f64, z: f64| pl.to_local(glam::dvec3(x, 0.0, z)).to_array();
+    for x in [1.0, -1.0] {
+        s.execute("arc", &json!({"a": uv(10.0 * x, 0.0), "mid": uv(14.0 * x, 10.0), "b": uv(10.0 * x, 20.0)})).unwrap();
+    }
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let profiles = json!([{"sketch": low.0, "region": 0}, {"sketch": high.0, "region": 0}]);
+    s.execute("loft", &json!({"profiles": profiles, "guides": [{"sketch": side.0, "entities": [0, 1]}]})).unwrap();
+    let bb = s.kernel.bounds(&s.doc.bodies[0].shape).unwrap();
+    assert!((bb.max.x - 14.0).abs() < 0.05 && (bb.min.x + 14.0).abs() < 0.05 && (bb.max.z - 20.0).abs() < 1e-3, "{bb:?}");
+}
+
+/// On a plane at a slant a circle is an ellipse; a line that runs straight at the sketch is refused, and leaves nothing.
+#[test]
+fn project_flattens_curves_onto_a_tilted_sketch() {
+    use shapecraft_doc::SketchEntity as E;
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap();
+    s.execute("line", &json!({"a": [30, 0], "b": [30, 10]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    s.execute("sketch", &json!({"origin": [0, 0, 20], "normal": [0, 3f64.sqrt() / 2.0, 0.5], "x_dir": [1, 0, 0]})).unwrap();
+    s.execute("project", &json!({"curves": [{"sketch": 1, "entity": 0}]})).unwrap();
+    let made = &s.active_sketch().unwrap().entities;
+    assert!(matches!(made[..], [E::Ellipse { rx, ry, .. }] if (rx - 10.0).abs() < 1e-9 && (ry - 5.0).abs() < 1e-9), "{made:?}");
+    s.execute("exit_sketching", &json!({})).unwrap();
+
+    s.execute("sketch", &json!({"origin": [0, 50, 0], "normal": [0, 1, 0]})).unwrap();
+    let err = s.execute("project", &json!({"curves": [{"sketch": 1, "entity": 1}]})).unwrap_err().to_string();
+    assert!(err.contains("runs straight at the sketch"), "{err}");
+    assert!(s.active_sketch().unwrap().entities.is_empty());
+    // With others along, only what has a shape there is copied.
+    s.execute("project", &json!({"curves": [{"sketch": 1}]})).unwrap();
+    let made = &s.active_sketch().unwrap().entities;
+    assert!(matches!(made[..], [E::Line { a, b }] if (a.distance(b) - 20.0).abs() < 1e-9), "{made:?}");
+}
+
+/// A rebuild copies the curves as they are then: moved with their sketch, found again after one before them is
+/// deleted, and left where they were once their sketch is gone.
+#[test]
+fn projected_curves_follow_their_sketch() {
+    use shapecraft_doc::{Pick, SketchEntity as E};
+    let (mut s, low, high) = half_disc_and_a_sketch_above();
+    s.execute("project", &json!({"curves": [{"sketch": low.0, "entity": 1}]})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let top = |s: &Session| {
+        let sk = s.doc.sketch(high).unwrap();
+        let [E::Arc { mid, .. }] = sk.entities[..] else { panic!("{:?}", sk.entities) };
+        sk.plane.to_world(mid)
+    };
+    assert!(top(&s).distance(glam::dvec3(0.0, 10.0, 20.0)) < 1e-9);
+    // The line before it goes: the arc is curve 0 now.
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    s.selection = vec![Pick::SketchEntity { sketch: low, entity: 0 }];
+    s.execute("delete", &json!({})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    assert!(top(&s).distance(glam::dvec3(0.0, 10.0, 20.0)) < 1e-9);
+    // Then the arc is made taller.
+    s.execute("edit_sketch_step", &json!({"step": 0})).unwrap();
+    let taller = json!({"type": "arc", "a": [10, 0], "mid": [0, 13], "b": [-10, 0]});
+    s.execute("set_entity", &json!({"sketch": low.0, "entity": 0, "value": taller})).unwrap();
+    s.execute("exit_sketching", &json!({})).unwrap();
+    let from = s.doc.sketch(low).unwrap();
+    let [E::Arc { mid, .. }] = from.entities[..] else { panic!("{:?}", from.entities) };
+    let above = from.plane.to_world(mid) + 20.0 * glam::DVec3::Z;
+    assert!(above.y > 10.5 && top(&s).distance(above) < 1e-9, "{} {above}", top(&s));
+    s.execute("suppress_step", &json!({"step": 0, "suppressed": true})).unwrap();
+    assert!(s.doc.sketch(low).is_none());
+    assert!(top(&s).distance(above) < 1e-9, "{}", top(&s));
+    assert!(s.doc.history.iter().all(|h| h.error.is_none()));
+}
