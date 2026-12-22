@@ -504,12 +504,18 @@ impl Workspace {
             }
             _ => base,
         };
-        // So do the bodies 3D Mirror mirrors without Keep Original.
+        // So do the bodies 3D Mirror mirrors without Keep Original. Painted faces would keep their colour over the
+        // result's grey and the ghost's blue, so both go without. (Copies have no paint.)
         let base = match &self.tool {
             Tool::BodyMirror(t) if show_uncut && preview.is_some() && !t.keep => {
                 let mut d = base.into_owned();
-                for old in t.bodies().filter(|b| self.session.doc.item_shown(*b)).filter_map(|b| self.session.doc.body(b)) {
-                    d.bodies.push(shapecraft_doc::Body { id: Self::before_id(old.id), ..old.clone() });
+                for id in t.bodies() {
+                    if let Some(result) = d.body_mut(id) {
+                        result.face_colors.clear();
+                    }
+                    if let Some(old) = self.session.doc.body(id).filter(|_| self.session.doc.item_shown(id) && self.isolation_shows(id)) {
+                        d.bodies.push(shapecraft_doc::Body { id: Self::before_id(id), face_colors: Vec::new(), ..old.clone() });
+                    }
                 }
                 std::borrow::Cow::Owned(d)
             }

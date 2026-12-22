@@ -37,6 +37,9 @@ const TURNED_ALPHA: u8 = 77;
 /// How see-through a face 3D Mirror mirrors shows on a body that keeps it.
 const MIRRORED_ALPHA: u8 = 150;
 
+/// How see-through 3D Mirror's construction plane shows: it is large, and what it mirrors may be behind it.
+const MIRROR_PLANE_ALPHA: u8 = 80;
+
 /// A face, edge or body of `doc` drawn over everything in `color`, a face or body with its edges. Nothing for any other pick.
 fn pick_overlays(doc: &Document, p: Pick, color: Rgba) -> Vec<Overlay> {
     let Some(m) = p.body().and_then(|b| doc.body(b)).map(|b| &b.mesh) else { return Vec::new() };
@@ -49,7 +52,10 @@ fn pick_overlays(doc: &Document, p: Pick, color: Rgba) -> Vec<Overlay> {
             std::iter::once(Overlay::Fill { tris, color }).chain(edges).collect()
         }
         Pick::Face { face, .. } => {
-            let tris = triangles(m).filter(|(k, _)| m.triangle_faces.get(*k) == Some(&face)).map(|(_, t)| t).collect();
+            // The face's own triangles are found first: most of a body's are other faces'.
+            let own = m.triangle_faces.iter().zip(m.indices.as_chunks::<3>().0).filter(|(f, _)| **f == face);
+            let v = |i: u32| m.positions.get(i as usize).map(at);
+            let tris = own.filter_map(|(_, t)| Some([v(t[0])?, v(t[1])?, v(t[2])?])).collect();
             let border = m.edges.iter().zip(&m.edge_faces).filter(|(_, f)| f.contains(&face)).flat_map(|(l, _)| l.windows(2));
             std::iter::once(Overlay::Fill { tris, color }).chain(border.map(|w| line(at(&w[0]), at(&w[1]), 1.0))).collect()
         }
@@ -171,7 +177,7 @@ impl Workspace {
                 }
                 Some(MirrorPlane::Plane(id)) if shown(id) => {
                     if let Some([a, b, c, d]) = doc.plane(id).map(shapecraft_doc::ConstructionPlane::corners) {
-                        out.push(Overlay::Fill { tris: vec![[a, b, c], [a, c, d]], color: SPLIT_PICKED });
+                        out.push(Overlay::Fill { tris: vec![[a, b, c], [a, c, d]], color: SPLIT_PICKED.with_alpha(MIRROR_PLANE_ALPHA) });
                     }
                 }
                 Some(MirrorPlane::Line { sketch, entity, .. }) if shown(sketch) => {

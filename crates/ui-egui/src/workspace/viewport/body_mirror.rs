@@ -922,7 +922,9 @@ mod tests {
                     _ => None,
                 };
                 let fills = fills(&ws, SPLIT_PICKED);
-                assert!(fills.iter().all(|f| f.0 == SPLIT_PICKED.3), "{fills:?}");
+                // A construction plane is large: what is behind it stays easy to see.
+                let through = matches!(plane, MirrorPlane::Plane(_));
+                assert!(fills.iter().all(|f| if through { f.0 < 128 } else { f.0 == SPLIT_PICKED.3 }), "{fills:?}");
                 (
                     fills.into_iter().flat_map(|f| f.1).flatten().collect::<Vec<_>>(),
                     ws.overlays().into_iter().filter_map(lines).collect::<Vec<_>>(),
@@ -1006,5 +1008,54 @@ mod tests {
             }
             ws.click_at(ws.mirror_tile_spot(0).unwrap(), false);
         }
+    }
+
+    #[test]
+    fn isolating_another_body_hides_the_ghost_too() {
+        let mut ws = ready(&second());
+        let (first, other) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        ws.session.selection = vec![block(&ws)];
+        ws.start_tool(ToolKind::Mirror);
+        mirror(&mut ws).plane = Some((MirrorPlane::World(0), DVec3::ZERO));
+        mirror(&mut ws).keep = false;
+        draw(&mut ws);
+        let seen = |ws: &Workspace| {
+            let shown = ws.shown_doc();
+            shown.bodies.iter().filter(|b| shown.item_shown(b.id)).map(|b| b.id).collect::<Vec<_>>()
+        };
+        assert_eq!(seen(&ws), [first, other, Workspace::before_id(first)]);
+        ws.isolate(vec![other]);
+        assert_eq!(seen(&ws), [other]);
+    }
+
+    /// The model's own body keeps its painted faces while it stays; the result and the ghost show without paint.
+    #[test]
+    fn painted_faces_are_grey_in_the_result() {
+        for keep in [true, false] {
+            let mut ws = ready(&[]);
+            let paint = vec![(0, [1.0, 0.0, 0.0])];
+            ws.session.doc.bodies[0].face_colors = paint.clone();
+            ws.session.selection = vec![block(&ws)];
+            ws.start_tool(ToolKind::Mirror);
+            mirror(&mut ws).plane = Some((MirrorPlane::World(0), DVec3::ZERO));
+            mirror(&mut ws).keep = keep;
+            draw(&mut ws);
+            assert!(ws.has_live_preview());
+            let shown: Vec<_> = ws.shown_doc().bodies.iter().map(|b| b.face_colors.clone()).collect();
+            assert_eq!(shown, [if keep { paint.clone() } else { vec![] }, vec![]], "Keep Original {keep}");
+            assert_eq!(ws.session.doc.bodies[0].face_colors, paint);
+        }
+    }
+
+    #[test]
+    fn a_refused_mirror_without_keep_original_shows_only_its_picks() {
+        let mut ws = mirroring(wall);
+        mirror(&mut ws).keep = false;
+        ws.preview = None;
+        draw(&mut ws);
+        assert!(ws.preview_failed());
+        assert_eq!(ws.shown_doc().bodies.len(), 1);
+        assert_eq!((ws.boolean_ghosts(), ws.split_tints()), (vec![], vec![]));
+        assert_eq!(ws.scene_selection(), [wall(&ws)]);
     }
 }
