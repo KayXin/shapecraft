@@ -361,29 +361,35 @@ impl Workspace {
             return;
         }
         if resp.drag_started_by(egui::PointerButton::Primary)
-            && let Some(p) = pointer
+            // Where the button went down: the pointer has moved a little by the time a drag starts.
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(pointer)
             && let Some(h) = self.gizmo_hit(shown, frame, p)
         {
             self.take_move_handle(h);
+            self.align_snaps = self.align_snaps_now();
             if let Tool::Move(t) = &mut self.tool {
                 t.dragging = Some((h, p, t.value));
             }
             self.numeric = None;
         }
         let Tool::Move(t) = &self.tool else { return };
-        let (pivot, planar_start) = (t.pivot, t.planar_start);
+        let (pivot, planar_start, aligned) = (t.pivot, t.planar_start, t.align.is_some());
         let (Some((h, p0, v0)), Some(p)) = (t.dragging, pointer) else { return };
         let value = match h {
             Handle::Arrow(a) => {
                 let sign = self.toward_viewer(frame.axes[a]);
                 let Some((_, sdir, px_per_mm)) = self.handle_frame(pivot, frame.axes[a] * sign) else { return };
                 let along = (p - p0).dot(sdir) as f64 / px_per_mm.max(1e-9) * sign;
-                ((v0 + along) * 10.0).round() / 10.0
+                self.align_snap_arrow(pivot, frame.axes[a], v0 + along).unwrap_or_else(|| ((v0 + along) * 10.0).round() / 10.0)
             }
             Handle::Plane(a) => {
                 let n = frame.axes[a];
                 let (Some(h0), Some(h1)) = (self.on_plane(p0, pivot, n), self.on_plane(p, pivot, n)) else { return };
-                let d = planar_start + ((h1 - h0) * 10.0).round() / 10.0;
+                let d = if aligned {
+                    self.align_snap_plane(pivot, [frame.axes[(a + 1) % 3], frame.axes[(a + 2) % 3]], planar_start + (h1 - h0))
+                } else {
+                    planar_start + ((h1 - h0) * 10.0).round() / 10.0
+                };
                 if let Tool::Move(t) = &mut self.tool {
                     t.planar = d;
                 }

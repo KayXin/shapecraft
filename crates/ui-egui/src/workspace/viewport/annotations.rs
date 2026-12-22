@@ -507,6 +507,7 @@ impl Workspace {
             }
         }
         self.paint_align_drag(&painter);
+        self.paint_align_snaps(&painter);
         if let Tool::Boolean(t) = &self.tool
             && t.op == "subtract"
         {

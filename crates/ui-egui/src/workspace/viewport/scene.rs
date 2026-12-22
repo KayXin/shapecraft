@@ -57,6 +57,12 @@ fn pick_overlays(doc: &Document, p: Pick, color: Rgba) -> Vec<Overlay> {
     }
 }
 
+/// What Align picks lights up in this, and more faintly what a click would pick.
+const ALIGN_LIT: Rgba = Rgba(0x8a, 0x7c, 0xf0, 235);
+const ALIGN_HOVER_ALPHA: u8 = 150;
+/// How wide an edge Align picked is drawn, in points.
+const ALIGN_EDGE_WIDTH: f32 = 5.0;
+
 /// What Rotate Around Axis turns shows where it was in: grey while the handle is held, teal once let go.
 fn turned_tint(t: &crate::workspace::tools::RotateAxisTool) -> Rgba {
     let grey = if theme::is_light() { SceneColors::light() } else { SceneColors::default() }.body;
@@ -173,9 +179,18 @@ impl Workspace {
             out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(200) });
         }
         // Align: the face picked to align fills purple, and stays filled while it sits on the target. So do the
-        // face under the pointer whose points can be grabbed, and the one a dragged point would land on.
+        // face under the pointer whose points can be grabbed, and the one a dragged point would land on. Edges too.
         let aligning = self.align_lit_faces();
-        let shown = (!aligning.is_empty()).then(|| self.shown_doc());
+        let edges = self.align_lit_edges();
+        let shown = (!aligning.is_empty() || !edges.is_empty()).then(|| self.shown_doc());
+        for (pick, picked) in edges {
+            let (alpha, wide) = if picked { (255, ALIGN_EDGE_WIDTH) } else { (200, ALIGN_EDGE_WIDTH - 1.0) };
+            let lines = shown.as_ref().map(|d| pick_overlays(d, pick, ALIGN_LIT)).unwrap_or_default();
+            out.extend(lines.into_iter().map(|o| match o {
+                Overlay::Line { a, b, color, .. } => Overlay::Line { a, b, color: color.with_alpha(alpha), width: wide },
+                other => other,
+            }));
+        }
         for (body, face) in aligning {
             let Some(b) = shown.as_ref().and_then(|d| d.body(body)) else { continue };
             let m = &b.mesh;
@@ -189,7 +204,8 @@ impl Workspace {
                 .filter(|(t, _)| m.triangle_faces.get(*t) == Some(&face))
                 .filter_map(|(_, tri)| Some([v(tri[0])?, v(tri[1])?, v(tri[2])?]))
                 .collect();
-            out.push(Overlay::Fill { tris, color: Rgba::hex(0x8a7cf0).with_alpha(235) });
+            let picked = self.align_picked_face((body, face));
+            out.push(Overlay::Fill { tris, color: if picked { ALIGN_LIT } else { ALIGN_LIT.with_alpha(ALIGN_HOVER_ALPHA) } });
         }
         // Loft's, Sweep's and Fill's picks show through the solid they make: regions orange, faces blue.
         let (profiles, curves): (Vec<Pick>, Vec<Pick>) = match &self.tool {
