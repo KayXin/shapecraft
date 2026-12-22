@@ -958,6 +958,10 @@ msgstr "Kamera"
 msgid "Camera Properties"
 msgstr "Vlastnosti kamery"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "Nedá sa čítať"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "Teraz nie je dostupné. ShapeCraft to skúsi znova každých 10 minút."
@@ -1734,6 +1738,58 @@ msgstr "„{}“ sa nepodarilo otvoriť: súbor s telesami sa nedá prečítať 
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "„{}“ sa nepodarilo otvoriť: {}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "Zariadenie"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "Obrátiť posun"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "Obrátiť otáčanie"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "Obrátiť priblíženie"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "Je pripojené, ale Windows nedovolil ShapeCraftu čítať ho. Odpojte ho a znova pripojte."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "Je pripojené, ale macOS nedovolil ShapeCraftu čítať ho. Povoľte to v Systémové nastavenia ▸ Súkromie a bezpečnosť ▸ Monitorovanie vstupu."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "Je pripojené, ale tento účet ho nesmie čítať. Jednorazové riešenie je v docs/3d-mouse.md na stránke ShapeCraftu na GitHube."
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "Držať horizont vodorovne"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "Mäkkosť svetla"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "Teplota svetla"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "SpaceMouse sa nenašla"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "Prehrať uložené pohľady"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "Najprv uložte aspoň dva pohľady"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7482,6 +7538,10 @@ msgstr "Kroky na zopakovanie (nepovinné)"
 msgid "Stone & Ceramic"
 msgstr "Kameň a keramika"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "Zastaviť"
+
 msgid "Stop at the biggest size that fits"
 msgstr "Zastaviť pri najväčšej možnej veľkosti"
 
@@ -8295,6 +8355,10 @@ msgstr "Otočené na tlač"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "Vypnuté. Zapnite ho, ak chcete meniť jeho nastavenia."
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "Otočný stôl"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"

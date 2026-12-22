@@ -1903,7 +1903,7 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
                 c.heading(&p, "SpaceMouse");
                 let status = crate::spacemouse::status(ui.ctx());
                 let (text, detail) = match &status {
-                    Status::Connected(name) => (format!("{} {name}", crate::i18n::tr("Connected:")), None),
+                    Status::Connected(name) => (crate::i18n::tr_s(format!("Connected: {name}")), None),
                     Status::NotFound => (crate::i18n::tr_s("No SpaceMouse found"), None),
                     Status::NoAccess(_) => (crate::i18n::tr_s("Can't be read"), Some(crate::spacemouse::NO_ACCESS)),
                 };

@@ -426,6 +426,7 @@ mod tests {
         // Its rows work from there, and the puck still moves the view under it.
         let top = b.find("Top").unwrap();
         b.click(top);
+        b.run(0.5);
         assert_eq!(b.ws().current_view(), Some(StandardView::Top));
         b.puck(json!({ "button": "views" }));
         b.run(0.7);

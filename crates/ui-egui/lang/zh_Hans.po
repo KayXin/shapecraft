@@ -958,6 +958,10 @@ msgstr "相机"
 msgid "Camera Properties"
 msgstr "相机属性"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "无法读取"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "目前无法访问。ShapeCraft 每 10 分钟重试一次。"
@@ -1734,6 +1738,58 @@ msgstr "无法打开“{}”：其实体文件无法读取（{}）"
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "无法打开“{}”：{}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "设备"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "反转平移"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "反转旋转"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "反转缩放"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "设备已插入，但 Windows 不允许 ShapeCraft 读取。请拔下后重新插入。"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "设备已插入，但 macOS 不允许 ShapeCraft 读取。请在“系统设置”▸“隐私与安全性”▸“输入监控”中允许。"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "设备已插入，但此账户无权读取。只需操作一次的解决方法见 ShapeCraft GitHub 页面上的 docs/3d-mouse.md。"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "保持地平线水平"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "光线柔和度"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "光线色温"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "未找到 SpaceMouse"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "播放已保存的视图"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "请先保存至少两个视图"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7482,6 +7538,10 @@ msgstr "重现步骤（可选）"
 msgid "Stone & Ceramic"
 msgstr "石材与陶瓷"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "停止"
+
 msgid "Stop at the biggest size that fits"
 msgstr "停在可容纳的最大尺寸"
 
@@ -8295,6 +8355,10 @@ msgstr "已为打印旋转"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "已关闭。打开后才能更改它的设置。"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "转盘"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"

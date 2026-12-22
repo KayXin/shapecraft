@@ -958,6 +958,10 @@ msgstr "Cámara"
 msgid "Camera Properties"
 msgstr "Propiedades de la cámara"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "No se puede leer"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "Ahora no se puede acceder. ShapeCraft lo intenta de nuevo cada 10 minutos."
@@ -1734,6 +1738,58 @@ msgstr "No se pudo abrir «{}»: no se puede leer su archivo de cuerpos ({})"
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "No se pudo abrir «{}»: {}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "Dispositivo"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "Invertir desplazamiento"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "Invertir rotación"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "Invertir zoom"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "Está conectado, pero Windows no dejó que ShapeCraft lo leyera. Desconéctalo y vuelve a conectarlo."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "Está conectado, pero macOS no dejó que ShapeCraft lo leyera. Permítelo en Ajustes del Sistema ▸ Privacidad y seguridad ▸ Monitorización de entrada."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "Está conectado, pero esta cuenta no puede leerlo. La solución, que se aplica una sola vez, está en docs/3d-mouse.md en la página de ShapeCraft en GitHub."
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "Mantener el horizonte nivelado"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "Suavidad de la luz"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "Temperatura de la luz"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "No se encontró ningún SpaceMouse"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "Reproducir vistas guardadas"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "Guarda primero al menos dos vistas"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7482,6 +7538,10 @@ msgstr "Pasos para reproducirlo (opcional)"
 msgid "Stone & Ceramic"
 msgstr "Piedra y cerámica"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "Detener"
+
 msgid "Stop at the biggest size that fits"
 msgstr "Detenerse en el tamaño máximo posible"
 
@@ -8295,6 +8355,10 @@ msgstr "Girado para imprimir"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "Desactivada. Actívala para cambiar sus ajustes."
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "Plato giratorio"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"

@@ -958,6 +958,10 @@ msgstr "카메라"
 msgid "Camera Properties"
 msgstr "카메라 속성"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "읽을 수 없음"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "지금은 연결할 수 없습니다. ShapeCraft가 10분마다 다시 시도합니다."
@@ -1734,6 +1738,58 @@ msgstr "“{}”을(를) 열지 못했습니다: 바디 파일을 읽을 수 없
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "“{}”을(를) 열지 못했습니다: {}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "장치"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "이동 반전"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "회전 반전"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "확대/축소 반전"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "연결되어 있지만 Windows가 ShapeCraft의 읽기를 허용하지 않았습니다. 뽑았다가 다시 연결하세요."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "연결되어 있지만 macOS가 ShapeCraft의 읽기를 허용하지 않았습니다. 시스템 설정 ▸ 개인정보 보호 및 보안 ▸ 입력 모니터링에서 허용하세요."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "연결되어 있지만 이 계정은 읽을 수 없습니다. 한 번만 하면 되는 해결 방법은 ShapeCraft GitHub 페이지의 docs/3d-mouse.md에 있습니다."
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "수평 유지"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "빛의 부드러움"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "빛의 색온도"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "SpaceMouse를 찾을 수 없음"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "저장된 뷰 재생"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "먼저 뷰를 두 개 이상 저장하세요"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7482,6 +7538,10 @@ msgstr "재현 순서(선택)"
 msgid "Stone & Ceramic"
 msgstr "돌과 세라믹"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "정지"
+
 msgid "Stop at the biggest size that fits"
 msgstr "가능한 최대 크기에서 멈추기"
 
@@ -8295,6 +8355,10 @@ msgstr "출력용으로 회전됨"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "꺼져 있습니다. 설정을 바꾸려면 켜세요."
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "턴테이블"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"
