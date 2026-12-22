@@ -1380,6 +1380,7 @@ impl Workspace {
         self.history.open = Some(step);
         self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
+        self.card.hidden = !self.settings.card_on_history_edit;
     }
 
     pub fn active_sketch_name(&self) -> Option<String> {

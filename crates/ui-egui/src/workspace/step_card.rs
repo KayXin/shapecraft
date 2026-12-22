@@ -50,9 +50,19 @@ pub struct CardUi {
     /// A face or edge just clicked for that step goes into it at this time ([`super::Workspace::now`]), unless a second
     /// click takes the whole body first.
     pub(super) rotate_wait: Option<f64>,
+    /// The open step's card is put away by its tool's button on the toolbar, or by Show on History Edit being off. Set
+    /// anew for each step opened.
+    pub(super) hidden: bool,
 }
 
 impl CardUi {
+    /// Puts the open step's card away, or brings it back, with none of its menus open.
+    pub(in crate::workspace) fn toggle_hidden(&mut self) {
+        self.hidden = !self.hidden;
+        self.popup = None;
+        self.more = false;
+    }
+
     /// Opens a number of the card for typing, as a click on it does (the control channel's `ui.card_edit`); the
     /// field comes up focused and empty on the next frame. Only the card's own number keys are taken.
     pub(crate) fn edit(&mut self, key: &str) -> bool {
@@ -1229,6 +1239,12 @@ pub(in crate::workspace) fn carded_step(ws: &Workspace) -> Option<usize> {
     step.filter(|&i| ws.show_history && ws.drawings.is_none() && !ws.visualizing && step_rows(ws, i).is_some())
 }
 
+/// Whether the open step's card is on screen. A field being typed in keeps it there until the field has given up its
+/// value: the toolbar's click that hides the card comes before the card is drawn.
+pub(in crate::workspace) fn step_card_shown(ws: &Workspace) -> bool {
+    (!ws.card.hidden || ws.card.editing.is_some()) && carded_step(ws).is_some()
+}
+
 pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Picking a step's profile, edges, bodies or picks again from its card takes over from the step's canvas tool.
     if ws.tool.opened_step().is_some()
@@ -1281,7 +1297,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         }
     }
     let source = match &ws.tool {
-        t if t.opened_step().is_some() || matches!(t, Tool::Idle) => match carded_step(ws).filter(|_| ws.settings.card_on_history_edit) {
+        t if t.opened_step().is_some() || matches!(t, Tool::Idle) => match carded_step(ws).filter(|_| step_card_shown(ws)) {
             Some(i) => Source::Step(i),
             None => return,
         },
@@ -1892,7 +1908,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         let (hit, rect) = super::popover::pull_down(ui, "step-card-more", at, 170.0, &rows);
         match hit {
             Some(0) => ws.settings.card_on_tool_start = !ws.settings.card_on_tool_start,
-            Some(_) => ws.settings.card_on_history_edit = !ws.settings.card_on_history_edit,
+            Some(_) => {
+                ws.settings.card_on_history_edit = !ws.settings.card_on_history_edit;
+                ws.card.hidden = !ws.settings.card_on_history_edit;
+            }
             None => {}
         }
         if hit.is_some()
@@ -2768,6 +2787,7 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
     ws.history.open = Some(step);
     ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    ws.card.hidden = false;
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);
@@ -3643,6 +3663,28 @@ mod cut_tests {
     use super::*;
     use shapecraft_doc::ItemId;
     use std::sync::Arc;
+
+    /// A failed step's "Fix…" ends with Done in its card, so the card shows whatever Preferences say.
+    #[test]
+    fn fix_shows_the_card_whatever_preferences_say() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.settings.card_on_history_edit = false;
+        ws.open_history_step(step);
+        assert!(!step_card_shown(&ws));
+        fix(&mut ws, step);
+        assert!(ws.profile_edit.is_some() && step_card_shown(&ws));
+    }
+
+    #[test]
+    fn a_card_brought_back_has_no_menu_open() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.open_history_step(step);
+        (ws.card.more, ws.card.popup) = (true, Some("result"));
+        ws.card.toggle_hidden();
+        assert!(!step_card_shown(&ws));
+        ws.card.toggle_hidden();
+        assert!(step_card_shown(&ws) && !ws.card.more && ws.card.popup.is_none());
+    }
 
     /// #89: a fillet's Edge ▸ Edit... rolls the model back to before the fillet with its edge picked; another edge
     /// added and Done rebuild the fillet on both, as one step that a single undo takes back. Escape changes nothing.

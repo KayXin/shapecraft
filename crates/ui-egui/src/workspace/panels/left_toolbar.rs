@@ -8,7 +8,7 @@ use shapecraft_engine::{SelectionKind, history};
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::step_card::carded_step;
+use crate::workspace::step_card::{carded_step, step_card_shown};
 use crate::workspace::toolbar::{self, Action, ToolDef, ToolKind, UiAction};
 use crate::workspace::tools::Tool;
 
@@ -1030,14 +1030,18 @@ impl crate::workspace::Workspace {
         Some(def)
     }
 
-    /// Whether a click on the running tool's button opens its options now: its button shows ≡. Not for a History step
-    /// opened on the canvas, whose card belongs to the History sidebar.
+    /// Whether a click on the running tool's button opens its options now, or hides or shows an open History step's
+    /// card: its button shows ≡.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
+        carded_step(self).is_some() || self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
     }
 
-    /// The running tool's options open at `at`, or close.
+    /// The running tool's options open at `at`, or close. An open History step's card hides or shows; the step stays open.
     fn toggle_options(&mut self, at: egui::Pos2) {
+        if carded_step(self).is_some() {
+            self.card.toggle_hidden();
+            return;
+        }
         self.options_menu = if self.options_menu.is_some() { None } else { Some(at) };
         self.popup_opened_at = self.now;
     }
@@ -1378,11 +1382,14 @@ mod tests {
         settle(&mut ws);
         assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
         shows_its_button(&ws, "Extrude");
-        // Its card is the step's, open with History: a click on the button opens nothing more.
-        assert!(!ws.has_options());
-        press(&mut ws, "Extrude");
-        assert!(ws.options_menu.is_none());
-        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        // A click on the button hides the step's card, the next one shows it again; the tool goes on.
+        for shown in [false, true] {
+            assert!(ws.has_options());
+            press(&mut ws, "Extrude");
+            assert_eq!(step_card_shown(&ws), shown);
+            assert!(ws.options_menu.is_none());
+            assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        }
     }
 
     #[test]
@@ -1619,6 +1626,16 @@ mod tests {
         (body.0, face)
     }
 
+    /// The first box's side pushed out 2 mm with Offset Face, and that step opened: only its card comes up.
+    fn offset_face_opened() -> (Workspace, usize) {
+        let (body, face) = left_side();
+        step_opened("offset_face", json!({"body": body, "faces": [face], "distance": 2}))
+    }
+
+    fn step_distance(ws: &Workspace, step: usize) -> Option<f64> {
+        ws.session.all_steps()[step].entries[0].params["distance"].as_f64()
+    }
+
     fn scene_extrude_opened() -> (Workspace, usize) {
         let mut ws = scene();
         let step = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
@@ -1743,5 +1760,111 @@ mod tests {
         click(&mut ws, at);
         assert!(ws.section.is_some());
         assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn the_button_hides_the_card_and_the_step_stays_open() {
+        let (mut ws, step) = offset_face_opened();
+        for shown in [false, true] {
+            assert!(ws.has_options());
+            press(&mut ws, "Offset Face");
+            assert_eq!((step_card_shown(&ws), ws.history.open), (shown, Some(step)));
+            shows_its_button(&ws, "Offset Face");
+        }
+    }
+
+    #[test]
+    fn a_step_opened_after_a_hidden_card_shows_its_own() {
+        let (mut ws, step) = offset_face_opened();
+        press(&mut ws, "Offset Face");
+        assert!(!step_card_shown(&ws));
+        let extrude = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        for next in [extrude, step] {
+            ws.open_history_step(next);
+            settle(&mut ws);
+            assert!(step_card_shown(&ws), "step {next}");
+        }
+    }
+
+    #[test]
+    fn with_the_card_off_in_preferences_the_button_brings_it_up() {
+        let (mut ws, step) = offset_face_opened();
+        ws.settings.card_on_history_edit = false;
+        ws.open_history_step(step);
+        settle(&mut ws);
+        assert!(!step_card_shown(&ws));
+        shows_its_button(&ws, "Offset Face");
+        press(&mut ws, "Offset Face");
+        assert!(step_card_shown(&ws));
+    }
+
+    #[test]
+    fn hiding_the_card_keeps_the_number_typed_in_it() {
+        let (mut ws, step) = offset_face_opened();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
+        let mut draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        draw(&mut ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        draw(&mut ws, Vec::new());
+        draw(&mut ws, vec![egui::Event::Text("5".into())]);
+        // The label beside the button is part of it.
+        let shapes = draw(&mut ws, Vec::new());
+        let at = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Offset Face" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            draw(&mut ws, vec![event]);
+        }
+        for _ in 0..3 {
+            draw(&mut ws, Vec::new());
+        }
+        assert_eq!(step_distance(&ws, step), Some(5.0));
+        assert!(!step_card_shown(&ws));
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn a_step_with_its_card_hidden_is_finished_as_with_it_shown() {
+        for in_preferences in [false, true] {
+            for (how, kept) in [("return", true), ("empty click", true), ("escape", false)] {
+                let (mut ws, step) = offset_face_opened();
+                if in_preferences {
+                    ws.settings.card_on_history_edit = false;
+                    ws.open_history_step(step);
+                } else {
+                    press(&mut ws, "Offset Face");
+                }
+                settle(&mut ws);
+                assert!(!step_card_shown(&ws));
+                ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+                match how {
+                    "return" => ws.key(egui::Key::Enter, egui::Modifiers::NONE),
+                    "escape" => ws.escape(),
+                    _ => {
+                        let at = ws.to_screen(glam::DVec3::new(10.0, -20.0, 0.0)).unwrap();
+                        assert!(ws.viewport_rect.contains(at));
+                        click(&mut ws, at);
+                    }
+                }
+                assert_eq!(ws.history.open, None, "{how}, off in preferences: {in_preferences}");
+                assert_eq!(step_distance(&ws, step), Some(if kept { 5.0 } else { 2.0 }), "{how}");
+            }
+        }
     }
 }

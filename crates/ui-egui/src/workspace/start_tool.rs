@@ -628,8 +628,9 @@ impl Workspace {
                     self.tool = Tool::Idle;
                     if self.run("wrap_emboss", json!({ "depth": 1.0 })).is_some() {
                         self.remember("wrap_emboss");
-                        self.show_history = true;
-                        self.history.open = self.session.doc.history.len().checked_sub(1);
+                        if let Some(step) = self.session.doc.history.len().checked_sub(1) {
+                            self.open_history_step(step);
+                        }
                     }
                 } else if !matches!(self.tool, Tool::Await { kind: ToolKind::WrapEmboss, .. }) {
                     let keep = self.session.selection.clone();
