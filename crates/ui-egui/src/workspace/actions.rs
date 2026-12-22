@@ -215,6 +215,7 @@ impl Workspace {
                     self.predict_tool();
                 }
             }
+            UiAction::SelectTool => self.put_tool_down(),
             UiAction::DeselectAll => {
                 self.session.selection.clear();
                 self.tool = Tool::Idle;
@@ -544,6 +545,25 @@ impl Workspace {
                 break;
             }
         }
+    }
+
+    /// Escape until no tool runs, without leaving the sketch or letting go of the selection.
+    pub(super) fn put_tool_down(&mut self) {
+        self.dim_edit = None;
+        self.numeric = None;
+        self.line_len = None;
+        let empty = self.session.active_sketch().is_some_and(|sk| sk.entities.is_empty());
+        for _ in 0..4 {
+            if matches!(self.tool, Tool::Idle) {
+                return;
+            }
+            // Escape would leave a sketch with nothing drawn yet.
+            if empty && self.tool.is_sketch_tool() && !matches!(&self.tool, Tool::Spline { points, .. } if !points.is_empty()) {
+                break;
+            }
+            self.escape();
+        }
+        self.tool = Tool::Idle;
     }
 
     pub fn escape(&mut self) {

@@ -127,6 +127,8 @@ pub enum UiAction {
     ToggleHistory,
     Search,
     ExitSketching,
+    /// Preferences ▸ Select button in the sketch column: puts the tool down and stays in the sketch.
+    SelectTool,
     DeselectAll,
     /// Edit ▸ Copy / Paste (⌘C / ⌘V) of bodies and construction planes.
     Copy,

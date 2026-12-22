@@ -14,6 +14,10 @@ use crate::workspace::tools::Tool;
 const EXIT_SKETCHING: ToolDef =
     ToolDef { icon: Icon::Close, label: "Exit Sketching", sub: None, keys: "", action: Action::Ui(UiAction::ExitSketching), flyout: false };
 
+/// Preferences ▸ Select button in the sketch column.
+const SELECT: ToolDef =
+    ToolDef { icon: Icon::Select, label: "Select", sub: None, keys: "", action: Action::Ui(UiAction::SelectTool), flyout: false };
+
 /// Visualization's only tool under Search: back to modeling (as observed).
 const EXIT_VISUALIZATION: ToolDef =
     ToolDef { icon: Icon::Close, label: "Exit Visualization", sub: None, keys: "", action: Action::Ui(UiAction::Modeling), flyout: false };
@@ -50,6 +54,9 @@ pub(in crate::workspace) fn context_tools(ws: &Workspace) -> (Vec<ToolDef>, Opti
     }
     if ws.session.active_sketch.is_some() && !ws.session.selection.iter().any(|p| matches!(p, Pick::Region { .. })) {
         v.push(EXIT_SKETCHING);
+        if ws.settings.sketch_select_button {
+            v.push(SELECT);
+        }
         v.extend_from_slice(toolbar::SKETCHING);
         return (v, ws.active_sketch_name());
     }
@@ -292,6 +299,7 @@ pub(in crate::workspace) fn is_active(ws: &Workspace, def: &ToolDef) -> bool {
         return true;
     }
     match (def.action, &ws.tool) {
+        (Action::Ui(UiAction::SelectTool), Tool::Idle) => true,
         (Action::Tool(K::Line), Tool::Line { .. })
         | (Action::Tool(K::Rectangle), Tool::Rectangle { .. } | Tool::Rect3 { .. })
         | (Action::Tool(K::Polygon), Tool::Polygon { .. })
@@ -1380,6 +1388,36 @@ mod tests {
             let mut ws = scene();
             ws.start_tool(kind);
             sketching(&mut ws);
+        }
+    }
+
+    /// Preferences ▸ Select button in the sketch column: off by default; pressed, it puts any tool down and the sketch
+    /// stays open with what was drawn, even one with nothing in it.
+    #[test]
+    fn the_select_button_puts_the_tool_down() {
+        let has = |ws: &Workspace| ws.seen_column.iter().any(|l| l == "Select");
+        let mut ws = scene();
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.start_tool(ToolKind::Circle);
+        settle(&mut ws);
+        assert!(!has(&ws), "off by default: {:?}", ws.seen_column);
+        ws.settings.sketch_select_button = true;
+        for drawn in [0, 1] {
+            for kind in [ToolKind::Line, ToolKind::Circle, ToolKind::Spline, ToolKind::Trim] {
+                ws.start_tool(kind);
+                ws.numeric = Some("12".into());
+                settle(&mut ws);
+                assert!(has(&ws) && !is_active(&ws, &SELECT), "{:?}", ws.seen_column);
+                press(&mut ws, "Select");
+                assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+                assert!(is_active(&ws, &SELECT));
+                assert_eq!(ws.session.active_sketch().map(|s| s.entities.len()), Some(drawn), "the sketch stays open");
+            }
+            press(&mut ws, "Select");
+            assert!(ws.session.active_sketch.is_some(), "pressed with no tool running it does nothing");
+            if drawn == 0 {
+                ws.session.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap();
+            }
         }
     }
 
