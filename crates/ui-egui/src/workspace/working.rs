@@ -194,7 +194,7 @@ impl Workspace {
     }
 
     /// Cancel: the kernel stops at its next check, and whatever the step still sends back is dropped.
-    fn cancel_working(&mut self) {
+    pub(super) fn cancel_working(&mut self) {
         if let Some(w) = self.working.take() {
             self.session.kernel.cancel(true);
             log::info!("{}: canceled after {:.1} s", w.label, w.started.elapsed().as_secs_f32());

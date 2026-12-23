@@ -72,7 +72,8 @@ pub struct HistoryUi {
 /// How a hovered step that took material away is shown (as observed): the faces it made green, what it took a
 /// dark see-through ghost. A pattern: its copies green (joined on: only faintly), the bodies it repeated
 /// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through. A turn
-/// made with Rotate Around Axis: what it turned as it was, see-through, and the turned bodies green.
+/// made with Rotate Around Axis: what it turned as it was, see-through, and the turned bodies green. A mirror: what it
+/// made green, and without a copy what it moved as it was, see-through.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
@@ -132,6 +133,15 @@ fn rotate_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> 
     Some(StepLook { made: all_triangles(&result), was: all_triangles(&was), outline: all_edges(&was), ..Default::default() })
 }
 
+/// A mirror of bodies or faces: what it made green, and without a copy what it moved as it was before, see-through, both
+/// outlined. `None` for any other step, or when the models aren't kept.
+fn mirror_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+    let m = s.step_mirrored(step)?;
+    let mut outline = all_edges(&m.made);
+    outline.extend(all_edges(&m.was));
+    Some(StepLook { made: all_triangles(&m.made), was: all_triangles(&m.was), outline, ..Default::default() })
+}
+
 /// A pattern of bodies (linear or circular), by its Result. New Body: the copies green. Union: the copies faint. Subtract:
 /// what they cut away a dark ghost, outlined. Intersect: the bodies worked on, as they were, see-through, the
 /// pieces left of them outlined. All but New Body: the bodies repeated green. `None` for any other step, a
@@ -174,7 +184,7 @@ fn pattern_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook>
 /// What a step took away, and the faces of its result that lie on that (the ones it made). `None` when it took
 /// nothing away, so the step's whole result is shown.
 pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
-    if let Some(look) = pattern_look(s, step).or_else(|| rotate_look(s, step)) {
+    if let Some(look) = pattern_look(s, step).or_else(|| rotate_look(s, step)).or_else(|| mirror_look(s, step)) {
         return Some(look);
     }
     let removed = s.step_removed(step)?;
@@ -388,6 +398,8 @@ fn step_filter(ws: &mut Workspace, busy: bool, ctx: &egui::Context) -> Option<(S
             let keep = related_filter(ws, busy, ctx).unwrap_or_else(|| vec![false; ws.session.doc.history.len()]);
             Some((StepFilter::Related, Some(keep)))
         }
+        // A Mirror step's picks are selected while they are edited; its row stays listed.
+        None if ws.edits_mirror_step() => None,
         None => related_filter(ws, busy, ctx).map(|keep| (StepFilter::Related, Some(keep))),
     }
 }
@@ -1039,7 +1051,9 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         // Its place in the whole list (unscrolled), so scrolling never glides.
         let (row_top, row_from) = (y + scroll, crate::motion::row_begin(ui));
         let open = ws.history.open == Some(i) && !future;
-        let lit = sketching.is_some() && step.kind == "sketch" && step.sketch == sketching;
+        // The sketch being edited, or the Mirror step a field of is.
+        let lit = (sketching.is_some() && step.kind == "sketch" && step.sketch == sketching)
+            || (ws.history.open == Some(i) && ws.edits_mirror_step());
         let dim = future || step.suppressed || busy || ws.history.step_drag == Some(i);
         let text_color = if dim { Tokens::text_faint() } else { Tokens::text_strong() };
         let err_h = if open && step.error.is_some() { ERROR_H + 8.0 } else { 0.0 };
@@ -1416,10 +1430,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                     ws.animate_to(c);
                 }
             }
-            Some("Delete") => {
-                ws.history.open = None;
-                let _ = ws.run("delete_step", json!({ "step": step }));
-            }
+            Some("Delete") => delete_step(ws, step),
             Some(l) if l == group_label => {
                 let _ = ws.run("group_steps", json!({ "steps": group_these }));
                 ws.history.picked.clear();
@@ -1515,6 +1526,15 @@ fn breakpoint_row(ws: &mut Workspace, ui: &mut Ui, p: &egui::Painter, row: Rect,
         ws.history.bp_drag = true;
         ws.history.menu = None;
     }
+}
+
+/// Delete in a step's menu.
+pub(super) fn delete_step(ws: &mut Workspace, step: usize) {
+    // The field being edited of another step stays open.
+    if !ws.edits_mirror_step() || ws.history.open == Some(step) {
+        ws.history.open = None;
+    }
+    let _ = ws.run("delete_step", json!({ "step": step }));
 }
 
 /// Dragging the breakpoint (s14-006): a see-through copy follows the pointer and a blue line shows where it lands;
@@ -1755,6 +1775,23 @@ mod look_tests {
 
     fn made_z_max(ws: &Workspace) -> f64 {
         made(ws).iter().fold(f64::MIN, |hi, p| hi.max(p.z))
+    }
+
+    /// While a field of a Mirror step is edited all steps are listed, whatever was selected before.
+    #[test]
+    fn a_mirror_steps_editing_leaves_the_list_whole() {
+        let mut ws = fixture();
+        ws.session.execute("primitive", &json!({ "kind": "box", "length": 5, "width": 5, "height": 5 })).unwrap();
+        let body = ws.session.doc.bodies.last().unwrap().id;
+        ws.session.execute("mirror", &json!({ "items": [body.0], "plane": { "world": "yz" } })).unwrap();
+        let step = ws.session.doc.history.len() - 1;
+        let all = vec![true; step];
+        ws.history.related = Some((0, vec![], Some(all)));
+        assert!(step_filter(&mut ws, true, &egui::Context::default()).is_some());
+        ws.open_history_step(step);
+        super::super::step_card::mirror_edit(&mut ws, step, super::super::tools::MirrorField::Items);
+        assert!(ws.edits_mirror_step());
+        assert!(step_filter(&mut ws, true, &egui::Context::default()).is_none());
     }
 
     #[test]

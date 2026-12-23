@@ -12,9 +12,11 @@ use shapecraft_engine::Session;
 use super::Workspace;
 use super::toolbar::ToolKind;
 
+mod body_mirror;
 mod commit;
 mod setup;
 
+pub use body_mirror::{BodyMirrorTool, MirrorField, MirrorHit, MirrorPlane};
 pub(crate) use setup::{first_scale_handle, on_curve, picked_faces};
 use setup::{selected_items_bounds, v3, with_items};
 
@@ -130,6 +132,7 @@ pub enum Tool {
     Revolve(RevolveTool),
     Move(MoveTool),
     Mirror(MirrorTool),
+    BodyMirror(BodyMirrorTool),
     Pattern(PatternTool),
     OffsetFace(OffsetFaceTool),
     /// Thread: live from the moment a cylindrical face is picked.
@@ -881,7 +884,7 @@ pub struct MirrorTool {
     /// Split Body (26.200, s12-002..020): the splitting tools clicked (split_body's "with" entries) and where their
     /// badges sit. Applied live as they're picked; Done keeps it.
     pub with: Vec<(serde_json::Value, DVec3)>,
-    /// The construction plane picked before the tool: what's mirrored across, the items being picked.
+    /// The construction plane picked before the tool, with no items yet.
     pub across: Option<ItemId>,
     /// The pieces the live split added (tinted with the bodies split until Done).
     pub pieces: Vec<ItemId>,
@@ -1693,13 +1696,6 @@ pub enum TurnField {
     Axis,
 }
 
-/// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
-/// middle.
-fn top_middle(min: DVec3, max: DVec3) -> DVec3 {
-    let c = (min + max) / 2.0;
-    DVec3::new(c.x, c.y, max.z)
-}
-
 /// The box a body, plane, face or edge takes up; None for anything else, or what can't be measured.
 fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
     let grow = |(min, max): (DVec3, DVec3), q: DVec3| (min.min(q), max.max(q));
@@ -1731,10 +1727,35 @@ fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
     bb.0.is_finite().then_some(bb)
 }
 
-/// Where a pick's cube badge goes: the middle of a body's top, the middle of anything else.
+/// Where a pick's badge goes when it wasn't clicked: the middle of a body's top (clear of a handle at its middle), the
+/// middle of anything else. Where a body or face has nothing there, the nearest point it does have, a body's on what
+/// faces up.
 pub(crate) fn badge_spot(s: &Session, p: Pick) -> Option<DVec3> {
     let (min, max) = pick_bounds(s, p)?;
-    Some(if matches!(p, Pick::Body { .. }) { top_middle(min, max) } else { (min + max) / 2.0 })
+    let middle = (min + max) / 2.0;
+    let (body, face, aim) = match p {
+        Pick::Body { body } => (body, None, middle.with_z(max.z)),
+        Pick::Face { body, face } => (body, Some(face), middle),
+        _ => return Some(middle),
+    };
+    let m = &s.doc.body(body)?.mesh;
+    let corner = |i: u32| m.positions.get(i as usize).map(|q| DVec3::from_array(q.map(f64::from)));
+    let mut nearest = (f64::INFINITY, aim);
+    for (&[i, j, k], f) in m.indices.as_chunks::<3>().0.iter().zip(&m.triangle_faces) {
+        if face.is_some_and(|face| face != *f) {
+            continue;
+        }
+        let (Some(a), Some(b), Some(c)) = (corner(i), corner(j), corner(k)) else { continue };
+        if face.is_none() && (b - a).cross(c - a).normalize_or_zero().z < 0.1 {
+            continue;
+        }
+        let q = shapecraft_engine::cmd::closest_on_triangle(aim, a, b, c);
+        let d = q.distance_squared(aim);
+        if d < nearest.0 {
+            nearest = (d, q);
+        }
+    }
+    Some(nearest.1)
 }
 
 /// The bodies, planes, faces and edges picked, each with where its cube badge goes.
@@ -1925,8 +1946,7 @@ impl RotateAxisTool {
         for body in rest.iter().filter_map(Pick::body) {
             let p = Pick::Body { body };
             if !picks.iter().any(|(q, _)| *q == p) {
-                let (min, max) = pick_bounds(s, p)?;
-                picks.push((p, top_middle(min, max)));
+                picks.push((p, badge_spot(s, p)?));
             }
         }
         let mut t = Self { picks, ..Self::waiting() };
@@ -2216,6 +2236,7 @@ impl Tool {
                     | Tool::Pattern(_)
                     | Tool::CircularPattern(_)
                     | Tool::Boolean(_)
+                    | Tool::BodyMirror(_)
                     | Tool::Onto(_)
                     | Tool::OffsetPlane(_)
                     | Tool::OffsetEdge(_)
@@ -2327,6 +2348,7 @@ impl Tool {
             // A typed radius, once there's a corner to round (#125).
             Tool::SketchFillet { corners, .. } => !corners.is_empty(),
             Tool::Mirror(_)
+            | Tool::BodyMirror(_)
             | Tool::Loft(_)
             | Tool::Sweep(_)
             | Tool::Fill(_)
@@ -2430,6 +2452,7 @@ impl Tool {
             Tool::Move(_) => ("Move/Rotate (M)", "Pick what to move or turn, then use the gizmo."),
             Tool::Mirror(t) if t.split => ("Split Body", "Select a body to split, then a face, plane or sketch line to split it with."),
             Tool::Mirror(_) => ("Mirror", "Pick what to mirror, then a line, plane or flat face to mirror it across."),
+            Tool::BodyMirror(_) => ("Mirror", "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."),
             Tool::OffsetFace(_) => ("Offset Face", "Pick faces to push them in or pull them out."),
             Tool::Thread(_) => ("Thread", "Pick a cylindrical face to add a thread to."),
             Tool::Scale(_) => ("Scale (S)", "Pull a handle or type a factor. Drag the center to scale from somewhere else"),

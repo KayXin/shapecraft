@@ -4,6 +4,7 @@
 use serde_json::json;
 use shapecraft_doc::Pick;
 
+use super::transform::{add_holed_plate, bossed_plate, faces_where, holed_plate};
 use super::{session, top_face, volume};
 use crate::{EngineError, Session};
 
@@ -663,6 +664,60 @@ fn amend_replaces_the_last_step() {
     s.execute("extrude", &pull(2.0)).unwrap();
     assert!(s.drop_last_step());
     assert!(s.doc.bodies.is_empty());
+}
+
+#[test]
+fn a_step_taken_back_leaves_redo_as_it_was() {
+    let mut s = session();
+    let block = |x: f64| json!({"kind": "box", "at": [x, 0, 0], "length": 5, "width": 5, "height": 5});
+    for x in [0.0, 20.0, 40.0] {
+        s.execute("primitive", &block(x)).unwrap();
+    }
+    s.execute("undo", &json!({})).unwrap();
+    let depth = s.undo_depth();
+    // Taken back and made again, as often as it likes, also on a copy.
+    for _ in 0..2 {
+        s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+        assert!(!s.can_redo());
+        s = s.fork();
+        assert!(s.take_back_last_step());
+        assert_eq!((s.can_redo(), s.undo_depth(), s.doc.bodies.len()), (true, depth, 2));
+    }
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!((s.doc.bodies.len(), s.can_redo()), (3, false));
+    // Something done since: what was cleared doesn't belong there any more.
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+    s.execute("primitive", &block(60.0)).unwrap();
+    assert!(s.take_back_last_step() && s.take_back_last_step());
+    assert_eq!((s.can_redo(), s.doc.bodies.len()), (false, 2));
+}
+
+/// The models kept after each step come back too: a step's look needs no rebuild.
+#[test]
+fn a_step_taken_back_or_refused_leaves_the_models_kept() {
+    let (mut s, step) = mirrored_box(true);
+    assert!(s.step_mirrored(step).is_some());
+    s.execute("set_breakpoint", &json!({"before": 1})).unwrap();
+    assert!(s.take_back_last_step());
+    assert!(s.step_mirrored(step).is_some(), "taken back");
+    let nothing = json!({"step": step, "params": {"items": []}});
+    assert!(s.execute("edit_step", &nothing).is_err());
+    assert!(s.step_mirrored(step).is_some(), "refused");
+}
+
+/// A project just opened keeps no models: those made since the step stay when it is taken back or refused.
+#[test]
+fn a_step_taken_back_or_refused_leaves_the_models_made_since() {
+    let (s, step) = mirrored_box(true);
+    let opened = || Session::with_document(s.kernel.clone(), s.doc.clone(), None);
+    let mut taken_back = opened();
+    taken_back.execute("set_breakpoint", &json!({"before": step})).unwrap();
+    assert!(taken_back.take_back_last_step());
+    assert!(taken_back.model_before(step).is_some(), "taken back");
+    let mut refused = opened();
+    assert!(refused.execute("edit_step", &json!({"step": step, "params": {"items": []}})).is_err());
+    assert!(refused.model_before(step).is_some(), "refused");
 }
 
 #[test]
@@ -1403,8 +1458,17 @@ fn span_xz(m: &shapecraft_kernel::Mesh) -> [f32; 4] {
 }
 
 fn assert_span(m: &shapecraft_kernel::Mesh, want: [f32; 4]) {
+    assert_span_within(m, want, 1e-3);
+}
+
+fn assert_span_within(m: &shapecraft_kernel::Mesh, want: [f32; 4], tol: f32) {
     let got = span_xz(m);
-    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{got:?}, not {want:?}");
+    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < tol), "{got:?}, not {want:?}");
+}
+
+/// A round hole's mesh is made of flat strips, which can stop just short of its widest place.
+fn assert_hole_span(m: &shapecraft_kernel::Mesh, want: [f32; 4]) {
+    assert_span_within(m, want, 1e-2);
 }
 
 /// The second box where it stood.
@@ -1498,4 +1562,141 @@ fn other_failing_step_edits_are_still_refused() {
     assert!(s.execute("edit_step", &json!({"step": step, "params": {"distance": 0}})).is_err());
     assert!(s.all_steps()[step].error.is_none());
     assert_eq!(s.doc.bodies.len(), 1);
+}
+
+/// Mirrors across the plane x = 20 with `params` merged in; the step it makes.
+fn mirror_across_20(s: &mut Session, mut params: serde_json::Value) -> usize {
+    params["origin"] = json!([20, 0, 0]);
+    params["normal"] = json!([1, 0, 0]);
+    s.execute("mirror", &params).unwrap();
+    s.all_steps().len() - 1
+}
+
+/// Two 10 mm boxes at x 0..10 and 30..40, the second mirrored across x = 20, onto the first. The mirror's step.
+fn mirrored_box(copy: bool) -> (Session, usize) {
+    let mut s = session();
+    for x in [5, 35] {
+        s.execute("primitive", &json!({"kind": "box", "at": [x, 5, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+    }
+    let second = s.doc.bodies[1].id;
+    let step = mirror_across_20(&mut s, json!({"items": [second.0], "copy": copy}));
+    (s, step)
+}
+
+/// The second box mirrored, where the first one stands.
+const BOX_MADE: [f32; 4] = [0.0, 10.0, 0.0, 10.0];
+/// The block's hole where it was, and mirrored.
+const HOLE_WAS: [f32; 4] = [6.0, 14.0, 0.0, 10.0];
+const HOLE_MADE: [f32; 4] = [26.0, 34.0, 0.0, 10.0];
+
+#[test]
+fn a_mirrored_body_is_what_the_step_made() {
+    let (s, step) = mirrored_box(true);
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_span(&m.made[0], BOX_MADE);
+}
+
+#[test]
+fn a_body_mirrored_without_a_copy_was_where_it_stood() {
+    let (s, step) = mirrored_box(false);
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 1));
+    assert_span(&m.made[0], BOX_MADE);
+    assert_span(&m.was[0], BOX_WAS);
+}
+
+#[test]
+fn a_mirror_of_the_selection_made_its_copy_too() {
+    let (mut s, _) = mirrored_box(true);
+    s.selection = vec![Pick::Body { body: s.doc.bodies[1].id }];
+    let step = mirror_across_20(&mut s, json!({}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_span(&m.made[0], BOX_MADE);
+}
+
+#[test]
+fn a_mirrored_hole_is_only_the_new_hole() {
+    let (mut s, body, wall) = holed_plate();
+    let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": [wall]}]}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 0));
+    assert_hole_span(&m.made[0], HOLE_MADE);
+}
+
+#[test]
+fn a_hole_mirrored_without_a_copy_left_its_place() {
+    let (mut s, body, wall) = holed_plate();
+    let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": [wall]}], "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (1, 1));
+    assert_hole_span(&m.made[0], HOLE_MADE);
+    assert_hole_span(&m.was[0], HOLE_WAS);
+}
+
+#[test]
+fn a_mirror_of_a_body_and_a_hole_made_both() {
+    let (mut s, body, wall) = holed_plate();
+    let (second, second_wall) = add_holed_plate(&mut s, 60.0, 0.0);
+    // (The second one's hole goes with its body.)
+    let faces = json!([{"body": body, "faces": [wall]}, {"body": second, "faces": [second_wall]}]);
+    let step = mirror_across_20(&mut s, json!({"items": [second], "faces": faces, "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (2, 2));
+    assert_span(&m.made[0], [-60.0, -20.0, 0.0, 10.0]);
+    assert_span(&m.was[0], [60.0, 100.0, 0.0, 10.0]);
+    assert_hole_span(&m.made[1], HOLE_MADE);
+    assert_hole_span(&m.was[1], HOLE_WAS);
+}
+
+#[test]
+fn a_mirrored_boss_is_only_the_boss() {
+    for copy in [true, false] {
+        let (mut s, body, boss) = bossed_plate();
+        let step = mirror_across_20(&mut s, json!({"faces": [{"body": body, "faces": boss}], "copy": copy}));
+        let m = s.step_mirrored(step).expect("models kept");
+        assert_eq!((m.made.len(), m.was.len()), (1, usize::from(!copy)), "copy {copy}");
+        assert_span(&m.made[0], [27.0, 33.0, 10.0, 15.0]);
+        if !copy {
+            assert_span(&m.was[0], [7.0, 13.0, 10.0, 15.0]);
+        }
+    }
+}
+
+/// A slot from one end past the middle of a block: a second one from the other end would cut the block in two, so it
+/// can be moved but not copied.
+#[test]
+fn a_slot_that_can_only_be_moved_shows_what_changed() {
+    let mut s = session();
+    s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 10})).unwrap();
+    let body = s.doc.bodies[0].id.0;
+    let slot = json!({"kind": "box", "at": [11, 20, 0], "length": 22, "width": 20, "height": 10, "result": "subtract", "from": [body]});
+    s.execute("primitive", &slot).unwrap();
+    let walls = faces_where(&s, body, |lo, hi| lo.y > 9.9 && hi.y < 30.1 && hi.x < 22.1);
+    assert_eq!(walls.len(), 3, "two sides and the end");
+    let faces = json!([{"body": body, "faces": walls}]);
+    let copied = json!({"faces": faces, "origin": [20, 0, 0], "normal": [1, 0, 0], "copy": true});
+    assert!(s.execute("mirror", &copied).is_err(), "a copy cuts the block in two");
+    let step = mirror_across_20(&mut s, json!({"faces": faces, "copy": false}));
+    let m = s.step_mirrored(step).expect("models kept");
+    assert_eq!((m.made.len(), m.was.len()), (2, 0));
+    assert_span(&m.made[0], [22.0, 40.0, 0.0, 10.0]);
+    assert_span(&m.made[1], [0.0, 18.0, 0.0, 10.0]);
+}
+
+#[test]
+fn only_a_mirror_has_a_mirrored_look() {
+    let (s, step) = mirrored_box(true);
+    assert!(s.step_result(step - 1).is_some() && s.step_mirrored(step - 1).is_none(), "a box");
+    let (mut s, ..) = holed_plate();
+    let extrude = s.all_steps().len() - 1;
+    assert_eq!(s.doc.history[extrude].kind, "extrude");
+    assert!(s.step_result(extrude).is_some() && s.step_mirrored(extrude).is_none(), "an extrude");
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("circle", &json!({"center": [100, 0], "radius": 5})).unwrap();
+    s.selection = vec![Pick::SketchEntity { sketch: s.active_sketch.unwrap(), entity: 0 }];
+    let step = mirror_across_20(&mut s, json!({}));
+    assert!(s.doc.history[step].entries.iter().any(|e| e.command == "mirror"));
+    assert!(s.step_result(step).is_some() && s.step_mirrored(step).is_none(), "curves of a sketch");
 }

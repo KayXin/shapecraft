@@ -9,10 +9,10 @@ use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, AxisPick, Tool, TurnField, sketch_line};
+use crate::workspace::tools::{AXES, AxisPick, MirrorField, MirrorPlane, Tool, TurnField, sketch_line};
 
-/// A square picked as a splitting tool.
-const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
+/// A square picked as a splitting tool or as the mirror.
+pub(super) const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
 /// The square Offset Plane starts from, and the same under the pointer.
 const OFFSET_PICKED: Rgba = Rgba::hex(0x0b7794).with_alpha(200);
 const OFFSET_PICKED_HOVER: Rgba = Rgba::hex(0x439ab1).with_alpha(200);
@@ -183,19 +183,26 @@ impl Workspace {
     /// Mirror and Split Body offer the origin planes, as observed (330, 332): the same small tiles as when
     /// picking a sketch plane, indexed by the axis they're normal to (0 = YZ, 1 = XZ, 2 = XY).
     fn mirror_tiles(&self) -> Vec<(SketchPlane, PlaneTile)> {
-        let Tool::Mirror(t) = &self.tool else { return Vec::new() };
+        let (hovered, with, across) = match &self.tool {
+            Tool::Mirror(t) => (t.hovered, t.with.as_slice(), None),
+            Tool::BodyMirror(t) if !t.edits(MirrorField::Items) => (t.hovered, &[][..], t.plane.map(|(p, _)| p)),
+            _ => return Vec::new(),
+        };
         // In a sketch the mirror is a line of it: no plane tiles (s11-092).
         if self.session.active_sketch.is_some() {
             return Vec::new();
         }
         let [xy, xz, yz] = self.origin_tiles();
-        // Split Body: a tile picked as a splitting tool turns purple.
-        let picked = |i: usize| t.with.iter().any(|(w, _)| w["normal"] == json!(AXES[i].to_array()) && w.get("body").is_none());
+        // A tile picked as the mirror, or as a splitting tool of Split Body, turns purple.
+        let picked = |i: usize| {
+            across == Some(MirrorPlane::World(i))
+                || with.iter().any(|(w, _)| w["normal"] == json!(AXES[i].to_array()) && w.get("body").is_none())
+        };
         [yz, xz, xy]
             .into_iter()
             .enumerate()
             .map(|(i, (plane, corners))| {
-                (plane, PlaneTile { corners, hovered: t.hovered == Some(i), picked: picked(i).then_some(SPLIT_PICKED) })
+                (plane, PlaneTile { corners, hovered: hovered == Some(i), picked: picked(i).then_some(SPLIT_PICKED) })
             })
             .collect()
     }
@@ -318,7 +325,7 @@ impl Workspace {
     }
 
     pub(super) fn plane_tiles(&self) -> Vec<(SketchPlane, PlaneTile)> {
-        if matches!(self.tool, Tool::Mirror(_)) {
+        if matches!(self.tool, Tool::Mirror(_) | Tool::BodyMirror(_)) {
             return self.mirror_tiles();
         }
         if let Some(chosen) = self.offset_plane_squares() {
@@ -440,6 +447,23 @@ impl Workspace {
             }
             _ => Some(hit),
         }
+    }
+
+    /// Whether 3D Mirror's preview shows something under a screen point: clicks never pick it.
+    pub(super) fn on_mirrored_copy(&self, cursor: Pos2) -> bool {
+        if !matches!(self.tool, Tool::BodyMirror(_)) || !self.has_live_preview() {
+            return false;
+        }
+        let ctx = PickContext {
+            doc: &self.shown_doc(),
+            active_sketch: None,
+            camera: &self.camera,
+            size: self.size(),
+            section: self.section.map(|s| (s.origin(), s.normal)),
+            slop: self.pick_slop as f64,
+            prefer: None,
+        };
+        pick(&ctx, self.local(cursor)).is_some()
     }
 
     /// The body face under a screen point, looking through what's drawn on faces (a sketch's regions, curves and

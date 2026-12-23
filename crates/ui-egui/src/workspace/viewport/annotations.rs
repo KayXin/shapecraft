@@ -8,8 +8,9 @@ use super::dimension_plane::{PlaneProjection, PlaneSpan, SpanStyle};
 use super::handle_look;
 use super::handles::{DraftRing, FILLET_ARROW_HALF, FILLET_ARROW_REACH, SECTION_FLIP, SECTION_PILL, SECTION_TURN};
 use super::paint::{
-    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, body_badge, copy_pill, double_arrow, face_arrow, lead_cone, lead_drop, link_pill,
-    padlock, paint_arrow, paint_span, pill, sketch_dimension, target_badge, typed_at_start, value_box, value_field,
+    PILL_INK, axis_copy_pill, axis_pill, axis_pill_ex, body_badge, capsule_badge, copy_pill, double_arrow, face_arrow, lead_cone,
+    lead_drop, link_pill, mirror_badge, padlock, paint_arrow, paint_span, pill, plane_badge, sketch_dimension, target_badge,
+    typed_at_start, value_box, value_field,
 };
 use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
@@ -530,7 +531,7 @@ impl Workspace {
                 }
             }
         }
-        // The plane to mirror across carries the target badge.
+        // The plane picked before the tool carries the target badge.
         if let Tool::Mirror(t) = &self.tool
             && let Some(p) = t.across.and_then(|id| self.session.doc.plane(id))
             && let Some(c) = self.to_screen(p.plane.origin)
@@ -539,12 +540,12 @@ impl Workspace {
         } else if let Tool::Mirror(t) = &self.tool
             && let Some(c) = self.to_screen(t.center)
         {
-            // A badge at the items' middle (330, 332): white capsule, blue ring, the tool's glyph.
-            let r = Rect::from_center_size(c, vec2(34.0, 24.0));
-            painter.rect_filled(r, radius(12), Color32::WHITE);
-            painter.rect_stroke(r.shrink(2.5), radius(10), Stroke::new(1.6, theme::c(0x1f9bff)), StrokeKind::Inside);
-            let icon = if t.split { crate::icons::Icon::SplitBody } else { crate::icons::Icon::Mirror };
-            crate::icons::paint_on(&painter, Rect::from_center_size(c, vec2(16.0, 16.0)), icon, PILL_INK, Color32::WHITE);
+            // A badge at the items' middle.
+            if t.split { capsule_badge(&painter, c, crate::icons::Icon::SplitBody) } else { mirror_badge(&painter, c) }
+        }
+        // 3D Mirror: a badge on each pick and on the plane.
+        for (pick, c) in self.mirror_badges() {
+            if pick.is_some() { mirror_badge(&painter, c) } else { plane_badge(&painter, c) }
         }
         if let Tool::Translate { from, to, aim, dots, .. } = &self.tool {
             // As observed (26.230): the items' snap points purple; the point under the pointer a bigger one; a

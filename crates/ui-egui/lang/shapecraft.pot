@@ -3703,6 +3703,11 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/toolbar.rs
+msgid "Keep Original"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+#: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Keep Originals"
 msgstr ""
 
@@ -4231,6 +4236,7 @@ msgstr ""
 msgid "Mirror"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Mirror Plane"
 msgstr ""
@@ -6604,6 +6610,14 @@ msgstr ""
 msgid "Select any item to measure."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr ""
+
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
 msgstr ""
@@ -7890,6 +7904,10 @@ msgstr ""
 msgid "The body couldn't be split there."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr ""
+
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
 msgstr ""
@@ -8249,6 +8267,10 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/drawings.rs
 msgid "Title Block"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/step_card.rs
@@ -9236,6 +9258,10 @@ msgstr ""
 msgid "the app closed"
 msgstr ""
 
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "the quantity must be a whole number"
 msgstr ""
@@ -9246,6 +9272,14 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/viewport/gpu.rs
 msgid "the view couldn't be rendered"
+msgstr ""
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be copied on their own; pick the whole feature"
+msgstr ""
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be moved on their own; pick the whole feature"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/print.rs
@@ -9422,6 +9456,10 @@ msgid "{} syncs this folder too. Projects open fastest when it keeps them downlo
 msgstr ""
 
 msgid "{} was working on it {}."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "{} would fail: {}"
 msgstr ""
 
 msgid "{} · Curve {#}"

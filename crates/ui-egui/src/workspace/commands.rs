@@ -206,6 +206,16 @@ impl Workspace {
                 *a = aim;
             }
         }
+        // The model changed under Mirror (an item hidden or deleted in Items, an undo): what is gone lets go, and the
+        // preview is made again.
+        if let Tool::BodyMirror(t) = &mut self.tool
+            && t.revision != self.session.content_revision
+        {
+            t.revision = self.session.content_revision;
+            t.keep_existing(&self.session);
+            self.session.selection = t.selected();
+            self.preview = None;
+        }
         match &self.tool {
             // A History step opened on the canvas shows the model as it is: each pull rebuilds it (#115), so a
             // picture of the part from when the tool started would go stale.
@@ -275,7 +285,7 @@ impl Workspace {
             Tool::Loft(t) => t.request(),
             Tool::Sweep(t) => t.request(),
             Tool::Fill(t) => t.request(),
-            Tool::Mirror(t) => t.across_request(),
+            Tool::BodyMirror(t) => t.request(),
             Tool::Revolve(t) => {
                 let a = t.angle;
                 t.params(a).filter(|_| a.abs() > 1e-9).map(|p| ("revolve", p))
@@ -425,8 +435,9 @@ impl Workspace {
         }
         let at_unmodified_edge = self.is_live() && matches!(&self.tool, Tool::Fillet(t) if t.is_single_at_zero());
         let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
-        // Translate's points snap to the model as it is, never to the items following the pointer.
-        let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. }));
+        // Translate's points snap to the model as it is, never to the items following the pointer; Mirror picks from the
+        // originals, never from the copy.
+        let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. } | Tool::BodyMirror(_)));
         let before = self.edited_before().filter(|_| !show_uncut).map(|s| &s.doc);
         let base = before.or(preview).unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
@@ -487,6 +498,23 @@ impl Workspace {
                         let mut ghost = old.clone();
                         ghost.id = Self::before_id(*id);
                         d.bodies.push(ghost);
+                    }
+                }
+                std::borrow::Cow::Owned(d)
+            }
+            _ => base,
+        };
+        // So do the bodies 3D Mirror mirrors without Keep Original. Painted faces would keep their colour over the
+        // result's grey and the ghost's blue, so both go without. (Copies have no paint.)
+        let base = match &self.tool {
+            Tool::BodyMirror(t) if show_uncut && preview.is_some() && !t.keep => {
+                let mut d = base.into_owned();
+                for id in t.bodies() {
+                    if let Some(result) = d.body_mut(id) {
+                        result.face_colors.clear();
+                    }
+                    if let Some(old) = self.session.doc.body(id).filter(|_| self.session.doc.item_shown(id) && self.isolation_shows(id)) {
+                        d.bodies.push(shapecraft_doc::Body { id: Self::before_id(id), face_colors: Vec::new(), ..old.clone() });
                     }
                 }
                 std::borrow::Cow::Owned(d)

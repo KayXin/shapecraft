@@ -254,8 +254,9 @@ impl Workspace {
                     }
                 }
             }
-            Tool::Mirror(t) if t.across.is_some() => {
-                if let Some((id, params)) = t.across_request()
+            Tool::BodyMirror(t) if t.edit.is_some() => crate::workspace::step_card::mirror_edit_end(self, true),
+            Tool::BodyMirror(t) => {
+                if let Some((id, params)) = t.request()
                     && self.run(id, params).is_some()
                 {
                     self.tool = Tool::Idle;

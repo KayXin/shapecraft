@@ -231,6 +231,7 @@ fn bodies_overlap(ws: &Workspace) -> bool {
 pub(super) fn tool_options(ws: &Workspace) -> Vec<(ToolDef, bool)> {
     match &ws.tool {
         Tool::Mirror(t) if ws.session.active_sketch.is_none() => vec![(toolbar::KEEP_ORIGINALS, t.keep)],
+        Tool::BodyMirror(t) => vec![(toolbar::KEEP_ORIGINAL, t.keep)],
         Tool::Boolean(t) => {
             vec![(if t.op == "subtract" { toolbar::KEEP_ORIGINALS_OF } else { toolbar::KEEP_ORIGINALS }, t.keep_label() != "Off")]
         }
@@ -277,6 +278,7 @@ pub(super) fn tool_mode(ws: &Workspace) -> Option<Vec<ToolDef>> {
         ws.tool,
         Tool::Pattern(_)
             | Tool::Mirror(_)
+            | Tool::BodyMirror(_)
             | Tool::BodyEdgeOffset(_)
             | Tool::Translate { .. }
             | Tool::RotateAxis(_)
@@ -359,6 +361,7 @@ pub(in crate::workspace) fn is_active(ws: &Workspace, def: &ToolDef) -> bool {
         | (Action::Tool(K::Trim), Tool::Trim { .. })
         | (Action::Tool(K::OffsetEdge), Tool::OffsetEdge(_))
         | (Action::Tool(K::RotateAxis), Tool::RotateAxis(_))
+        | (Action::Tool(K::Mirror), Tool::BodyMirror(_))
         | (Action::Tool(K::OffsetPlane), Tool::OffsetPlane(_))
         | (Action::Tool(K::CircularPattern), Tool::CircularPattern(_))
         | (Action::Tool(K::Project), Tool::Project)
@@ -550,7 +553,7 @@ impl Workspace {
             }
         } else if !self.session.selection.is_empty()
             || self.isolated.is_some()
-            || matches!(self.tool, Tool::Onto(_) | Tool::Mirror(_))
+            || matches!(self.tool, Tool::Onto(_) | Tool::Mirror(_) | Tool::BodyMirror(_))
             || self.is_live() && !matches!(self.tool, Tool::Idle)
         {
             // A result waiting for Done keeps Isolate too (26.202: Extrude, Fillet, Offset Face; s40-010, s40-014).
@@ -977,7 +980,7 @@ impl crate::workspace::Workspace {
             Tool::Move(t) if t.align.is_some() => ToolKind::Align,
             Tool::Move(_) => ToolKind::Move,
             Tool::Mirror(t) if t.split => ToolKind::SplitBody,
-            Tool::Mirror(_) => ToolKind::Mirror,
+            Tool::Mirror(_) | Tool::BodyMirror(_) => ToolKind::Mirror,
             Tool::Pattern(_) => ToolKind::Pattern,
             Tool::CircularPattern(_) => ToolKind::CircularPattern,
             Tool::OffsetFace(_) => ToolKind::OffsetFace,
@@ -1041,8 +1044,8 @@ impl crate::workspace::Workspace {
     /// Whether a click on the running tool's button opens its options now, or hides or shows an open History step's
     /// card: its button shows ≡. Not while the step's picks are edited, as Done is in the card then.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        carded_step(self).is_some() && self.open_step_alone()
-            || self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
+        let step_open = self.tool.opened_step().is_some() || self.edits_mirror_step();
+        carded_step(self).is_some() && self.open_step_alone() || !step_open && (self.card_tool() || !tool_options(self).is_empty())
     }
 
     /// The running tool's options open at `at`, or close. An open History step's card hides or shows; the step stays open.

@@ -601,7 +601,7 @@ impl Workspace {
     /// Double-clicks, as observed (413–419): on a body's face or edge the whole body is selected (Move/Rotate comes
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
-    fn double_click(&mut self, c: Pos2) -> bool {
+    pub(super) fn double_click(&mut self, c: Pos2) -> bool {
         // A step's picks being picked again: its first click was the pick.
         if self.pick_edit.is_some() {
             return true;
@@ -673,6 +673,10 @@ impl Workspace {
                 self.tool = Tool::RotateAxis(t);
                 self.preview = None;
             }
+            return true;
+        }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.double_click_mirror(c);
             return true;
         }
         // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
@@ -747,13 +751,16 @@ impl Workspace {
         }
     }
 
-    /// Whether nothing is under `c`: no model, origin square, world axis, plane square or Subtract role badge.
+    /// Whether nothing is under `c`: no model, origin square, world axis, plane square, Subtract role badge, or badge or
+    /// copy of 3D Mirror.
     pub(super) fn empty_canvas_at(&self, c: Pos2) -> bool {
         self.pick_at(c).is_none()
             && self.tile_under(c).is_none()
             && self.world_axis_under(c).is_none()
             && self.mirror_tile_under(c).is_none()
             && self.subtract_badge_at(c).is_none()
+            && self.mirror_badge_at(c).is_none()
+            && !self.on_mirrored_copy(c)
     }
 
     /// The body whose Subtract role badge (at the middle of its box) is under `c`.
@@ -805,6 +812,15 @@ impl Workspace {
                 self.press_done();
                 return true;
             }
+        }
+        // A Mirror step's field: as its Done, which says what is missing.
+        if self.edits_mirror_step() {
+            self.press_done();
+            return true;
+        }
+        // Both halves picked but refused: the picks and the message stay.
+        if matches!(&self.tool, Tool::BodyMirror(t) if t.request().is_some()) {
+            return true;
         }
         if self.predicted || !self.tool.empty_click_cancels() {
             return false;
@@ -1059,7 +1075,7 @@ impl Workspace {
         sk.regions().iter().find(|r| r.contains(local)).map(|r| r.index)
     }
 
-    fn click_at(&mut self, c: Pos2, shift: bool) {
+    pub(super) fn click_at(&mut self, c: Pos2, shift: bool) {
         match self.edited_field() {
             Some(TurnField::Turned) => return self.edit_turned_at(c),
             Some(TurnField::Axis) => return self.edit_axis_at(c),
@@ -1283,6 +1299,9 @@ impl Workspace {
         {
             self.start_offset_from_square(square);
             return;
+        }
+        if let Tool::BodyMirror(t) = &mut self.tool {
+            t.start_click();
         }
         if self.accept_on_empty_click(c) {
             return;
@@ -1838,25 +1857,7 @@ impl Workspace {
                 }
                 self.apply_split(t);
             }
-            // Mirroring across the plane picked first: clicks pick the bodies, Done makes it.
-            Tool::Mirror(mut t) if t.across.is_some() => {
-                let hit = self.pick_at(c).and_then(|(p, _)| p.body());
-                if let Some(body) = hit {
-                    match t.items.iter().position(|b| *b == body) {
-                        Some(k) => {
-                            t.items.remove(k);
-                        }
-                        None => t.items.push(body),
-                    }
-                    self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
-                    self.preview = None;
-                }
-                let ready = hit.is_none() && t.across_request().is_some();
-                self.tool = Tool::Mirror(t);
-                if ready {
-                    self.commit_tool();
-                }
-            }
+            Tool::BodyMirror(_) => self.click_mirror(c),
             Tool::Mirror(t) => {
                 let normal_origin = if let Some(i) = self.mirror_tile_under(c) {
                     Some((AXES[i.min(2)], DVec3::ZERO))

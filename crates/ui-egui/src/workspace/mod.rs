@@ -816,6 +816,10 @@ impl Workspace {
         if matches!(self.tool, tools::Tool::Idle | tools::Tool::PickPlane { .. }) || self.tool.is_sketch_tool() {
             return;
         }
+        // A Mirror step's field being edited: the model is again the one with the step in it.
+        if self.edits_mirror_step() {
+            step_card::mirror_edit_end(self, false);
+        }
         self.live_step = None;
         self.numeric = None;
         self.preview = None;
@@ -1349,6 +1353,7 @@ impl Workspace {
                     | Tool::OffsetPlane(_)
                     | Tool::Boolean(_)
                     | Tool::Mirror(_)
+                    | Tool::BodyMirror(_)
                     | Tool::Translate { .. }
                     | Tool::Align { .. }
                     | Tool::Onto(_)
@@ -1600,6 +1605,7 @@ impl Workspace {
         }
         self.forget_label_spots();
         self.update_preview();
+        self.say_mirror_refusal(ui.ctx());
         if self.printing {
             let _ = self.print_scene();
             self.print_frame();

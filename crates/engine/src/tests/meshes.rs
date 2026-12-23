@@ -320,3 +320,15 @@ fn a_mesh_moved_by_its_folder_stays_put_when_a_later_sketch_opens() {
         s.doc.history.iter().map(|h| (&h.label, &h.error)).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn mirror_refuses_a_meshs_faces() {
+    let d = dir("mirror-faces");
+    let mut s = session();
+    let id = import(&mut s, &cube_stl(&d, "c.stl", [0.0; 3]));
+    let e = s
+        .execute("mirror", &json!({"faces": [{"body": id, "faces": [0]}], "origin": [5, 0, 0], "normal": [1, 0, 0]}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Mirroring faces isn't available on mesh bodies"), "{e}");
+}

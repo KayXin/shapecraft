@@ -5,6 +5,7 @@
 //! - `scene`: what the renderer draws besides the model (overlays, tinted bodies).
 //! - `navigate`: orbit, pan and zoom, and what the pointer hovers.
 //! - `clicks`: clicks, double-clicks and sketch drawing drags.
+//! - `body_mirror`: what a click picks for 3D Mirror.
 //! - `circular`: Circular Pattern's turning arrows, dot and pills.
 //! - `gizmo`: the Move, Scale and Rotate Around Axis gizmos.
 //! - `handles`: the other tools' drag handles (arrows, draft, section, pattern, edge plane).
@@ -23,6 +24,7 @@
 pub(in crate::workspace) mod align_drag;
 pub(in crate::workspace) mod align_snap;
 mod annotations;
+mod body_mirror;
 mod circular;
 mod clicks;
 mod curve_drag;
@@ -144,7 +146,7 @@ impl Workspace {
         } else if matches!(&self.tool, Tool::Move(t) if t.dragging.is_some()) {
             // While a Move handle is held the bodies show plain, unpicked.
             Vec::new()
-        } else if let Some(picked) = self.turned_shows_picked() {
+        } else if let Some(picked) = self.turned_shows_picked().or_else(|| self.mirror_shows_picked()) {
             picked
         } else if self.turned_from().is_some() && !self.has_live_preview() {
             Vec::new()
@@ -551,7 +553,7 @@ impl Workspace {
             Tool::Loft(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Sweep(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Fill(t) => t.request().is_some() && !self.preview_failed(),
-            Tool::Mirror(t) => t.across_request().is_some(),
+            Tool::BodyMirror(t) => t.request().is_some() && !self.preview_failed(),
             Tool::Shell(t) => t.thickness.abs() > 1e-9,
             Tool::OffsetPlane(t) => t.distance.abs() > 1e-9,
             // A History step opened on the canvas: Done from the start (as observed).
@@ -563,6 +565,11 @@ impl Workspace {
 
     /// What Done at the bottom does.
     pub(super) fn press_done(&mut self) {
+        // A Mirror step's field: Done takes what is picked, or says why it can't.
+        if self.edits_mirror_step() {
+            self.commit_tool();
+            return;
+        }
         let live = self.is_live() && !matches!(self.tool, Tool::Idle);
         let boolean = self.done_ready();
         // Nothing pulled yet: Done just ends it.

@@ -74,6 +74,10 @@ impl Workspace {
             self.toast(crate::tablet::VIEW_ONLY_NOTE);
             return;
         }
+        // A Mirror step's field being edited ends first: the tool starts on the model with the step in it.
+        if self.edits_mirror_step() {
+            super::step_card::mirror_edit_end(self, false);
+        }
         self.aim_hold = Some(None);
         // The key of the tool a pick already started leaves it as it is, now a picked tool.
         let same = match &self.tool {
@@ -387,10 +391,23 @@ impl Workspace {
                     self.tool = Tool::Translate { items, from: None, to: None, copy: false, aim: None, dots };
                 }
             }
-            ToolKind::Mirror => match tools::MirrorTool::from_selection(&self.session) {
-                Some(t) => self.tool = Tool::Mirror(t),
-                None => self.await_selection(ToolKind::Mirror, "Select bodies or sketch curves to mirror"),
-            },
+            ToolKind::Mirror => {
+                // Sketch curves, or anything while a sketch is open, are mirrored by a click on the plane or line.
+                let sketching = self.session.active_sketch.is_some();
+                let curves =
+                    tools::MirrorTool::from_selection(&self.session).filter(|t| t.across.is_none() && (sketching || t.items.is_empty()));
+                match curves {
+                    Some(t) => self.tool = Tool::Mirror(t),
+                    None if sketching => self.await_selection(ToolKind::Mirror, "Select bodies or sketch curves to mirror"),
+                    // Bodies and faces: the tool runs at once, either half picked first.
+                    None => {
+                        self.remember("mirror");
+                        let t = tools::BodyMirrorTool::from_selection(&self.session);
+                        self.session.selection = t.selection();
+                        self.tool = Tool::BodyMirror(t);
+                    }
+                }
+            }
             ToolKind::SplitBody => match tools::MirrorTool::from_selection(&self.session) {
                 // Keep Originals is remembered (26.200 Parameter Cards).
                 Some(t) => {
@@ -842,6 +859,10 @@ impl Workspace {
             && !t.has_picks()
         {
             t.take_selection(&self.session);
+            return;
+        }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.mirror_selected_bodies();
             return;
         }
         if self.predicted {
