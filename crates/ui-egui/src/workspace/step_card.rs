@@ -6969,15 +6969,18 @@ mod cut_tests {
 
     #[test]
     fn another_tool_started_while_editing_finds_the_model_restored() {
-        let (mut ws, _, _, _) = mirror_step(true);
+        let (mut ws, step, _, _) = mirror_step(true);
         let before = as_it_is(&ws);
         click_row_link(&mut ws, MirrorField::Items);
         ws.start_tool(crate::workspace::toolbar::ToolKind::Union);
         assert_eq!(ws.session.doc.bodies.len(), 3);
         frames(&mut ws);
-        assert_eq!(as_it_is(&ws), before);
+        // (The step closes as with its Done.)
+        let closed = (before.0.clone(), before.1.clone(), before.2, None);
+        assert_eq!(as_it_is(&ws), closed);
         // A tool put up some other way too.
         ws.tool = Tool::Idle;
+        ws.open_history_step(step);
         frames(&mut ws);
         click_row_link(&mut ws, MirrorField::Items);
         ws.tool = Tool::Project;
