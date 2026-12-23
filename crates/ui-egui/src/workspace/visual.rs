@@ -1082,9 +1082,8 @@ fn properties_rows(ws: &mut Workspace, ui: &mut Ui, r: Rect) -> f32 {
         ws.vis_tab = 0;
     }
     y = card.bottom() + 22.0;
-    // Look ▸ its settings: which apply depends on the material.
-    let face_only = ws.session.selection.iter().any(|p| matches!(p, Pick::Face { .. }));
-    if let Some(a) = first_body.map(|_| look.clone().unwrap_or_default()).filter(|_| !face_only) {
+    // Look ▸ its settings: which apply depends on the material. A click in the view picks a face; they're its body's.
+    if let Some(a) = first_body.map(|_| look.clone().unwrap_or_default()) {
         type Setting = (&'static str, &'static str, fn(&Appearance) -> f64, fn(&mut Appearance, f64), (f64, f64), &'static str);
         let mut rows: Vec<Setting> = Vec::new();
         if a.transmission > 0.0 || a.full_name().contains("Glass") {
@@ -1784,6 +1783,11 @@ mod tests {
         assert!(w.look().metal > before.metal + 0.2, "{}", w.look().metal);
         w.turn_up("Roughness");
         assert!((w.look().gloss - before.gloss).abs() > 0.05, "{}", w.look().gloss);
+        // A click on the body in the view picks one of its faces: the same settings are there.
+        let body = w.ws.session.doc.bodies[0].id;
+        w.ws.session.selection = vec![Pick::Face { body, face: 0 }];
+        w.frame(Vec::new());
+        assert!(w.find("Roughness").is_some() && w.find("Metalness").is_some());
         // Glass has neither metal nor a place for it.
         let body = w.ws.session.doc.bodies[0].id.0;
         w.ws.run("set_appearance", json!({"items": [body], "appearance": "Glass"})).unwrap();

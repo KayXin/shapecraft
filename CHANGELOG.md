@@ -13,7 +13,8 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
   bright on polished surfaces and wide on rough ones. Light Intensity now goes from 0.1 to 5. Thanks
   [@jgjd691995](https://github.com/jgjd691995) (#228).
 - **Metalness, and a picture's size on each axis.** Every plain or picture material has a Metalness slider, the default
-  one a Roughness slider too, and a picture can be stretched along X, Y and Z on its own. Thanks
+  one a Roughness slider too, and a picture can be stretched along X, Y and Z on its own. The settings
+  show with a face picked too, as a click in the view does. Thanks
   [@jgjd691995](https://github.com/jgjd691995) (#230).
 ### Changed
 - **An open History step shows its tool's button,** with Cancel and Done beside it. The button hides and shows the card.

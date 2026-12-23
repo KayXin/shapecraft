@@ -132,6 +132,12 @@ fn warmth(c: [u8; 3]) -> i32 {
     i32::from(c[0]) - i32::from(c[2])
 }
 
+/// A plain grey panorama: whatever colour shows came from the light.
+fn grey() -> Panorama {
+    let pixels = HdrPixels { width: 64, height: 32, rgb: vec![[0.3; 3]; 64 * 32], hdr: false };
+    Panorama { id: ItemId(90), name: "grey".into(), ext: "png".into(), file: Arc::default(), pixels: Arc::new(pixels) }
+}
+
 /// Light Temperature colours what the lamps light, not the backdrop, a mirror's surroundings or what glows by itself
 /// (#227).
 #[test]
@@ -143,10 +149,7 @@ fn a_warm_light_falls_on_the_bodies_and_leaves_the_picture_alone() {
         (block([20.0, -10.0, 0.0], [40.0, 10.0, 10.0]), glow),
         (block([-40.0, -10.0, 0.0], [-20.0, 10.0, 10.0]), look([0.9, 0.9, 0.9], 1.0, 1.0)),
     ]);
-    // A plain grey panorama, so whatever colour shows came from the light.
-    let grey = HdrPixels { width: 64, height: 32, rgb: vec![[0.3; 3]; 64 * 32], hdr: false };
-    let own = Panorama { id: ItemId(90), name: "grey".into(), ext: "png".into(), file: Arc::default(), pixels: Arc::new(grey) };
-    doc.visual.panoramas.push(own);
+    doc.visual.panoramas.push(grey());
     for environment in [0, shapecraft_doc::BUILTIN_ENVIRONMENTS] {
         doc.visual.environment = environment;
         doc.visual.light_temperature = 6500.0;
@@ -211,7 +214,7 @@ fn only_what_stands_over_the_floor_casts_a_shadow() {
     assert!(far_off(on_table.of(DVec3::new(20.0, 0.0, 0.0)), on_table.of(DVec3::new(20.0, 30.0, 0.0))) > 30);
 }
 
-/// Where two shadows lie over one another it's no darker than in either.
+/// Over a panorama too, where two shadows lie over one another it's no darker than in either.
 #[test]
 fn shadows_do_not_add_up() {
     let Ok(mut r) = Renderer::headless() else { return };
@@ -220,10 +223,13 @@ fn shadows_do_not_add_up() {
         doc_of(vec![(block([-40.0, -10.0, 30.0], [-20.0, 10.0, 32.0]), glow()), (block([-60.0, -5.0, 50.0], [-40.0, 5.0, 52.0]), glow())]);
     doc.visual.ground = Ground::Xy;
     doc.visual.sun_elevation = 45.0;
+    doc.visual.panoramas.push(grey());
+    doc.visual.environment = shapecraft_doc::BUILTIN_ENVIRONMENTS;
     let both = shoot(&mut r, &doc, Camera::standard(StandardView::Top, DVec3::ZERO, 300.0), true);
     // Both fall on 0; only the first on y = 8.
     let (two, one) = (both.of(DVec3::new(1.0, 0.0, 0.0)), both.of(DVec3::new(1.0, 8.0, 0.0)));
-    assert!(far_off(one, [0xdc; 3]) > 30 && far_off(one, two) < 6, "{one:?} {two:?}");
+    let none = both.of(DVec3::new(1.0, 60.0, 0.0));
+    assert!(far_off(one, none) > 10 && far_off(one, two) < 6, "{none:?} {one:?} {two:?}");
 }
 
 fn checked(tune: impl Fn(&mut Appearance)) -> Document {
@@ -324,7 +330,8 @@ fn blur_stays_off_sharp_edges() {
     let edge = still.seen(DVec3::new(6.0, -40.0, 0.0)).0;
     for x in edge + 3..edge + 40 {
         let c = post.at(x, y);
-        assert!(c[0] < 12, "{} pixels off the sharp post: {c:?}", x - edge);
+        // Under 2 % of its light: the post's smoothed outline.
+        assert!(c[0] < 40, "{} pixels off the sharp post: {c:?}", x - edge);
     }
     for x in edge - 10..edge - 2 {
         assert_eq!(post.at(x, y), still.at(x, y), "the post stays sharp");

@@ -448,10 +448,9 @@ struct FillIn {
     @location(1) color: vec4<f32>,
 };
 
-@vertex
-fn vs_fill(v: FillIn) -> ColorOut {
+fn filled(v: FillIn, lift: f32) -> ColorOut {
     var o: ColorOut;
-    o.clip = g.view_proj * vec4<f32>(nudge(v.pos, 0.001), 1.0);
+    o.clip = g.view_proj * vec4<f32>(nudge(v.pos, lift), 1.0);
     o.color = v.color;
     o.local = vec2<f32>(0.0);
     o.world = vec4<f32>(v.pos, 0.0);
@@ -459,12 +458,15 @@ fn vs_fill(v: FillIn) -> ColorOut {
     return o;
 }
 
+@vertex
+fn vs_fill(v: FillIn) -> ColorOut {
+    return filled(v, 0.001);
+}
+
 // Shadows win over what lies on the floor by no more than the depth buffer needs: more would climb up the bodies' feet.
 @vertex
 fn vs_shadow(v: FillIn) -> ColorOut {
-    var o = vs_fill(v);
-    o.clip = g.view_proj * vec4<f32>(nudge(v.pos, 0.0001), 1.0);
-    return o;
+    return filled(v, 0.0001);
 }
 
 // A section's cut faces lie just behind the lines round them.
