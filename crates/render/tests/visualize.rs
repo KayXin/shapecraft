@@ -1,7 +1,7 @@
 //! Visualization's light, floor shadows, picture materials and depth of field, checked in rendered pixels. Every test
 //! returns early where there's no graphics adapter. SHAPECRAFT_TEST_DEVICE picks another than the usual one: `dx12`,
 //! `vulkan`, `metal` or `gl`, with `:soft` after it for the software one.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 
