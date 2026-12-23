@@ -2,6 +2,19 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.31
+### New
+- **Mirror takes faces as well as bodies,** so a hole or a boss can be mirrored within its body. The result shows before
+  you apply it, each pick has a badge, and a card holds To Mirror, the plane and Keep Original. Open its step in History
+  to change any of them. Thanks [@jmtscaff](https://github.com/jmtscaff) (#218).
+- **Extrude steps: change the profiles.** Open the step to add or remove sketch profiles, or clear them all, from its
+  card or in the view. Thanks [@jmtscaff](https://github.com/jmtscaff) (#223).
+### Changed
+- **An open History step shows its tool's button,** with Cancel and Done beside it. The button hides and shows the card.
+  Thanks [@jmtscaff](https://github.com/jmtscaff) (#221).
+- **Drawing in an earlier sketch is quicker:** only the steps after it are worked out again. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#222).
+
 ## 0.14.30
 **Sketches snap to the whole model, better pen and touch, and picking faces with a box.**
 
