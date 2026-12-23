@@ -344,7 +344,6 @@ fn short_turn(d: f64) -> f64 {
 mod tests {
     use super::*;
 
-    /// Zooming in over a surface nearer than the target slows down on it instead of flying through it.
     /// Another field of view changes the perspective, not the size (#229).
     #[test]
     fn a_field_of_view_keeps_the_size() {
@@ -368,6 +367,7 @@ mod tests {
         assert_eq!(c, Camera::default());
     }
 
+    /// Zooming in over a surface nearer than the target slows down on it instead of flying through it.
     #[test]
     fn zooming_at_a_surface_never_passes_it() {
         let size = DVec2::new(800.0, 600.0);
