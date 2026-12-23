@@ -4166,6 +4166,10 @@ msgstr "Malhas com materiais para web, motores de jogo e visualizadores AR."
 msgid "Metal"
 msgstr "Metal"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "Metálico"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6318,6 +6322,18 @@ msgstr "Modo de escala"
 msgid "Scale Sketch"
 msgstr "Escalar esboço"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "Escala X"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Escala Y"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Escala Z"
+
 msgid "Scene"
 msgstr "Cena"
 
@@ -7607,6 +7623,10 @@ msgstr "Sugerir uma ideia…"
 msgid "Sun Elevation"
 msgstr "Altura do sol"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "Luz do sol"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "Suprimir"
@@ -8472,6 +8492,10 @@ msgstr "Uniforme"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "Orientação uniforme"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "Escala uniforme"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs

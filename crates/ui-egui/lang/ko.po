@@ -4166,6 +4166,10 @@ msgstr "웹, 게임 엔진, AR 뷰어용 재질 메시."
 msgid "Metal"
 msgstr "금속"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "금속성"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6318,6 +6322,18 @@ msgstr "크기 조절 모드"
 msgid "Scale Sketch"
 msgstr "스케치 축척"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "X 축척"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Y 축척"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Z 축척"
+
 msgid "Scene"
 msgstr "장면"
 
@@ -7607,6 +7623,10 @@ msgstr "아이디어 제안…"
 msgid "Sun Elevation"
 msgstr "태양 높이"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "햇빛"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "억제"
@@ -8472,6 +8492,10 @@ msgstr "균일"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "균일한 방향"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "균일 축척"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs

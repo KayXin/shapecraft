@@ -4194,6 +4194,10 @@ msgstr ""
 msgid "Metal"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr ""
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6351,6 +6355,18 @@ msgstr ""
 msgid "Scale Sketch"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr ""
+
 msgid "Scene"
 msgstr ""
 
@@ -7700,6 +7716,10 @@ msgstr ""
 msgid "Sun Elevation"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr ""
@@ -8568,6 +8588,10 @@ msgstr ""
 
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
 msgstr ""
 
 #: crates/engine/src/cmd/model/mod.rs

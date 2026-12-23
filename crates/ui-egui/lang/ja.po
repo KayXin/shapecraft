@@ -4166,6 +4166,10 @@ msgstr "Web、ゲームエンジン、ARビューア用のマテリアル付き�
 msgid "Metal"
 msgstr "金属"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "金属感"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6318,6 +6322,18 @@ msgstr "拡大縮小モード"
 msgid "Scale Sketch"
 msgstr "スケッチをスケール"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "X スケール"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Y スケール"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Z スケール"
+
 msgid "Scene"
 msgstr "シーン"
 
@@ -7607,6 +7623,10 @@ msgstr "アイデアを提案…"
 msgid "Sun Elevation"
 msgstr "太陽の高さ"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "太陽光"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "抑制"
@@ -8472,6 +8492,10 @@ msgstr "均一"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "均一な向き"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "均一スケール"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs

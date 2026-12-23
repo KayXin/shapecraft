@@ -4166,6 +4166,10 @@ msgstr "Siete s materiálmi pre web, herné enginy a AR prehliadače."
 msgid "Metal"
 msgstr "Kov"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "Kovovosť"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6318,6 +6322,18 @@ msgstr "Režim mierky"
 msgid "Scale Sketch"
 msgstr "Zmeniť mierku náčrtu"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "Mierka X"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Mierka Y"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Mierka Z"
+
 msgid "Scene"
 msgstr "Scéna"
 
@@ -7607,6 +7623,10 @@ msgstr "Navrhnúť nápad…"
 msgid "Sun Elevation"
 msgstr "Výška slnka"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "Slnečné svetlo"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "Potlačiť"
@@ -8472,6 +8492,10 @@ msgstr "Rovnomerné"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "Jednotná orientácia"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "Rovnomerná mierka"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs
