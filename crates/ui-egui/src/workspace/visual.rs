@@ -1743,11 +1743,10 @@ mod tests {
             }
         }
 
-        /// Clicks near the right end of the slider under a label.
-        fn turn_up(&mut self, label: &str) {
+        /// Clicks on the slider under a label, so far right of the label's middle.
+        fn slide(&mut self, label: &str, right: f32) {
             let at = self.find(label).unwrap_or_else(|| panic!("no {label}"));
-            // The panel is as wide as its longest slider: a point a good way along the track, past every label's middle.
-            self.click(pos2(at.x + 90.0, at.y + 24.0));
+            self.click(pos2(at.x + right, at.y + 24.0));
         }
 
         fn look(&self) -> Appearance {
@@ -1764,14 +1763,14 @@ mod tests {
     fn field_of_view_keeps_the_size() {
         let mut w = Window::new(10.0, false);
         w.ws.vis_tab = 2;
-        let (fov, tall) = (w.ws.camera.fov_y, w.ws.camera.half_height());
+        let (fov, tall) = (w.ws.camera.fov_y, w.ws.camera.world_per_pixel(900.0));
         w.ws.save_view(1);
-        w.turn_up("Field of View");
+        w.slide("Field of View", 90.0);
         assert!(w.ws.camera.fov_y > fov + 0.1, "{}", w.ws.camera.fov_y);
-        assert!(close(w.ws.camera.half_height(), tall), "{} {tall}", w.ws.camera.half_height());
+        assert!(close(w.ws.camera.world_per_pixel(900.0), tall), "{} {tall}", w.ws.camera.world_per_pixel(900.0));
         assert_eq!(w.ws.saved_view_here(), Some(1), "it's still that view");
         w.ws.go_to_saved_view(1);
-        assert!(close(w.ws.camera.half_height(), tall), "{} {tall}", w.ws.camera.half_height());
+        assert!(close(w.ws.camera.world_per_pixel(900.0), tall), "{} {tall}", w.ws.camera.world_per_pixel(900.0));
     }
 
     /// Metalness and Roughness are there for the default material and change it (#230).
@@ -1779,9 +1778,9 @@ mod tests {
     fn a_plain_body_has_metalness_and_roughness() {
         let mut w = Window::new(10.0, true);
         let before = w.look();
-        w.turn_up("Metalness");
+        w.slide("Metalness", 90.0);
         assert!(w.look().metal > before.metal + 0.2, "{}", w.look().metal);
-        w.turn_up("Roughness");
+        w.slide("Roughness", 20.0);
         assert!((w.look().gloss - before.gloss).abs() > 0.05, "{}", w.look().gloss);
         // A click on the body in the view picks one of its faces: the same settings are there.
         let body = w.ws.session.doc.bodies[0].id;
@@ -1804,7 +1803,7 @@ mod tests {
         enc.set_color(png::ColorType::Rgba);
         enc.write_header().unwrap().write_image_data(&[100, 60, 20, 255].repeat(16)).unwrap();
         let mut w = Window::new(10.0, true);
-        let picture = w.ws.run("import_material", json!({ "path": file })).unwrap().value["image"].as_u64().unwrap();
+        let picture = w.ws.run("import_material", json!({ "path": file })).unwrap()["image"].as_u64().unwrap();
         let body = w.ws.session.doc.bodies[0].id;
         w.ws.run("set_appearance", json!({"items": [body.0], "custom": picture})).unwrap();
         w.ws.session.selection = vec![Pick::Body { body }];
@@ -1815,7 +1814,7 @@ mod tests {
         let even = w.find("Uniform Scale").unwrap();
         w.click(even);
         assert!(w.find("Scale Z").is_some(), "each axis has its own");
-        w.turn_up("Scale X");
+        w.slide("Scale X", 90.0);
         let [x, y, z] = w.look().stretch;
         assert!(x > 1.5 && (y, z) == (1.0, 1.0), "{x} {y} {z}");
         w.click(even);
@@ -1827,7 +1826,7 @@ mod tests {
     fn sunlight_is_in_the_environments_settings() {
         let mut w = Window::new(10.0, false);
         (w.ws.vis_tab, w.ws.env_settings) = (1, true);
-        w.turn_up("Sunlight");
+        w.slide("Sunlight", 90.0);
         assert!(w.ws.session.doc.visual.sunlight > 0.5, "{}", w.ws.session.doc.visual.sunlight);
         w.find("Done").map(|at| w.click(at)).unwrap();
         assert!(!w.ws.env_settings);

@@ -1,5 +1,6 @@
 //! Visualization's light, floor shadows, picture materials and depth of field, checked in rendered pixels. Every test
-//! returns early where there's no graphics adapter.
+//! returns early where there's no graphics adapter. SHAPECRAFT_TEST_DEVICE picks another than the usual one: `dx12`,
+//! `vulkan`, `metal` or `gl`, with `:soft` after it for the software one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
@@ -11,6 +12,25 @@ use shapecraft_render::{Camera, Renderer, Rgba, SceneColors, SceneInput, Standar
 
 const SIZE: (u32, u32) = (400, 300);
 const BACKDROP: u32 = 0xdcdcdc;
+
+fn device() -> Option<Renderer> {
+    let Ok(wanted) = std::env::var("SHAPECRAFT_TEST_DEVICE") else { return Renderer::headless().ok() };
+    let (name, force_fallback_adapter) = wanted.strip_suffix(":soft").map_or((wanted.as_str(), false), |n| (n, true));
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = match name {
+        "dx12" => wgpu::Backends::DX12,
+        "vulkan" => wgpu::Backends::VULKAN,
+        "metal" => wgpu::Backends::METAL,
+        "gl" => wgpu::Backends::GL,
+        other => panic!("no such device: {other}"),
+    };
+    let options = wgpu::RequestAdapterOptions { force_fallback_adapter, ..Default::default() };
+    let adapter = pollster::block_on(wgpu::Instance::new(descriptor).request_adapter(&options)).expect("the device asked for");
+    eprintln!("on {:?}", adapter.get_info());
+    let wants = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wants)).expect("a device");
+    Some(Renderer::new(device, queue, &adapter))
+}
 
 struct NoShape;
 impl shapecraft_kernel::ShapeData for NoShape {
@@ -142,7 +162,7 @@ fn grey() -> Panorama {
 /// (#227).
 #[test]
 fn a_warm_light_falls_on_the_bodies_and_leaves_the_picture_alone() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let glow = Appearance { emission: 1.0, ..look([0.4, 0.4, 0.4], 0.0, 0.1) };
     let mut doc = doc_of(vec![
         (block([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0]), look([0.6, 0.6, 0.6], 0.0, 0.2)),
@@ -176,7 +196,7 @@ fn shaded(s: &Shot) -> usize {
 /// The floor's shadow shows from above and not from below (#228).
 #[test]
 fn from_below_the_floor_has_no_shadow() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     // Dark enough shadows, and a body that is itself as bright as the backdrop.
     let glow = Appearance { emission: 1.0, ..look([1.0; 3], 0.0, 0.0) };
     let doc = doc_of(vec![(block([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]), glow)]);
@@ -191,7 +211,7 @@ fn from_below_the_floor_has_no_shadow() {
 /// casts the shadow of its upper part, on its own side (#228).
 #[test]
 fn only_what_stands_over_the_floor_casts_a_shadow() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let glow = || Appearance { emission: 1.0, ..look([1.0; 3], 0.0, 0.0) };
     let top = Camera::standard(StandardView::Top, DVec3::ZERO, 250.0);
     let shot = |r: &mut Renderer, bodies: Vec<Mesh>| {
@@ -217,7 +237,7 @@ fn only_what_stands_over_the_floor_casts_a_shadow() {
 /// Over a panorama too, where two shadows lie over one another it's no darker than in either.
 #[test]
 fn shadows_do_not_add_up() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let glow = || Appearance { emission: 1.0, ..look([1.0; 3], 0.0, 0.0) };
     let mut doc =
         doc_of(vec![(block([-40.0, -10.0, 30.0], [-20.0, 10.0, 32.0]), glow()), (block([-60.0, -5.0, 50.0], [-40.0, 5.0, 52.0]), glow())]);
@@ -262,7 +282,7 @@ fn changed(a: &Shot, b: &Shot) -> usize {
 /// Roughness, metalness, opacity and the picture's size along each axis all show on a material made from a picture (#230).
 #[test]
 fn a_picture_material_answers_to_its_settings() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let mut shot = |tune: &dyn Fn(&mut Appearance)| shoot(&mut r, &checked(tune), above(120.0), true);
     let plain = shot(&|_| {});
     assert!(changed(&plain, &shot(&|a| a.gloss = 1.0)) > 300, "roughness");
@@ -283,7 +303,7 @@ fn a_picture_material_answers_to_its_settings() {
 /// While modeling a picture shows its own colours whatever the material's settings.
 #[test]
 fn a_picture_material_is_plain_while_modeling() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let a = shoot(&mut r, &checked(|_| {}), above(120.0), false);
     let b = shoot(&mut r, &checked(|a| (a.metal, a.gloss) = (1.0, 1.0)), above(120.0), false);
     assert_eq!(changed(&a, &b), 0);
@@ -293,7 +313,7 @@ fn a_picture_material_is_plain_while_modeling() {
 /// a glossy surface (#228).
 #[test]
 fn sunlight_lights_the_side_it_comes_from() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let mut doc = doc_of(vec![(block([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]), look([0.4, 0.4, 0.4], 0.0, 0.2))]);
     doc.visual.sun_elevation = 30.0;
     let front = |r: &mut Renderer, doc: &Document| shoot(r, doc, Camera::standard(StandardView::Front, DVec3::ZERO, 120.0), true);
@@ -310,7 +330,7 @@ fn sunlight_lights_the_side_it_comes_from() {
 /// its own blur (#229).
 #[test]
 fn blur_stays_off_sharp_edges() {
-    let Ok(mut r) = Renderer::headless() else { return };
+    let Some(mut r) = device() else { return };
     let red = || Appearance { emission: 1.0, ..look([1.0, 0.0, 0.0], 0.0, 0.0) };
     let blue = || Appearance { emission: 1.0, ..look([0.0, 0.0, 1.0], 0.0, 0.0) };
     // A red post before a blue wall.
