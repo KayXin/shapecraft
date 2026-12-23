@@ -41,7 +41,9 @@ const STANDARD_VIEWS: [StandardView; 7] = [
 ];
 
 impl Workspace {
+    /// `to`'s distance counts as with the field of view the camera has now.
     pub fn animate_to(&mut self, mut to: Camera) {
+        to.fov_y = self.camera.fov_y;
         self.settings.apply_view(&mut to);
         if !self.settings.animate_camera {
             self.anim = None;
@@ -73,9 +75,18 @@ impl Workspace {
         })
     }
 
+    /// Saved views don't know their field of view: their distance is for the one in the settings.
+    fn with_lens(&self) -> Camera {
+        let mut c = self.camera;
+        if let Some(fov) = self.settings.lens() {
+            c.set_fov(fov);
+        }
+        c
+    }
+
     /// View ▸ Saved Views: keeps the camera in slot 1–8 of the project.
     pub fn save_view(&mut self, slot: usize) {
-        let c = self.camera;
+        let c = self.with_lens();
         let view = json!({ "target": c.target.to_array(), "yaw": c.yaw, "pitch": c.pitch, "distance": c.distance, "ortho": c.ortho_amount(), "roll": c.roll });
         let _ = self.run("save_view", json!({ "slot": slot, "view": view }));
     }
@@ -95,7 +106,7 @@ impl Workspace {
         if self.anim.is_some() {
             return None;
         }
-        let c = &self.camera;
+        let c = &self.with_lens();
         self.session
             .doc
             .saved_views
@@ -118,6 +129,8 @@ impl Workspace {
         let mut to = self.camera;
         to.target = DVec3::from_array(v.target);
         (to.yaw, to.pitch, to.distance, to.ortho, to.roll) = (v.yaw, v.pitch, v.distance, v.ortho, v.roll);
+        to.fov_y = self.settings.lens().unwrap_or(to.fov_y);
+        to.set_fov(self.camera.fov_y);
         self.animate_to(to);
     }
 
@@ -151,7 +164,7 @@ impl Workspace {
             (false, Some(v)) => Camera::standard(v, self.camera.target, self.camera.distance),
             _ => self.camera,
         };
-        self.settings.apply_view(&mut to);
+        to.fov_y = self.camera.fov_y;
         to.distance = actual_size_distance(&to, self.size().y, per_mm);
         self.animate_to(to);
         self.toast("Actual size: 1 mm on the model is 1 mm on the screen");

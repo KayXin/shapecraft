@@ -88,6 +88,7 @@ impl Workspace {
                     let mut c = from;
                     c.target = DVec3::from_array(v.target);
                     (c.yaw, c.pitch, c.distance, c.ortho, c.roll) = (v.yaw, v.pitch, v.distance, v.ortho, v.roll);
+                    c.fov_y = self.settings.lens().unwrap_or(c.fov_y);
                     self.settings.apply_view(&mut c);
                     stops.push(c);
                 }

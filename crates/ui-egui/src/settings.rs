@@ -367,14 +367,20 @@ impl Settings {
         shapecraft_doc::project::replace(&next, path)
     }
 
-    /// Applies the field of view to a camera. The slider's 45° (the reference's default) is drawn as our tuned
-    /// 30° vertical view (a guess: the reference doesn't say which angle the slider measures).
+    /// Applies the field of view to a camera, what it looks at staying as big on screen.
     pub fn apply_view(&self, camera: &mut shapecraft_render::Camera) {
-        let fov = if self.field_of_view.is_finite() { self.field_of_view.clamp(0.0, 90.0) } else { 45.0 };
-        camera.always_ortho = fov < 0.5;
-        if !camera.always_ortho {
-            camera.fov_y = (fov * 2.0 / 3.0).to_radians();
+        let lens = self.lens();
+        camera.always_ortho = lens.is_none();
+        if let Some(fov) = lens {
+            camera.set_fov(fov);
         }
+    }
+
+    /// The field of view in radians, none for an orthographic view. The slider's 45° (the reference's default) is drawn as
+    /// our tuned 30° vertical view (a guess: the reference doesn't say which angle the slider measures).
+    pub fn lens(&self) -> Option<f64> {
+        let fov = if self.field_of_view.is_finite() { self.field_of_view.clamp(0.0, 90.0) } else { 45.0 };
+        (fov >= 0.5).then(|| (fov * 2.0 / 3.0).to_radians())
     }
 
     pub fn preset(&self) -> &'static Preset {

@@ -792,6 +792,13 @@ fn visual_slider(ws: &mut Workspace, ui: &mut Ui, s: Slider<&str>, key: &str) {
 /// An environment's settings (s13-019, s13-027): a preview of its light, Light Rotation, Sun Elevation, Light
 /// Intensity, Temperature and Softness, the ground plane and object shadow, and for the moods the backdrop color. Then Done.
 fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
+    if above_done(ws, ui, r, "env-done", env_rows) {
+        ws.env_settings = false;
+    }
+}
+
+/// Returns how far down they reach.
+fn env_rows(ws: &mut Workspace, ui: &mut Ui, r: Rect) -> f32 {
     let v = ws.session.doc.visual.clone();
     let env = v.environment.min(ENVIRONMENTS.len() - 1);
     let p = ui.painter().clone();
@@ -837,6 +844,7 @@ fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         ("Light Rotation", v.light_rotation, shapecraft_doc::LIGHT_ROTATION, format!("{:.0}°", v.light_rotation), "light_rotation"),
         ("Sun Elevation", v.sun_elevation, shapecraft_doc::SUN_ELEVATION, format!("{:.1}°", v.sun_elevation), "sun_elevation"),
         ("Light Intensity", v.light_intensity, shapecraft_doc::LIGHT_INTENSITY, format!("{:.1}", v.light_intensity), "light_intensity"),
+        ("Sunlight", v.sunlight, shapecraft_doc::SUNLIGHT, format!("{:.1}", v.sunlight), "sunlight"),
         (
             "Light Temperature",
             v.light_temperature,
@@ -905,10 +913,9 @@ fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
                 set(ws, theme::c(*sw));
             }
         }
+        y = used + 56.0;
     }
-    if done_button(ui, r, "env-done") {
-        ws.env_settings = false;
-    }
+    y
 }
 
 /// The Camera tab (s13-022): Field of View, Aperture (ƒ1.4–ƒ32) and Blur Intensity, and how to set the focus.
@@ -937,7 +944,7 @@ fn camera(ws: &mut Workspace, ui: &mut Ui) {
         },
     );
     if let Some(v) = out.value {
-        ws.camera.fov_y = v.to_radians();
+        ws.camera.set_fov(v.to_radians());
     }
     y += 63.0;
     let v = ws.session.doc.visual.clone();
@@ -1008,8 +1015,30 @@ fn trim(v: f64) -> String {
     s.strip_suffix(".0").map_or(s.clone(), str::to_string)
 }
 
+/// A Properties sidebar's rows, with Done under them. `rows` returns how far down it reached; what doesn't fit above Done
+/// scrolls. True when Done was clicked.
+fn above_done(ws: &mut Workspace, ui: &mut Ui, r: Rect, id: &str, rows: fn(&mut Workspace, &mut Ui, Rect) -> f32) -> bool {
+    let shown = Rect::from_min_max(r.min + vec2(0.0, 4.0), pos2(r.right(), r.bottom() - 42.0));
+    let key = ui.scope_id().with(("properties-height", id));
+    let tall = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shown));
+    egui::ScrollArea::vertical().id_salt(id).show(&mut child, |ui| {
+        let (all, _) = ui.allocate_exact_size(vec2(shown.width(), tall.max(1.0)), Sense::hover());
+        let end = rows(ws, ui, Rect::from_min_size(all.min - vec2(0.0, 4.0), r.size()));
+        ui.data_mut(|d| d.insert_temp(key, end - all.top()));
+    });
+    done_button(ui, r, id)
+}
+
 /// With something selected: its material, a color picker, and Done.
 fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
+    if above_done(ws, ui, r, "material-done", properties_rows) {
+        ws.session.selection.clear();
+    }
+}
+
+/// Returns how far down they reach.
+fn properties_rows(ws: &mut Workspace, ui: &mut Ui, r: Rect) -> f32 {
     let p = ui.painter().clone();
     p.text(pos2(r.center().x, r.top() + 18.0), Align2::CENTER_CENTER, crate::i18n::tr("Properties"), theme::body(12.0), Tokens::text_dim());
     let first_body = ws.session.selection.iter().find_map(Pick::body);
@@ -1055,11 +1084,7 @@ fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     y = card.bottom() + 22.0;
     // Look ▸ its settings: which apply depends on the material.
     let face_only = ws.session.selection.iter().any(|p| matches!(p, Pick::Face { .. }));
-    // The default material only colours (its colour and opacity are in the picker below).
-    let plain = look
-        .as_ref()
-        .is_some_and(|a| a.texture.is_none() && *a == Appearance { color: a.color, opacity: a.opacity, ..Appearance::default() });
-    if let Some(a) = look.as_ref().filter(|_| !face_only && !plain) {
+    if let Some(a) = first_body.map(|_| look.clone().unwrap_or_default()).filter(|_| !face_only) {
         type Setting = (&'static str, &'static str, fn(&Appearance) -> f64, fn(&mut Appearance, f64), (f64, f64), &'static str);
         let mut rows: Vec<Setting> = Vec::new();
         if a.transmission > 0.0 || a.full_name().contains("Glass") {
@@ -1070,6 +1095,9 @@ fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             rows.push(("Emission", "mat-emission", |a| a.emission.into(), |a, v| a.emission = (v as f32).max(0.01), (0.0, 1.0), ""));
         }
         rows.push(("Roughness", "mat-rough", |a| f64::from(1.0 - a.gloss), |a, v| a.gloss = 1.0 - v as f32, (0.0, 1.0), ""));
+        if a.transmission <= 0.0 && a.emission <= 0.0 {
+            rows.push(("Metalness", "mat-metal", |a| a.metal.into(), |a, v| a.metal = v as f32, (0.0, 1.0), ""));
+        }
         if a.texture.is_some() {
             // A picture material has no picker, so its opacity has a row of its own.
             rows.push(("Opacity", "mat-opacity", |a| a.opacity.into(), |a, v| a.opacity = v as f32, (0.0, 1.0), ""));
@@ -1078,7 +1106,7 @@ fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             rows.push(("Rotate Z", "mat-rz", |a| a.rotate[2].into(), |a, v| a.rotate[2] = v as f32, (-180.0, 180.0), "°"));
         }
         for (label, id, get, set, range, unit) in rows {
-            let value = get(a);
+            let value = get(&a);
             let text = if unit.is_empty() { format!("{value:.2}") } else { format!("{value:.0}{unit}") };
             let out = slider(
                 ui,
@@ -1101,37 +1129,52 @@ fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     }
     // A custom material has no color to pick: how big its picture's tiles are instead.
     if let Some(a) = look.as_ref().filter(|a| a.texture.is_some()) {
-        let text = format!("{}x", trim(a.scale as f64));
-        let out = slider(
-            ui,
-            Slider {
-                left: r.left() + 14.0,
-                top: y,
-                width: r.width() - 28.0,
-                label: "Scale",
-                value: a.scale as f64,
-                range: (0.05, 4.0),
-                log: true,
-                text: &text,
-                id: "material-scale",
-            },
-        );
-        if out.started {
-            ws.live_step = None;
+        let even = a.stretch == [1.0; 3];
+        let key = ui.scope_id().with("material-axes");
+        let apart = !even || ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+        type Size = (&'static str, &'static str, fn(&Appearance) -> f32, fn(&mut Appearance, f32), (f64, f64));
+        let mut rows: Vec<Size> = vec![("Scale", "material-scale", |a| a.scale, |a, v| a.scale = v, (0.05, 4.0))];
+        if apart {
+            rows.push(("Scale X", "material-sx", |a| a.stretch[0], |a, v| a.stretch[0] = v, (0.1, 10.0)));
+            rows.push(("Scale Y", "material-sy", |a| a.stretch[1], |a, v| a.stretch[1] = v, (0.1, 10.0)));
+            rows.push(("Scale Z", "material-sz", |a| a.stretch[2], |a, v| a.stretch[2] = v, (0.1, 10.0)));
         }
-        if let Some(v) = out.value {
+        let set = |ws: &mut Workspace, change: &dyn Fn(&mut Appearance)| {
             let mut a = a.clone();
-            a.scale = v as f32;
+            change(&mut a);
             let ids: Vec<u64> = targets(ws).iter().map(|i| i.0).collect();
             ws.live_run("set_appearance", json!({ "items": ids, "appearance": a }));
+        };
+        for (label, id, get, put, range) in rows {
+            let value = f64::from(get(a));
+            let text = if value < 1.0 { format!("{value:.2}x") } else { format!("{}x", trim(value)) };
+            let out = slider(
+                ui,
+                Slider { left: r.left() + 14.0, top: y, width: r.width() - 28.0, label, value, range, log: true, text: &text, id },
+            );
+            if out.started {
+                ws.live_step = None;
+            }
+            if let Some(v) = out.value {
+                set(ws, &|a| put(a, v as f32));
+            }
+            if out.stopped {
+                ws.live_step = None;
+            }
+            y += 46.0;
+            if id == "material-scale" {
+                if checkbox(ui, pos2(r.left() + 14.0, y), "Uniform Scale", !apart, "material-even") {
+                    ui.data_mut(|d| d.insert_temp(key, !apart));
+                    if !even {
+                        ws.live_step = None;
+                        set(ws, &|a| a.stretch = [1.0; 3]);
+                        ws.live_step = None;
+                    }
+                }
+                y += 24.0;
+            }
         }
-        if out.stopped {
-            ws.live_step = None;
-        }
-        if done_button(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.bottom() - 36.0), vec2(r.width() - 24.0, 26.0)), "material-done") {
-            ws.session.selection.clear();
-        }
-        return;
+        return y;
     }
     p.text(pos2(r.left() + 14.0, y), Align2::LEFT_CENTER, crate::i18n::tr("Color"), theme::strong(12.5), Tokens::text_strong());
     y += 12.0;
@@ -1239,13 +1282,7 @@ fn properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             let _ = ws.run("set_appearance", json!({ "items": ids, "appearance": null }));
         }
     }
-    let done = Rect::from_min_size(pos2(r.left() + 12.0, r.bottom() - 36.0), vec2(r.width() - 24.0, 26.0));
-    let dr = ui.interact(done, ui.scope_id().with("vis-done"), Sense::click());
-    p.rect_filled(done, radius(6), if dr.hovered() { theme::c(0x3a62e8) } else { theme::c(0x2f55d4) });
-    p.text(done.center(), Align2::CENTER_CENTER, crate::i18n::tr("Done"), theme::body(12.5), Color32::WHITE);
-    if dr.clicked() {
-        ws.session.selection.clear();
-    }
+    pick.bottom() + 8.0
 }
 
 /// Used Materials' right-click menu.
@@ -1641,4 +1678,152 @@ fn alpha_bar(ui: &mut Ui, left: f32, top: f32, width: f32, color: Color32, alpha
 fn section_line(ui: &mut Ui, w: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(w - 8.0, 13.0), Sense::hover());
     ui.painter().line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0, theme::c(0x3e3d3e)));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    struct Window {
+        ctx: egui::Context,
+        ws: Workspace,
+        now: f64,
+    }
+
+    impl Window {
+        /// A box in Visualization, its body picked when asked for.
+        fn new(height: f64, picked: bool) -> Self {
+            let session = shapecraft_engine::Session::new(std::sync::Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Vis");
+            let mut ws = Workspace::new(session, crate::settings::Settings::default());
+            ws.settings.animate_camera = false;
+            ws.run("primitive", json!({"kind": "box", "at": [0, 0, 0], "length": 10, "width": 10, "height": height})).unwrap();
+            let body = ws.session.doc.bodies[0].id;
+            ws.session.selection = if picked { vec![Pick::Body { body }] } else { Vec::new() };
+            ws.visualizing = true;
+            let mut w = Self { ctx: egui::Context::default(), ws, now: 0.0 };
+            for _ in 0..4 {
+                w.frame(Vec::new());
+            }
+            w
+        }
+
+        /// Every text drawn, with its middle.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+            self.now += 0.05;
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0)));
+            let input = egui::RawInput { screen_rect, events, time: Some(self.now), ..Default::default() };
+            let ws = &mut self.ws;
+            let mut out = self.ctx.run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                    _ => {}
+                }
+            }
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+            all
+        }
+
+        fn find(&mut self, text: &str) -> Option<egui::Pos2> {
+            self.frame(Vec::new()).into_iter().find(|(t, _)| t == text).map(|(_, at)| at)
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()] {
+                self.frame(events);
+            }
+        }
+
+        /// Clicks near the right end of the slider under a label.
+        fn turn_up(&mut self, label: &str) {
+            let at = self.find(label).unwrap_or_else(|| panic!("no {label}"));
+            // The panel is as wide as its longest slider: a point a good way along the track, past every label's middle.
+            self.click(pos2(at.x + 90.0, at.y + 24.0));
+        }
+
+        fn look(&self) -> Appearance {
+            self.ws.session.doc.bodies[0].appearance.clone().unwrap_or_default()
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6 * (1.0 + a.abs())
+    }
+
+    /// The Field of View slider leaves the model as big as it was, and so do a turned view and a saved one (#229).
+    #[test]
+    fn field_of_view_keeps_the_size() {
+        let mut w = Window::new(10.0, false);
+        w.ws.vis_tab = 2;
+        let (fov, tall) = (w.ws.camera.fov_y, w.ws.camera.half_height());
+        w.ws.save_view(1);
+        w.turn_up("Field of View");
+        assert!(w.ws.camera.fov_y > fov + 0.1, "{}", w.ws.camera.fov_y);
+        assert!(close(w.ws.camera.half_height(), tall), "{} {tall}", w.ws.camera.half_height());
+        assert_eq!(w.ws.saved_view_here(), Some(1), "it's still that view");
+        w.ws.go_to_saved_view(1);
+        assert!(close(w.ws.camera.half_height(), tall), "{} {tall}", w.ws.camera.half_height());
+    }
+
+    /// Metalness and Roughness are there for the default material and change it (#230).
+    #[test]
+    fn a_plain_body_has_metalness_and_roughness() {
+        let mut w = Window::new(10.0, true);
+        let before = w.look();
+        w.turn_up("Metalness");
+        assert!(w.look().metal > before.metal + 0.2, "{}", w.look().metal);
+        w.turn_up("Roughness");
+        assert!((w.look().gloss - before.gloss).abs() > 0.05, "{}", w.look().gloss);
+        // Glass has neither metal nor a place for it.
+        let body = w.ws.session.doc.bodies[0].id.0;
+        w.ws.run("set_appearance", json!({"items": [body], "appearance": "Glass"})).unwrap();
+        assert!(w.find("Roughness").is_some() && w.find("Metalness").is_none());
+    }
+
+    /// Uniform Scale unticked shows a size for each axis; ticked again it takes them back to even (#230).
+    #[test]
+    fn a_picture_can_be_stretched_along_an_axis() {
+        let dir = std::env::temp_dir().join(format!("sc-stretch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wood.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([100, 60, 20, 255])).save(&file).unwrap();
+        let mut w = Window::new(10.0, true);
+        let picture = w.ws.run("import_material", json!({ "path": file })).unwrap().value["image"].as_u64().unwrap();
+        let body = w.ws.session.doc.bodies[0].id;
+        w.ws.run("set_appearance", json!({"items": [body.0], "custom": picture})).unwrap();
+        w.ws.session.selection = vec![Pick::Body { body }];
+        for _ in 0..3 {
+            w.frame(Vec::new());
+        }
+        assert!(w.find("Scale X").is_none());
+        let even = w.find("Uniform Scale").unwrap();
+        w.click(even);
+        assert!(w.find("Scale Z").is_some(), "each axis has its own");
+        w.turn_up("Scale X");
+        let [x, y, z] = w.look().stretch;
+        assert!(x > 1.5 && (y, z) == (1.0, 1.0), "{x} {y} {z}");
+        w.click(even);
+        assert!(w.look().stretch == [1.0; 3] && w.find("Scale X").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sunlight_is_in_the_environments_settings() {
+        let mut w = Window::new(10.0, false);
+        (w.ws.vis_tab, w.ws.env_settings) = (1, true);
+        w.turn_up("Sunlight");
+        assert!(w.ws.session.doc.visual.sunlight > 0.5, "{}", w.ws.session.doc.visual.sunlight);
+        w.find("Done").map(|at| w.click(at)).unwrap();
+        assert!(!w.ws.env_settings);
+    }
 }
