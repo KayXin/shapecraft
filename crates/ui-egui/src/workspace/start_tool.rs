@@ -222,30 +222,8 @@ impl Workspace {
         self.line_len = None;
         self.live_step = None;
         match kind {
-            ToolKind::Sketch => {
-                // A selected face goes straight to sketching on it (a curved one: on the origin plane facing the view).
-                let face = self.session.selection.iter().find_map(|p| match *p {
-                    Pick::Face { body, face } => Some((body, face)),
-                    _ => None,
-                });
-                let plane = self.session.selection.iter().find_map(|p| match *p {
-                    Pick::Plane { plane } => Some(plane),
-                    _ => None,
-                });
-                self.pending_tool = None;
-                if let Some((body, face)) = face {
-                    self.sketch_on_face(body, face);
-                } else if let Some(plane) = plane {
-                    self.start_sketch_on(json!({ "construction": plane.0 }));
-                } else {
-                    self.session.selection.clear();
-                    // On a touch screen Line/Arc is armed at once with no plane yet (iPad): the pencil's first
-                    // stroke picks the floor or the face under it and draws.
-                    self.pending_tool = crate::tablet::touch_ui().then_some(ToolKind::Line);
-                    self.enter_plane_pick();
-                }
-            }
-            ToolKind::Line
+            ToolKind::Sketch
+            | ToolKind::Line
             | ToolKind::Rectangle
             | ToolKind::Circle
             | ToolKind::Polygon
@@ -253,24 +231,39 @@ impl Workspace {
             | ToolKind::Arc
             | ToolKind::Ellipse
             | ToolKind::Spline => {
+                let button = kind == ToolKind::Sketch;
                 if self.session.active_sketch.is_some() {
-                    self.tool = self.sketch_tool(kind);
-                } else {
-                    self.pending_tool = Some(kind);
-                    // Use the Sketch button's view and plane handling, arming the requested tool.
-                    let started = match self.session.selection.as_slice() {
-                        // (A curved face has no plane of its own: the next click picks one, as with nothing picked.)
-                        [Pick::Face { body, face }] if self.flat_face(*body, *face) => self.sketch_on_face(*body, *face),
-                        [Pick::Plane { plane }] => self.start_sketch_on(json!({ "construction": plane.0 })),
-                        _ => {
-                            self.session.selection.clear();
-                            self.enter_plane_pick();
-                            return;
-                        }
-                    };
-                    if !started {
-                        self.pending_tool = None;
+                    if !button {
+                        self.tool = self.sketch_tool(kind);
                     }
+                    return;
+                }
+                self.pending_tool = (!button).then_some(kind);
+                // Preserve the button's face priority for multiple picks.
+                let picked = match self.session.selection.as_slice() {
+                    [p] => Some(*p),
+                    picks if button => picks
+                        .iter()
+                        .find(|p| matches!(p, Pick::Face { .. }))
+                        .or_else(|| picks.iter().find(|p| matches!(p, Pick::Plane { .. })))
+                        .copied(),
+                    _ => None,
+                };
+                let started = match picked {
+                    Some(Pick::Face { body, face }) if button || self.flat_face(body, face) => self.sketch_on_face(body, face),
+                    Some(Pick::Plane { plane }) => self.start_sketch_on(json!({ "construction": plane.0 })),
+                    Some(Pick::Region { sketch, .. }) => self.sketch_on_region(sketch),
+                    _ => {
+                        self.session.selection.clear();
+                        if button && crate::tablet::touch_ui() {
+                            self.pending_tool = Some(ToolKind::Line);
+                        }
+                        self.enter_plane_pick();
+                        return;
+                    }
+                };
+                if !started {
+                    self.pending_tool = None;
                 }
             }
             ToolKind::Extrude => match tools::ExtrudeTool::from_selection(&self.session, self.last_hit) {

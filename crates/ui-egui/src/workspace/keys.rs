@@ -462,27 +462,25 @@ impl Workspace {
                 if !self.cursor.is_some_and(|c| self.viewport_rect.contains(c)) {
                     return;
                 }
-                // Over a sketch's region (outside it): that sketch opens, no tool armed (s24 matrix).
-                if let Some(Pick::Region { sketch, .. }) = self.hover
-                    && self.session.active_sketch != Some(sketch)
-                {
-                    if self.predicted {
-                        self.tool = Tool::Idle;
-                        self.predicted = false;
-                        self.preview = None;
+                // An explicit plane takes precedence over a profile under the pointer.
+                let target = match self.session.selection.as_slice() {
+                    [p @ (Pick::Face { .. } | Pick::Plane { .. } | Pick::Region { .. })] if self.session.active_sketch.is_none() => {
+                        Some(*p)
                     }
-                    if self.open_sketch_in_place(sketch) {
-                        self.tool = Tool::Idle;
+                    _ => self.hover,
+                };
+                if self.predicted {
+                    self.tool = Tool::Idle;
+                    self.predicted = false;
+                    self.preview = None;
+                }
+                if let Some(Pick::Region { sketch, .. }) = target {
+                    if self.session.active_sketch != Some(sketch) {
+                        self.sketch_on_region(sketch);
                     }
                     return;
                 }
-                // Over nothing, a face or plane picked alone is sketched on (pick it, move the pointer out of the
-                // way, Space), as the Sketch button does with it.
-                let picked = match self.session.selection.as_slice() {
-                    [p @ (Pick::Face { .. } | Pick::Plane { .. })] => Some(*p),
-                    _ => None,
-                };
-                let (params, on) = match self.hover.or(picked) {
+                let (params, on) = match target {
                     Some(Pick::Face { body, face }) => self.sketch_on_face_params(body, face),
                     Some(Pick::Plane { plane }) => {
                         let pl = self.session.doc.plane(plane).map(|p| (p.plane.origin, p.plane.normal()));
@@ -491,23 +489,10 @@ impl Workspace {
                     None if self.session.active_sketch.is_none() => (json!({ "plane": "xy" }), Some((glam::DVec3::ZERO, glam::DVec3::Z))),
                     _ => return,
                 };
-                if self.predicted {
-                    self.tool = Tool::Idle;
-                    self.predicted = false;
-                    self.preview = None;
+                if self.session.active_sketch.is_some_and(|id| on.and_then(|(o, n)| self.shown_sketch_on(o, n)) == Some(id)) {
+                    return;
                 }
-                // A shown sketch already on that plane opens, with no tool armed; else a new sketch, Line armed.
-                match on.and_then(|(o, n)| self.shown_sketch_on(o, n)) {
-                    Some(sk) if self.session.active_sketch != Some(sk) => {
-                        if self.open_sketch_in_place(sk) {
-                            self.tool = Tool::Idle;
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.start_sketch_on(params);
-                    }
-                }
+                self.start_sketch_on(params);
             }
             // Hotkey mode: X opens command search.
             Key::X if !typing => self.ui_action(UiAction::Search),
@@ -694,6 +679,51 @@ mod tests {
         ws.key(egui::Key::Space, egui::Modifiers::NONE);
         let plane = ws.session.active_sketch().expect("a sketch started").plane;
         assert!((plane.origin.z - 10.0).abs() < 1e-9 && plane.normal().z > 0.99, "{plane:?}");
+    }
+
+    #[test]
+    fn face_and_profile_entries_turn_to_the_visible_sketch() {
+        let mut ws = workspace();
+        ws.settings.animate_camera = false;
+        ws.session.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 10})).unwrap();
+        let b = &ws.session.doc.bodies[0];
+        let top = (0..3).find(|&f| ws.session.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.origin.z > 9.9)).unwrap();
+        let face = Pick::Face { body: b.id, face: top };
+        let oblique = ws.camera;
+        ws.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ws.view_rect = ws.viewport_rect;
+        ws.cursor = Some(egui::pos2(20.0, 20.0));
+        ws.session.selection = vec![face];
+        ws.start_tool(ToolKind::Sketch);
+        let first = ws.session.active_sketch.unwrap();
+        ws.run("circle", json!({"center": [0, 0], "radius": 4})).unwrap();
+        ws.run("exit_sketching", json!({})).unwrap();
+        let profile = Pick::Region { sketch: first, region: 0 };
+        for (pick, key) in [(face, None), (face, Some(egui::Key::C)), (profile, Some(egui::Key::R)), (face, Some(egui::Key::Space))] {
+            ws.camera = oblique;
+            ws.tool = Tool::Idle;
+            ws.session.selection = vec![pick];
+            if let Some(k) = key {
+                ws.key(k, egui::Modifiers::NONE);
+            } else {
+                ws.start_tool(ToolKind::Sketch);
+            }
+            assert_eq!(ws.session.active_sketch, Some(first));
+            assert!(ws.camera.back().z.abs() > 0.999);
+            if key == Some(egui::Key::R) {
+                assert!(matches!(ws.tool, Tool::Rectangle { .. }));
+                ws.camera = oblique;
+                ws.key(egui::Key::L, egui::Modifiers::NONE);
+                assert_eq!(ws.camera.back(), oblique.back());
+            }
+            ws.run("exit_sketching", json!({})).unwrap();
+        }
+        ws.run("show_hide", json!({"items": [first.0], "visible": false})).unwrap();
+        ws.session.selection = vec![face];
+        ws.key(egui::Key::C, egui::Modifiers::NONE);
+        assert_ne!(ws.session.active_sketch.unwrap(), first);
+        assert!(!ws.session.doc.item_shown(first));
+        assert!(matches!(ws.tool, Tool::Circle { .. }));
     }
 
     /// #118: Backspace with a History step opened suppresses that step; again does nothing.
