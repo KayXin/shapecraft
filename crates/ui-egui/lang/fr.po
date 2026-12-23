@@ -2226,6 +2226,18 @@ msgstr "Direction 2"
 msgid "Direction #3"
 msgstr "Direction 3"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select sketch profiles..."
+msgstr "Sélectionnez des profils d'esquisse…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Clear All"
+msgstr "Tout effacer"
+
+#: crates/engine/src/cmd/model/extrude.rs
+msgid "Pick at least one sketch profile"
+msgstr "Choisissez au moins un profil d'esquisse"
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Distant Edges"
 msgstr "Arêtes éloignées"
@@ -3677,6 +3689,11 @@ msgstr "Conserver les corps modifiés"
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Keep Older Versions:"
 msgstr "Garder les anciennes versions :"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+#: crates/ui-egui/src/workspace/toolbar.rs
+msgid "Keep Original"
+msgstr "Conserver l'original"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/toolbar.rs
@@ -6577,6 +6594,14 @@ msgstr "Sélectionnez un objet pour le poser autrement"
 msgid "Select any item to measure."
 msgstr "Sélectionnez un élément à mesurer."
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
+msgstr "Sélectionnez les corps ou faces à refléter, puis le plan ou la face plane de symétrie."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr "Sélectionnez des corps ou des faces…"
+
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
 msgstr "Sélectionnez des corps ou courbes d'esquisse à refléter"
@@ -7815,6 +7840,10 @@ msgstr "Les arcs entre les flèches le font tourner"
 msgid "The body couldn't be split there."
 msgstr "Le corps n'a pas pu être divisé là."
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr "Le point d'arrêt est resté avant {} ; faites-le glisser vers le bas pour voir les étapes suivantes"
+
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
 msgstr "Les bougies tournent autour de son centre"
@@ -8175,6 +8204,10 @@ msgstr "Titre"
 #: crates/ui-egui/src/workspace/drawings.rs
 msgid "Title Block"
 msgstr "Cartouche"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
+msgstr "À refléter"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
@@ -9165,6 +9198,10 @@ msgstr "réglez la même unité dans votre trancheur."
 msgid "the app closed"
 msgstr "l'app s'est fermée"
 
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
+msgstr "Les faces reflétées ne tombent pas sur leur corps"
+
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "the quantity must be a whole number"
 msgstr "la quantité doit être un nombre entier"
@@ -9176,6 +9213,14 @@ msgstr "le service"
 #: crates/ui-egui/src/workspace/viewport/gpu.rs
 msgid "the view couldn't be rendered"
 msgstr "la vue n'a pas pu être rendue"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be copied on their own; pick the whole feature"
+msgstr "Ces faces ne peuvent pas être copiées seules ; choisissez la forme entière"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be moved on their own; pick the whole feature"
+msgstr "Ces faces ne peuvent pas être déplacées seules ; choisissez la forme entière"
 
 #: crates/ui-egui/src/workspace/print.rs
 msgid "too big"
@@ -9352,6 +9397,10 @@ msgstr "{} synchronise aussi ce dossier. Les projets s'ouvrent plus vite s'il le
 
 msgid "{} was working on it {}."
 msgstr "{} travaillait dessus {}."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "{} would fail: {}"
+msgstr "{} échouerait : {}"
 
 msgid "{} · Curve {#}"
 msgstr "{} · Courbe {#}"
