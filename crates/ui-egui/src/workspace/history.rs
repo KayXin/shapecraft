@@ -1167,10 +1167,12 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
             ws.history.picked.clear();
             if step.kind == "sketch" && !on_chevron {
                 edit_sketch = Some(i);
-            } else {
-                ws.history.open = if open { None } else { Some(i) };
-                ws.history.open_depth = Some((i, ws.session.undo_depth()));
+            } else if open {
+                super::step_card::settle_typed(ws);
+                ws.history.open = None;
                 ws.history.editing = None;
+            } else {
+                ws.open_history_step(i);
             }
         }
         y += ROW_H;

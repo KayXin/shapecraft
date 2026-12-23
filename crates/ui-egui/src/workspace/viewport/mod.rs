@@ -60,6 +60,7 @@ use shapecraft_render::{PlaneTile, Rgba, SceneColors, SceneInput};
 
 use self::snap::to_d;
 use super::Workspace;
+use super::step_card::carded_step;
 use super::tools::Tool;
 use crate::theme::{self, Tokens, radius};
 
@@ -446,6 +447,23 @@ impl Workspace {
                 Some("Cancel") => self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel),
                 Some("Next") => self.align_next(),
                 Some(_) => self.press_done(),
+                None => {}
+            }
+        }
+        // A History step that opens only its card: Cancel takes back what was changed in it, Done keeps it. Section View
+        // and Measure have the clicks, and the bottom row, while they're used over it.
+        if matches!(self.tool, Tool::Idle)
+            && self.open_step_alone()
+            && carded_step(self).is_some()
+            && !self.printing
+            && !self.creating_drawing
+            && !self.measuring
+            && self.section_pick.is_none()
+            && !self.section.is_some_and(|s| s.editing)
+        {
+            match self.bottom_actions(ui, true) {
+                Some("Cancel") => self.ui_action(crate::workspace::toolbar::UiAction::ToolCancel),
+                Some(_) => self.accept_open_step(),
                 None => {}
             }
         }

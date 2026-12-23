@@ -831,6 +831,7 @@ impl Workspace {
             }
             self.finish_live();
         } else {
+            step_card::settle_typed(self);
             self.history.open = None;
             self.history.editing = None;
         }
@@ -841,6 +842,7 @@ impl Workspace {
     pub(crate) fn finish_live(&mut self) {
         // A History step opened on the canvas: Done keeps its edits and closes it.
         if self.tool.opened_step().is_some() {
+            step_card::settle_typed(self);
             self.numeric = None;
             self.card.rotate_wait = None;
             step_card::sync_circular_step(self);
@@ -1401,10 +1403,13 @@ impl Workspace {
     }
 
     pub(crate) fn open_history_step(&mut self, step: usize) {
+        // The step open until now keeps a number still being typed in its card.
+        step_card::settle_typed(self);
         self.show_history = true;
         self.history.open = Some(step);
         self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
+        self.card.hidden = !self.settings.card_on_history_edit;
     }
 
     pub fn active_sketch_name(&self) -> Option<String> {
