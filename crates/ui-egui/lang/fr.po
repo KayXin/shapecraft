@@ -7063,6 +7063,10 @@ msgstr "Coque"
 msgid "Shell (H)"
 msgstr "Coque (H)"
 
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "Coque ne peut pas encore suivre les faces courbes de ce corps, quelle que soit l’épaisseur."
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Show"

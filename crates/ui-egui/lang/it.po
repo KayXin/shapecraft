@@ -7063,6 +7063,10 @@ msgstr "Guscio"
 msgid "Shell (H)"
 msgstr "Guscio (H)"
 
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "Guscio non riesce ancora a seguire le facce curve di questo corpo, con nessuno spessore."
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Show"

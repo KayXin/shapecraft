@@ -7063,6 +7063,10 @@ msgstr "シェル"
 msgid "Shell (H)"
 msgstr "シェル（H）"
 
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "シェルは、このボディの曲面にはどの厚さでもまだ対応できません。"
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Show"
