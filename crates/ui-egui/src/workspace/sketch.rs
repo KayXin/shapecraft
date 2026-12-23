@@ -284,9 +284,9 @@ impl Workspace {
         true
     }
 
-    /// Opens the shown sketch already on the plane a new one would be started on, so its curves can be worked on
+    /// Finds the shown sketch already on the plane a new one would be started on, so its curves can be worked on
     /// instead of lying under an empty sketch that takes no part in them (#176).
-    fn continue_sketch_on(&mut self, params: &Value) -> bool {
+    fn sketch_for_plane(&self, params: &Value) -> Option<ItemId> {
         use glam::DVec3;
         let id = |key: &str| params.get(key).and_then(Value::as_u64);
         let vec = |key: &str| params.get(key).and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok()).map(DVec3::from);
@@ -305,13 +305,15 @@ impl Workspace {
         } else {
             vec("origin").zip(vec("normal"))
         };
-        on.and_then(|(origin, normal)| self.shown_sketch_on(origin, normal)).is_some_and(|sk| self.open_sketch_in_place(sk))
+        on.and_then(|(origin, normal)| self.shown_sketch_on(origin, normal))
     }
 
     /// Starts a sketch where the user clicked, or goes on with the one there, without turning the camera or closing
     /// History. Only a new one arms Line when no tool was waiting.
     pub(super) fn start_sketch_in_place(&mut self, params: Value) -> bool {
-        if self.continue_sketch_on(&params) {
+        if let Some(sketch) = self.sketch_for_plane(&params)
+            && self.open_sketch_in_place(sketch)
+        {
             self.tool = self.pending_tool.take().map_or(Tool::Idle, |kind| self.sketch_tool(kind));
             return true;
         }
@@ -348,6 +350,15 @@ impl Workspace {
         }
     }
 
+    /// A profile can intercept a click on its supporting face. Use its own sketch and face its plane.
+    pub(super) fn sketch_on_region(&mut self, sketch: ItemId) -> bool {
+        if !self.session.doc.item_shown(sketch) || !self.open_sketch_in_place(sketch) {
+            return false;
+        }
+        self.finish_plane_start(true, None);
+        true
+    }
+
     /// Sketch on Face (the right-click menu, or Sketch with a face picked): turns to the face and starts sketching on
     /// it, or for a curved face on the origin plane facing the view.
     pub(crate) fn sketch_on_face(&mut self, body: ItemId, face: u32) -> bool {
@@ -359,10 +370,22 @@ impl Workspace {
     /// click: turns to the plane (a face is framed too) with Line armed, and nothing drawn yet.
     pub fn start_sketch_on(&mut self, params: Value) -> bool {
         let face = params.get("body").and_then(Value::as_u64).zip(params.get("face").and_then(Value::as_u64));
-        let there = self.continue_sketch_on(&params);
-        if !there && self.run("sketch", params).is_none() {
+        // A failed history edit must not silently create a second sketch on the same plane.
+        if let Some(sketch) = self.sketch_for_plane(&params) {
+            if !self.open_sketch_in_place(sketch) {
+                return false;
+            }
+            self.finish_plane_start(true, face);
+            return true;
+        }
+        if self.run("sketch", params).is_none() {
             return false;
         }
+        self.finish_plane_start(false, face);
+        true
+    }
+
+    fn finish_plane_start(&mut self, there: bool, face: Option<(u64, u64)>) {
         if let Some(sk) = self.session.active_sketch() {
             let plane = sk.plane;
             self.focus_plane(plane);
@@ -373,7 +396,6 @@ impl Workspace {
         // A new sketch starts with Line armed unless another sketch tool was waiting for the plane.
         let kind = self.pending_tool.take().or((!there).then_some(ToolKind::Line));
         self.tool = kind.map_or(Tool::Idle, |kind| self.sketch_tool(kind));
-        true
     }
 }
 
