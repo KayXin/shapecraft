@@ -43,6 +43,7 @@ fn plain_text(op: &str, message: &str) -> Option<&'static str> {
         return None;
     }
     Some(match op {
+        "shell" if m.contains("mixed edges") => "Shell can't follow this body's curved faces yet, at any thickness.",
         "shell" => "The walls don't fit at this thickness.",
         "fillet" | "variable fillet" => "This radius doesn't fit on those edges.",
         "chamfer" => "This distance doesn't fit on those edges.",

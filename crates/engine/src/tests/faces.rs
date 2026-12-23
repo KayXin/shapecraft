@@ -1458,3 +1458,35 @@ fn face_tools_work_on_faces_of_several_bodies() {
     assert!((volume(&mut s) / (2.0 * thin) - 1.0).abs() < 1e-3);
     assert!(s.execute("offset_face", &json!({"body": a, "faces": [fa], "more": [{"body": a, "faces": [fa]}], "distance": 1})).is_err());
 }
+
+/// #220: a loft from a circle to a slot has edges OCCT can't offset by any distance. Shell says that, not that this
+/// thickness is too much, and leaves the body as it was. A wall too thick for a box still says so.
+#[test]
+fn shell_of_a_loft_it_cant_follow_says_so() {
+    let mut s = session();
+    let mut profiles = Vec::new();
+    for (z, kind, shape) in
+        [(0, "circle", json!({"center": [0, 0], "radius": 20})), (30, "slot", json!({"a": [-30, 0], "b": [30, 0], "radius": 6}))]
+    {
+        s.execute("sketch", &json!({"origin": [0, 0, z], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+        s.execute(kind, &shape).unwrap();
+        profiles.push(json!({"sketch": s.active_sketch.unwrap().0, "region": 0}));
+    }
+    s.execute("loft", &json!({"profiles": profiles})).unwrap();
+    let (body, before) = (s.doc.bodies[0].id.0, volume(&mut s));
+    let ends: Vec<u32> = (0..s.kernel.face_count(&s.doc.bodies[0].shape).unwrap())
+        .filter(|f| s.kernel.face_plane(&s.doc.bodies[0].shape, *f).unwrap().is_some())
+        .collect();
+    assert_eq!(ends.len(), 2);
+    for faces in [&ends[..], &[]] {
+        for thickness in [0.2, 2.0] {
+            let e = s.execute("shell", &json!({"body": body, "faces": faces, "thickness": thickness})).unwrap_err().to_string();
+            assert_eq!(e, "Shell can't follow this body's curved faces yet, at any thickness.", "{faces:?} {thickness}");
+        }
+    }
+    assert!((volume(&mut s) - before).abs() < 1e-6);
+    let made = s.execute("primitive", &json!({"kind": "cylinder", "at": [100, 0, 0], "diameter": 20, "height": 60})).unwrap();
+    let id = made.value["body"].as_u64().unwrap_or(s.doc.bodies[1].id.0);
+    let e = s.execute("shell", &json!({"body": id, "faces": [], "thickness": 12})).unwrap_err().to_string();
+    assert!(!e.contains("can't follow"), "{e}");
+}

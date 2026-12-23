@@ -7063,6 +7063,10 @@ msgstr "Casca"
 msgid "Shell (H)"
 msgstr "Casca (H)"
 
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "Casca ainda não consegue seguir as faces curvas deste corpo, com nenhuma espessura."
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Show"

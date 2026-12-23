@@ -7063,6 +7063,10 @@ msgstr "抽壳"
 msgid "Shell (H)"
 msgstr "抽壳（H）"
 
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "抽壳目前还无法跟随此实体的曲面，任何厚度都不行。"
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Show"
