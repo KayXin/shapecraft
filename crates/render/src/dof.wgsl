@@ -33,6 +33,17 @@ fn distance_at(px: vec2<i32>) -> f32 {
     return select(FAR, z, z > 0.0);
 }
 
+// Whether something nearer than `near` covers this pixel or, smoothed along its outline, some of it: the pixels beside
+// such an outline hold a little of its colour.
+fn behind(px: vec2<i32>, near: f32) -> bool {
+    var least = distance_at(px);
+    least = min(least, distance_at(px + vec2<i32>(1, 0)));
+    least = min(least, distance_at(px - vec2<i32>(1, 0)));
+    least = min(least, distance_at(px + vec2<i32>(0, 1)));
+    least = min(least, distance_at(px - vec2<i32>(0, 1)));
+    return least >= near;
+}
+
 // The radius of a point's disc, in pixels.
 fn disc(z: f32) -> f32 {
     // The backdrop (nothing drawn) has no distance: as much as the aperture asks for, not all the way.
@@ -52,21 +63,26 @@ fn spiral(k: i32, turn: f32) -> vec2<f32> {
 @fragment
 fn fs_gather(v: Out) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(depth));
-    let at = v.uv * size;
-    let z = distance_at(vec2<i32>(at));
+    // The middle of a half-size pixel lies between four of the view's: this one, as fs_settle and fs_dof take it too.
+    let px = vec2<i32>(v.pos.xy) * 2 + vec2<i32>(1);
+    let at = vec2<f32>(px) + 0.5;
+    let z = distance_at(px);
     let own = disc(z);
     let near = min(z, 1e20) - p.y * 0.02;
     // Sixteen turns of the spiral side by side, which fs_settle evens out: few samples would show as steps.
     let cell = vec2<i32>(v.pos.xy) & vec2<i32>(3);
     let turn = f32((cell.x * 5 + cell.y * 11) & 15) * 0.1499977;
     // Its own disc, over what's level with it or behind.
-    var sum = textureSampleLevel(sharp, samp, v.uv, 0.0).rgb;
+    var sum = textureSampleLevel(sharp, samp, at / size, 0.0).rgb;
     var n = 1.0;
     if (own > 0.75) {
+        // Its own place counts only when nothing else does: beside an outline that holds some of what's in front.
+        sum *= 1e-3;
+        n = 1e-3;
         for (var k = 0; k < TAPS; k++) {
-            let q = at + spiral(k, turn) * own;
-            if (distance_at(vec2<i32>(floor(q))) >= near) {
-                sum += textureSampleLevel(sharp, samp, q / size, 0.0).rgb;
+            let q = vec2<i32>(floor(at + spiral(k, turn) * own));
+            if (behind(q, near)) {
+                sum += textureLoad(sharp, clamp(q, vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1)), 0).rgb;
                 n += 1.0;
             }
         }

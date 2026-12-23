@@ -327,38 +327,45 @@ fn sunlight_lights_the_side_it_comes_from() {
 }
 
 /// Something in focus never colours what's blurred behind it, and what's blurred reaches past its outline by no more than
-/// its own blur (#229).
+/// its own blur, wherever the outline falls on the pixels (#229).
 #[test]
 fn blur_stays_off_sharp_edges() {
     let Some(mut r) = device() else { return };
+    for step in 0..12 {
+        // A pixel is about 0.33 wide there: over three of them.
+        blur_beside(&mut r, 6.0 + step as f32 * 0.09);
+    }
+}
+
+fn blur_beside(r: &mut Renderer, side: f32) {
     let red = || Appearance { emission: 1.0, ..look([1.0, 0.0, 0.0], 0.0, 0.0) };
     let blue = || Appearance { emission: 1.0, ..look([0.0, 0.0, 1.0], 0.0, 0.0) };
     // A red post before a blue wall.
     let mut doc =
-        doc_of(vec![(block([-6.0, -40.0, -60.0], [6.0, -36.0, 60.0]), red()), (block([-90.0, 60.0, -60.0], [90.0, 64.0, 60.0]), blue())]);
+        doc_of(vec![(block([-6.0, -40.0, -60.0], [side, -36.0, 60.0]), red()), (block([-90.0, 60.0, -60.0], [90.0, 64.0, 60.0]), blue())]);
     doc.visual.ground = Ground::Off;
     let camera = Camera { ortho: 0.0, ..Camera::standard(StandardView::Front, DVec3::ZERO, 150.0) };
-    let still = shoot(&mut r, &doc, camera, true);
+    let still = shoot(r, &doc, camera, true);
     (doc.visual.aperture, doc.visual.blur) = (1.4, 2.0);
     doc.visual.focus = Some(DVec3::new(0.0, -40.0, 0.0));
-    let post = shoot(&mut r, &doc, camera, true);
+    let post = shoot(r, &doc, camera, true);
     if changed(&still, &post) == 0 {
         eprintln!("no depth of field on this device");
         return;
     }
     let y = SIZE.1 / 2;
-    let edge = still.seen(DVec3::new(6.0, -40.0, 0.0)).0;
+    let edge = still.seen(DVec3::new(f64::from(side), -40.0, 0.0)).0;
     for x in edge + 3..edge + 40 {
         let c = post.at(x, y);
         // Under 2 % of its light: the post's smoothed outline.
-        assert!(c[0] < 40, "{} pixels off the sharp post: {c:?}", x - edge);
+        assert!(c[0] < 40, "{side}: {} pixels off the sharp post: {c:?}", x - edge);
     }
     for x in edge - 10..edge - 2 {
         assert_eq!(post.at(x, y), still.at(x, y), "the post stays sharp");
     }
     // The other way round the post's edge is soft.
     doc.visual.focus = Some(DVec3::new(0.0, 60.0, 0.0));
-    let wall = shoot(&mut r, &doc, camera, true);
+    let wall = shoot(r, &doc, camera, true);
     let soft = (edge - 6..edge + 6).filter(|x| (20..235).contains(&wall.at(*x, y)[0])).count();
     assert!(soft > 5, "{soft} soft pixels");
     assert_eq!(wall.at(edge + 60, y), still.at(edge + 60, y), "the wall stays sharp away from it");
