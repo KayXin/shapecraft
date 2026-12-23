@@ -430,7 +430,10 @@ const GROUPS: &[(&str, &[(usize, &str)])] = &[
 
 /// What the search box finds on each page, besides its name.
 const PAGE_WORDS: &[(usize, &str)] = &[
-    (0, "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version"),
+    (
+        0,
+        "language start recents projects sketches fillet chamfer history move rotate arrow tutorials version smooth edges picked face offset extrude select button plane view click leave",
+    ),
     (1, "theme dark light menu button labels icon size accent color circular annotations radius diameter animations lines points thicker"),
     (
         2,
@@ -686,10 +689,10 @@ fn window_in(
     let body = Rect::from_min_max(pos2(pane.left(), r.top() + 48.0), pane.max);
     let look = CardLook { fill: card_fill, rim: card_rim };
     match *tab {
-        2 => {
-            // Longer than the window with a 3D mouse's settings in it.
+        0 | 2 => {
+            // Longer than the window: General's own switches, and Input with a 3D mouse's settings in it.
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            let key = egui::Id::unique("prefs-input-height");
+            let key = egui::Id::unique(("prefs-height", *tab));
             let tall: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(body.height());
             egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
                 let (page, _) = ui.allocate_exact_size(vec2(body.width(), tall), Sense::hover());
@@ -698,7 +701,7 @@ fn window_in(
                 ui.ctx().data_mut(|d| d.insert_temp(key, end - page.top()));
             });
         }
-        0..=4 => (customize, presets, _) = card_pages(ui, body, s, shortcuts, *tab, look),
+        1 | 3 | 4 => (customize, presets, _) = card_pages(ui, body, s, shortcuts, *tab, look),
         _ => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
             egui::ScrollArea::vertical().id_salt(("prefs-page", *tab)).auto_shrink([false, false]).show(&mut child, |ui| {
@@ -1307,6 +1310,8 @@ fn tablet_tab(ui: &mut Ui, r: Rect, s: &mut Settings) {
     // How the pen draws, wherever there is one (a browser on a tablet, an Android tablet).
     row_label(&p, col, y, "Pen:");
     check(ui, pos2(col, y), "pref-pen-circles", &mut s.pen_circles, "A quick round stroke with Line draws a circle");
+    y += 22.0;
+    check(ui, pos2(col, y), "pref-pen-arcs", &mut s.pen_arcs, "A quick back and forth with Line switches to an arc, and back");
     y += 22.0;
     check(ui, pos2(col, y), "pref-pen-hold", &mut s.pen_hold_menu, "Hold still, then lift, for more options (like a right-click)");
     y += 22.0;
@@ -1976,6 +1981,12 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             c.heading(&p, "Modeling");
             let y = c.row(&p, "Sketches stay shown until every region is used", None, 38.0);
             toggle(ui, x, y, "pref-keep-sketches", &mut s.keep_sketches);
+            let y = c.row(&p, "A picked flat face starts", None, 120.0);
+            pick(ui, x, y, 120.0, "pref-face-starts", &mut s.face_starts, &["Offset Face", "Extrude"]);
+            let y = c.row(&p, "Hide edges where faces join smoothly", None, 38.0);
+            toggle(ui, x, y, "pref-smooth-edges", &mut s.hide_smooth_edges);
+            let y = c.row(&p, "A click on nothing leaves the sketch", None, 38.0);
+            toggle(ui, x, y, "pref-sketch-tap-leaves", &mut s.sketch_tap_leaves);
             let y = c.row(&p, "Fillet and Chamfer stop at the biggest size that fits", None, 38.0);
             toggle(ui, x, y, "pref-fillet-limit", &mut s.fillet_limit);
             let del = if cfg!(target_os = "macos") {
@@ -1987,6 +1998,10 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
             toggle(ui, x, y, "pref-delete-step", &mut s.delete_step_key);
             let y = c.row(&p, "Arrow keys nudge Move/Rotate 1 mm or 1° (⇧ 10)", None, 38.0);
             toggle(ui, x, y, "pref-arrow-nudge", &mut s.arrow_nudge);
+            let y = c.row(&p, "Select button in the sketch column puts the tool down", None, 38.0);
+            toggle(ui, x, y, "pref-sketch-select", &mut s.sketch_select_button);
+            let y = c.row(&p, "Picking a plane for a sketch tool turns the view to it", None, 38.0);
+            toggle(ui, x, y, "pref-sketch-turn", &mut s.sketch_turns_view);
             let y = c.row(&p, "Tutorials show every tool in the column", None, 38.0);
             toggle(ui, x, y, "pref-tutorial-column", &mut s.tutorial_full_column);
             c.end(&p);

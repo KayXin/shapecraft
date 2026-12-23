@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "指1本でドラッグしてビューを回します"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "描く（丸く描くと円に）、ハンドルや矢印をドラッグ。"
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "描く（丸く描くと円に、往復させると円弧に）、ハンドルをドラッグ。"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "奥のエッジに沿って帯を描きます"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "ペンで線を描きます。丸く描くと円になります。"
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "ペンで線を描きます。丸く描くと円に、すばやく往復させると円弧になります。"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "右クリックのようなその他のオプション。"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "右クリックのようにその他のオプション。ボタンがないペンは環境設定 ▸ タブレットで長押しをオンに。"
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "右クリックのようなその他のオプション（ボタンのあるスタイラスではボタンでも）。"
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - 外側の半径"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - 内側の半径"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "スタイラスを長押しして離す"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "Pencilを長押しして離す"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "枠の中に全体が入るアイテムがありません。面を選ぶには、ドラッグ中にFキーを押します"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "平らな面を選ぶと開始"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "面が滑らかにつながるエッジを隠す"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "「線」ですばやく往復させると円弧に、もう一度で線に戻る"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "何もない所をクリックするとスケッチを終了"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "スケッチ列の「選択」ボタンでツールを終了"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "スケッチツールの平面を選ぶと、ビューがその平面を向く"

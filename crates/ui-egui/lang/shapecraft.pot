@@ -233,6 +233,10 @@ msgstr ""
 msgid "A bare triangle mesh for slicers and mesh tools."
 msgstr ""
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr ""
+
 #: crates/ui-egui/src/setup.rs
 msgid "A copy of every project, kept up to date somewhere else, with older versions to go back to."
 msgstr ""
@@ -259,6 +263,14 @@ msgstr ""
 
 #: crates/ui-egui/src/plugins.rs
 msgid "A new scene around your model. The model itself stays as it is."
+msgstr ""
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/prefs.rs
@@ -1747,6 +1759,10 @@ msgid "Device"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/prefs.rs
 msgid "Invert Pan"
 msgstr ""
 
@@ -1786,12 +1802,28 @@ msgstr ""
 msgid "No SpaceMouse found"
 msgstr ""
 
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr ""
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr ""
+
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Play Saved Views"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/tour.rs
 msgid "Save at least two views first"
+msgstr ""
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
 msgstr ""
 
 #: crates/ui-egui/src/app.rs
@@ -2375,7 +2407,7 @@ msgid "Drag with one finger to turn the view"
 msgstr ""
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
 msgstr ""
 
 #: crates/ui-egui/src/workspace/prefs.rs
@@ -2395,7 +2427,7 @@ msgid "Draw a strip along the back edge"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
 msgstr ""
 
 #: crates/ui-egui/src/tutorials.rs
@@ -4233,7 +4265,7 @@ msgid "More options, like a right-click."
 msgstr ""
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
 msgstr ""
 
 #: crates/ui-egui/src/onboarding.rs
@@ -7558,6 +7590,10 @@ msgstr ""
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "Stylus hold, then drag"
+msgstr ""
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
 msgstr ""
 
 #: crates/ui-egui/src/workspace/panels/titlebar.rs

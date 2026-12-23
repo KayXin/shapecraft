@@ -331,15 +331,23 @@ fn mirrored(base: &[SketchEntity], lines: [u32; 4], edits: Vec<serde_json::Value
 }
 
 impl Workspace {
-    /// The `edits` that move `line` (or a corner at its end), kept about the origin when its rectangle's middle is
-    /// held there.
+    /// The `edits` that move `line` (or a corner at its end), kept about its rectangle's middle when that is held at the
+    /// origin, or with Auto-constraining when the rectangle was drawn from it.
     pub(super) fn about_held_center(&self, base: &[SketchEntity], line: u32, edits: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
         use shapecraft_doc::{Constraint, Element};
         let held = self.session.active_sketch().and_then(|sk| {
-            sk.constraints.iter().find_map(|c| match *c {
-                Constraint::Coincident { a: Element::Center { lines }, b: Element::Origin { .. } } if lines.contains(&line) => Some(lines),
-                _ => None,
-            })
+            sk.constraints
+                .iter()
+                .find_map(|c| match *c {
+                    Constraint::Coincident { a: Element::Center { lines }, b: Element::Origin { .. } } if lines.contains(&line) => {
+                        Some(lines)
+                    }
+                    _ => None,
+                })
+                .or_else(|| match sk.center_start(line).filter(|_| self.settings.auto_constrain)? {
+                    Element::Center { lines } => Some(lines),
+                    _ => None,
+                })
         });
         match held {
             Some(lines) if !edits.is_empty() => mirrored(base, lines, edits),
@@ -509,6 +517,7 @@ impl Workspace {
                 && matches!(drag.base.get(entity as usize), Some(SketchEntity::Line { .. } | SketchEntity::Arc { .. }))
             {
                 params["hold"] = json!([entity, index]);
+                params["far"] = json!(self.snap_opts.distant_edges);
             }
             self.run_live("set_entity", params, nothing);
             let held = !nothing && self.session.doc.sketch(drag.sketch).is_none_or(|sk| unmoved(&drag.base, &sk.entities));
@@ -831,7 +840,7 @@ mod tests {
         use serde_json::json;
         use shapecraft_doc::{Pick, SketchEntity};
 
-        use super::super::super::in_app::{button, drag, frame, screen, sketch_with, tap, watch};
+        use super::super::super::in_app::{button, drag, frame, pass, screen, sketch_with, tap, watch};
         use crate::workspace::Workspace;
         use crate::workspace::constraints::{POINT_BUTTON_BELOW, POINT_BUTTON_PAIR};
 
@@ -878,9 +887,9 @@ mod tests {
             let snap = ws.sketch_snap().unwrap();
             assert!(snap.point && snap.body_edge.is_some() && snap.curve.is_none() && snap.p.distance(edge) < 1e-3, "{:?}", snap.p);
 
-            ws.snap_opts.guide_points = false;
+            ws.snap_opts.points_3d = false;
             assert!(ws.sketch_snap().unwrap().body_edge.is_none());
-            ws.snap_opts.guide_points = true;
+            ws.snap_opts.points_3d = true;
 
             let corner = uv(&ws, -200.0, 100.0);
             let near = screen(&ws, corner) + vec2(0.0, 5.0);
@@ -1626,6 +1635,41 @@ mod tests {
             assert!((held - free).abs() < 1e-6 && m.length() < 1e-6, "arrow: {held} held, {free} free, middle {m}");
         }
 
+        /// A rectangle drawn from its middle away from the origin keeps that when a size is typed, typed again or dragged,
+        /// and after a rebuild; one drawn from a corner still grows from there.
+        #[test]
+        fn a_rectangle_drawn_from_its_center_stays_centered() {
+            use crate::workspace::viewport::dimensions::{DimEdit, DimKind};
+            let at = DVec2::new(30.0, 15.0);
+            let (mut ws, ctx) = sketch_with(&[json!(["rectangle", {"center": [30, 15], "size": [20, 12]}])]);
+            let size = |ws: &Workspace| {
+                let (w, h, m) = rect_of(ws);
+                assert!(m.distance(at) < 1e-6, "{w} × {h} at {m}");
+                (w, h)
+            };
+            for (kind, value) in [(DimKind::Width, 50.0), (DimKind::Length, 34.0), (DimKind::Height, 6.0), (DimKind::Height, 18.0)] {
+                let sk = ws.session.active_sketch().unwrap();
+                let level = |e: &SketchEntity| matches!(e, SketchEntity::Line { a, b } if (a.y - b.y).abs() < 1e-9);
+                let side = sk.entities.iter().position(|e| level(e) == (kind != DimKind::Height)).unwrap();
+                let edit = DimEdit { sketch: sk.id, entity: side as u32, kind, other: None, pair: None };
+                ws.set_dim(edit, value);
+                let (w, h) = size(&ws);
+                let got = if kind == DimKind::Height { h } else { w };
+                assert!((got - value).abs() < 1e-6, "{kind:?}: {got}");
+            }
+            let (from, to) = (screen(&ws, at + DVec2::new(17.0, 4.0)), screen(&ws, at + DVec2::new(20.0, 4.0)));
+            ws.session.selection.clear();
+            drag(&ctx, &mut ws, from, to);
+            size(&ws);
+
+            let (mut ws, _) = sketch_with(&[json!(["rectangle", {"corner": [0, 0], "opposite": [20, 12]}])]);
+            let sketch = ws.session.active_sketch.unwrap();
+            ws.set_dim(DimEdit { sketch, entity: 0, kind: DimKind::Width, other: None, pair: None }, 50.0);
+            ws.set_dim(DimEdit { sketch, entity: 1, kind: DimKind::Height, other: None, pair: None }, 30.0);
+            let (w, h, m) = rect_of(&ws);
+            assert!((w - 50.0).abs() < 1e-6 && (h - 30.0).abs() < 1e-6 && m.distance(DVec2::new(25.0, 15.0)) < 1e-6, "{w} × {h} at {m}");
+        }
+
         /// A line drawn from the origin keeps its end grabbable there.
         #[test]
         fn a_point_on_the_origin_wins_the_click() {
@@ -1813,11 +1857,13 @@ mod tests {
             ws.settings.animate_camera = false;
             ws.standard_view(shapecraft_render::StandardView::Top);
             ws.start_tool(crate::workspace::toolbar::ToolKind::Trim);
+            // The panels beside the view settle first, so that the drag starts clear of their buttons.
+            pass(&ctx, &mut ws, 1.0);
             for _ in 0..3 {
                 frame(&ctx, &mut ws, Vec::new());
             }
             let depth = ws.session.undo_depth();
-            let (from, to) = (screen(&ws, DVec2::new(-25.0, 8.0)), screen(&ws, DVec2::new(25.0, 8.0)));
+            let (from, to) = (screen(&ws, DVec2::new(-20.0, 8.0)), screen(&ws, DVec2::new(20.0, 8.0)));
             drag(&ctx, &mut ws, from, to);
             for _ in 0..4 {
                 frame(&ctx, &mut ws, vec![Event::PointerMoved(to)]);

@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "한 손가락으로 드래그해 뷰를 돌리세요"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "그리기(둥글게 그으면 원), 핸들과 화살표 드래그."
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "그리기(둥글게 그으면 원, 왔다 갔다 하면 호로 전환), 핸들 드래그."
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "뒤쪽 모서리를 따라 띠를 그리세요"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "펜으로 선을 그리세요. 둥글게 그으면 원이 됩니다."
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "펜으로 선을 그리세요. 둥글게 그으면 원, 빠르게 왔다 갔다 하면 호가 됩니다."
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "오른쪽 클릭 같은 추가 옵션."
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "오른쪽 클릭처럼 추가 옵션. 버튼이 없으면 환경설정 ▸ 태블릿에서 길게 누르기를 켜세요."
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "오른쪽 클릭 같은 추가 옵션(버튼이 있는 스타일러스는 버튼으로도 됩니다)."
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - 바깥 반지름"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - 안쪽 반지름"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "스타일러스를 누르고 있다가 떼기"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "Pencil을 누르고 있다가 떼기"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "상자 안에 전체가 들어온 항목이 없습니다. 면을 선택하려면 드래그하는 동안 F를 누르세요"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "평평한 면을 선택하면 시작"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "면이 매끄럽게 이어지는 모서리 숨기기"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "선에서 빠르게 왔다 갔다 하면 호로, 다시 하면 선으로 전환"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "빈 곳을 클릭하면 스케치 종료"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "스케치 열의 선택 버튼으로 도구 내려놓기"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "스케치 도구의 평면을 선택하면 뷰가 그쪽으로 회전"

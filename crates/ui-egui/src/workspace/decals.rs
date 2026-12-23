@@ -103,8 +103,10 @@ fn cards(ws: &mut Workspace, ui: &mut Ui, w: f32, material: bool) -> bool {
                     if let Some((_, text)) = ws.picture_rename.as_mut() {
                         let field = Rect::from_min_max(pos2(rect.left() + 4.0, name_y - 9.0), pos2(rect.right() - 4.0, name_y + 9.0));
                         let r = ui.put(field, egui::TextEdit::singleline(text).font(theme::strong(11.0)));
-                        r.request_focus();
                         done = r.lost_focus();
+                        if !done && !r.has_focus() {
+                            r.request_focus();
+                        }
                     }
                     if done && let Some((id, text)) = ws.picture_rename.take() {
                         let _ = ws.run("rename_decal_image", json!({ "image": id.0, "name": text }));

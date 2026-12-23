@@ -97,9 +97,9 @@ pub fn touch_devices() -> &'static [(&'static str, &'static str); 2] {
 const ANDROID_CONTROLS: [&[(&str, &str)]; 2] = [
     &[
         ("Stylus tap", "Pick and press. Hovering lights what a tap picks."),
-        ("Stylus drag", "Draw (a round stroke makes a circle), and drag handles and arrows."),
+        ("Stylus drag", "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."),
         ("Stylus hold, then drag", "Area Selection."),
-        ("Stylus button", "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."),
+        ("Stylus hold, then lift", "More options, like a right-click (so does the button, on a stylus that has one)."),
         ("One finger drag", "Turn the view, even while drawing (fingers only move the view)."),
         ("Two fingers", "Pan, and pinch to zoom."),
         ("Finger double tap", "Zoom to the face."),
@@ -117,8 +117,9 @@ const ANDROID_CONTROLS: [&[(&str, &str)]; 2] = [
 const TABLET_CONTROLS: [&[(&str, &str)]; 2] = [
     &[
         ("Pencil tap", "Pick and press. Hovering lights what a tap picks."),
-        ("Pencil drag", "Draw (a round stroke makes a circle), and drag handles and arrows."),
+        ("Pencil drag", "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."),
         ("Pencil hold, then drag", "Area Selection."),
+        ("Pencil hold, then lift", "More options, like a right-click."),
         ("One finger drag", "Turn the view, even while drawing (fingers only move the view)."),
         ("Two fingers", "Pan, and pinch to zoom."),
         ("Finger double tap", "Zoom to the face."),

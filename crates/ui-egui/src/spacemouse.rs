@@ -499,6 +499,31 @@ mod tests {
         assert!(count() > 0, "held, the next frame is asked for");
     }
 
+    /// Preferences ▸ General is longer than its window: the wheel brings its last switch up, and it can be clicked there.
+    #[test]
+    fn the_last_switch_in_general_can_be_reached() {
+        let mut b = Bench::new("prefs-general");
+        b.app.control_call("ui.toggle", &json!({ "panel": "preferences", "tab": 0 })).unwrap();
+        b.run(1.0);
+        let over = b.find("Hide edges where faces join smoothly").unwrap();
+        b.frame(vec![Event::PointerMoved(over)]);
+        for _ in 0..30 {
+            b.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+        }
+        b.run(0.5);
+        let done = b.find("Done").unwrap();
+        let row = b.find("Tutorials show every tool in the column").unwrap();
+        assert!(row.y < done.y - 45.0, "{row:?} above {done:?}");
+        b.click(pos2(done.x - 2.0, row.y));
+        assert!(b.ws().settings.tutorial_full_column);
+    }
+
     /// Clicked in Preferences ▸ Input, and still so after a restart.
     #[test]
     fn preferences_are_shown_and_kept() {

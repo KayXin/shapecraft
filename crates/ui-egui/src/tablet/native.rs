@@ -340,3 +340,149 @@ mod tests {
         assert!(!seen.iter().any(|e| matches!(e, Event::PointerButton { pos, .. } if pos.x == 500.0)));
     }
 }
+
+/// Extrude on a touch screen, by pen and finger, of imported sketches, faces and regions that go while it runs (a
+/// crash on an iPad that was never seen again).
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod extrude_tests {
+    use std::sync::Arc;
+
+    use glam::DVec3;
+    use serde_json::json;
+    use shapecraft_doc::Pick;
+
+    use super::*;
+    use crate::workspace::toolbar::{ToolKind, UiAction};
+    use crate::workspace::{Tool, Workspace};
+
+    struct Pad {
+        ws: Workspace,
+        touch: NativeTouch,
+        ctx: egui::Context,
+    }
+
+    impl Pad {
+        fn frame(&mut self, pointers: Vec<Pointer>) {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1194.0, 834.0)));
+            let mut raw = RawInput { screen_rect, ..Default::default() };
+            self.touch.input(&mut raw, Some(pointers), Some(&mut self.ws));
+            let mut out = self.ctx.run_ui(raw, |ui| self.ws.ui(ui, None));
+            out.textures_delta.clear();
+            self.touch.after_frame(&self.ctx, true);
+        }
+
+        fn stroke(&mut self, tool: PointerTool, from: egui::Pos2, to: egui::Pos2) {
+            let p = |phase, pos| Pointer { tool, id: 1, phase, pos, button: 0 };
+            self.frame(vec![p(PointerPhase::Down, from)]);
+            for k in 1..=5 {
+                if from != to {
+                    self.frame(vec![p(PointerPhase::Move, from + (to - from) * (k as f32 / 5.0))]);
+                }
+            }
+            self.frame(vec![p(PointerPhase::Up, to)]);
+            for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+        }
+    }
+
+    /// An imported drawing (a plate with a hole and a letter), an imported solid and a block of its own.
+    fn pad(dir: &std::path::Path) -> Pad {
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let kernel = Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        let mut s = shapecraft_engine::Session::new(kernel.clone(), "Other");
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [60, 0, 0], "diameter": 20, "height": 15})).unwrap();
+        s.execute("export_step", &json!({"path": at("part.step")})).unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="20mm" viewBox="0 0 40 20"><rect width="40" height="20"/><circle cx="20" cy="10" r="5"/></svg>"#;
+        std::fs::write(dir.join("plate.svg"), svg).unwrap();
+        let mut s = shapecraft_engine::Session::new(kernel, "Pad");
+        s.execute("import_file", &json!({"path": at("plate.svg")})).unwrap();
+        s.execute("import_file", &json!({"path": at("part.step")})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 20, "width": 20, "height": 10})).unwrap();
+        s.selection.clear();
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        let mut pad = Pad { ws, touch: NativeTouch::default(), ctx: egui::Context::default() };
+        for _ in 0..3 {
+            pad.frame(Vec::new());
+        }
+        pad.ws.anim = None;
+        pad.ws.camera.fit(DVec3::new(-20.0, -20.0, 0.0), DVec3::new(70.0, 70.0, 15.0));
+        pad.frame(Vec::new());
+        pad
+    }
+
+    #[test]
+    fn extruding_what_goes_away_under_it_never_crashes() {
+        let dir = std::env::temp_dir().join(format!("shapecraft-pad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spots = {
+            let p = pad(&dir);
+            let s = &p.ws.session;
+            let sk = &s.doc.sketches[0];
+            let mut spots: Vec<DVec3> = sk.regions().iter().map(|r| sk.plane.to_world(r.centroid)).collect();
+            // Beside the hole.
+            spots.push(sk.plane.to_world(sk.regions()[0].centroid + glam::DVec2::new(8.0, 0.0)));
+            spots.extend([DVec3::new(60.0, 0.0, 15.0), DVec3::new(0.0, 60.0, 10.0)]);
+            spots
+        };
+        let mut pulled = 0;
+        for (k, at) in spots.iter().enumerate() {
+            for tool in [PointerTool::Pen, PointerTool::Finger] {
+                for gone in ["nothing", "undo", "item", "step", "suppress", "face"] {
+                    for by in [DVec3::Z * 12.0, DVec3::Z * -40.0] {
+                        for when in ["before", "after"] {
+                            // Each way in and each depth, with one of the two pointers.
+                            if (by.z > 0.0) == (when == "after") || (k % 2 == 0) == (tool == PointerTool::Finger) && k != 3 {
+                                continue;
+                            }
+                            let mut p = pad(&dir);
+                            let c = p.ws.to_screen(*at).unwrap();
+                            p.stroke(tool, c, c);
+                            let Some(pick) = p.ws.session.selection.first().copied() else { continue };
+                            p.ws.start_tool(ToolKind::Extrude);
+                            p.frame(Vec::new());
+                            let steps = p.ws.session.doc.history.len();
+                            let go = |p: &mut Pad| {
+                                let _ = match gone {
+                                    "undo" => p.ws.session.execute("undo", &json!({})),
+                                    "item" => p.ws.session.execute("delete", &json!({"items": [pick.item().unwrap().0]})),
+                                    "step" => p.ws.session.execute("delete_step", &json!({"step": steps - 1})),
+                                    "suppress" => p.ws.session.execute("suppress_step", &json!({"step": 0, "suppressed": true})),
+                                    "face" => match pick {
+                                        Pick::Face { .. } => {
+                                            p.ws.session.selection = vec![pick];
+                                            p.ws.session.execute("delete", &json!({}))
+                                        }
+                                        _ => return,
+                                    },
+                                    _ => return,
+                                };
+                            };
+                            if when == "before" {
+                                go(&mut p);
+                                p.frame(Vec::new());
+                            }
+                            let end = p.ws.to_screen(*at + by).unwrap();
+                            p.stroke(tool, c, end);
+                            pulled += usize::from(matches!(&p.ws.tool, Tool::Extrude(t) if t.distance != 0.0));
+                            if when == "after" {
+                                go(&mut p);
+                                p.frame(Vec::new());
+                                p.stroke(tool, end, c);
+                            }
+                            p.ws.ui_action(UiAction::ToolDone);
+                            p.frame(Vec::new());
+                            p.stroke(tool, c, c);
+                            let _ = p.ws.session.execute("undo", &json!({}));
+                            p.frame(Vec::new());
+                            assert!(p.ws.session.doc.bodies.len() <= 6, "spot {k}, {tool:?}, {gone}, {when}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(pulled > 8, "the arrow was pulled: {pulled}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

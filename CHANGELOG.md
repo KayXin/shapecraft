@@ -2,6 +2,48 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.30
+**Sketches snap to the whole model, better pen and touch, and picking faces with a box.**
+
+The pen, touch and iPad changes have only been tried with simulated pens and fingers, not yet on a real iPad or stylus.
+Tell us how they feel on yours: [open an issue](https://github.com/jackharvest/shapecraft/issues).
+### New
+- **Sketches snap to the whole model.** Drawing tools catch corners, edges, middles and centers of bodies above or below
+  the sketch, and the curves of other sketches. Translate can take a whole sketch by one of its points and put it on the
+  model. Thanks Speak3D.
+- **Keep a size as it is.** Click a sketch size and then the open padlock beside it to lock it without typing. Thanks
+  kryptoniite.
+- **Pick faces with a box.** Press F while dragging it to take the faces you can see, or everything right through in
+  X-Ray. A box that holds only faces says so. Thanks DavidB63.
+- **Translate snaps to more:** the middle of a face, and the centers of holes and round edges. Thanks DavidB63.
+- **Pattern - Circular turns around what you drop its dot on,** a cylinder or an edge, and one face of a boss or groove
+  is enough to repeat all of it. Thanks kryptoniite.
+- **Line with the pen switches to an arc** with a quick back and forth, and back again. Preferences ▸ Tablet turns it
+  off. Thanks kryptoniite.
+- **More choices in Preferences ▸ General,** all off until you want them: hide edges where faces join smoothly, let a
+  picked flat face start Extrude, leave the sketch with a click on nothing, turn the view to the plane you pick for a
+  sketch tool (thanks kryptoniite), and a Select button that puts the tool down (thanks Speak3D).
+### Changed
+- **Drawing tools start on the face or plane you picked.** Thanks [@KayXin](https://github.com/KayXin) (#217) and
+  [@jgjd691995](https://github.com/jgjd691995).
+- **Separate shapes extruded together become a body each.** Projects you already have keep theirs as they were. Thanks
+  kryptoniite.
+- **Hold a pen still and lift for the right-click menu,** now on from the start, for pens without a button. Thanks
+  BAR x SUK.
+### Fixed
+- **Scaled and offset domes keep their rims, tips and volume** when a project is opened again, and can be cut, joined and
+  exported. A hollow of that shape inside a body stays hollow. A rare dome can still give a bad cut. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#157).
+- **A rectangle drawn from its center stays centered** when you change its size. Thanks kryptoniite and Shinzo Abe.
+- **Distances from a sketch to a body's edge** work for points too, and for edges above or below the sketch. Thanks
+  Shinzo Abe.
+- **Pen and touch no longer draw or pick behind a button,** a label or the gap beside one. Thanks kryptoniite.
+- **Moving the view with a finger leaves an unfinished line** where the pen left it. Thanks kryptoniite.
+- **iPad: the dashboard and projects keep clear of the date, Wi-Fi and battery,** and New and Import take a tap anywhere
+  on them. Thanks kryptoniite.
+- **The on-screen keyboard stays up while you type Text,** and the Add Text card can be dragged by its title. Thanks
+  kryptoniite.
+
 ## 0.14.29
 **3D mice, softer and warmer studio light, camera tours, and Shell at rounded rims.**
 ### New

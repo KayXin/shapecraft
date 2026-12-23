@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "用一根手指拖動來轉動檢視"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "繪製（畫一圈得到圓），拖動手柄和箭頭。"
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "繪製（畫一圈得到圓，來回晃一下切換為圓弧），拖動手柄。"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "沿後邊畫一條窄帶"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "用筆畫線。畫一圈得到圓。"
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "用筆畫線。畫一圈得到圓，快速來回一下得到圓弧。"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "更多選項，相當於右鍵點選。"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "更多選項，如右鍵。筆上沒有按鈕？在「偏好設定 ▸ 平板」中開啟長按。"
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "更多選項，相當於右鍵點選（帶按鈕的觸控筆也可以按按鈕）。"
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - 外半徑"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - 內半徑"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "按住觸控筆再抬起"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "按住 Pencil 再抬起"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "框內沒有完整的項目。要選擇面，請在拖動時按 F"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "選取平面後啟動"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "隱藏面平滑相接處的稜邊"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "使用「直線」時快速來回一下可切換為圓弧，再來一次切回"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "點選空白處退出草圖"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "草圖欄中的「選擇」按鈕可放下工具"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "為草圖工具選取平面時，視圖轉向該平面"

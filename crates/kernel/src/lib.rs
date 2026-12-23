@@ -19,7 +19,7 @@ pub mod nurbs;
 pub mod patch;
 pub mod skin;
 pub mod spline;
-pub use mesh::Mesh;
+pub use mesh::{Mesh, SMOOTH_COS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
@@ -538,6 +538,12 @@ pub trait Kernel: Send + Sync {
     fn fillet_all_edges(&self, shape: &Shape, radius: f64) -> Result<Shape>;
 
     fn mass_props(&self, shape: &Shape) -> Result<MassProps>;
+
+    /// Whether the shape's faces, edges and corners fit together as the kernel wants them.
+    fn is_valid(&self, shape: &Shape) -> Result<bool> {
+        let _ = shape;
+        Ok(true)
+    }
 
     fn bounds(&self, shape: &Shape) -> Result<Aabb>;
 

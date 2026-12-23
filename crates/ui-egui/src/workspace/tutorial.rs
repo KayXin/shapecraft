@@ -876,7 +876,7 @@ fn corner(ui: &mut Ui, t: &TutorialRun, vp: Rect, now: f64, moving: bool) -> (bo
 
 /// "Quit the tutorial?": Some(true) to quit, Some(false) to go on.
 fn quit_card(ui: &mut Ui) -> Option<bool> {
-    let full = ui.max_rect();
+    let full = ui.ctx().content_rect();
     let mut answer = None;
     egui::Area::new(ui.scope_id().with("tut-quit")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
         let _ = ui.allocate_rect(full, Sense::click());

@@ -163,6 +163,7 @@ fn shifted(m: &Mesh, d: DVec3) -> Mesh {
         edge_ids: m.edge_ids.clone(),
         edge_faces: m.edge_faces.clone(),
         bounds_cache: Default::default(),
+        smooth_cache: Default::default(),
     }
 }
 

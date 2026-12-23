@@ -43,7 +43,9 @@ mod moving_more_labels;
 mod navigate;
 pub(in crate::workspace) mod paint;
 mod pattern_copies;
+mod pen_arc;
 mod picking;
+mod presses;
 mod scene;
 pub(in crate::workspace) use scene::UNDO_FLASH_S;
 pub(in crate::workspace) mod snap;
@@ -69,8 +71,18 @@ pub use gpu::ViewportGpu;
 pub(in crate::workspace) use label_drag::{LabelDrag, ShapeSpot};
 /// A key point of what lies on a sketch plane: where (in the plane), its snap name, and whether it's a corner.
 pub(crate) type PlanePoint = (glam::DVec2, &'static str, bool);
+/// Curves of other sketches on a plane, and whether each lies on it, with what they were found for.
+pub(crate) type KeptCurves = std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<(shapecraft_doc::SketchEntity, bool)>>)>>;
+/// Points of the bodies off a plane, with what they were found for.
+pub(crate) type KeptFarPoints = std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<snap::FarPoint>>)>>;
+/// Edges of the bodies straight onto a plane (none for one that is no line, circle or arc there), with what they were found for.
+pub(crate) type KeptFarEdges =
+    std::cell::RefCell<(u64, std::collections::HashMap<(shapecraft_doc::ItemId, u32), Option<shapecraft_doc::SketchEntity>>)>;
+/// What was found off the plane, and for which pointer and view.
+pub(crate) type FarHere<T> = std::cell::RefCell<Option<(snap::FarView, Option<T>)>>;
 pub(crate) use gpu::unmix;
 pub(in crate::workspace) use paint::PILL_INK;
+pub(crate) use snap::{FarEdge, FarPoint};
 
 impl Workspace {
     pub(in crate::workspace) fn local(&self, p: Pos2) -> DVec2 {
@@ -184,6 +196,7 @@ impl Workspace {
     pub(in crate::workspace) fn viewport(&mut self, ui: &mut Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.refresh_step_look(ui.ctx());
         self.session.keep_sketches = self.settings.keep_sketches;
+        shapecraft_render::set_hide_smooth_edges(self.settings.hide_smooth_edges);
         self.confirm_seen = self.confirm.take();
         self.seen_bottom.clear();
         if let Some(t) = self.tutorial.as_deref_mut() {
@@ -199,6 +212,9 @@ impl Workspace {
         }
         let rect = self.view_rect;
         let resp = ui.interact(rect, ui.scope_id().with("viewport"), Sense::click_and_drag());
+        // Fingers turn the view from anywhere; what picks and draws leaves a press on another control alone.
+        let raw = resp;
+        let resp = self.own_presses(ui, &raw);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let field = self.field_pointer(ui);
         let cursor = pointer.filter(|p| rect.contains(*p) && (resp.hovered() || field.is_some()) || resp.dragged());
@@ -229,7 +245,7 @@ impl Workspace {
         if !over_field && !finger {
             self.cursor = cursor;
         }
-        self.viewport_hot = resp.hovered() || resp.dragged() || field.is_some();
+        self.viewport_hot = raw.hovered() || raw.dragged() || field.is_some();
         self.track_lock(ui, &resp);
         if self.finger_moves_only() {
             // A finger on a touch screen only moves the view, as on iPad: no picking, no hover, no
@@ -237,15 +253,16 @@ impl Workspace {
             self.hover = None;
             self.hover_axis = None;
             self.align_hover = None;
-            if resp.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
+            if raw.clicked() && !crate::tablet::pen_seen() && !self.pen_answered {
                 self.pen_nudged = Some(self.now);
             }
-            if resp.double_clicked()
+            if raw.double_clicked()
                 && let Some(c) = cursor
             {
                 self.zoom_to_face(c);
             }
-            self.navigate(ui, &resp);
+            self.navigate(ui, &raw);
+            self.hold_aim(true);
         } else {
             self.track_hover(ui, &resp);
             self.align_hover = self.cursor.and_then(|c| self.align_face_under(c).or_else(|| self.center_face_under(c)));
@@ -259,6 +276,7 @@ impl Workspace {
                 let field = field.filter(|_| !ui.input(|i| i.pointer.primary_down()));
                 self.navigate(ui, field.as_ref().unwrap_or(&resp));
             }
+            self.hold_aim(false);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.align_let_go = false;

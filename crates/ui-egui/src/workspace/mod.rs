@@ -8,6 +8,7 @@
 mod actions;
 mod annotate;
 mod area;
+mod area_seen;
 mod badges;
 mod calibrate;
 mod camera;
@@ -326,6 +327,13 @@ pub struct Workspace {
     plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
     /// The other shown sketches' key points on it, likewise ([`Workspace::sketch_points_on`]).
     plane_sketch_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
+    /// Their curves on it, likewise ([`Workspace::sketch_curves_on`]).
+    plane_sketch_curves: viewport::KeptCurves,
+    /// The bodies' key points off it, likewise ([`Workspace::body_points_off`]).
+    plane_far_points: viewport::KeptFarPoints,
+    plane_far_edges: viewport::KeptFarEdges,
+    far_point_here: viewport::FarHere<viewport::FarPoint>,
+    far_edge_here: viewport::FarHere<viewport::FarEdge>,
     /// The snap points of the faces Align last asked about, with what they were found for
     /// ([`Workspace::align_face_dots`]).
     align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
@@ -348,6 +356,8 @@ pub struct Workspace {
     /// An Area Selection box being dragged, and its filter (All Items, Bodies, Faces, Edges).
     pub(crate) area: Option<area::AreaSel>,
     pub(crate) area_filter: usize,
+    /// The faces that show in the view, kept while a box is dragged over them.
+    pub(crate) area_seen: std::cell::RefCell<Option<std::sync::Arc<area_seen::Seen>>>,
     /// Whether `area_filter` was chosen in a sketch (its row differs there).
     pub(crate) area_filter_in_sketch: bool,
     pub hover: Option<Pick>,
@@ -448,6 +458,8 @@ pub struct Workspace {
     /// open, with what's typed to narrow it.
     pub(crate) text_font: Option<String>,
     pub(crate) font_list: Option<String>,
+    /// Where the Add Text card was dragged to (its top left).
+    pub(crate) text_card: Option<Pos2>,
     /// What the last frame showed, for the control channel's ui.state (parity checks): the banner's text, the left
     /// column's labels top to bottom (with their sub-labels), and the bottom row's buttons.
     pub(crate) seen_banner: String,
@@ -519,6 +531,10 @@ pub struct Workspace {
     items_w_here: Option<f32>,
     /// The pointer was over the 3D view itself last frame, with no panel or control on top.
     pub viewport_hot: bool,
+    /// A press is on, and whether it began on something over the view (a button, a label, a card).
+    press_covered: Option<bool>,
+    /// The point on the sketch plane the pen aimed at last, for as long as fingers move the view.
+    aim_on_plane: Option<glam::DVec3>,
     /// Help popover, Preferences window, and the Navigation Presets modal (with the preset being looked at).
     pub help_open: bool,
     pub prefs_open: bool,
@@ -1024,6 +1040,11 @@ impl Workspace {
             plane_points: Default::default(),
             plane_edges: Default::default(),
             plane_sketch_points: Default::default(),
+            plane_sketch_curves: Default::default(),
+            plane_far_points: Default::default(),
+            plane_far_edges: Default::default(),
+            far_point_here: Default::default(),
+            far_edge_here: Default::default(),
             align_dots: Default::default(),
             align_hover: None,
             align_snaps: None,
@@ -1033,6 +1054,7 @@ impl Workspace {
             items_focus: false,
             area: None,
             area_filter: 0,
+            area_seen: Default::default(),
             area_filter_in_sketch: false,
             hover: None,
             hover_axis: None,
@@ -1085,6 +1107,7 @@ impl Workspace {
             cut_base: None,
             text_font: None,
             font_list: None,
+            text_card: None,
             seen_banner: String::new(),
             seen_column: Vec::new(),
             press_label: None,
@@ -1125,6 +1148,8 @@ impl Workspace {
             pick_slop: 1.0,
             items_w_here: None,
             viewport_hot: false,
+            press_covered: None,
+            aim_on_plane: None,
             prefs_tab: 0,
             nav_presets: None,
             variables_dialog: None,
@@ -1472,7 +1497,8 @@ impl Workspace {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - self.now).max(0.0)));
         }
 
-        let full = ui.max_rect();
+        // Inside a tablet's or phone's safe area (the ui itself has the whole screen).
+        let full = ui.ctx().content_rect();
         ui.painter().rect_filled(full, 0.0, Tokens::window());
         // A touch screen has no title bar: sideways the title floats over the view; upright a slim bar takes 44 pt.
         let touch = crate::tablet::touch_ui();

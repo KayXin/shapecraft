@@ -130,6 +130,7 @@ impl Facets {
             edge_ids: Vec::new(),
             edge_faces: Vec::new(),
             bounds_cache: Default::default(),
+            smooth_cache: Default::default(),
         }
     }
 

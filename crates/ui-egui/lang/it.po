@@ -2384,8 +2384,8 @@ msgid "Drag with one finger to turn the view"
 msgstr "Trascina con un dito per ruotare la vista"
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "Draw (a round stroke makes a circle), and drag handles and arrows."
-msgstr "Disegna (un tratto tondo fa un cerchio) e trascina maniglie e frecce."
+msgid "Draw (a round stroke makes a circle, a wiggle switches to an arc), and drag handles."
+msgstr "Disegna (un tratto tondo fa un cerchio, un avanti e indietro passa all'arco) e trascina maniglie."
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Draw Lines and Points Thicker"
@@ -2404,8 +2404,8 @@ msgid "Draw a strip along the back edge"
 msgstr "Disegna una striscia lungo il bordo posteriore"
 
 #: crates/ui-egui/src/workspace/panels/popups.rs
-msgid "Draw lines with the pen. A round stroke draws a circle."
-msgstr "Disegna linee con la penna. Un tratto tondo disegna un cerchio."
+msgid "Draw lines with the pen. A round stroke draws a circle; a quick back and forth makes an arc."
+msgstr "Disegna linee con la penna. Un tratto tondo disegna un cerchio, un rapido avanti e indietro un arco."
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "Draw on a part, add to it and cut into it"
@@ -4242,8 +4242,8 @@ msgid "More options, like a right-click."
 msgstr "Altre opzioni, come un clic destro."
 
 #: crates/ui-egui/src/onboarding.rs
-msgid "More options, like a right-click. No button? Turn on a hold for it in Preferences ▸ Tablet."
-msgstr "Altre opzioni, come un clic destro. Nessun pulsante? Attiva la pressione in Preferenze ▸ Tablet."
+msgid "More options, like a right-click (so does the button, on a stylus that has one)."
+msgstr "Altre opzioni, come un clic destro (anche con il tasto, se la penna ne ha uno)."
 
 #: crates/ui-egui/src/onboarding.rs
 msgid "More options."
@@ -9447,3 +9447,39 @@ msgstr "R - Raggio esterno"
 #: crates/ui-egui/src/workspace/badges.rs
 msgid "r - Inner Radius"
 msgstr "r - Raggio interno"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Stylus hold, then lift"
+msgstr "Tieni la penna, poi solleva"
+
+#: crates/ui-egui/src/onboarding.rs
+msgid "Pencil hold, then lift"
+msgstr "Tieni premuta la Pencil, poi solleva"
+
+#: crates/ui-egui/src/workspace/area.rs
+msgid "No whole item in the box. To take faces, press F while dragging it"
+msgstr "Nessun elemento intero nel riquadro. Per prendere le facce, premi F mentre lo trascini"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A picked flat face starts"
+msgstr "Una faccia piana scelta avvia"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Hide edges where faces join smoothly"
+msgstr "Nascondi gli spigoli dove le facce si uniscono dolcemente"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A quick back and forth with Line switches to an arc, and back"
+msgstr "Un rapido avanti e indietro con Linea passa all'arco, e viceversa"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "A click on nothing leaves the sketch"
+msgstr "Un clic nel vuoto esce dallo schizzo"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Select button in the sketch column puts the tool down"
+msgstr "Il pulsante Seleziona nella colonna dello schizzo posa lo strumento"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Picking a plane for a sketch tool turns the view to it"
+msgstr "Scegliendo un piano per uno strumento di schizzo, la vista si gira verso di esso"

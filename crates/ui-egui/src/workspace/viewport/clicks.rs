@@ -50,6 +50,10 @@ impl Workspace {
             self.context_menu = Some((c, under, self.now));
             return;
         }
+        // The pen let go after a hold: the menu comes next, and the click before it picks and draws nothing.
+        if resp.clicked() && crate::tablet::menu_hold() {
+            return;
+        }
         if resp.clicked() && self.lock_click(ui.ctx()) {
             self.unlock_dimension();
             return;
@@ -376,6 +380,9 @@ impl Workspace {
             return;
         }
         self.selected_constraint = None;
+        if self.keep_click(ui.ctx(), c) {
+            return;
+        }
         // A value typed into a dimension and not yet applied: a click anywhere else applies it first (#88).
         self.commit_dim_edit();
         // A polygon's "Type" beside its radius opens the Radius Type menu.
@@ -541,6 +548,14 @@ impl Workspace {
             return true;
         }
         let Some(origin) = self.sketch_drag else { return false };
+        // A quick back and forth of the pen switches between a line and an arc.
+        if self.pen_input
+            && self.settings.pen_arcs
+            && let Some(at) = ui.input(|i| i.pointer.interact_pos())
+            && self.pen_stroke.wiggled(at, self.now)
+        {
+            self.switch_line_and_arc(origin, at);
+        }
         // The pencil's Line on a touch screen: a quick stroke that bends round becomes a circle about where it
         // started, growing with the pen. Preferences ▸ Tablet turns it off.
         if self.pen_input
@@ -553,6 +568,15 @@ impl Workspace {
             self.tool = Tool::Circle { center: Some(center) };
         }
         if resp.drag_stopped() {
+            if self.pen_stroke.arc.is_some() {
+                let now = self.cursor;
+                self.cursor = ui.input(|i| i.pointer.interact_pos());
+                self.finish_pen_arc();
+                self.cursor = now;
+                self.pen_stroke.clear();
+                self.sketch_drag = None;
+                return true;
+            }
             self.pen_stroke.clear();
             self.sketch_drag = None;
             if let Some(end) = ui.input(|i| i.pointer.interact_pos())
@@ -767,6 +791,12 @@ impl Workspace {
         if sketching {
             if self.sketch_done_ready() {
                 self.press_sketch_done();
+                return true;
+            }
+            // Asked for in Preferences: with no tool on, the first click off everything lets go of what is picked and
+            // the next leaves the sketch.
+            if self.settings.sketch_tap_leaves && matches!(self.tool, Tool::Idle) && self.session.selection.is_empty() {
+                self.ui_action(crate::workspace::toolbar::UiAction::ExitSketching);
                 return true;
             }
         } else if let Tool::OffsetEdge(t) = &self.tool {
@@ -1639,7 +1669,7 @@ impl Workspace {
                 // picks the plane: no line starts from it. So does a pen on a plane square (a touch screen's Sketch
                 // button arms Line at once).
                 if let Some(params) = params.clone()
-                    && (self.pending_tool.is_none() || self.touch_square_under(c))
+                    && (self.pending_tool.is_none() || self.settings.sketch_turns_view || self.touch_square_under(c))
                 {
                     self.start_sketch_on(params);
                 } else if let Some(params) = params
@@ -2215,6 +2245,9 @@ pub(crate) struct PenStroke {
     started: f64,
     moved: f64,
     line: bool,
+    wiggle: super::pen_arc::Wiggle,
+    /// The stroke is an arc now (the pen wiggled): the way it sets off, in the sketch.
+    pub(super) arc: Option<DVec2>,
 }
 
 impl PenStroke {
@@ -2224,11 +2257,18 @@ impl PenStroke {
     const REST: f64 = 0.3;
 
     pub(crate) fn start(at: Pos2, now: f64) -> Self {
-        Self { pts: vec![at], started: now, moved: now, line: false }
+        Self { pts: vec![at], started: now, moved: now, ..Self::default() }
     }
 
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Adds where the pen is now to the watch for a wiggle; true when it just made one.
+    pub(super) fn wiggled(&mut self, at: Pos2, now: f64) -> bool {
+        let done = self.wiggle.push(at, now);
+        self.line |= self.wiggle.sharp;
+        done
     }
 
     /// Adds where the pen is now; true while the stroke reads as a circle.
@@ -3901,6 +3941,41 @@ mod world_axis_tests {
         assert!(!ws.predicted);
         let t = turning(&mut ws);
         assert!(t.about.is_none() && t.items() == [body], "{t:?}");
+    }
+
+    /// Preferences ▸ A picked flat face starts: Offset Face, or Extrude for one flat face.
+    #[test]
+    fn a_picked_face_starts_what_preferences_say() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let pull = |ws: &mut Workspace, at: DVec3, shift| {
+            let p = on_screen(ws, at);
+            ws.click_at(p, shift);
+        };
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)) && ws.predicted, "as it was: {:?}", ws.tool);
+        ws.settings.face_starts = "Extrude".into();
+        pull(&mut ws, DVec3::new(35.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::Extrude(_)) && ws.predicted, "{:?}", ws.tool);
+        // Another face picked with it: both offset; on its own again, it extrudes.
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), true);
+        assert_eq!(ws.session.selection.len(), 2);
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)), "{:?}", ws.tool);
+        pull(&mut ws, DVec3::new(15.0, 5.0, 10.0), false);
+        assert!(matches!(ws.tool, Tool::Extrude(_)), "{:?}", ws.tool);
+        // A round face has no profile to extrude.
+        ws.session.execute("primitive", &json!({"kind": "cylinder", "at": [25, 20, 0], "diameter": 4, "height": 10})).unwrap();
+        let body = ws.session.doc.bodies[2].id;
+        let round = |f: &u32| {
+            matches!(ws.session.kernel.axis_of(&ws.session.doc.bodies[2].shape, shapecraft_kernel::SubShape::Face(*f)), Ok(Some(_)))
+        };
+        let face = (0..3)
+            .find(|f| {
+                round(f) && crate::workspace::tools::ExtrudeTool::profile_middle(&ws.session, Pick::Face { body, face: *f }).is_none()
+            })
+            .unwrap();
+        ws.session.selection = vec![Pick::Face { body, face }];
+        ws.repredict();
+        assert!(matches!(ws.tool, Tool::OffsetFace(_)), "{:?}", ws.tool);
     }
 
     #[test]

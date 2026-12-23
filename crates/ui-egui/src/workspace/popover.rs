@@ -307,7 +307,7 @@ pub fn show_at(ui: &mut Ui, id: &str, place: Place, bounds: Rect, rows: &[Row]) 
                         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| b.contains(q)) {
                             clicked = Some((i, 1));
                         }
-                    } else if *saved && resp.clicked() {
+                    } else if *saved && resp.clicked() && !crate::tablet::menu_hold() {
                         clicked = Some((i, 0));
                     }
                     // A saved one's right-click offers Update / Rename / Delete.
@@ -953,7 +953,7 @@ fn sheet(ui: &mut Ui, id: &str, rows: &[Row]) -> (Option<(usize, usize)>, Rect) 
                                 Tokens::accent(),
                             );
                         }
-                        if resp.clicked() {
+                        if resp.clicked() && !crate::tablet::menu_hold() {
                             clicked = Some((i, usize::from(!saved)));
                         } else if *saved && (resp.secondary_clicked() || resp.long_touched()) {
                             clicked = Some((i, 2));

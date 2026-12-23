@@ -170,6 +170,7 @@ impl Router {
 
     /// A mouse beside the touch screen was used: it's the pointer again, unless a finger or the pen is down.
     pub fn mouse_used(&mut self) {
+        super::set_menu_hold(false);
         if self.fingers.is_empty() && !self.pen_down && self.now.is_empty() && self.later.is_empty() {
             self.device = Device::Mouse;
             self.finger = false;
@@ -222,6 +223,7 @@ impl Router {
                     self.pen_held = None;
                 }
                 self.finger = false;
+                super::set_menu_hold(false);
                 self.now.push(Event::PointerMoved(pos));
                 self.now.push(self.button(pos, button, true));
             }
@@ -255,6 +257,7 @@ impl Router {
                     if still && kind == Kind::Up && button == PointerButton::Primary && super::pen_hold_menu() {
                         let (down, up) =
                             (self.button(pos, PointerButton::Secondary, true), self.button(pos, PointerButton::Secondary, false));
+                        super::set_menu_hold(true);
                         self.after(1, down);
                         self.after(2, up);
                     }
@@ -295,6 +298,7 @@ impl Router {
         }
         match kind {
             Kind::Down => {
+                super::set_menu_hold(false);
                 if self.palm(now) {
                     self.ignored.push(id);
                     return;
@@ -574,7 +578,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pencil_held_and_lifted_is_a_right_click_when_asked_for() {
+    fn a_pencil_held_and_lifted_is_a_right_click_unless_turned_off() {
+        let _one = crate::tablet::PEN_HOLD_TEST.lock();
         let t = Instant::now();
         let hold = |drag: bool| {
             let mut r = Router::default();
@@ -587,11 +592,15 @@ mod tests {
             all.extend(presses(&r.take().0));
             all.iter().filter(|p| p.0 == PointerButton::Secondary).count()
         };
-        assert_eq!(hold(false), 0, "off to begin with");
-        crate::tablet::set_pen_hold_menu(true);
-        let (still, dragged) = (hold(false), hold(true));
+        assert_eq!((hold(false), crate::tablet::menu_hold()), (2, true));
+        // A mouse beside the pen clicks as always after it.
+        Router::default().mouse_used();
+        assert!(!crate::tablet::menu_hold());
+        assert_eq!((hold(true), crate::tablet::menu_hold()), (0, false));
         crate::tablet::set_pen_hold_menu(false);
-        assert_eq!((still, dragged), (2, 0));
+        let off = hold(false);
+        crate::tablet::set_pen_hold_menu(true);
+        assert_eq!(off, 0, "turned off");
     }
 
     #[test]

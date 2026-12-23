@@ -256,6 +256,7 @@ fn mesh_of(shape: &Shape, deflection: f64, angle: f64, fresh: bool) -> Result<Me
         }
         let mesh = Mesh {
             bounds_cache: Default::default(),
+            smooth_cache: Default::default(),
             positions: triples(copy_slice(ffi::sk_mesh_positions(m), np)),
             normals: triples(copy_slice(ffi::sk_mesh_normals(m), np)),
             indices: copy_slice(ffi::sk_mesh_indices(m), ni),
@@ -364,6 +365,14 @@ impl Kernel for OcctKernel {
 
     fn mass_props(&self, shape: &Shape) -> Result<MassProps> {
         mass_props_mode(shape, 0).map(|(m, _)| m)
+    }
+
+    fn is_valid(&self, shape: &Shape) -> Result<bool> {
+        let s = raw(shape)?;
+        let mut valid = 0;
+        // SAFETY: shape alive for the call; out-pointer valid.
+        check("check", unsafe { ffi::sk_is_valid(s, &mut valid) })?;
+        Ok(valid != 0)
     }
 
     fn mass_props_mesh(&self, shape: &Shape) -> Result<MassProps> {

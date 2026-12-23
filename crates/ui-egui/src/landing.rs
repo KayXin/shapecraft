@@ -440,7 +440,8 @@ impl Landing {
     pub fn ui(&mut self, ui: &mut Ui) -> Option<LandingAction> {
         let now = ui.input(|i| i.time);
         self.refresh(now);
-        let full = ui.max_rect();
+        // Inside a tablet's or phone's safe area (the ui itself has the whole screen).
+        let full = ui.ctx().content_rect();
         let p = ui.painter().clone();
         // Measured (s23 landing): #1E1E1E (light #FFFFFF) under a #373636 bar. It reaches under a phone's or
         // tablet's status bar and home bar (outside the safe area `full` keeps to); on a computer they're the same.
@@ -733,7 +734,9 @@ impl Landing {
                 // Slot 0 is the Discord button at the far right; the tools sit left of it, a little apart.
                 let x = bar_right - 32.0 - i as f32 * 38.0 - if i > 0 { 8.0 } else { 0.0 };
                 let r = Rect::from_center_size(pos2(x, content.top() + 25.0), vec2(26.0, 26.0));
-                let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+                // A pen or a finger gets the room up to the next button, 44 pt tall.
+                let reach = if crate::tablet::touch_ui() { Rect::from_center_size(r.center(), vec2(38.0, 44.0)) } else { r };
+                let resp = ui.interact(reach, ui.scope_id().with(id), Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(r, radius(6), Tokens::button_hover());
                 }
@@ -1110,6 +1113,8 @@ impl Landing {
             if resp.secondary_clicked() {
                 self.menu = resp.interact_pointer_pos().map(|pos| (t.clone(), pos, now));
                 self.sort_menu = None;
+            } else if crate::tablet::menu_hold() {
+                // A held pen let go: only the menu opens, not the card.
             } else if (resp.double_clicked() || resp.clicked() && (crate::tablet::touch_ui() || crate::tablet::finger_tap(ui.ctx())))
                 && !editing
                 && !trash
@@ -2306,6 +2311,85 @@ mod tests {
         for e in crate::whats_new::ENTRIES {
             assert!(super::ART.iter().any(|(n, _)| *n == e.art), "What's new '{}' has no picture '{}' in ART", e.title, e.art);
         }
+    }
+
+    /// Below an iPad's status bar (32 points), which keeps the touches on it, New at the top right takes a pencil
+    /// anywhere on it and a little past its edge. It used to sit half under the status bar.
+    #[test]
+    fn new_sits_below_the_status_bar_and_takes_a_tap_anywhere_on_it() {
+        crate::tablet::set_on_tablet_for_test(true);
+        let root = std::env::temp_dir().join(format!("sc-landing-new-{}", std::process::id()));
+        for y in [37.0, 46.0, 57.0, 68.0, 77.0] {
+            let ctx = egui::Context::default();
+            let mut l = super::Landing::new(root.clone());
+            let at = egui::pos2(1180.0 - 32.0 - 4.0 * 38.0 - 8.0, y);
+            let mut made = false;
+            for down in [None, None, Some(true), Some(false), None] {
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                events.extend(down.map(|pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 820.0))),
+                    safe_area_insets: Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+                        top: 32.0,
+                        right: 0.0,
+                        bottom: 20.0,
+                        left: 0.0,
+                    })),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| made |= matches!(l.ui(ui), Some(super::LandingAction::New(_))));
+                out.textures_delta.clear();
+            }
+            assert!(made, "a tap at {at:?} makes a project");
+        }
+        crate::tablet::set_on_tablet_for_test(false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pen held on a card and let go opens the card's menu; a plain tap opens the project.
+    #[test]
+    fn a_held_pen_opens_a_cards_menu_and_not_the_project() {
+        crate::tablet::set_on_tablet_for_test(true);
+        let root = std::env::temp_dir().join(format!("sc-landing-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(std::fs::create_dir_all(root.join("P")).is_ok());
+        assert!(std::fs::write(root.join("P/project.json"), "{\"name\":\"P\"}").is_ok());
+        for hold in [true, false] {
+            let ctx = egui::Context::default();
+            let mut l = super::Landing::new(root.clone());
+            l.section = super::Section::All;
+            let at = egui::pos2(330.0, 170.0);
+            let mut opened = false;
+            use egui::PointerButton::{Primary, Secondary};
+            let lift = [(Primary, true), (Primary, false), (Secondary, true), (Secondary, false)];
+            crate::tablet::set_menu_hold(hold);
+            for press in [None, None].into_iter().chain(lift.into_iter().take(if hold { 4 } else { 2 }).map(Some)) {
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                events.extend(press.map(|(button, pressed)| egui::Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 820.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| opened |= l.ui(ui).is_some());
+                out.textures_delta.clear();
+            }
+            assert_eq!((l.menu.is_some(), opened), (hold, !hold), "held: {hold}");
+        }
+        crate::tablet::set_menu_hold(false);
+        crate::tablet::set_on_tablet_for_test(false);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Recents and All Projects with more cards than the window holds scroll with the wheel (a finger on a touch

@@ -75,6 +75,10 @@ pub struct Settings {
     pub delete_step_key: bool,
     /// Preferences ▸ Move/Rotate (#51): arrow keys nudge what Move holds, 1 mm or 1° (⇧ 10). Off by default.
     pub arrow_nudge: bool,
+    /// Preferences ▸ Sketching: a Select button on top of the sketch column puts the tool down. Off by default.
+    pub sketch_select_button: bool,
+    /// Preferences ▸ Sketching: picking the plane for a waiting sketch tool turns the view to face it. Off by default.
+    pub sketch_turns_view: bool,
     /// Preferences ▸ Tutorials (#48): the lessons show the whole tool column, not only the step's tools. Off by default.
     #[serde(default)]
     pub tutorial_full_column: bool,
@@ -172,10 +176,20 @@ pub struct Settings {
     pub setup_done: bool,
     /// Preferences ▸ Tablet: a quick round pen stroke with Line draws a circle.
     pub pen_circles: bool,
-    /// Holding the pen still and letting go opens the right-click menu (for a pen without a button).
+    /// A quick back and forth of the pen while drawing with Line switches to an arc, and back.
+    pub pen_arcs: bool,
+    /// Holding the pen still and letting go opens the right-click menu (for a pen without a button). Saved under a new
+    /// name when it became the default, so the old "off" that nobody chose doesn't stick.
+    #[serde(rename = "pen_hold_opens_menu")]
     pub pen_hold_menu: bool,
+    /// Preferences ▸ General: in a sketch with no tool on and nothing picked, a click on nothing leaves the sketch.
+    pub sketch_tap_leaves: bool,
     /// Preferences ▸ General: a sketch stays shown until every one of its regions has been used, not just every curve.
     pub keep_sketches: bool,
+    /// Preferences ▸ General: edges between faces that run on smoothly into each other aren't drawn. Off by default.
+    pub hide_smooth_edges: bool,
+    /// Preferences ▸ General: what a picked flat face starts, "Offset Face" (as observed) or "Extrude".
+    pub face_starts: String,
     /// Preferences ▸ General: a fillet or chamfer pulled farther than the part can take stays at the biggest that works
     /// (off: the edge goes sharp while it's too big, and letting go there leaves it so).
     pub fillet_limit: bool,
@@ -239,6 +253,8 @@ impl Default for Settings {
             same_size_both_ways: false,
             delete_step_key: false,
             arrow_nudge: false,
+            sketch_select_button: false,
+            sketch_turns_view: false,
             tutorial_full_column: false,
             screen_points_per_mm: 0.0,
             items_width: 300.0,
@@ -279,8 +295,12 @@ impl Default for Settings {
             backup_after_change: false,
             setup_done: false,
             pen_circles: true,
-            pen_hold_menu: false,
+            pen_arcs: true,
+            pen_hold_menu: true,
+            sketch_tap_leaves: false,
             keep_sketches: false,
+            hide_smooth_edges: false,
+            face_starts: "Offset Face".into(),
             fillet_limit: false,
             touch_plane_squares: false,
             kernel: "occt".into(),

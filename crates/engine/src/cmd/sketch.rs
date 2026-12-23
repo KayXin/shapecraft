@@ -80,7 +80,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Line",
             shortcut: Some("L"),
             help: "Click point after point; Return ends the chain",
-            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues), "entity", "holds", "joins" (what a replay uses)} in the active sketch's plane, millimeters"#,
+            params: r#"{"a":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch, and a line level, upright or square to the one it continues), "far": true? (with hold: also on body edges off the plane, where they are straight onto it), "entity", "holds", "joins" (what a replay uses)} in the active sketch's plane, millimeters"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -183,7 +183,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Sketch/Arc",
             shortcut: Some("A"),
             help: "Click the start, the end, then a point the arc passes through",
-            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch), "entity", "holds", "joins" (what a replay uses)}  (start, a point on the arc, end)"#,
+            params: r#"{"a":[u,v], "mid":[u,v], "b":[u,v], "hold": true? (keeps the ends on the curves and body edges they touch), "far": true? (with hold: also on body edges off the plane, where they are straight onto it), "entity", "holds", "joins" (what a replay uses)}  (start, a point on the arc, end)"#,
             modifies: true,
             enabled: in_sketch,
             run: |s, p| {
@@ -219,7 +219,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Tie the selected sketch elements together; the sketch keeps it from then on",
-            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge on the sketch plane and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
+            params: r#"{"kind": "parallel"|"perpendicular"|"tangent"|"coincident"|"midpoint"|"concentric"|"horizontal_vertical"|"equal"|"symmetry"|"lock"|"distance"|"radius"|"angle"|"point_distance"|"offset", "sketch": id?, "entities": [n]? (default: the selected elements, in selection order; symmetry takes two elements and then the axis line; with one selected body edge (one off the sketch plane counts straight onto it) and one sketch element, concentric, tangent, equal, parallel, perpendicular and coincident hold that edge still), "value": n? (dimensions; offset: the new distance of the offset that "entities" is a copy in), "along": "absolute"|"horizontal"|"vertical"? (distance), "from_center": true? (distance and point_distance: a rectangle drawn from its center keeps it), "elements": [{"kind": "point", "entity", "index"}, {"kind": "point"|"segment", …}]? (point_distance; default: the picked points, then a picked line; or two parallel lines, which it keeps parallel; horizontal_vertical with two points lines them up; lock: "elements" gives the points to hold where they are, besides the curves in "entities", which default to the selected ones)}"#,
             modifies: true,
             enabled: in_sketch,
             run: constrain,
@@ -969,6 +969,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
         }
         _ => shapecraft_doc::constraints::constraint_for(kind, &sketch.entities, &ents).map_err(|m| EngineError::NotAvailable(m.into()))?,
     };
+    let about = p.bool_or("from_center", false);
     // A new value for a dimension that's already there replaces it, and shows where the old one did.
     let c = keep_place(sketch, c);
     // A new angle between the same two lines replaces the old one, a right angle too.
@@ -992,7 +993,9 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
         pinned.insert(axis.entity());
     }
     let solved = match c {
-        Constraint::Distance { a, .. } => solve_length(&sketch.entities, &all, a),
+        Constraint::Distance { a, .. } => {
+            about.then(|| solve_centered(sketch, &all, &[a])).flatten().or_else(|| solve_length(&sketch.entities, &all, a))
+        }
         Constraint::Radius { a, .. } => {
             solve_size(&sketch.entities, &all, a.entity()).or_else(|| solve_added(&sketch.entities, &all, &pinned))
         }
@@ -1048,7 +1051,7 @@ fn body_constraint(s: &mut Session, p: &Params, kind: &str) -> Result<Option<Val
         if edges.is_empty() {
             return Ok(None);
         }
-        let refuse = || EngineError::NotAvailable("pick one sketch element and one body edge on the sketch's plane".into());
+        let refuse = || EngineError::NotAvailable("pick one sketch element and one body edge".into());
         let sk = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
         let own: Vec<Element> = s
             .selection
@@ -1069,7 +1072,7 @@ fn body_constraint(s: &mut Session, p: &Params, kind: &str) -> Result<Option<Val
         let b = crate::links::picked_edge(s, id, body, edge).ok_or_else(refuse)?;
         (a, b)
     };
-    let Element::BodyEdge { shape, .. } = b else { return Err(EngineError::NotAvailable("pick a body edge on the sketch's plane".into())) };
+    let Element::BodyEdge { shape, .. } = b else { return Err(EngineError::NotAvailable("pick a body edge".into())) };
     let round = matches!(shape, EdgeShape::Circle(_) | EdgeShape::Arc(_));
     let is_point = matches!(a, Element::Point { .. } | Element::Origin { .. } | Element::Center { .. });
     let (line, curve) = (matches!(a, Element::Segment { .. }), matches!(a, Element::Curve { .. }));
@@ -1143,6 +1146,18 @@ fn solve_size(entities: &[SketchEntity], all: &[Constraint], circle: u32) -> Opt
     let mut held = all.to_vec();
     held.push(Constraint::Coincident { a: El::Point { entity: circle, index: 0 }, b: El::origin_at(*center)? });
     solve(entities, &held, &hosts)
+}
+
+/// Solves a sketch for a new size between sides `of` one rectangle that was drawn from its middle: that stays put.
+fn solve_centered(sketch: &Sketch, all: &[Constraint], of: &[shapecraft_doc::Element]) -> Option<Vec<SketchEntity>> {
+    use shapecraft_doc::constraints::{hosts, point_of, solve};
+    let center = sketch.center_start(of.first()?.entity())?;
+    if !of.iter().all(|e| center.curves().contains(&e.entity())) {
+        return None;
+    }
+    let mut held = all.to_vec();
+    held.push(Constraint::Coincident { a: center, b: shapecraft_doc::Element::origin_at(point_of(&sketch.entities, center)?)? });
+    solve(&sketch.entities, &held, &hosts(all))
 }
 
 /// Solves a sketch for a new length on `edge`, holding still what matters for as long as there's a solution.
@@ -1327,8 +1342,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
         pts.chain(lines).collect()
     };
     let body_distance = match els[..] {
-        [a @ Element::Segment { .. }, b @ Element::BodyEdge { body, edge, .. }]
-        | [b @ Element::BodyEdge { body, edge, .. }, a @ Element::Segment { .. }] => {
+        [a, b @ Element::BodyEdge { body, edge, .. }] | [b @ Element::BodyEdge { body, edge, .. }, a] if !a.on_body() => {
             let kept = || {
                 s.doc.sketch(id).is_some_and(|sk| {
                     sk.constraints.iter().any(|c| matches!(*c, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b)))
@@ -1344,7 +1358,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
             match current {
                 Some(b @ Element::BodyEdge { shape: shapecraft_doc::EdgeShape::Line(_), .. }) => Some((a, b)),
                 _ if recorded => return Ok(json!({ "kind": "Distance" })),
-                _ => return Err(EngineError::NotAvailable("pick a straight body edge on the sketch plane".into())),
+                _ => return Err(EngineError::NotAvailable("pick a straight body edge".into())),
             }
         }
         _ => None,
@@ -1355,6 +1369,7 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     let same = |o: &Constraint, a, b| matches!(*o, Constraint::PointDistance { a: x, b: y, .. } if (x, y) == (a, b) || (x, y) == (b, a));
     let is_kept = |a, b| sketch.constraints.iter().any(|o| same(o, a, b));
     let (a, b) = match (body_distance, els.as_slice()) {
+        (Some((a, b)), _) if ok_point(&a) => (a, b),
         (Some((a, b)), _) if ok_line(&a) && (recorded || line_gap(&sketch.entities, a, b).is_some() || is_kept(a, b)) => (a, b),
         (None, &[a, b]) if ok_point(&a) && (ok_point(&b) || ok_line(&b)) && a != b => (a, b),
         // A distance kept between two lines can be typed again even if they have turned: it makes them parallel.
@@ -1374,7 +1389,9 @@ fn point_distance(s: &mut Session, p: &Params) -> Result<Value> {
     }
     all.push(c);
     let pinned = if b.on_body() { BTreeSet::new() } else { pinned_curves(&[a], &[b]) };
-    let solved = solve_added(&sketch.entities, &all, &pinned)
+    let centered = p.bool_or("from_center", false).then(|| solve_centered(sketch, &all, &[a, b])).flatten();
+    let solved = centered
+        .or_else(|| solve_added(&sketch.entities, &all, &pinned))
         .ok_or_else(|| EngineError::NotAvailable("Distance can't be added: it conflicts with the sketch's other constraints".into()))?;
     sketch.entities = solved;
     sketch.constraints = all;
@@ -1701,7 +1718,7 @@ fn draw_held(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
     if !hold {
         return Ok(out);
     }
-    let out = hold_ends(s, out).and_then(|out| hold_direction(s, out))?;
+    let out = hold_ends(s, out, p.bool_or("far", false)).and_then(|out| hold_direction(s, out))?;
     if let Ok(entity) = u32::try_from(entity) {
         crate::links::record(s, p.all(), id, entity, before);
     }
@@ -1711,7 +1728,7 @@ fn draw_held(s: &mut Session, p: &Params, e: SketchEntity) -> Result<Value> {
 /// Keeps the ends of the line or arc just drawn on the curves they touch, as Auto-constraining does, else on the body
 /// edge or corner there (the end then moves to the exact place). An end drawn onto another curve's point is joined
 /// there already.
-fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
+fn hold_ends(s: &mut Session, out: Value, far: bool) -> Result<Value> {
     use shapecraft_doc::{Element as El, constraints::points, sketch_ops::lies_on};
     let (Some(id), Some(entity)) = (out["sketch"].as_u64(), out["entity"].as_u64().and_then(|n| u32::try_from(n).ok())) else {
         return Ok(out);
@@ -1728,7 +1745,7 @@ fn hold_ends(s: &mut Session, out: Value) -> Result<Value> {
             (0..).zip(before).filter_map(|(k, e)| lies_on(std::slice::from_ref(e), usize::MAX, end).map(|on| on.with_entity(k))).collect();
         if touched.is_empty() {
             if !s.replaying
-                && let Some((link, to)) = crate::links::link_at(s, ItemId(id), a, end)
+                && let Some((link, to)) = crate::links::link_at(s, ItemId(id), a, end, far)
                 // The origin is a key point: along an edge the end stays on it.
                 && !(held && matches!(link, Constraint::Coincident { b: El::BodyEdge { .. }, .. }))
             {

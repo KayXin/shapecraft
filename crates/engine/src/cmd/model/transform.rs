@@ -1,6 +1,8 @@
 //! Moving and copying: move, rotate, scale, align, mirror and patterns, for bodies, construction planes and sketch
 //! curves.
 
+use std::collections::{HashMap, HashSet};
+
 use glam::{DAffine2, DVec2, DVec3};
 use serde_json::{Value, json};
 use shapecraft_doc::{Constraint, ItemId, Pick, SketchEntity, SketchPlane};
@@ -70,6 +72,8 @@ fn item_pick(s: &Session, id: ItemId) -> Pick {
         Pick::Plane { plane: id }
     } else if s.doc.image(id).is_some() {
         Pick::Image { image: id }
+    } else if s.doc.sketch(id).is_some() {
+        Pick::Sketch { sketch: id }
     } else {
         Pick::Body { body: id }
     }
@@ -356,6 +360,19 @@ pub(super) fn translate(s: &mut Session, p: &Params) -> Result<Value> {
     // Each round of copies, (original, copy), for the folders copied whole.
     let mut rounds: Vec<Vec<(ItemId, ItemId)>> = vec![Vec::new(); copies];
     for id in &ids {
+        // A whole sketch goes along with its plane.
+        if let Some(n) = s.doc.sketch(*id).map(|sk| sk.entities.len() as u32) {
+            let picked = s.selection.clone();
+            for k in 1..=copies {
+                let step = by * k as f64;
+                let v = lift_curves(s, (*id, (0..n).collect()), copy, |pl| SketchPlane { origin: pl.origin + step, ..pl })?;
+                if copy && let Some(c) = v["sketch"].as_u64().map(ItemId) {
+                    made.push(c);
+                }
+            }
+            s.selection = picked;
+            continue;
+        }
         if s.doc.body(*id).is_none() {
             for k in 1..=copies {
                 let step = by * k as f64;
@@ -965,9 +982,9 @@ fn pattern_faces(
         return Err(EngineError::BadParams(format!("body {} has no face {f}", body.0)));
     }
     let refused = || EngineError::NotAvailable("these faces can't be patterned on their own; pick the whole feature".into());
-    let feature = face_feature(s, &shape, &faces, true).map_err(|_| refused())?;
     let s_ref: &Session = s;
-    let combine = || -> Result<Shape> {
+    let combine = |faces: &[u32]| -> Result<Shape> {
+        let feature = face_feature(s_ref, &shape, faces, true)?;
         let copies = |piece: &Option<Shape>| -> Result<Vec<Shape>> {
             let Some(piece) = piece else { return Ok(Vec::new()) };
             let bb = s_ref.kernel.bounds(piece)?;
@@ -988,6 +1005,10 @@ fn pattern_faces(
         if made <= 1e-9 * original.abs().max(1.0) || s_ref.kernel.solids(&out)?.len() != 1 {
             return Err(refused());
         }
+        // Copies that all land where the body already is (or isn't) change nothing.
+        if !s_ref.replaying && n > 1 && (made - original).abs() <= 1e-9 * original.abs() {
+            return Err(refused());
+        }
         // Copies that keep facing one way don't follow the wall: unless each lands clear of the others and of the
         // body, what they make isn't the feature repeated.
         if uniform {
@@ -999,10 +1020,75 @@ fn pattern_faces(
         }
         Ok(out)
     };
-    let out = combine().map_err(|_| refused())?;
+    // A part of a boss or a pocket brings the rest of it along (kryptoniite); the step keeps that it did, so older ones
+    // stay as they were.
+    let whole = || {
+        let mesh = &s_ref.doc.body(body)?.mesh;
+        whole_features(mesh, &faces).iter().find_map(|more| combine(more).ok()).or_else(|| combine(&faces).ok())
+    };
+    let direct = if p.bool_or("whole", false) { None } else { combine(&faces).ok() };
+    let grown = direct.is_none() && (!s.replaying || p.bool_or("whole", false));
+    let out = if grown { whole() } else { direct }.ok_or_else(refused)?;
+    if grown && !s.replaying {
+        let mut logged = s.log_params.take().unwrap_or_else(|| p.all().clone());
+        logged["whole"] = json!(true);
+        s.log_params = Some(logged);
+    }
     set_body_shape(s, body, out)?;
     s.selection.clear();
     Ok(json!({ "body": body.0 }))
+}
+
+/// The features `faces` may be parts of, smaller first: the faces reached from them without crossing an inner corner
+/// (a boss stands on its body in one) or an outer one (a hole or a pocket opens in one). Never the whole body.
+fn whole_features(mesh: &shapecraft_kernel::Mesh, faces: &[u32]) -> Vec<Vec<u32>> {
+    let v = |list: &[[f32; 3]], i: u32| list.get(i as usize).map(|p| DVec3::from_array(p.map(f64::from)));
+    let mut tris: HashMap<u32, Vec<[u32; 3]>> = HashMap::new();
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        for i in tri {
+            tris.entry(*i).or_default().push(*tri);
+        }
+    }
+    // Which way each corner between two faces goes: out of the body (true), into it, or neither where they run on smoothly.
+    let mut corner: HashMap<[u32; 2], Option<bool>> = HashMap::new();
+    for (pair, points) in mesh.seams() {
+        let on: HashSet<u32> = points.iter().map(|p| p[1]).collect();
+        let (mut out, mut into, mut sharp) = (0, 0, false);
+        for [i, j] in &points {
+            let (Some(p), Some(up), Some(other)) = (v(&mesh.positions, *i), v(&mesh.normals, *i), v(&mesh.normals, *j)) else { continue };
+            sharp |= up.dot(other) <= f64::from(shapecraft_kernel::SMOOTH_COS);
+            // The second face's triangles along the line: which side of the first face they lie on.
+            for tri in tris.get(j).into_iter().flatten().filter(|t| t.iter().filter(|k| on.contains(k)).count() == 2) {
+                let Some(off) = tri.iter().find(|k| !on.contains(k)).and_then(|k| v(&mesh.positions, *k)) else { continue };
+                if (off - p).dot(up) < 0.0 { out += 1 } else { into += 1 }
+            }
+        }
+        if out + into > 0 {
+            corner.insert(pair, sharp.then_some(out > into));
+        }
+    }
+    let count = mesh.triangle_faces.iter().max().map_or(0, |f| *f as usize + 1);
+    let mut found: Vec<Vec<u32>> = [true, false]
+        .into_iter()
+        .map(|way| {
+            let mut all = faces.to_vec();
+            let mut next = 0;
+            while let Some(&f) = all.get(next) {
+                next += 1;
+                for ([a, b], out) in &corner {
+                    let other = if *a == f { *b } else { *a };
+                    if (*a == f || *b == f) && out.is_none_or(|out| out == way) && !all.contains(&other) {
+                        all.push(other);
+                    }
+                }
+            }
+            all.sort_unstable();
+            all
+        })
+        .filter(|all| all.len() > faces.len() && all.len() < count)
+        .collect();
+    found.sort_by_key(Vec::len);
+    found
 }
 
 /// How a pattern's copies end up (the Result badge): new bodies (None), or combined with the original. "merge": true

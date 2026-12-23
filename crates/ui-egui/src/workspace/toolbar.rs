@@ -127,6 +127,8 @@ pub enum UiAction {
     ToggleHistory,
     Search,
     ExitSketching,
+    /// Preferences ▸ Select button in the sketch column: puts the tool down and stays in the sketch.
+    SelectTool,
     DeselectAll,
     /// Edit ▸ Copy / Paste (⌘C / ⌘V) of bodies and construction planes.
     Copy,
@@ -1037,6 +1039,10 @@ pub fn group_full(
     let w = Tokens::tool_button();
     let extra = if split.is_some() { SPLIT_GAP } else { 0.0 };
     let container = Rect::from_min_size(top_left, vec2(w, group_height(defs.len()) + extra));
+    // A pen or finger just past a button (between two groups, or on the column's edge) does nothing: it isn't the view's.
+    if crate::tablet::touch_ui() || crate::tablet::pen_seen() {
+        ui.interact(container.expand2(vec2(4.0, GROUP_GAP)), ui.scope_id().with((id, "under")), Sense::click_and_drag());
+    }
     ui.painter().rect_filled(container, radius(Tokens::TOOL_RADIUS), Tokens::button());
     ui.painter().rect_stroke(container, radius(Tokens::TOOL_RADIUS), Stroke::new(1.0, Tokens::tool_border()), StrokeKind::Inside);
     // A thin line in the gap before `split` (the More button of a cut-down set, as observed).
