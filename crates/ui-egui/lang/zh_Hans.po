@@ -4195,6 +4195,10 @@ msgstr "带材质的网格，用于网页、游戏引擎和 AR 查看器。"
 msgid "Metal"
 msgstr "金属"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "金属度"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6351,6 +6355,18 @@ msgstr "缩放模式"
 msgid "Scale Sketch"
 msgstr "缩放草图"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "缩放 X"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "缩放 Y"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "缩放 Z"
+
 msgid "Scene"
 msgstr "场景"
 
@@ -7652,6 +7668,10 @@ msgstr "提出想法…"
 msgid "Sun Elevation"
 msgstr "太阳高度"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "阳光"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "抑制"
@@ -8537,6 +8557,10 @@ msgstr "均匀"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "统一方向"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "均匀缩放"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs

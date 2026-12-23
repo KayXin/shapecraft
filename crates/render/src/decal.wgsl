@@ -1,31 +1,18 @@
 // Decals (Visualization): a picture projected onto a body, drawn over the body's own triangles.
 
-struct Globals {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    viewport: vec4<f32>,
-    // xyz: towards the light; w: 1 when Section View is on
-    light: vec4<f32>,
-    section: vec4<f32>,
-    analysis: vec4<f32>,
-    // x: light intensity (Visualization)
-    visual: vec4<f32>,
-    // the light's colour (Visualization)
-    tone: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> g: Globals;
-
 struct Decal {
     // xyz centre, w opacity
     center: vec4<f32>,
     // the picture's right and up (unit) with half its width and height
     right: vec4<f32>,
     up: vec4<f32>,
-    // xyz out of the surface; w 1 = wrapped around an axis
+    // xyz out of the surface; w 1 = wrapped around an axis; 2 = a custom material, xyz how far the picture is stretched
+    // along its own three axes
     out: vec4<f32>,
-    // cylindrical: a point on the axis (which runs along `up`) and the radius
+    // cylindrical: a point on the axis (which runs along `up`) and the radius; a custom material's turns
     axis: vec4<f32>,
-    // x, y: cos and sin of the rotation; z: the only face it shows on (-1: any facing it); w: how far it reaches
+    // x, y: cos and sin of the rotation; z: the only face it shows on (-1: any facing it); w: how far it reaches.
+    // A custom material's: metal, gloss, how much it bends light, how much it glows.
     misc: vec4<f32>,
 };
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -87,19 +74,18 @@ fn fs_decal(v: DecalOut) -> @location(0) vec4<f32> {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || facing < 0.2 || reach > d.misc.w || !face_ok) {
         discard;
     }
-    if (g.light.w > 0.5 && dot(g.section.xyz, v.world) > g.section.w) {
+    if (cut_away(v.world)) {
         discard;
     }
     // Lit a little by the surface's light: printed pictures stay bright on the darker walls (s13-009).
-    let l = normalize(g.light.xyz);
-    let key = pow(max(dot(n, l), 0.0), 1.5);
-    let top = pow(l.z, 1.5);
-    let shade = mix(1.0, min((0.08 + 0.92 * key) / (0.08 + 0.92 * top), 1.0), 0.35);
-    return vec4<f32>(c.rgb * shade * g.visual.x * g.tone.rgb, c.a * d.center.w);
+    let shade = studio_shade(n);
+    let most = max(shade.x + shade.y, 1.0);
+    let light = mix(g.tone.rgb, (vec3<f32>(shade.x) + g.tone.rgb * shade.y) / most, 0.35);
+    return vec4<f32>(c.rgb * light * g.visual.x, c.a * d.center.w);
 }
 
 // A custom material: the picture tiled over the body, each face taking the two axes it faces least (box projection),
-// lit like a matte body.
+// lit as the body's own material would be.
 fn unturned(p: vec3<f32>) -> vec3<f32> {
     let c = cos(d.axis.xyz);
     let s = sin(d.axis.xyz);
@@ -109,11 +95,11 @@ fn unturned(p: vec3<f32>) -> vec3<f32> {
 }
 
 fn material(v: DecalOut, n: vec3<f32>) -> vec4<f32> {
-    if (g.light.w > 0.5 && dot(g.section.xyz, v.world) > g.section.w) {
+    if (cut_away(v.world)) {
         discard;
     }
     // The picture turns by the body's material turning the other way: the place and the normal it's looked up with.
-    let q = unturned(v.world - d.center.xyz);
+    let q = unturned(v.world - d.center.xyz) / max(d.out.xyz, vec3<f32>(1e-3));
     let a = abs(unturned(n));
     var st = vec2<f32>(q.x, q.y);
     if (a.x >= a.y && a.x >= a.z) {
@@ -123,9 +109,15 @@ fn material(v: DecalOut, n: vec3<f32>) -> vec4<f32> {
     }
     let uv = vec2<f32>(fract(st.x / d.right.w), fract(-st.y / d.up.w));
     let c = textureSampleLevel(tex, samp, uv, 0.0);
-    let l = normalize(g.light.xyz);
-    let key = pow(max(dot(n, l), 0.0), 1.5);
-    let top = pow(l.z, 1.5);
-    let shade = (0.08 + 0.92 * key) / (0.08 + 0.92 * top);
-    return vec4<f32>(c.rgb * shade * g.visual.x * g.tone.rgb, d.center.w);
+    if (g.visual.w < 0.5) {
+        let shade = studio_shade(n);
+        return vec4<f32>(c.rgb * (shade.x + shade.y), d.center.w);
+    }
+    var facing = n;
+    let to_eye = normalize(g.eye.xyz - v.world * g.eye.w);
+    if (dot(n, to_eye) < 0.0) {
+        facing = -n;
+    }
+    let lit = material_light(c.rgb, facing, to_eye, d.misc.x, d.misc.y, d.misc.z);
+    return vec4<f32>(mix(lit.color, c.rgb * 1.8, d.misc.w), d.center.w);
 }

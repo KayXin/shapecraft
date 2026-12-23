@@ -77,6 +77,17 @@ impl Camera {
         self.distance * (self.fov_y / 2.0).tan()
     }
 
+    /// Another field of view (radians), the eye moving in or out so what's around the target keeps its size on screen and only
+    /// the perspective changes.
+    pub fn set_fov(&mut self, fov_y: f64) {
+        if !fov_y.is_finite() || fov_y == self.fov_y {
+            return;
+        }
+        let half = self.half_height();
+        self.fov_y = fov_y.clamp(1f64.to_radians(), 150f64.to_radians());
+        self.distance = (half / (self.fov_y / 2.0).tan()).clamp(1e-3, 1e7);
+    }
+
     /// The field of view and eye distance actually used: blending towards orthographic narrows the view and
     /// backs the eye off (a dolly zoom), so the target plane keeps its size.
     fn effective(&self) -> (f64, f64) {
@@ -334,6 +345,29 @@ mod tests {
     use super::*;
 
     /// Zooming in over a surface nearer than the target slows down on it instead of flying through it.
+    /// Another field of view changes the perspective, not the size (#229).
+    #[test]
+    fn a_field_of_view_keeps_the_size() {
+        let size = DVec2::new(800.0, 600.0);
+        for ortho in [0.0, 1.0] {
+            let c = Camera { ortho, ..Camera::standard(StandardView::Default, DVec3::new(3.0, 4.0, 5.0), 90.0) };
+            let (right, _) = c.basis();
+            let at = |c: &Camera, p| c.project(p, size).map(|(s, _)| s).unwrap_or(DVec2::NAN);
+            let (mid, side, back) = (c.target, c.target + right * 10.0, c.target + right * 10.0 - c.back() * 40.0);
+            for fov in [15f64, 30.0, 60.0, 90.0] {
+                let mut other = c;
+                other.set_fov(fov.to_radians());
+                assert!(at(&other, mid).distance(at(&c, mid)) < 1e-6 && at(&other, side).distance(at(&c, side)) < 1e-6, "{fov}");
+                if ortho == 0.0 && fov != 30.0 {
+                    assert!(at(&other, back).distance(at(&c, back)) > 2.0, "{fov}: the perspective changes");
+                }
+            }
+        }
+        let mut c = Camera::default();
+        c.set_fov(f64::NAN);
+        assert_eq!(c, Camera::default());
+    }
+
     #[test]
     fn zooming_at_a_surface_never_passes_it() {
         let size = DVec2::new(800.0, 600.0);

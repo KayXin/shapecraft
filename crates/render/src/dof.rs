@@ -1,5 +1,5 @@
-//! Depth of field for Visualization: the bodies' distances drawn into a float texture, then the sharp view mixed with
-//! its blurred copy (the frosted-glass blur) by how far each pixel is from the focus.
+//! Depth of field for Visualization: the bodies' distances drawn into a float texture, then the sharp view blurred
+//! by how far each pixel is from the focus (dof.wgsl).
 
 use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT};
 
@@ -13,6 +13,8 @@ pub(crate) fn supported(adapter: &wgpu::Adapter) -> bool {
 pub(crate) struct Dof {
     /// Draws a body's distances (shader.wgsl's vs_mesh + fs_depth).
     pub depth_pipeline: wgpu::RenderPipeline,
+    gather: wgpu::RenderPipeline,
+    settle: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -27,6 +29,8 @@ pub(crate) struct Targets {
     pub sharp: wgpu::TextureView,
     pub distance: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    /// The out of focus view, half as wide and high: as gathered, and evened out.
+    blurred: [wgpu::TextureView; 2],
 }
 
 impl Dof {
@@ -106,27 +110,30 @@ impl Dof {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dof"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &dof_shader,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &dof_shader,
-                entry_point: Some("fs_dof"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: COLOR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |entry_point: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("dof"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &dof_shader,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &dof_shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: COLOR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (gather, settle, pipeline) = (make("fs_gather"), make("fs_settle"), make("fs_dof"));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("dof"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -141,13 +148,14 @@ impl Dof {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { depth_pipeline, pipeline, layout, sampler, params, target: None }
+        Self { depth_pipeline, gather, settle, pipeline, layout, sampler, params, target: None }
     }
 
     /// Makes the textures for a view of this size (again when it changes).
     pub fn ensure(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         if self.target.as_ref().is_none_or(|t| t.size != size) {
-            let tex = |label, format, usage| {
+            let half = (size.0.div_ceil(2).max(1), size.1.div_ceil(2).max(1));
+            let tex = |label, size: (u32, u32), format, usage| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
@@ -164,9 +172,10 @@ impl Dof {
             let both = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             self.target = Some(Targets {
                 size,
-                sharp: tex("dof sharp", COLOR_FORMAT, both),
-                distance: tex("dof distance", DISTANCE_FORMAT, both),
-                depth: tex("dof depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+                sharp: tex("dof sharp", size, COLOR_FORMAT, both),
+                distance: tex("dof distance", size, DISTANCE_FORMAT, both),
+                depth: tex("dof depth", size, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+                blurred: ["dof gathered", "dof blurred"].map(|label| tex(label, half, COLOR_FORMAT, both)),
             });
         }
     }
@@ -175,45 +184,49 @@ impl Dof {
         self.target.as_ref()
     }
 
-    /// Mixes the sharp view and `blurred` into `out`. `params`: focus distance, the distance differences are
-    /// measured against, strength.
+    /// Blurs the sharp view into `out`. `params`: focus distance, the distance differences are measured against, strength,
+    /// the widest blur's radius in pixels.
     pub fn composite(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        blurred: &wgpu::TextureView,
         out: &wgpu::TextureView,
         params: [f32; 4],
     ) {
         let Some(t) = &self.target else { return };
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("dof"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.sharp) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(blurred) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&t.distance) },
-                wgpu::BindGroupEntry { binding: 4, resource: self.params.as_entire_binding() },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("dof"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: out,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
+        let [gathered, even] = &t.blurred;
+        // The first pass has nothing blurred to read yet and is given the sharp view in its place.
+        let passes = [(&self.gather, &t.sharp, gathered), (&self.settle, gathered, even), (&self.pipeline, even, out)];
+        for (pipeline, blurred, view) in passes {
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("dof"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.sharp) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(blurred) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&t.distance) },
+                    wgpu::BindGroupEntry { binding: 4, resource: self.params.as_entire_binding() },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("dof"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }

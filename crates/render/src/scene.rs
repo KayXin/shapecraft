@@ -225,6 +225,10 @@ pub(crate) struct Built {
     pub dots: Vec<Dot>,
     /// (triangles, color, overlay)
     pub fills: Vec<([DVec3; 3], Rgba, bool)>,
+    /// The bodies' shadows on Visualization's floor, before the fills, and how much light is left in them (linear). They may
+    /// lie over one another.
+    pub shadows: Vec<[DVec3; 3]>,
+    pub shade: f32,
     /// Drawn before the lines, hiding what's behind.
     pub caps: Vec<([DVec3; 3], Rgba)>,
 }
@@ -565,8 +569,11 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
 
     let v = &scene.doc.visual;
     if scene.presentation && scene.shadow > 0.0 && v.ground != shapecraft_doc::Ground::Off && v.object_shadow {
-        cast_shadow(&mut out, scene);
-        contact_shadow(&mut out, scene);
+        // From below there's no floor to see them on.
+        if let Some(z) = floor(scene).filter(|z| above(camera, *z)) {
+            cast_shadow(&mut out, scene, z);
+            contact_shadow(&mut out, scene, z);
+        }
     }
 
     for tile in scene.plane_tiles {
@@ -961,6 +968,17 @@ fn floor(scene: &SceneInput) -> Option<f64> {
     }
 }
 
+fn above(camera: &Camera, z: f64) -> bool {
+    if camera.is_ortho() { camera.back().z > 0.0 } else { camera.eye().z > z }
+}
+
+/// Whether some of a body stands over the floor, and whether some of it lies under. With the XY plane as the floor, a
+/// table below it casts no shadow and what goes through it casts that of the part above.
+fn over_floor(mesh: &shapecraft_kernel::Mesh, z: f64) -> (bool, bool) {
+    let slack = 1e-4 * (1.0 + z.abs());
+    mesh.bounds().map_or((false, false), |(lo, hi)| (f64::from(hi[2]) > z + slack, f64::from(lo[2]) < z - slack))
+}
+
 /// How solid what's in front of the sketch plane is drawn when it's seen at an angle (measured: 80%, on screen values).
 const SKETCH_VEIL: f32 = 0.8;
 
@@ -990,31 +1008,32 @@ pub(crate) fn sketch_look(scene: &SceneInput, camera: &Camera) -> ([f32; 4], [f3
 }
 
 /// The bodies' shadow cast by the environment's light onto the floor (as observed it turns with Light Rotation and
-/// shortens as the sun climbs). Drawn in the backdrop's color darkened, opaque, so overlapping triangles don't add up.
-fn cast_shadow(out: &mut Built, scene: &SceneInput) {
-    let Some(z) = floor(scene) else { return };
+/// shortens as the sun climbs).
+fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64) {
     let l = scene.doc.visual.light_dir();
     if l.z < 1e-3 {
         return;
     }
-    let z = z - 1e-4 * (1.0 + z.abs());
     // A softer light leaves a lighter shadow.
     let soft = 1.0 - 0.65 * scene.doc.visual.light_softness as f32;
     let k = 1.0 - (scene.shadow * 0.9 * soft).clamp(0.0, 1.0);
-    let Rgba(r, g, b, _) = scene.backdrop;
-    let dark = |c: u8| (c as f32 * k) as u8;
-    // Over a panorama there's no one floor color: the shadow darkens what's behind it instead.
-    let color = if scene.doc.visual.panorama().is_some() {
-        Rgba(0, 0, 0, ((1.0 - k) * 0.75 * 255.0) as u8)
+    out.shade = if scene.doc.visual.panorama().is_some() {
+        1.0 - (1.0 - k) * 0.75
     } else {
-        Rgba(dark(r), dark(g), dark(b), 255)
+        // `k` of the floor's colour as it shows on screen.
+        let Rgba(r, g, b, _) = scene.backdrop;
+        let dark = |c: u8| (c as f32 * k) as u8;
+        let sum = |c: Rgba| c.linear()[..3].iter().sum::<f32>();
+        let lit = sum(scene.backdrop);
+        if lit > 0.0 { sum(Rgba(dark(r), dark(g), dark(b), 255)) / lit } else { k }
     };
-    let drop = |p: [f32; 3]| {
-        let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-        p - l * ((p.z - z) / l.z)
-    };
+    let drop = |p: DVec3| p - l * ((p.z - floor) / l.z);
     for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
         let m = &body.mesh;
+        let (over, under) = over_floor(m, floor);
+        if !over {
+            continue;
+        }
         for t in m.indices.as_chunks::<3>().0 {
             let (Some(a), Some(b), Some(c)) =
                 (m.positions.get(t[0] as usize), m.positions.get(t[1] as usize), m.positions.get(t[2] as usize))
@@ -1022,30 +1041,52 @@ fn cast_shadow(out: &mut Built, scene: &SceneInput) {
                 continue;
             };
             // Only the triangles that face the light: together they cover the shadow.
-            let (pa, pb, pc) = (DVec3::from(a.map(f64::from)), DVec3::from(b.map(f64::from)), DVec3::from(c.map(f64::from)));
-            if (pb - pa).cross(pc - pa).dot(l) <= 0.0 {
+            let tri = [*a, *b, *c].map(|p| DVec3::from(p.map(f64::from)));
+            if (tri[1] - tri[0]).cross(tri[2] - tri[0]).dot(l) <= 0.0 {
                 continue;
             }
-            out.fills.push(([drop(*a), drop(*b), drop(*c)], color, false));
+            if !under || tri.iter().all(|p| p.z >= floor) {
+                out.shadows.push(tri.map(drop));
+                continue;
+            }
+            // What's left of it above the floor: nothing, a triangle or a four-sided piece.
+            let mut kept: Vec<DVec3> = Vec::with_capacity(4);
+            for i in 0..3 {
+                let (p, q) = (tri[i], tri[(i + 1) % 3]);
+                if p.z >= floor {
+                    kept.push(p);
+                }
+                if (p.z >= floor) != (q.z >= floor) {
+                    kept.push(p.lerp(q, ((floor - p.z) / (q.z - p.z)).clamp(0.0, 1.0)));
+                }
+            }
+            for i in 2..kept.len() {
+                out.shadows.push([kept[0], kept[i - 1], kept[i]].map(drop));
+            }
         }
     }
 }
 
 /// A soft shadow on the floor under the visible bodies, rings fading out from the middle (Visualization).
-fn contact_shadow(out: &mut Built, scene: &SceneInput) {
+fn contact_shadow(out: &mut Built, scene: &SceneInput, z: f64) {
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
     for b in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
+        let (over, under) = over_floor(&b.mesh, z);
+        if !over {
+            continue;
+        }
         for p in &b.mesh.positions {
             let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-            min = min.min(p);
-            max = max.max(p);
+            if !under || p.z >= z {
+                min = min.min(p);
+                max = max.max(p);
+            }
         }
     }
     if !min.is_finite() {
         return;
     }
-    let z = floor(scene).unwrap_or(min.z);
     let c = DVec3::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0, z - (max - min).max_element() * 1e-3);
     let half = DVec2::new((max.x - min.x) / 2.0, (max.y - min.y) / 2.0);
     let spread = half.max_element() * 0.35 + 1e-6;

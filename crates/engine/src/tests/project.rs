@@ -288,6 +288,8 @@ fn decals_place_move_save_and_stay_out_of_history() {
         (2, 180.0, shapecraft_doc::Ground::Xy, Some([1.0, 0.5, 0.0]), 2.0)
     );
     s.execute("visual_settings", &json!({"light_temperature": 3000, "light_softness": 0.5})).unwrap();
+    s.execute("visual_settings", &json!({"sunlight": 1.5})).unwrap();
+    assert_eq!(s.doc.visual.sunlight, 1.5);
     assert_eq!((s.doc.visual.light_temperature, s.doc.visual.light_softness), (3000.0, 0.5));
     assert!(s.execute("visual_settings", &json!({"ground": "moon"})).is_err());
     s.execute("visual_settings", &json!({"focus": null})).unwrap();
@@ -381,6 +383,13 @@ fn custom_materials_from_a_picture() {
         )
         .is_err()
     );
+    // Another size along each axis goes with it, within bounds; the same all round isn't written at all.
+    let stretched = json!({"name": "walnut", "color": [1, 1, 1], "metal": 0.4, "gloss": 0, "texture": image, "stretch": [0.5, 1, 1000]});
+    s.execute("set_appearance", &json!({"items": [body], "appearance": stretched})).unwrap();
+    let look = s.doc.bodies[0].appearance.clone().unwrap();
+    assert_eq!((look.stretch, look.metal), ([0.5, 1.0, 20.0], 0.4));
+    let even = shapecraft_doc::Appearance { stretch: [1.0; 3], ..look.clone() };
+    assert!(!serde_json::to_string(&even).unwrap().contains("stretch"));
     s.execute("rename_decal_image", &json!({"image": image, "name": "Walnut Board"})).unwrap();
     // Saved and loaded with the flag and the picture.
     let proj = dir.join("proj");
@@ -388,6 +397,7 @@ fn custom_materials_from_a_picture() {
     let doc = shapecraft_doc::project::load(&*crate::tests::kernel(), &proj).unwrap();
     assert!(doc.decal_images[0].material && doc.decal_images[0].pixels.0 == 4);
     assert_eq!(doc.bodies[0].appearance.as_ref().and_then(|a| a.texture), Some(shapecraft_doc::ItemId(image)));
+    assert_eq!(doc.bodies[0].appearance.as_ref().map(|a| a.stretch), Some([0.5, 1.0, 20.0]));
     // Deleting the material puts its bodies back to grey.
     s.execute("delete_decal_image", &json!({"image": image})).unwrap();
     assert!(s.doc.bodies[0].appearance.is_none());

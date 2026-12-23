@@ -4195,6 +4195,10 @@ msgstr "Сетки с материалами для веба, игровых д�
 msgid "Metal"
 msgstr "Металл"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "Металличность"
+
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
 #: crates/ui-egui/src/workspace/actions.rs
@@ -6351,6 +6355,18 @@ msgstr "Режим масштаба"
 msgid "Scale Sketch"
 msgstr "Масштаб эскиза"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "Масштаб X"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Масштаб Y"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Масштаб Z"
+
 msgid "Scene"
 msgstr "Сцена"
 
@@ -7652,6 +7668,10 @@ msgstr "Предложить идею…"
 msgid "Sun Elevation"
 msgstr "Высота солнца"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "Солнечный свет"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "Подавить"
@@ -8537,6 +8557,10 @@ msgstr "Равномерно"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "Единая ориентация"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "Равномерный масштаб"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs
