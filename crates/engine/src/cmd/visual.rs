@@ -405,7 +405,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Pick the Visualization environment and set its light, ground, shadow, backdrop and depth of field",
-            params: r#"{"environment": n? (0–8 built in, 9… imported panoramas), "light_rotation": -180–180?, "sun_elevation": 5–90?, "light_intensity": 0.5–2?, "light_temperature": 2000–12000? (kelvin, 6500 is white), "light_softness": 0–1?, "ground": "model"|"xy"|"off"?, "object_shadow": bool?, "background": [r,g,b] (0–1, the environment's own)?, "aperture": 1.4–32?, "blur": 0.5–2?, "focus": [x,y,z]|null?}"#,
+            params: r#"{"environment": n? (0–8 built in, 9… imported panoramas), "light_rotation": -180–180?, "sun_elevation": 5–90?, "light_intensity": 0.1–5?, "sunlight": 0–3? (the sun on the bodies, not only their shadow), "light_temperature": 2000–12000? (kelvin, 6500 is white), "light_softness": 0–1?, "ground": "model"|"xy"|"off"?, "object_shadow": bool?, "background": [r,g,b] (0–1, the environment's own)?, "aperture": 1.4–32?, "blur": 0.5–2?, "focus": [x,y,z]|null?}"#,
             modifies: true,
             enabled: always,
             run: |s, p| {
@@ -421,6 +421,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     ("light_rotation", &mut v.light_rotation),
                     ("sun_elevation", &mut v.sun_elevation),
                     ("light_intensity", &mut v.light_intensity),
+                    ("sunlight", &mut v.sunlight),
                     ("light_temperature", &mut v.light_temperature),
                     ("light_softness", &mut v.light_softness),
                     ("aperture", &mut v.aperture),

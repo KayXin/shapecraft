@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use shapecraft_doc::{Decal, Document, Projection};
+use shapecraft_doc::{Appearance, Decal, Document, Projection};
 
 use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, SAMPLES};
 
@@ -23,6 +23,8 @@ struct Slot {
 
 pub(crate) struct Decals {
     pub pipeline: wgpu::RenderPipeline,
+    /// A see-through body's picture: its far side, then its near side.
+    pub layers: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     textures: HashMap<u64, Texture>,
@@ -33,7 +35,7 @@ impl Decals {
     pub fn new(device: &wgpu::Device, globals: &wgpu::BindGroupLayout, mesh: wgpu::VertexBufferLayout) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("decal shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("decal.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("studio.wgsl"), include_str!("decal.wgsl")).into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("decal"),
@@ -71,37 +73,40 @@ impl Decals {
             bind_group_layouts: &[Some(globals), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("decals"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_decal"),
-                compilation_options: Default::default(),
-                buffers: &[Some(mesh)],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_decal"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |cull_mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("decals"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_decal"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(mesh.clone())],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_decal"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (pipeline, layers) = (make(None), [make(Some(wgpu::Face::Front)), make(Some(wgpu::Face::Back))]);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("decal"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -110,7 +115,7 @@ impl Decals {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
-        Self { pipeline, layout, sampler, textures: HashMap::new(), slots: HashMap::new() }
+        Self { pipeline, layers, layout, sampler, textures: HashMap::new(), slots: HashMap::new() }
     }
 
     /// Makes textures for new pictures and writes every decal's frame. Returns (slot, body id) to draw: custom
@@ -133,7 +138,7 @@ impl Decals {
                 continue;
             }
             let Some(s) = self.slots.get(&slot) else { continue };
-            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&material_uniform(bounds, look.scale, look.rotate, img.aspect())));
+            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&material_uniform(bounds, look, img.aspect())));
             draws.push((slot, b.id.0));
         }
         for d in &doc.decals {
@@ -223,16 +228,17 @@ fn mesh_bounds(positions: &[[f32; 3]]) -> Option<(glam::Vec3, glam::Vec3)> {
 
 /// A custom material: the picture tiled by box projection (out.w = 2), one tile as wide as the body's largest
 /// extent times the scale, starting at the body's low corner.
-fn material_uniform((lo, hi): (glam::Vec3, glam::Vec3), scale: f32, rotate: [f32; 3], aspect: f64) -> [[f32; 4]; 6] {
-    let tile = ((hi - lo).max_element() * scale).max(1e-3);
+fn material_uniform((lo, hi): (glam::Vec3, glam::Vec3), look: &Appearance, aspect: f64) -> [[f32; 4]; 6] {
+    let tile = ((hi - lo).max_element() * look.scale).max(1e-3);
+    let [x, y, z] = look.stretch;
+    let turn = look.rotate.map(f32::to_radians);
     [
-        [lo.x, lo.y, lo.z, 1.0],
+        [lo.x, lo.y, lo.z, look.opacity.clamp(0.02, 1.0)],
         [0.0, 0.0, 0.0, tile],
         [0.0, 0.0, 0.0, tile / aspect.max(1e-3) as f32],
-        [0.0, 0.0, 1.0, 2.0],
-        // The picture's turn about each axis, radians.
-        [rotate[0].to_radians(), rotate[1].to_radians(), rotate[2].to_radians(), 0.0],
-        [1.0, 0.0, -1.0, f32::MAX],
+        [x, y, z, 2.0],
+        [turn[0], turn[1], turn[2], 0.0],
+        [look.metal, look.gloss, look.ior.max(1.0), look.emission],
     ]
 }
 

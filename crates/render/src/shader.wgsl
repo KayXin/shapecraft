@@ -1,54 +1,3 @@
-struct Globals {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    // width, height, 1/width, 1/height (pixels)
-    viewport: vec4<f32>,
-    // w: 1 when Section View is on
-    light: vec4<f32>,
-    // section plane normal (xyz) and offset (w); n·p > w is cut away
-    section: vec4<f32>,
-    // surface analysis: x mode (0 none, 1 zebra, 2 curvature, 3 print layers), y 1 = vertical stripes, z scale (layer mm)
-    analysis: vec4<f32>,
-    // x: light intensity (Visualization)
-    visual: vec4<f32>,
-    // rgb: the light's colour, w: how soft it is, 0..1 (Visualization)
-    tone: vec4<f32>,
-    // The camera's right, up and back directions; right.w / up.w: tan of half the field of view across / up,
-    // back.w: the backdrop's mip level
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_back: vec4<f32>,
-    // A custom environment (the user's panorama): x 1 when selected, y log2 of its width, z its highest mip level.
-    // w: how much thicker than usual lines are drawn (dashes grow with them)
-    envp: vec4<f32>,
-    // While sketching: the sketch plane's normal, on the viewer's side, and its offset
-    sketch: vec4<f32>,
-    // x: how solid what's in front of the sketch plane is drawn (0: not sketching); yzw: the background (sRGB)
-    sketch_look: vec4<f32>,
-    // x: how long a pixel is where the camera looks, in millimetres
-    measure: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> g: Globals;
-// The custom environment, prefiltered (envmap.rs): radiance with blurrier mip levels, and diffuse irradiance.
-@group(0) @binding(1) var env_radiance: texture_2d<f32>;
-@group(0) @binding(2) var env_irradiance: texture_2d<f32>;
-@group(0) @binding(3) var env_sampler: sampler;
-
-// Where a direction falls in the equirectangular panorama (as envmap.rs maps it), turned by Light Rotation.
-fn env_uv(d: vec3<f32>) -> vec2<f32> {
-    let phi = atan2(d.y, d.x) - g.visual.z;
-    let u = fract(0.75 - phi / 6.28318531);
-    let v = acos(clamp(d.z / max(length(d), 1e-6), -1.0, 1.0)) / 3.14159265;
-    return vec2<f32>(u, v);
-}
-
-// The panorama's light along a direction, blurred as a surface this rough would see it: lod is counted for a
-// 2048-wide map (0 sharp .. 9 a 4×2 blur), whatever size the panorama is.
-fn env_radiance_at(d: vec3<f32>, lod2048: f32) -> vec3<f32> {
-    let lod = clamp(lod2048 - (11.0 - g.envp.y), 0.0, g.envp.z);
-    return textureSampleLevel(env_radiance, env_sampler, env_uv(d), lod).rgb;
-}
-
 // ---- the panorama backdrop ----
 
 struct BackdropOut {
@@ -71,11 +20,7 @@ fn fs_backdrop(v: BackdropOut) -> @location(0) vec4<f32> {
     let d = -g.cam_back.xyz + g.cam_right.xyz * (v.ndc.x * g.cam_right.w) + g.cam_up.xyz * (v.ndc.y * g.cam_up.w);
     let lod = clamp(g.cam_back.w, 0.0, g.envp.z);
     let c = textureSampleLevel(env_radiance, env_sampler, env_uv(d), lod).rgb;
-    return vec4<f32>(c * g.visual.x * g.tone.rgb, 1.0);
-}
-
-fn cut_away(p: vec3<f32>) -> bool {
-    return g.light.w > 0.5 && dot(g.section.xyz, p) > g.section.w;
+    return vec4<f32>(c * g.visual.x, 1.0);
 }
 
 // ---- bodies ----
@@ -286,49 +231,9 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
     if (hovered) {
         base = base * 1.2;
     }
-    // Materials: diffuse that fades out for metals, a highlight that tightens with gloss, and a soft
-    // studio reflection (bright above, dark below) tinted by the color for metals.
-    let metal = b.material.x;
     let gloss = select(0.35, b.material.y, b.material.z > 0.5);
-    let l = normalize(g.light.xyz);
-    let h = normalize(l + to_eye);
-    // A softer light spreads its highlight, wraps further around the body and fades the edges of the soft boxes.
-    let soft = g.tone.w;
-    let spec = pow(max(dot(n, h), 0.0), mix(12.0, 220.0, gloss * gloss) * mix(1.0, 0.12, soft)) * mix(0.15, 1.2, gloss) * mix(1.0, 0.4, soft);
-    // Glass: what isn't reflected passes through (tinted), more of it head on than at a glance.
-    let passes = b.wash.z;
-    let bends = (b.material.z - 1.0) / (b.material.z + 1.0);
-    let r = reflect(-to_eye, n);
-    var env = mix(vec3<f32>(0.10, 0.10, 0.11), vec3<f32>(0.95, 0.95, 0.97), smoothstep(-0.3, 0.6, r.z));
-    if (g.visual.w > 0.5) {
-        // Visualization's studio: the floor reflects the backdrop's brightness, and two soft boxes high on either
-        // side turn with Light Rotation.
-        let floor = mix(0.06, 0.45, g.visual.y);
-        env = mix(vec3<f32>(floor, floor, floor * 1.02), vec3<f32>(0.95, 0.95, 0.97), smoothstep(-0.3, 0.6, r.z));
-        // Tall soft boxes stand around the model: they show as bright upright stripes wherever the reflection
-        // looks their way, from just below the horizon up.
-        let a = g.visual.z;
-        let flat = normalize(vec2<f32>(r.x, r.y) + vec2<f32>(1e-5, 0.0));
-        let tall = smoothstep(-0.75, -0.35, r.z) * (1.0 - smoothstep(0.55, 0.85, r.z));
-        let box1 = smoothstep(0.86 - 0.5 * soft, 0.96, dot(flat, vec2<f32>(cos(a + 0.8), sin(a + 0.8))));
-        let box2 = smoothstep(0.90 - 0.5 * soft, 0.98, dot(flat, vec2<f32>(cos(a + 3.6), sin(a + 3.6))));
-        env = env + vec3<f32>(1.3, 1.3, 1.3) * box1 * tall + vec3<f32>(0.6, 0.6, 0.6) * box2 * tall;
-    }
-    let f0 = mix(vec3<f32>(bends * bends), base, metal);
-    let fresnel = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * pow(1.0 - max(dot(n, to_eye), 0.0), 5.0) * gloss * 0.6;
-    if (g.envp.x > 0.5 && g.visual.w > 0.5) {
-        // The user's panorama lights the body: its irradiance for the diffuse part, and its reflection, sharp on
-        // glossy surfaces and blurred on rough ones (no separate sun highlight: the panorama's own sun is it).
-        let irr = textureSampleLevel(env_irradiance, env_sampler, env_uv(n), 0.0).rgb;
-        let refl = env_radiance_at(r, 1.0 + 8.0 * pow(1.0 - clamp(gloss, 0.0, 1.0), 0.7));
-        let diffuse_ibl = base * irr * (1.0 - 0.85 * metal);
-        let lit_ibl = diffuse_ibl + fresnel * refl * mix(0.3, 1.0, gloss) * (0.35 + 0.65 * metal);
-        return through_glass(mix(lit_ibl * g.visual.x * g.tone.rgb, base * 1.8, b.wash.w), fresnel, passes);
-    }
-    let wrapped = 0.55 + 0.45 * dot(n, l) / max(l.z, 0.1);
-    let diffuse = base * mix(shade, max(wrapped, 0.2), soft * 0.8) * (1.0 - 0.85 * metal);
-    let lit = diffuse + fresnel * (env * mix(0.15, 0.9, gloss) * (0.35 + 0.65 * metal)) + f0 * spec;
-    return through_glass(mix(lit * g.visual.x * g.tone.rgb, base * 1.8, b.wash.w), fresnel, passes);
+    let lit = material_light(base, n, to_eye, b.material.x, gloss, b.material.z);
+    return through_glass(mix(lit.color, base * 1.8, b.wash.w), lit.fresnel, b.wash.z);
 }
 
 // ---- screen-space lines ----
@@ -554,6 +459,14 @@ fn vs_fill(v: FillIn) -> ColorOut {
     return o;
 }
 
+// Shadows win over what lies on the floor by no more than the depth buffer needs: more would climb up the bodies' feet.
+@vertex
+fn vs_shadow(v: FillIn) -> ColorOut {
+    var o = vs_fill(v);
+    o.clip = g.view_proj * vec4<f32>(nudge(v.pos, 0.0001), 1.0);
+    return o;
+}
+
 // A section's cut faces lie just behind the lines round them.
 @vertex
 fn vs_cap(v: FillIn) -> ColorOut {
@@ -569,6 +482,12 @@ fn vs_cap(v: FillIn) -> ColorOut {
 @fragment
 fn fs_fill(v: ColorOut) -> @location(0) vec4<f32> {
     return v.color;
+}
+
+// A shadow already taken off the light leaves the picture's alpha whole again.
+@fragment
+fn fs_shaded(v: ColorOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 
 // ---- depth of field: each body pixel's distance from the eye (an orthographic view measures along the view) ----

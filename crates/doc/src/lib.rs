@@ -31,7 +31,8 @@ pub use facets::Facets;
 mod visual;
 pub use visual::{
     APERTURE, BLUR, BUILTIN_ENVIRONMENTS, DECAL_SCALE, Decal, DecalImage, Ground, HdrPixels, LIGHT_INTENSITY, LIGHT_ROTATION,
-    LIGHT_SOFTNESS, LIGHT_TEMPERATURE, MAX_PANORAMAS, PANORAMA_MAX, PANORAMA_WORK, Panorama, Projection, SUN_ELEVATION, VisualSettings,
+    LIGHT_SOFTNESS, LIGHT_TEMPERATURE, MAX_PANORAMAS, PANORAMA_MAX, PANORAMA_WORK, Panorama, Projection, SUN_ELEVATION, SUNLIGHT,
+    VisualSettings,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -89,6 +90,9 @@ pub struct Appearance {
     /// The picture's turn about X, Y and Z, degrees (custom materials).
     #[serde(default, skip_serializing_if = "is_still")]
     pub rotate: [f32; 3],
+    /// The picture's size along its own X, Y and Z, each times `scale` (custom materials).
+    #[serde(default = "even", skip_serializing_if = "is_even")]
+    pub stretch: [f32; 3],
 }
 
 impl Default for Appearance {
@@ -107,6 +111,7 @@ impl Default for Appearance {
             ior: glass(),
             emission: 0.0,
             rotate: [0.0; 3],
+            stretch: even(),
         }
     }
 }
@@ -131,6 +136,14 @@ fn is_still(v: &[f32; 3]) -> bool {
     *v == [0.0; 3]
 }
 
+fn even() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn is_even(v: &[f32; 3]) -> bool {
+    *v == even()
+}
+
 fn is_one(v: &f32) -> bool {
     *v == 1.0
 }
@@ -151,6 +164,7 @@ impl Appearance {
         self.ior = within(self.ior, 1.0, 3.0, glass());
         self.emission = within(self.emission, 0.0, 1.0, 0.0);
         self.rotate = self.rotate.map(|r| within(r, -360.0, 360.0, 0.0));
+        self.stretch = self.stretch.map(|s| within(s, 0.05, 20.0, 1.0));
         self.name.truncate(100);
         self.finish.truncate(100);
         Some(self)

@@ -177,8 +177,11 @@ pub struct VisualSettings {
     pub light_rotation: f64,
     /// Degrees above the floor, 5..90.
     pub sun_elevation: f64,
-    /// 0.5..2.
+    /// 0.1..5.
     pub light_intensity: f64,
+    /// How strong the sun shines on the bodies themselves, 0 (it only casts their shadow) to 3.
+    #[serde(skip_serializing_if = "no_sun")]
+    pub sunlight: f64,
     /// The light's colour in kelvin, 2000 (candle) to 12000 (blue sky); 6500 is white.
     pub light_temperature: f64,
     /// 0 (a small hard lamp) to 1 (an overcast sky).
@@ -203,6 +206,10 @@ pub struct VisualSettings {
     pub builtins: usize,
 }
 
+fn no_sun(v: &f64) -> bool {
+    *v == 0.0
+}
+
 fn legacy_builtins() -> usize {
     9
 }
@@ -214,6 +221,7 @@ impl Default for VisualSettings {
             light_rotation: 0.0,
             sun_elevation: 56.5,
             light_intensity: 1.0,
+            sunlight: 0.0,
             light_temperature: 6500.0,
             light_softness: 0.0,
             ground: Ground::Model,
@@ -230,7 +238,8 @@ impl Default for VisualSettings {
 
 pub const LIGHT_ROTATION: (f64, f64) = (-180.0, 180.0);
 pub const SUN_ELEVATION: (f64, f64) = (5.0, 90.0);
-pub const LIGHT_INTENSITY: (f64, f64) = (0.5, 2.0);
+pub const LIGHT_INTENSITY: (f64, f64) = (0.1, 5.0);
+pub const SUNLIGHT: (f64, f64) = (0.0, 3.0);
 pub const LIGHT_TEMPERATURE: (f64, f64) = (2000.0, 12000.0);
 pub const LIGHT_SOFTNESS: (f64, f64) = (0.0, 1.0);
 pub const APERTURE: (f64, f64) = (1.4, 32.0);
@@ -285,6 +294,7 @@ impl VisualSettings {
         self.light_rotation = fix(self.light_rotation, LIGHT_ROTATION, d.light_rotation);
         self.sun_elevation = fix(self.sun_elevation, SUN_ELEVATION, d.sun_elevation);
         self.light_intensity = fix(self.light_intensity, LIGHT_INTENSITY, d.light_intensity);
+        self.sunlight = fix(self.sunlight, SUNLIGHT, d.sunlight);
         self.light_temperature = fix(self.light_temperature, LIGHT_TEMPERATURE, d.light_temperature);
         self.light_softness = fix(self.light_softness, LIGHT_SOFTNESS, d.light_softness);
         self.aperture = fix(self.aperture, APERTURE, d.aperture);
@@ -507,5 +517,16 @@ mod tests {
         assert_eq!((odd.light_temperature, odd.light_softness), (12000.0, 0.0));
         let old: VisualSettings = serde_json::from_str("{}").unwrap();
         assert_eq!((old.light_temperature, old.light_softness), (6500.0, 0.0));
+    }
+
+    /// The sun shines on the bodies only when asked to, and a file without it is written as before.
+    #[test]
+    fn sunlight_is_off_until_asked_for() {
+        let v = VisualSettings::default();
+        assert_eq!(v.sunlight, 0.0);
+        assert!(!serde_json::to_string(&v).unwrap().contains("sunlight"));
+        let on: VisualSettings = serde_json::from_str(r#"{"sunlight": 99.0, "light_intensity": 4.0}"#).unwrap();
+        let on = on.sanitized();
+        assert_eq!((on.sunlight, on.light_intensity), (SUNLIGHT.1, 4.0));
     }
 }

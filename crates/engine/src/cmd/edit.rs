@@ -504,7 +504,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "Item/Appearance",
             shortcut: None,
             help: "Give bodies a look from the library (or your own color), or reset them to grey",
-            params: r#"{"items": [ids]?, "appearance": "Aluminum" | {"name", "color": [r,g,b] (0–1), "metal": 0–1, "gloss": 0–1 | "roughness": 0–1, "texture": id?, "scale": 0.05–20?, "rotate": [x,y,z] degrees?, "opacity": 0–1?, "transmission": 0–1?, "ior": 1–3?, "emission": 0–1?} | null, "custom": material picture id? (instead of appearance)}  (default: the selected bodies)"#,
+            params: r#"{"items": [ids]?, "appearance": "Aluminum" | {"name", "color": [r,g,b] (0–1), "metal": 0–1, "gloss": 0–1 | "roughness": 0–1, "texture": id?, "scale": 0.05–20?, "stretch": [x,y,z] 0.05–20?, "rotate": [x,y,z] degrees?, "opacity": 0–1?, "transmission": 0–1?, "ior": 1–3?, "emission": 0–1?} | null, "custom": material picture id? (instead of appearance)}  (default: the selected bodies)"#,
             modifies: true,
             enabled: |s| !s.doc.bodies.is_empty(),
             run: |s, p| {
@@ -867,6 +867,7 @@ fn roughness_to_gloss(v: &Value) -> Result<Value> {
                     | "roughness"
                     | "texture"
                     | "scale"
+                    | "stretch"
                     | "opacity"
                     | "transmission"
                     | "ior"
