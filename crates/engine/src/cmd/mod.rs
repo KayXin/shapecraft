@@ -61,6 +61,12 @@ pub fn registry() -> &'static [CommandSpec] {
     })
 }
 
+/// Whether the command is one of the sketching ones, which change sketches and never bodies.
+pub(crate) fn is_sketching(id: &str) -> bool {
+    static IDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| sketch::commands().iter().map(|c| c.id).collect()).contains(&id)
+}
+
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
     registry().iter().find(|c| c.id == id)
 }
