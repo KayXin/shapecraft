@@ -10,7 +10,7 @@ use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool, TurnField};
+use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, Target, ThreadTool, Tool, TurnField};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -25,6 +25,8 @@ pub struct CardUi {
     scrub: Option<(&'static str, f64, f32)>,
     /// The ⋯ menu is open.
     more: bool,
+    /// Where the menu of the ⋯ beside a profile row's Done is open.
+    clear_at: Option<egui::Pos2>,
     /// How far a long pop-up list (a thread's sizes) is scrolled, in rows.
     list_scroll: f32,
     /// How far the settings of a card taller than the window are scrolled, in points.
@@ -1262,14 +1264,16 @@ pub(in crate::workspace) fn settle_typed(ws: &mut Workspace) {
 
 /// Draws the card when there's one to show, and applies what was changed.
 pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
-    // Picking a step's profile, edges, bodies or picks again from its card takes over from the step's canvas tool.
-    if ws.tool.opened_step().is_some()
-        && (ws.profile_edit.is_some() || ws.cut_edit.is_some() || ws.edge_edit.is_some() || ws.pick_edit.is_some())
-    {
+    // Picking a step's edges, bodies or picks again from its card takes over from the step's canvas tool.
+    if ws.tool.opened_step().is_some() && (ws.cut_edit.is_some() || ws.edge_edit.is_some() || ws.pick_edit.is_some()) {
         ws.tool = Tool::Idle;
     }
-    // Picking a profile ends with its card.
-    if ws.profile_edit.as_ref().is_some_and(|(s, ..)| Some(*s) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
+    // Picking a profile ends with its card, or when the step is gone (undone); the step's own handles stay up meanwhile.
+    if ws.profile_edit.is_some_and(|(s, sketch)| {
+        Some(s) != ws.history.open
+            || step_profiles(ws, s).is_none_or(|(now, _)| now != sketch)
+            || !(matches!(ws.tool, Tool::Idle) || ws.tool.opened_step().is_some_and(|(i, _)| i == s))
+    }) {
         ws.profile_edit = None;
     }
     if ws.cut_edit.as_ref().is_some_and(|(s, _)| Some(*s) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
@@ -1376,6 +1380,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Why nothing comes of the picks, in a red bar over the settings.
     let error: Option<String> = match &source {
         Source::Feature(_) => ws.preview.as_ref().and_then(|p| p.error.clone()),
+        Source::Step(i) => step_error(ws, *i),
         _ => None,
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
@@ -1450,10 +1455,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.card.more = !ws.card.more;
             ws.popup_opened_at = ws.now;
         }
-        p.circle_stroke(more, 6.0, Stroke::new(1.2, link_blue()));
-        for dx in [-2.6, 0.0, 2.6] {
-            p.circle_filled(more + vec2(dx, 0.0), 0.9, link_blue());
-        }
+        more_dots(&p, more);
         p.hline(rect.x_range(), rect.top() + 37.0, Stroke::new(1.0, theme::c(0x4d4a4a)));
         if let Some(why) = &error {
             let r = Rect::from_min_size(pos2(rect.left() + 5.0, rect.top() + 42.0), vec2(rect.width() - 10.0, 38.0));
@@ -1575,8 +1577,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
                         ui.ctx().request_repaint();
                     }
+                    let mut done_left = rx;
                     if editable {
-                        p.text(
+                        let text = p.text(
                             pos2(rx, y + 18.0),
                             Align2::RIGHT_CENTER,
                             tr(if editing {
@@ -1589,6 +1592,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             theme::body(12.5),
                             link_blue(),
                         );
+                        done_left = text.left();
                     }
                     if editable && ui.interact(link, ui.scope_id().with(("profile-edit", n)), Sense::click()).clicked() {
                         match (&source, *label) {
@@ -1613,15 +1617,41 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             _ => pick_hint = Some("Click edges in the view to add or remove them"),
                         }
                     }
+                    // An Extrude's or Revolve's profiles, picked in the view while its dot beats.
+                    let profile_row = slot.is_none() && matches!((&source, *label), (Source::Step(_), "Profile"));
+                    if profile_row && editing {
+                        beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        if let Source::Step(i) = &source
+                            && !takes_one_profile(ws, *i)
+                        {
+                            let at = pos2(done_left - 12.0, y + 18.0);
+                            more_dots(&p, at);
+                            let hit = Rect::from_center_size(at, vec2(18.0, 20.0));
+                            if ui.interact(hit, ui.scope_id().with("profile-more"), Sense::click()).clicked() {
+                                ws.card.clear_at = if ws.card.clear_at.is_some() { None } else { Some(at + vec2(-8.0, 10.0)) };
+                                ws.popup_opened_at = ws.now;
+                            }
+                        }
+                    }
                     let count = match (cut_step, editing) {
                         _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.count()),
                         _ if slot.is_some() => *count,
                         _ if edge_editing => ws.edge_edit.as_ref().map_or(*count, |e| e.edges.len()),
                         (Some(_), true) => ws.cut_edit.as_ref().map_or(*count, |(_, l)| l.len()),
                         (Some(i), false) => cut_list(ws, i).map_or(*count, |l| l.len()),
-                        (None, true) => ws.profile_edit.as_ref().map_or(*count, |(_, _, r)| r.len()),
-                        (None, false) => *count,
+                        (None, _) => *count,
                     };
+                    if count == 0 && profile_row {
+                        p.text(
+                            pos2(lx, y + 48.0),
+                            Align2::LEFT_CENTER,
+                            tr("Select sketch profiles..."),
+                            theme::body(11.5),
+                            Tokens::text_dim(),
+                        );
+                        y += h;
+                        continue;
+                    }
                     if count == 0 && (slot.is_some() || matches!(source, Source::Feature(_) | Source::Tool(_) | Source::Options)) {
                         p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
                         y += h;
@@ -1629,7 +1659,8 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     }
                     // One chip for each pick while a few fit, else one for all of them. A fillet's edges and an extrude's
                     // profiles too, each with its own × (as observed).
-                    let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
+                    let own = profile_row
+                        || !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
                     // A circular pattern's bodies to work on, one chip each.
                     let targets =
                         !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
@@ -1637,6 +1668,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let picking = slot_editing
                         || extrude_picking
                         || center_picking
+                        || profile_row && editing
                         || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
@@ -1680,7 +1712,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                                 _ if rotate_axis.is_some() => rotate_off = Some(None),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
                                 _ if matches!(source, Source::Tool(_)) && *label == "To Object" => tool_to = Some(false),
-                                _ if own && which != usize::MAX => own_drop = Some((*label, which)),
+                                _ if own && (which != usize::MAX || *label == "Profile") => own_drop = Some((*label, which)),
                                 _ => {}
                             }
                         }
@@ -1937,6 +1969,23 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.card.more = false;
         }
     }
+    // The ⋯ beside a profile row's Done, while the picking lasts.
+    if let Some((step, _)) = ws.profile_edit
+        && let Some(at) = ws.card.clear_at
+    {
+        let (hit, rect) = super::popover::pull_down(ui, "step-card-clear", at, 90.0, &[("Clear All", None, false)]);
+        if hit.is_some() {
+            drop_profile(ws, step, usize::MAX);
+        }
+        if hit.is_some()
+            || ws.now - ws.popup_opened_at > 0.15
+                && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| !rect.contains(q)))
+        {
+            ws.card.clear_at = None;
+        }
+    } else {
+        ws.card.clear_at = None;
+    }
     if let Some((key, at)) = open_popup {
         ws.card.popup = if ws.card.popup == Some(key) { None } else { Some(key) };
         ws.popup_opened_at = ws.now;
@@ -2183,6 +2232,14 @@ fn beating_dot(ui: &Ui, p: &egui::Painter, at: egui::Pos2) {
     p.circle_filled(at, 5.5 + 2.0 * s, Tokens::accent().gamma_multiply(0.15 + 0.3 * s));
     p.circle_filled(at, 2.8, Tokens::accent());
     ui.ctx().request_repaint();
+}
+
+/// A ⋯ in its circle: it opens a menu.
+fn more_dots(p: &egui::Painter, at: egui::Pos2) {
+    p.circle_stroke(at, 6.0, Stroke::new(1.2, link_blue()));
+    for dx in [-2.6, 0.0, 2.6] {
+        p.circle_filled(at + vec2(dx, 0.0), 0.9, link_blue());
+    }
 }
 
 /// The dot of a pick row on a running card that clicks are not picking for.
@@ -2801,8 +2858,11 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 /// A failing step's "Fix…": a step built from sketch regions picks them again in the view (the ones still there
 /// stay picked; Done in its card applies), anything else says what to do.
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
-    ws.history.open = Some(step);
-    ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    // Already open: Cancel still goes back to how it was when it opened.
+    if ws.history.open != Some(step) || ws.history.open_depth.is_none_or(|(s, _)| s != step) {
+        ws.history.open = Some(step);
+        ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    }
     ws.card.hidden = false;
     ws.card.editing = None;
     ws.profile_edit = None;
@@ -3016,13 +3076,21 @@ fn step_tool(ws: &mut Workspace) {
     {
         t.thickness = th;
     }
+    // An opened Extrude whose first profile is another one now, or that has none, is put up again from the step.
+    if ws.working.is_none()
+        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), target: Target::Region { region, .. }, .. }) = ws.tool
+        && (ws.session.all_steps().get(i).is_some_and(|h| h.error.is_some())
+            || step_profiles(ws, i).is_some_and(|(_, regions)| regions.first() != Some(&region)))
+    {
+        ws.tool = Tool::Idle;
+        ws.card.step_tool_for = None;
+    }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
         return;
     };
     let busy = !matches!(ws.tool, Tool::Idle)
         || ws.edge_edit.is_some()
-        || ws.profile_edit.is_some()
         || ws.cut_edit.is_some()
         || ws.pick_edit.is_some()
         || ws.drawings.is_some()
@@ -3635,43 +3703,91 @@ fn drop_own(ws: &mut Workspace, source: &Source, label: &str, k: usize) {
             edges.remove(k);
             let _ = ws.run("edit_step", json!({ "step": i, "params": { "body": body, "edges": edges } }));
         }
-        (Source::Step(i), "Profile") => {
-            let all = ws.session.all_steps();
-            let Some(e) = all.get(*i).and_then(|h| h.entries.first()) else { return };
-            let Some(sketch) = e.params.get("sketch").cloned() else { return };
-            let mut regions: Vec<Value> = match e.params.get("regions").and_then(Value::as_array) {
-                Some(l) => l.clone(),
-                None => e.params.get("region").cloned().into_iter().collect(),
-            };
-            if regions.len() < 2 || k >= regions.len() {
-                return;
-            }
-            regions.remove(k);
-            let _ = ws.run("edit_step", json!({ "step": i, "params": { "sketch": sketch, "region": regions[0], "regions": regions } }));
-        }
+        (Source::Step(i), "Profile") => drop_profile(ws, *i, k),
         _ => {}
     }
 }
 
-fn profile_edit(ws: &mut Workspace, step: usize) {
-    if let Some((s, sketch, regions)) = ws.profile_edit.take() {
-        if s == step && !regions.is_empty() {
-            let _ =
-                ws.run("edit_step", json!({ "step": step, "params": { "sketch": sketch.0, "region": regions[0], "regions": regions } }));
+/// The sketch a step's profile is in and the regions picked from it. None when the profile is a face.
+pub(super) fn step_profiles(ws: &Workspace, step: usize) -> Option<(shapecraft_doc::ItemId, Vec<u32>)> {
+    let all = ws.session.all_steps();
+    let params = &all.get(step)?.entries.first()?.params;
+    let sketch = params.get("sketch").and_then(Value::as_u64).map(shapecraft_doc::ItemId)?;
+    let region = |v: &Value| v.as_u64().and_then(|r| u32::try_from(r).ok());
+    let regions = match params.get("regions").and_then(Value::as_array) {
+        Some(list) => list.iter().filter_map(region).collect(),
+        None => vec![params.get("region").and_then(region).unwrap_or(0)],
+    };
+    Some((sketch, regions))
+}
+
+/// Why a step left without a profile makes nothing, for the red bar on its card.
+fn step_error(ws: &Workspace, step: usize) -> Option<String> {
+    let all = ws.session.all_steps();
+    let h = all.get(step)?;
+    h.error.clone().filter(|_| history::profile_count(h) == Some(0))
+}
+
+/// A Revolve goes about its axis with one profile; an Extrude takes any number.
+fn takes_one_profile(ws: &Workspace, step: usize) -> bool {
+    ws.session.all_steps().get(step).is_some_and(|h| h.kind == "revolve")
+}
+
+/// Rebuilds the step on these regions of its sketch. An Extrude left with none stays, marked as failing.
+pub(super) fn set_profiles(ws: &mut Workspace, step: usize, regions: &[u32]) {
+    let params = if takes_one_profile(ws, step) {
+        let Some(region) = regions.first() else { return };
+        json!({ "region": region, "regions": null })
+    } else {
+        json!({ "region": regions.first(), "regions": regions })
+    };
+    let _ = ws.run("edit_step", json!({ "step": step, "params": params }));
+    ws.preview = None;
+}
+
+/// A click on a region while a step's profiles are picked: it joins them or is let go of (a Revolve's takes the
+/// place of the one it had).
+pub(super) fn toggle_profile(ws: &mut Workspace, region: u32) {
+    let Some((step, _)) = ws.profile_edit else { return };
+    let Some((_, mut regions)) = step_profiles(ws, step) else { return };
+    if takes_one_profile(ws, step) {
+        regions = vec![region];
+    } else if let Some(k) = regions.iter().position(|r| *r == region) {
+        regions.remove(k);
+    } else {
+        regions.push(region);
+    }
+    set_profiles(ws, step, &regions);
+}
+
+/// The × on a profile's chip (`usize::MAX`: on the one chip for all of them). While they're picked it lets go of what
+/// it counts. Otherwise one of several goes, and the × on all there is starts the picking.
+fn drop_profile(ws: &mut Workspace, step: usize, which: usize) {
+    let editing = ws.profile_edit.is_some_and(|(s, _)| s == step);
+    let one = takes_one_profile(ws, step);
+    match step_profiles(ws, step) {
+        Some((_, mut regions)) if !one && (editing || (regions.len() > 1 && which != usize::MAX)) => {
+            if which == usize::MAX {
+                regions.clear();
+            } else if which < regions.len() {
+                regions.remove(which);
+            }
+            set_profiles(ws, step, &regions);
         }
+        _ if !editing => profile_edit(ws, step),
+        _ => {}
+    }
+}
+
+/// Profile ▸ Edit... and its Done: clicks in the view pick the step's profiles, each applied at once.
+fn profile_edit(ws: &mut Workspace, step: usize) {
+    if ws.profile_edit.take().is_some() {
         return;
     }
-    let all = ws.session.all_steps();
-    let Some(e) = all.get(step).and_then(|h| h.entries.first()) else { return };
-    let Some(sketch) = e.params.get("sketch").and_then(Value::as_u64).map(shapecraft_doc::ItemId) else {
-        ws.toast("This step's profile is a face: pick it again by extruding the face");
-        return;
-    };
-    let regions: Vec<u32> = match e.params.get("regions").and_then(Value::as_array) {
-        Some(list) => list.iter().filter_map(|v| v.as_u64().map(|r| r as u32)).collect(),
-        None => vec![e.params.get("region").and_then(Value::as_u64).unwrap_or(0) as u32],
-    };
-    ws.profile_edit = Some((step, sketch, regions));
+    match step_profiles(ws, step) {
+        Some((sketch, _)) => ws.profile_edit = Some((step, sketch)),
+        None => ws.toast("This step's profile is a face: pick it again by extruding the face"),
+    }
 }
 
 #[cfg(test)]
@@ -3701,6 +3817,228 @@ mod cut_tests {
         assert!(!step_card_shown(&ws));
         ws.card.toggle_hidden();
         assert!(step_card_shown(&ws) && !ws.card.more && ws.card.popup.is_none());
+    }
+
+    /// Two 10 mm squares side by side in one sketch.
+    fn two_squares() -> (shapecraft_engine::Session, u64) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Profiles");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+        s.execute("rectangle", &json!({"corner": [20, 0], "opposite": [30, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        (s, sketch)
+    }
+
+    /// The first of two squares pulled up, its Extrude step open from History with its handles up.
+    fn two_profiles() -> (Workspace, usize) {
+        let (mut s, sketch) = two_squares();
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(has_handles(&ws, step));
+        (ws, step)
+    }
+
+    fn picked(ws: &Workspace, step: usize) -> Vec<u32> {
+        step_profiles(ws, step).unwrap().1
+    }
+
+    fn failed(ws: &Workspace, step: usize) -> bool {
+        ws.session.all_steps()[step].error.is_some()
+    }
+
+    fn has_handles(ws: &Workspace, step: usize) -> bool {
+        ws.tool.opened_step().is_some_and(|(i, _)| i == step)
+    }
+
+    #[test]
+    fn a_profiles_cross_while_editing_removes_it_at_once() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [1]);
+        drop_profile(&mut ws, step, 0);
+        assert!(picked(&ws, step).is_empty() && failed(&ws, step) && ws.session.doc.bodies.is_empty());
+        assert!(ws.profile_edit.is_some(), "still picking");
+        step_tool(&mut ws);
+        assert!(matches!(ws.tool, Tool::Idle), "no handles without a profile");
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        assert!(!failed(&ws, step) && has_handles(&ws, step));
+    }
+
+    #[test]
+    fn an_emptied_extrudes_card_says_why() {
+        let (mut ws, step) = two_profiles();
+        assert_eq!(step_error(&ws, step), None);
+        set_profiles(&mut ws, step, &[]);
+        assert!(step_error(&ws, step).unwrap().contains("Pick at least one sketch profile"));
+    }
+
+    #[test]
+    fn done_with_no_profile_keeps_the_step_empty() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        profile_edit(&mut ws, step);
+        assert!(ws.profile_edit.is_none());
+        assert!(picked(&ws, step).is_empty() && failed(&ws, step));
+    }
+
+    #[test]
+    fn the_only_profiles_cross_outside_edit_starts_editing() {
+        let (mut ws, step) = two_profiles();
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(ws.profile_edit.is_some());
+    }
+
+    #[test]
+    fn one_of_two_profiles_goes_by_its_cross_outside_edit() {
+        let (mut ws, step) = two_profiles();
+        set_profiles(&mut ws, step, &[0, 1]);
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [1]);
+        assert!(ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn a_shared_pills_cross_clears_only_while_editing() {
+        let (mut ws, step) = two_profiles();
+        set_profiles(&mut ws, step, &[0, 1]);
+        drop_profile(&mut ws, step, usize::MAX);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        assert!(ws.profile_edit.is_some());
+        drop_profile(&mut ws, step, usize::MAX);
+        assert!(picked(&ws, step).is_empty());
+    }
+
+    #[test]
+    fn escape_with_no_profile_puts_the_step_back() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(!failed(&ws, step) && ws.history.open.is_none() && ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn escape_while_editing_cancels_the_step() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(ws.history.open.is_none() && ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn undo_while_editing_brings_back_profile_and_handles() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        assert!(matches!(&ws.tool, Tool::Extrude(t) if matches!(t.target, Target::Region { region: 1, .. })), "{:?}", ws.tool);
+        ws.run("undo", json!({})).unwrap();
+        step_tool(&mut ws);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        assert!(matches!(&ws.tool, Tool::Extrude(t) if matches!(t.target, Target::Region { region: 0, .. })), "{:?}", ws.tool);
+    }
+
+    /// One frame of the whole window, so what ends with a card has ended.
+    fn frame(ws: &mut Workspace) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn return_while_editing_ends_the_picking_and_changes_nothing() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        let (depth, params) = (ws.session.undo_depth(), ws.session.all_steps()[step].entries[0].params.clone());
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.undo_depth(), depth, "no edit of its own");
+        assert_eq!(ws.session.all_steps()[step].entries[0].params, params);
+        assert!(ws.profile_edit.is_none(), "picking is done");
+        assert_eq!(ws.history.open, Some(step), "the card stays, as with the row's Done");
+    }
+
+    #[test]
+    fn return_while_editing_keeps_a_variable_distance() {
+        let (mut s, sketch) = two_squares();
+        s.execute("set_variable", &json!({"name": "h", "value": 10})).unwrap();
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": "h", "result": "new"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        profile_edit(&mut ws, step);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["distance"], json!("h"));
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn return_with_no_profile_left_ends_the_picking_without_search() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn undoing_the_step_itself_ends_the_picking() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_some());
+        ws.run("undo", json!({})).unwrap();
+        assert!(ws.session.all_steps().get(step).is_none());
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn escape_after_fix_on_the_open_step_puts_it_back() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        fix(&mut ws, step);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+    }
+
+    #[test]
+    fn a_revolve_steps_profile_is_replaced_not_removed() {
+        let (mut s, sketch) = two_squares();
+        s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": "v"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        drop_profile(&mut ws, step, 0);
+        let p = ws.session.all_steps()[step].entries[0].params.clone();
+        assert!(p["region"] == json!(1) && p.get("regions").is_none(), "{p}");
+        assert!(!failed(&ws, step) && ws.profile_edit.is_some());
     }
 
     /// #89: a fillet's Edge ▸ Edit... rolls the model back to before the fillet with its edge picked; another edge

@@ -300,8 +300,8 @@ pub struct Workspace {
     pub items_hover: Option<Pick>,
     /// Display Modes ▸ X-Ray ▸ Opacity.
     pub xray_opacity: f32,
-    /// A step card's Profile ▸ Edit...: the step, its sketch, and the regions picked so far (clicks toggle them).
-    pub profile_edit: Option<(usize, ItemId, Vec<u32>)>,
+    /// A step card's Profile ▸ Edit...: the step and its sketch (clicks toggle the regions the step has).
+    pub profile_edit: Option<(usize, ItemId)>,
     /// A step's Subtract From, Union With or Intersect With ▸ Edit...: the step and the bodies picked so far (clicks
     /// toggle them).
     pub cut_edit: Option<(usize, Vec<ItemId>)>,
