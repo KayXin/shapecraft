@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["third_party/*", "plugins"]
 
 [workspace.package]
-version = "0.14.27"
+version = "0.14.29"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.90"
@@ -25,6 +25,7 @@ shapecraft-shapr = { path = "crates/shapr" }
 shapecraft-dwg = { path = "crates/dwg" }
 shapecraft-update = { path = "crates/update" }
 shapecraft-report = { path = "crates/report" }
+shapecraft-spacemouse = { path = "crates/spacemouse" }
 shapecraft-plugin-host = { path = "crates/plugin-host" }
 glam = { version = "0.30", features = ["serde"] }
 arris = "=0.11.1"

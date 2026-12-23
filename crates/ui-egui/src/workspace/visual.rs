@@ -789,8 +789,8 @@ fn visual_slider(ws: &mut Workspace, ui: &mut Ui, s: Slider<&str>, key: &str) {
     }
 }
 
-/// An environment's settings (s13-019, s13-027): a preview of its light, Light Rotation, Sun Elevation and Light
-/// Intensity, the ground plane and object shadow, and for the moods the backdrop color. Then Done.
+/// An environment's settings (s13-019, s13-027): a preview of its light, Light Rotation, Sun Elevation, Light
+/// Intensity, Temperature and Softness, the ground plane and object shadow, and for the moods the backdrop color. Then Done.
 fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     let v = ws.session.doc.visual.clone();
     let env = v.environment.min(ENVIRONMENTS.len() - 1);
@@ -817,8 +817,11 @@ fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     p.add(egui::Shape::mesh(mesh));
     let sx = preview.left() + preview.width() * (0.5 + v.light_rotation as f32 / 360.0);
     let sy = horizon - (horizon - preview.top() - 10.0) * (v.sun_elevation as f32 / 90.0);
-    p.circle_filled(pos2(sx, sy), 11.0, Color32::from_white_alpha(70));
-    p.circle_filled(pos2(sx, sy), 7.0, Color32::WHITE);
+    let [r1, g1, b1] = v.light_tint();
+    let most = r1.max(g1).max(b1);
+    let sun: Color32 = egui::Rgba::from_rgb(r1 / most, g1 / most, b1 / most).into();
+    p.circle_filled(pos2(sx, sy), 11.0 + 6.0 * v.light_softness as f32, sun.gamma_multiply(0.27));
+    p.circle_filled(pos2(sx, sy), 7.0, sun);
     // A custom environment previews its own panorama, turned with Light Rotation.
     if let Some(pano) = v.panorama().cloned()
         && let Some(tex) = env_thumb(ws, ui.ctx(), &pano)
@@ -834,6 +837,14 @@ fn env_properties(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         ("Light Rotation", v.light_rotation, shapecraft_doc::LIGHT_ROTATION, format!("{:.0}°", v.light_rotation), "light_rotation"),
         ("Sun Elevation", v.sun_elevation, shapecraft_doc::SUN_ELEVATION, format!("{:.1}°", v.sun_elevation), "sun_elevation"),
         ("Light Intensity", v.light_intensity, shapecraft_doc::LIGHT_INTENSITY, format!("{:.1}", v.light_intensity), "light_intensity"),
+        (
+            "Light Temperature",
+            v.light_temperature,
+            shapecraft_doc::LIGHT_TEMPERATURE,
+            format!("{:.0} K", v.light_temperature),
+            "light_temperature",
+        ),
+        ("Light Softness", v.light_softness, shapecraft_doc::LIGHT_SOFTNESS, format!("{:.0}%", v.light_softness * 100.0), "light_softness"),
     ];
     for (label, value, range, text, key) in rows {
         visual_slider(ws, ui, Slider { left, top: y, width: w, label, value, range, log: false, text: &text, id: key }, key);

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use glam::{DAffine2, DVec2};
 
 use crate::constraints::{self, Constraint, Element, OffsetPair, OffsetSpot};
-use crate::sketch::{SketchEntity, circle_through};
+use crate::sketch::{SketchEntity, arc_points, bspline_points, circle_through, spline_points};
 use crate::sketch_curve::Curve;
 
 const EPS: f64 = 1e-9;
@@ -815,6 +815,67 @@ pub fn fit_polyline(points: &[DVec2]) -> Option<SketchEntity> {
     Some(SketchEntity::Spline { points: pts })
 }
 
+/// A curve flattened onto another sketch's plane, where `m` takes one plane's coordinates to the other's. Parallel planes
+/// keep the kind of curve. On tilted ones a circle becomes an ellipse and an arc a smooth curve; a plane square to the
+/// other sees every curve as a straight line. Empty when it would collapse to a point, and for letters seen tilted or
+/// from behind.
+pub fn flatten(e: &SketchEntity, m: DAffine2) -> Vec<SketchEntity> {
+    let det = m.matrix2.determinant();
+    if !m.is_finite() {
+        return Vec::new();
+    }
+    let parallel = det.abs() > 1.0 - 1e-12;
+    let straight = |a: DVec2, b: DVec2| fit_polyline(&[a, b]);
+    if let SketchEntity::Text { .. } = e {
+        return if parallel && det > 0.0 { transform(e, m) } else { Vec::new() };
+    }
+    if parallel {
+        let pts = e.outline();
+        let sound = pts.iter().any(|p| p.distance(pts[0]) > EPS);
+        return if sound { transform(e, m) } else { Vec::new() };
+    }
+    let mapped = |pts: Vec<DVec2>| pts.into_iter().map(|p| m.transform_point2(p)).collect::<Vec<_>>();
+    // Half-axes of the ellipse a circle or an ellipse becomes, the longer one with its direction.
+    let ellipse = |center: DVec2, rx: f64, ry: f64, angle: f64| {
+        let u = m.transform_vector2(DVec2::from_angle(angle) * rx);
+        let v = m.transform_vector2(DVec2::from_angle(angle).perp() * ry);
+        let (p, q, r) = (u.x * u.x + v.x * v.x, u.x * u.y + v.x * v.y, u.y * u.y + v.y * v.y);
+        let long = ((p + r) / 2.0 + ((p - r) / 2.0).hypot(q)).sqrt();
+        let short = if long > 0.0 { u.perp_dot(v).abs() / long } else { 0.0 };
+        (m.transform_point2(center), long, short, 0.5 * (2.0 * q).atan2(p - r))
+    };
+    let round = match *e {
+        SketchEntity::Circle { center, radius } => Some(ellipse(center, radius, radius, 0.0)),
+        SketchEntity::Ellipse { center, rx, ry, angle } => Some(ellipse(center, rx, ry, angle)),
+        _ => None,
+    };
+    if let Some((center, rx, ry, angle)) = round {
+        if ry > 1e-6 {
+            return vec![SketchEntity::Ellipse { center, rx, ry, angle }];
+        }
+        let d = DVec2::from_angle(angle) * rx;
+        return straight(center - d, center + d).into_iter().collect();
+    }
+    if det.abs() < 1e-7 {
+        let pts = match *e {
+            SketchEntity::Arc { a, mid, b } => arc_points(a, mid, b, 2000),
+            SketchEntity::ControlSpline { ref poles } => bspline_points(poles, 64),
+            _ => e.outline(),
+        };
+        return fit_polyline(&mapped(pts)).into_iter().collect();
+    }
+    match *e {
+        SketchEntity::Arc { a, mid, b } => fit_polyline(&mapped(arc_points(a, mid, b, 32))).into_iter().collect(),
+        // Through more points than it was drawn with: the curve through the flattened ones alone would bulge otherwise.
+        SketchEntity::Spline { ref points } => {
+            let per = (900 / points.len().max(1)).clamp(1, 16);
+            vec![SketchEntity::Spline { points: mapped(spline_points(points, per)) }]
+        }
+        SketchEntity::ControlSpline { ref poles } => vec![SketchEntity::ControlSpline { poles: mapped(poles.clone()) }],
+        _ => mapped(e.outline()).windows(2).filter_map(|w| straight(w[0], w[1])).collect(),
+    }
+}
+
 /// The curve moved by a rigid map (move, turn or mirror) in sketch coordinates. A rectangle that no longer
 /// lines up with the sketch axes comes back as its four sides.
 pub fn transform(e: &SketchEntity, m: DAffine2) -> Vec<SketchEntity> {
@@ -856,6 +917,89 @@ pub fn transform(e: &SketchEntity, m: DAffine2) -> Vec<SketchEntity> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
+
+    /// Seen from a plane turned by `degrees` around the u axis, 5 mm aside.
+    fn tilt(degrees: f64) -> DAffine2 {
+        DAffine2::from_cols(DVec2::X, DVec2::new(0.0, degrees.to_radians().cos()), DVec2::new(5.0, 0.0))
+    }
+
+    #[test]
+    fn flattening_keeps_curves_on_parallel_planes() {
+        let kinds = [
+            SketchEntity::Line { a: v(1.0, 2.0), b: v(3.0, 4.0) },
+            SketchEntity::Arc { a: v(1.0, 0.0), mid: v(0.0, 1.0), b: v(-1.0, 0.0) },
+            SketchEntity::Circle { center: v(2.0, 2.0), radius: 3.0 },
+            SketchEntity::Ellipse { center: v(0.0, 0.0), rx: 5.0, ry: 2.0, angle: 0.3 },
+            SketchEntity::Spline { points: vec![v(0.0, 0.0), v(3.0, 2.0), v(5.0, 0.0)] },
+            SketchEntity::ControlSpline { poles: vec![v(0.0, 0.0), v(3.0, 2.0), v(5.0, 0.0)] },
+            SketchEntity::Rectangle { min: v(0.0, 0.0), max: v(4.0, 2.0) },
+        ];
+        for e in kinds {
+            assert_eq!(flatten(&e, DAffine2::IDENTITY), [e]);
+        }
+        let mirrored = DAffine2::from_cols(-DVec2::X, DVec2::Y, DVec2::ZERO);
+        let arc = SketchEntity::Arc { a: v(1.0, 0.0), mid: v(0.0, 1.0), b: v(0.0, -1.0) };
+        assert_eq!(flatten(&arc, mirrored), [SketchEntity::Arc { a: v(-1.0, 0.0), mid: v(0.0, 1.0), b: v(0.0, -1.0) }]);
+        let text = SketchEntity::Text { origin: v(0.0, 0.0), text: "A".into(), size: 5.0, angle: 0.0, font: None };
+        assert_eq!(flatten(&text, DAffine2::IDENTITY).len(), 1);
+        assert!(flatten(&text, mirrored).is_empty() && flatten(&text, tilt(30.0)).is_empty());
+    }
+
+    #[test]
+    fn flattening_onto_a_tilted_plane() {
+        let m = tilt(60.0);
+        let circle = flatten(&SketchEntity::Circle { center: v(0.0, 4.0), radius: 10.0 }, m);
+        let [SketchEntity::Ellipse { center, rx, ry, angle }] = circle[..] else { panic!("{circle:?}") };
+        assert!(center.distance(v(5.0, 2.0)) < 1e-9 && (rx - 10.0).abs() < 1e-9 && (ry - 5.0).abs() < 1e-9 && angle.sin().abs() < 1e-9);
+        // An ellipse's outline lands on the flattened ellipse.
+        let e = SketchEntity::Ellipse { center: v(1.0, 2.0), rx: 6.0, ry: 2.0, angle: 0.7 };
+        let flat = flatten(&e, m);
+        let [SketchEntity::Ellipse { center, rx, ry, angle }] = flat[..] else { panic!("{flat:?}") };
+        for p in e.outline() {
+            let q = DVec2::from_angle(-angle).rotate(m.transform_point2(p) - center);
+            assert!(((q.x / rx).powi(2) + (q.y / ry).powi(2) - 1.0).abs() < 1e-9);
+        }
+        // Arcs and curves through points: along the flattened original to a few thousandths.
+        for e in [
+            SketchEntity::Arc { a: v(10.0, 0.0), mid: v(0.0, 10.0), b: v(-10.0, 0.0) },
+            SketchEntity::Spline { points: vec![v(0.0, 0.0), v(3.0, 9.0), v(12.0, -4.0), v(20.0, 0.0)] },
+            SketchEntity::ControlSpline { poles: vec![v(0.0, 0.0), v(3.0, 9.0), v(12.0, -4.0), v(20.0, 0.0)] },
+        ] {
+            let made = flatten(&e, m);
+            assert_eq!(made.len(), 1);
+            let near = made[0].outline();
+            for p in e.outline() {
+                let p = m.transform_point2(p);
+                let off = near
+                    .windows(2)
+                    .map(|w| {
+                        let d = w[1] - w[0];
+                        let t = ((p - w[0]).dot(d) / d.length_squared().max(1e-300)).clamp(0.0, 1.0);
+                        p.distance(w[0] + d * t)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(off < 0.01, "{e:?}: {off}");
+            }
+        }
+        assert_eq!(flatten(&SketchEntity::Rectangle { min: v(0.0, 0.0), max: v(4.0, 2.0) }, m).len(), 4);
+    }
+
+    #[test]
+    fn flattening_seen_end_on() {
+        let m = tilt(90.0);
+        assert!(flatten(&SketchEntity::Line { a: v(1.0, 0.0), b: v(1.0, 8.0) }, m).is_empty(), "a line end-on is no curve");
+        for (e, a, b) in [
+            (SketchEntity::Line { a: v(0.0, 0.0), b: v(3.0, 8.0) }, 5.0, 8.0),
+            (SketchEntity::Circle { center: v(0.0, 4.0), radius: 10.0 }, -5.0, 15.0),
+            (SketchEntity::Arc { a: v(0.0, 10.0), mid: v(10.0, 0.0), b: v(0.0, -10.0) }, 5.0, 15.0),
+            (SketchEntity::Rectangle { min: v(0.0, 0.0), max: v(4.0, 2.0) }, 5.0, 9.0),
+        ] {
+            let made = flatten(&e, m);
+            let [SketchEntity::Line { a: p, b: q }] = made[..] else { panic!("{made:?}") };
+            assert!((p.x.min(q.x) - a).abs() < 1e-4 && (p.x.max(q.x) - b).abs() < 1e-4 && p.y.abs() < 1e-9 && q.y.abs() < 1e-9);
+        }
+        assert!(flatten(&SketchEntity::Line { a: v(0.0, 0.0), b: v(f64::NAN, 8.0) }, m).is_empty());
+    }
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)

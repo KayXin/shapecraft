@@ -37,10 +37,11 @@ sudo dnf install shapecraft</pre>
 sudo zypper install shapecraft</pre>
 
 <h2>Arch, CachyOS, EndeavourOS, Manjaro</h2>
-<pre>yay -S shapecraft-bin</pre>
-
-<h2>Snap</h2>
-<pre>sudo snap install shapecraft --beta</pre>
+<pre>curl -fsSLO @BASE@/shapecraft.asc
+sudo pacman-key --add shapecraft.asc
+sudo pacman-key --lsign-key 736CADF40E714D74D9A0088E7CA2D397402FE627
+printf '\n[shapecraft]\nServer = @BASE@/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu shapecraft-bin</pre>
 
 <p style="margin-top:34px">Signing key: <a href="@BASE@/shapecraft.asc">shapecraft.asc</a>.
 Source and issues: <a href="https://github.com/jackharvest/shapecraft">github.com/jackharvest/shapecraft</a>.</p>

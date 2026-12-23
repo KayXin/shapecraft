@@ -982,7 +982,9 @@ fn cast_shadow(out: &mut Built, scene: &SceneInput) {
         return;
     }
     let z = z - 1e-4 * (1.0 + z.abs());
-    let k = 1.0 - (scene.shadow * 0.9).clamp(0.0, 1.0);
+    // A softer light leaves a lighter shadow.
+    let soft = 1.0 - 0.65 * scene.doc.visual.light_softness as f32;
+    let k = 1.0 - (scene.shadow * 0.9 * soft).clamp(0.0, 1.0);
     let Rgba(r, g, b, _) = scene.backdrop;
     let dark = |c: u8| (c as f32 * k) as u8;
     // Over a panorama there's no one floor color: the shadow darkens what's behind it instead.

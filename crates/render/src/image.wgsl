@@ -9,6 +9,7 @@ struct Globals {
     section: vec4<f32>,
     analysis: vec4<f32>,
     visual: vec4<f32>,
+    tone: vec4<f32>,
     cam_right: vec4<f32>,
     cam_up: vec4<f32>,
     cam_back: vec4<f32>,

@@ -18,7 +18,7 @@ const MAX_MANAGER_NAME: usize = 64;
 pub(crate) const MSI_MARKER: &str = "installed-by-msi.txt";
 /// At the top of a copy installed from the .deb or .rpm (/opt/shapecraft), which the package manager owns.
 pub(crate) const PACKAGE_MARKER: &str = "installed-by-package.txt";
-/// At the top of a copy installed by the AUR package (packaging/aur/PKGBUILD): pacman updates it.
+/// At the top of a copy installed by the pacman package (packaging/aur/PKGBUILD.in): pacman updates it.
 const PACMAN_MARKER: &str = "installed-by-pacman.txt";
 /// Where `packaging/linux/repo.md`'s one-liners put ShapeCraft's package source: apt, dnf and zypper then update it.
 const REPO_SOURCES: [&str; 3] =
@@ -189,7 +189,7 @@ fn package(p: &Probe, root: &Path) -> Install {
     // it an .rpm copy: pacman owns it.
     if !deb && any(&["/var/lib/pacman/local"]) {
         return Install::Elsewhere(
-            "pacman installed this copy: update it with the AUR package shapecraft-bin, or use the AppImage.".into(),
+            "pacman installed this copy: update it from ShapeCraft's pacman repository, or use the AppImage.".into(),
         );
     }
     let rpm = any(&["/usr/bin/rpm", "/bin/rpm"]);

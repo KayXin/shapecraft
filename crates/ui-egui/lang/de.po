@@ -112,6 +112,10 @@ msgstr "1 Bild"
 msgid "1 item"
 msgstr "1 Element"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 Linie"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 offenes Ende"
@@ -954,6 +958,10 @@ msgstr "Kamera"
 msgid "Camera Properties"
 msgstr "Kameraeigenschaften"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "Nicht lesbar"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "Gerade nicht erreichbar. ShapeCraft versucht es alle 10 Minuten wieder."
@@ -1296,13 +1304,21 @@ msgstr "Klick einen Bogen an"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "Klick ein Kurvenstück zwischen zwei Kreuzungen an, um es wegzuschneiden."
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "Klick Körper, Flächen oder Kanten an, die um die Achse gedreht werden sollen"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "Klick Körper, Flächen oder Kanten zum Drehen an, oder die Achse"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "Klick Körper, Flächen, Ebenen oder Skizzen an, um die Auswahl zu ändern"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "Klick Körperkanten oder -flächen an, um sie in die Skizze zu kopieren"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "Klick Körperkanten, -flächen oder Kurven einer anderen Skizze an, um sie in die Skizze zu kopieren"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -1722,6 +1738,58 @@ msgstr "„{}“ konnte nicht geöffnet werden: Die Körperdatei ist nicht lesba
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "„{}“ konnte nicht geöffnet werden: {}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "Gerät"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "Verschieben umkehren"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "Drehung umkehren"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "Zoom umkehren"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "Sie ist angeschlossen, aber Windows lässt ShapeCraft sie nicht lesen. Steck sie ab und wieder an."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "Sie ist angeschlossen, aber macOS lässt ShapeCraft sie nicht lesen. Erlaube es unter Systemeinstellungen ▸ Datenschutz & Sicherheit ▸ Eingabeüberwachung."
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "Sie ist angeschlossen, aber dieses Konto darf sie nicht lesen. Die einmalige Lösung steht in docs/3d-mouse.md auf der GitHub-Seite von ShapeCraft."
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "Horizont waagerecht halten"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "Lichtweichheit"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "Lichttemperatur"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "Keine SpaceMouse gefunden"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "Gesicherte Ansichten abspielen"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "Sichere zuerst mindestens zwei Ansichten"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7470,6 +7538,10 @@ msgstr "Schritte zum Nachstellen (freiwillig)"
 msgid "Stone & Ceramic"
 msgstr "Stein & Keramik"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "Stopp"
+
 msgid "Stop at the biggest size that fits"
 msgstr "Bei der größten passenden Größe anhalten"
 
@@ -8106,6 +8178,10 @@ msgid "To Object"
 msgstr "Zu Objekt"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "Zu drehen"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"
 msgstr "Zu teilen"
 
@@ -8279,6 +8355,10 @@ msgstr "Zum Drucken gedreht"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "Ausgeschaltet. Schalte es ein, um seine Einstellungen zu ändern."
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "Drehteller"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"

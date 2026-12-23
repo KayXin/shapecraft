@@ -31,7 +31,7 @@ pub use facets::Facets;
 mod visual;
 pub use visual::{
     APERTURE, BLUR, BUILTIN_ENVIRONMENTS, DECAL_SCALE, Decal, DecalImage, Ground, HdrPixels, LIGHT_INTENSITY, LIGHT_ROTATION,
-    MAX_PANORAMAS, PANORAMA_MAX, PANORAMA_WORK, Panorama, Projection, SUN_ELEVATION, VisualSettings,
+    LIGHT_SOFTNESS, LIGHT_TEMPERATURE, MAX_PANORAMAS, PANORAMA_MAX, PANORAMA_WORK, Panorama, Projection, SUN_ELEVATION, VisualSettings,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

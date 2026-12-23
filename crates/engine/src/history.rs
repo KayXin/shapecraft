@@ -184,6 +184,14 @@ pub fn feature(command: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.command == command)
 }
 
+/// The most mesh indices a body may have for what a step took from it to be worked out while History is hovered.
+const MAX_SUBTRACTED: usize = 600_000;
+
+/// Whether a `rotate` call comes from the Rotate Around Axis tool (it sends `"tool": "axis"`; the command ignores it).
+pub fn by_axis_tool(params: &Value) -> bool {
+    params.get("tool").and_then(Value::as_str) == Some("axis")
+}
+
 /// A feature step's current value for a field.
 pub fn value(step: &HistoryStep, field: &Field, vars: &[shapecraft_doc::Variable]) -> f64 {
     match step.entries.first().and_then(|e| e.params.get(field.key)) {
@@ -293,16 +301,20 @@ impl Session {
             Some("cylinder") => "Cylinder",
             _ => "Box",
         });
-        let name = shape_name.unwrap_or_else(|| feat.map_or(label, |f| f.name));
+        // A turn made with the Rotate Around Axis tool is named and counted apart from other turns.
+        let axis_turn = id == "rotate" && by_axis_tool(params);
+        let base = shape_name.unwrap_or_else(|| feat.map_or(label, |f| f.name));
+        let name = if axis_turn { "Rotate Around Axis" } else { base };
         let n = self
             .doc
             .history
             .iter()
             .filter(|h| {
                 !h.quiet
+                    && (id != "rotate" || h.kind != "rotate" || h.entries.first().is_some_and(|e| by_axis_tool(&e.params)) == axis_turn)
                     && match shape_name {
                         Some(sn) => h.kind == id && h.label.starts_with(sn),
-                        None => feature(&h.kind).map_or(h.kind == id, |f| f.name == name),
+                        None => feature(&h.kind).map_or(h.kind == id, |f| f.name == base),
                     }
             })
             .count()
@@ -626,7 +638,8 @@ impl Session {
     }
 
     /// Edits a sketch step in the past: the model goes back to just after that step and the sketch opens; the
-    /// steps after it come back when the sketch is left.
+    /// steps after it come back when the sketch is left. Refused, with nothing changed, when that step or one before it
+    /// no longer works.
     pub(crate) fn edit_sketch_step(&mut self, index: usize) -> Result<ItemId> {
         if self.editing_past() {
             return Err(EngineError::NotAvailable("finish editing the other sketch first".into()));
@@ -654,6 +667,15 @@ impl Session {
             // Names aren't modeling steps: a rename made after the sketch still holds while it's open (#110).
             let names = self.doc.item_names();
             self.replay(steps[..=index].to_vec())?;
+            let broken = steps
+                .iter()
+                .zip(&self.doc.history)
+                .find_map(|(was, now)| now.error.as_ref().filter(|_| was.error.is_none()).map(|why| (&now.label, why)));
+            if let Some((label, why)) = broken {
+                let refused = EngineError::NotAvailable(format!("{label} can't be rebuilt: {why}"));
+                self.replayed = kept;
+                return Err(refused);
+            }
             // (A project just opened has none: then the ones just made stay.)
             if self.replayed.len() <= kept.len() {
                 self.replayed = kept;
@@ -1221,6 +1243,9 @@ impl Session {
     fn aim(&mut self, e: &mut LogEntry) {
         self.lost_links = crate::refs::remap(self, e);
         self.looped_links = crate::refs::looped(&e.refs);
+        if e.command == "project" {
+            crate::cmd::follow_projected(self, e);
+        }
     }
 
     /// The bodies as they are at the open sketch's own step: while it's edited in the past, `doc.bodies` are the ones
@@ -1355,6 +1380,36 @@ impl Session {
         Some(before.bodies.iter().filter(|b| !same(b)).map(|b| b.mesh.clone()).collect())
     }
 
+    /// What the Rotate Around Axis step at `index` turned, where it was before: a body turned whole as it stood, and of
+    /// a body with turned faces or edges only what moved away. `None` for any other step, when the models kept don't
+    /// fit the history, or when a body is too big to work out quickly.
+    pub fn step_turned_from(&self, index: usize) -> Option<Vec<std::sync::Arc<shapecraft_kernel::Mesh>>> {
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let e = self.doc.history[index].entries.iter().find(|e| e.command == "rotate" && by_axis_tool(&e.params))?;
+        let given = |k: &str| e.params.get(k).filter(|v| !v.is_null());
+        // (With nothing named, the selection turned.)
+        let whole: Vec<ItemId> = match given("items").and_then(Value::as_array) {
+            Some(items) => items.iter().filter_map(Value::as_u64).map(ItemId).collect(),
+            None if given("faces").or(given("edges")).is_some() => Vec::new(),
+            None => e.selection.iter().filter_map(|p| if let Pick::Body { body } = p { Some(*body) } else { None }).collect(),
+        };
+        let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
+        let mut out = Vec::new();
+        for b in &before.bodies {
+            let Some(a) = after.body(b.id).filter(|a| !std::sync::Arc::ptr_eq(&a.mesh, &b.mesh)) else { continue };
+            if whole.contains(&b.id) {
+                out.push(b.mesh.clone());
+            } else if b.mesh.indices.len() > MAX_SUBTRACTED {
+                return None;
+            } else {
+                out.extend(self.left_over(&b.shape, &a.shape));
+            }
+        }
+        Some(out)
+    }
+
     /// The models kept for the steps up to `index` are those of the history as it is now.
     fn kept_fit(&self, index: usize) -> bool {
         let steps = &self.doc.history;
@@ -1389,18 +1444,24 @@ impl Session {
             if std::sync::Arc::ptr_eq(&a.mesh, &b.mesh) {
                 continue;
             }
-            if b.mesh.indices.len() > 600_000 {
+            if b.mesh.indices.len() > MAX_SUBTRACTED {
                 return None;
             }
             let (from, take) = if added { (&a.shape, &b.shape) } else { (&b.shape, &a.shape) };
-            let Ok(gone) = self.kernel.boolean(shapecraft_kernel::BoolOp::Subtract, from, take) else { continue };
-            if let Ok(m) = self.kernel.tessellate(&gone, shapecraft_doc::project::deflection())
-                && !m.indices.is_empty()
-            {
-                out.push(std::sync::Arc::new(m));
-            }
+            out.extend(self.left_over(from, take));
         }
         Some(out)
+    }
+
+    /// What is left of `from` once `take` is cut out of it, meshed; `None` when nothing is, or it can't be worked out.
+    fn left_over(
+        &self,
+        from: &shapecraft_kernel::Shape,
+        take: &shapecraft_kernel::Shape,
+    ) -> Option<std::sync::Arc<shapecraft_kernel::Mesh>> {
+        let left = self.kernel.boolean(shapecraft_kernel::BoolOp::Subtract, from, take).ok()?;
+        let m = self.kernel.tessellate(&left, shapecraft_doc::project::deflection()).ok()?;
+        (!m.indices.is_empty()).then(|| std::sync::Arc::new(m))
     }
 
     /// [`Session::related_steps`] from what [`Session::step_touches`] found for this history.

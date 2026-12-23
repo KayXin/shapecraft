@@ -48,12 +48,21 @@ impl Workspace {
                     if drawing && !matches!(self.tool, Tool::Line { .. }) && self.tool.without_pending().is_some() {
                         return;
                     }
-                    if !drawing || self.tool.without_pending().is_some() {
+                    // A turn's step whose picks are being edited stays up and follows what is taken back.
+                    let editing = self.edited_before().is_some();
+                    if (!drawing && !editing) || self.tool.without_pending().is_some() {
                         self.tool = Tool::Idle;
                     }
                     self.numeric = None;
                 }
                 let _ = self.run(id, json!({}));
+                // Unless the step itself went.
+                if self.edited_before().is_some()
+                    && let Some((i, _)) = self.tool.opened_step()
+                    && self.session.all_steps().get(i).is_none_or(|h| h.kind != "rotate")
+                {
+                    self.tool = Tool::Idle;
+                }
                 if self.predicted && self.session.selection != before {
                     self.repredict();
                 }
@@ -96,6 +105,7 @@ impl Workspace {
             UiAction::NearestOrtho => self.nearest_ortho_view(),
             UiAction::ActualSize => self.actual_size(),
             UiAction::CalibrateActualSize => self.calibrate_actual_size(false),
+            UiAction::Tour(kind) => self.toggle_tour(kind),
             UiAction::RotateView(i) => self.rotate_view(i % 4, i >= 4),
             UiAction::GridPosition(i) => {
                 self.grid_plane = (i as usize).min(2);
@@ -285,6 +295,15 @@ impl Workspace {
             UiAction::ShowHiddenSketches => self.show_hidden_sketches(),
             UiAction::InvertSketchVisibility => self.invert_sketch_visibility(),
             UiAction::ZoomToSelection => self.zoom_to_selection(),
+            UiAction::ZoomToFit => self.zoom_to_fit(),
+            UiAction::ViewsMenu => {
+                self.right_pop = match self.right_pop {
+                    Some((RightPop::View, ..)) => None,
+                    _ => Some((RightPop::View, self.view_menu_at, self.now)),
+                };
+                self.view_tab = 0;
+                self.popup_opened_at = self.now;
+            }
             UiAction::RevealInItems => match self.session.selection.iter().find_map(Pick::item) {
                 Some(id) => self.reveal_item(id),
                 None => self.show_items = true,
@@ -353,9 +372,17 @@ impl Workspace {
             }
             UiAction::Screenshot => self.wants_capture = true,
             UiAction::GenerativeRender => self.generative_render(),
+            // A tool still live ends first, keeping what it made: Cancel takes back only the midplane.
+            UiAction::Midplane if self.is_live() && !matches!(self.tool, Tool::Midplane) => {
+                self.end_model_tool();
+                self.ui_action(UiAction::Midplane);
+            }
             // Tool first (fewer than two picked): it waits for the faces, so a face click doesn't start Extrude (#117).
             UiAction::Midplane if self.session.selection.len() < 2 => {
                 self.session.selection.retain(|p| matches!(p, Pick::Face { .. } | Pick::Plane { .. }));
+                self.predicted = false;
+                self.numeric = None;
+                self.preview = None;
                 self.tool = Tool::MidplanePick;
             }
             UiAction::Midplane => {
@@ -363,6 +390,9 @@ impl Workspace {
                 if self.run_live("midplane", json!({}), false) {
                     // The faces stay picked while the new plane waits for Done.
                     self.session.selection = picks;
+                    self.predicted = false;
+                    self.numeric = None;
+                    self.preview = None;
                     self.tool = Tool::Midplane;
                 } else if matches!(self.tool, Tool::MidplanePick) {
                     // Two that make no plane: the last one goes, the first stays picked.
@@ -525,6 +555,11 @@ impl Workspace {
             && t.picking_center
         {
             t.picking_center = false;
+            return;
+        }
+        // The same for the field of an opened Rotate Around Axis step being edited: the step stays open.
+        if self.numeric.is_none() && matches!(&self.tool, Tool::RotateAxis(t) if t.editing.is_some()) {
+            super::step_card::rotate_edit_end(self);
             return;
         }
         // A History step opened on the canvas: Escape is its Cancel (the button says so).

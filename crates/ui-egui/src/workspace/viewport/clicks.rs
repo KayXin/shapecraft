@@ -5,13 +5,24 @@ use egui::{Pos2, Rect, Ui, pos2};
 use glam::{DVec2, DVec3};
 use serde_json::json;
 use shapecraft_doc::{Pick, SketchEntity, SketchPlane};
+use shapecraft_engine::Session;
 
+use super::align_drag::align_to;
 use super::dimensions::{DimEdit, DimKind};
 use super::handles::SECTION_FLIP;
 use super::snap::{ellipse_minor, slot_end, slot_radius};
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, AlignLive, OffsetPlaneTool, Tool, align_from};
+use crate::workspace::tools::{AXES, AlignLive, AxisPick, OffsetPlaneTool, RotateAxisTool, Tool, TurnField, align_from, badge_spot};
+
+/// How long after a click a second one may still make it a double-click, in seconds (egui waits 0.3).
+const DOUBLE_CLICK: f64 = 0.35;
+
+/// Whether two axes (a point and a unit direction each) lie on one line.
+fn same_line(a: Option<(DVec3, DVec3)>, b: Option<(DVec3, DVec3)>) -> bool {
+    let (Some((a, d)), Some((b, e))) = (a, b) else { return false };
+    d.cross(e).length() < 1e-9 && (b - a).cross(d).length() < 1e-6
+}
 
 impl Workspace {
     pub(super) fn handle_clicks(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -33,7 +44,9 @@ impl Workspace {
         if resp.secondary_clicked()
             && let Some(c) = self.cursor
         {
-            let under = self.pick_at(c).map(|(p, _)| p);
+            // While an opened turn's picks are edited, clicks find the model from before the step; the menu's commands
+            // work on the one there is now.
+            let under = if self.edited_field().is_some() { None } else { self.pick_at(c).map(|(p, _)| p) };
             self.context_menu = Some((c, under, self.now));
             return;
         }
@@ -42,6 +55,14 @@ impl Workspace {
             return;
         }
         if resp.double_clicked() && self.cursor.is_some_and(|p| self.unlocked_here(ui.ctx(), p)) {
+            return;
+        }
+        // The rest of a double-click on a pill whose field opened clear of it.
+        if (resp.double_clicked() || resp.triple_clicked())
+            && self.numeric_fresh
+            && self.numeric.is_some()
+            && self.numpad_at.zip(self.cursor).is_some_and(|(p, c)| p.distance(c) < 6.0)
+        {
             return;
         }
         if resp.double_clicked()
@@ -54,46 +75,6 @@ impl Workspace {
             return;
         }
         let Some(c) = self.cursor else { return };
-        // The value box's insert-variable button lists the project's variables (#11); the callout's Create makes
-        // the one it didn't know (#12).
-        // The real pointer: over the field the drawing's aim (`cursor`) is held where it was.
-        let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c);
-        if self.numeric.is_some() {
-            if let Some(r) = super::paint::var_button_rect(ui.ctx()).filter(|r| r.contains(at)) {
-                self.var_menu = if self.var_menu.is_some() { None } else { Some(r.right_center()) };
-                self.popup_opened_at = self.now;
-                return;
-            }
-            let doc = &self.session.doc;
-            if let Some(r) = super::paint::var_create_rect(ui.ctx()).filter(|r| r.contains(at))
-                && let Some(name) = self
-                    .numeric
-                    .as_deref()
-                    .and_then(|t| shapecraft_doc::expr::missing_variable(t, &doc.variables, self.typed_kind(), doc.units.scale()))
-            {
-                let kind = self.typed_kind();
-                self.var_create = Some(crate::workspace::VarCreate {
-                    name,
-                    value: String::new(),
-                    kind,
-                    at: r.left_bottom(),
-                    error: None,
-                    focused: false,
-                });
-                self.popup_opened_at = self.now;
-                return;
-            }
-            // On a touch screen a tap on the open field (its "123" key) is for the field: it puts the numpad beside
-            // it rather than reaching the drawing under it (#84).
-            if self.by_hand() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
-                self.numpad_at = Some(at);
-                return;
-            }
-            // Offset Plane's field lies over its origin squares: a click in it doesn't pick the one underneath.
-            if self.offset_plane_squares().is_some() && super::paint::field_rect(ui.ctx()).is_some_and(|r| r.contains(at)) {
-                return;
-            }
-        }
         self.numeric_fresh = false;
         // Thread's size pill, ≡, ↔ and ↕.
         if self.thread_click(ui, c) {
@@ -118,7 +99,7 @@ impl Workspace {
         // A tool's value pill ("19 mm", "R 2mm", "45°"): the value field opens with that value, selected, as if
         // it had been typed; the next key replaces it.
         if self.tool.takes_numbers()
-            && let Some((_, text)) = super::paint::value_pills(ui.ctx()).into_iter().find(|(r, _)| r.expand(3.0).contains(c))
+            && let Some(text) = super::paint::value_pill_at(ui.ctx(), c)
             && self.take_pattern_count()
         {
             // Back from Quantity to the spacing: the count is kept, the spacing opens.
@@ -129,8 +110,8 @@ impl Workspace {
             self.numpad_at = Some(c);
             return;
         }
-        if self.tool.takes_numbers()
-            && let Some((_, text)) = super::paint::value_pills(ui.ctx()).into_iter().find(|(r, _)| r.expand(3.0).contains(c))
+        if self.takes_values()
+            && let Some(text) = super::paint::value_pill_at(ui.ctx(), c)
         {
             // Extrude has two: the distance and the draft angle.
             self.set_draft_active(text.ends_with('°'));
@@ -344,7 +325,19 @@ impl Workspace {
             }
             let al = al.clone();
             let mine = |b: &shapecraft_doc::ItemId| al.items.contains(b);
-            let (face_ok, edge_ok) = match self.pick_at(c).map(|(p, _)| p) {
+            let hit = self.pick_at(c).map(|(p, _)| p);
+            // The target itself again: it's let go, and another can be picked.
+            let same = match hit {
+                Some(Pick::Face { body, face }) => align_to(&al.to, "face") == Some((body, face)),
+                Some(Pick::Edge { body, edge }) => align_to(&al.to, "edge") == Some((body, edge)),
+                Some(Pick::Plane { plane }) => al.to["plane"].as_u64() == Some(plane.0),
+                _ => false,
+            };
+            if same {
+                self.drop_align_target(&al);
+                return;
+            }
+            let (face_ok, edge_ok) = match hit {
                 None => (self.tile_under(c).is_some(), self.world_axis_under(c).is_some()),
                 Some(Pick::Face { body, .. }) if !mine(&body) => (true, false),
                 Some(Pick::Plane { .. }) => (true, false),
@@ -585,6 +578,23 @@ impl Workspace {
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
     fn double_click(&mut self, c: Pos2) -> bool {
+        // A step's picks being picked again: its first click was the pick.
+        if self.pick_edit.is_some() {
+            return true;
+        }
+        // An opened Rotate Around Axis step's To Rotate being edited: the second click takes the whole body.
+        if let Some(field) = self.edited_field() {
+            if field == TurnField::Turned
+                && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, at)) = self.pick_at(c)
+                && let Some(before) = self.card.rotate_before.as_ref()
+                && let Tool::RotateAxis(t) = &mut self.tool
+            {
+                t.take_body(before, body, badge_spot(before, Pick::Body { body }).unwrap_or(at));
+                self.card.rotate_wait = None;
+                self.preview = None;
+            }
+            return true;
+        }
         if let Tool::Mirror(t) = &self.tool && t.split {
             if !self.is_live() && let Some(body) = self.pick_at(c).and_then(|(p, _)| p.body()) {
                 self.split_pick(t.clone(), Pick::Body { body }, None);
@@ -626,9 +636,25 @@ impl Workspace {
         if self.session.active_sketch.is_some() || self.visualizing || self.drawings.is_some() {
             return false;
         }
-        // Turning bodies, a double-click counts as one click: its first click picked what it hit, so the second
-        // neither takes an axis nor lets go of anything.
-        if matches!(&self.tool, Tool::RotateAxis(t) if !t.curves) {
+        // Turning bodies, a double-click on a face or edge takes its whole body in place of its faces and edges (or
+        // lets go of a body taken whole). Its first click took the face or edge, or tried it as the axis: an axis
+        // taken that way is let go again. Brought up by the pick itself, a double-click counts as one click.
+        if let Tool::RotateAxis(t) = &self.tool
+            && !t.curves
+        {
+            if self.predicted || t.step.is_some() {
+                return true;
+            }
+            let mut t = t.clone();
+            if let Some((p @ (Pick::Face { body, .. } | Pick::Edge { body, .. }), at)) = self.pick_at(c) {
+                if t.about == Some(crate::workspace::tools::AxisPick::Topo(p)) && !t.picks.iter().any(|(q, _)| *q == p) {
+                    t.let_go_axis();
+                }
+                t.take_body(&self.session, body, at);
+                self.session.selection = t.selection();
+                self.tool = Tool::RotateAxis(t);
+                self.preview = None;
+            }
             return true;
         }
         // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
@@ -797,41 +823,67 @@ impl Workspace {
         true
     }
 
-    /// Where Rotate Around Axis's cube badge is drawn: where the body was clicked (or the middle of its top), staying put
-    /// while it turns. Over the handle's starting spot it moves 48 px from it toward the axis, clear of the handle's
-    /// arrows and of the angle and Copy pills on its far side.
-    pub(super) fn rotate_badge_screen(&self) -> Option<Pos2> {
-        let Tool::RotateAxis(t) = &self.tool else { return None };
-        // Hidden while the handle is held.
-        if t.items.is_empty() || t.dragging.is_some() {
-            return None;
-        }
-        let at = self.to_screen(t.body_at?)?;
-        let (Some(handle), Some(foot)) = (t.handle_at(0.0).and_then(|h| self.to_screen(h)), t.foot().and_then(|f| self.to_screen(f)))
-        else {
-            return Some(at);
-        };
-        const CLEAR: f32 = 48.0;
-        if at.distance(handle) >= CLEAR {
-            return Some(at);
-        }
-        let inward = (foot - handle).normalized();
-        let inward = if inward.is_finite() { inward } else { egui::vec2(-1.0, 0.0) };
-        Some(handle + inward * CLEAR)
+    /// Where Rotate Around Axis's cube badges are drawn, one per body, face or edge that turns, in the order picked:
+    /// where each was clicked (or the middle of a body's top), staying put while it turns. One over the handle's
+    /// starting spot moves 48 px from it toward the axis, clear of the handle's arrows and of the angle and Copy pills
+    /// on its far side. (On an opened step it is the handle where the step's angle has it that they keep clear of.)
+    pub(in crate::workspace) fn rotate_badges_screen(&self) -> Vec<Pos2> {
+        self.rotate_badge_spots().into_iter().flatten().collect()
     }
 
-    /// Rotate Around Axis's badge under `c`, once both halves have been picked: `Some(true)` on the cube badge (what
-    /// turns), `Some(false)` on the target badge (the axis).
-    pub(super) fn rotate_badge_at(&self, c: Pos2) -> Option<bool> {
+    /// Each pick's cube badge on screen, by its place in what turns; None for one off screen.
+    fn rotate_badge_spots(&self) -> Vec<Option<Pos2>> {
+        let Tool::RotateAxis(t) = &self.tool else { return Vec::new() };
+        // Hidden while the handle is held, and on an opened step until its To Rotate is edited.
+        if t.dragging.is_some() || !t.shows_badges(TurnField::Turned) {
+            return Vec::new();
+        }
+        let turned = if t.step.is_some() { t.angle } else { 0.0 };
+        let handle = t.handle_at(turned).and_then(|h| self.to_screen(h));
+        let foot = t.foot().and_then(|f| self.to_screen(f));
+        const CLEAR: f32 = 48.0;
+        t.picks
+            .iter()
+            .map(|(_, p)| {
+                let at = self.to_screen(*p)?;
+                let (Some(handle), Some(foot)) = (handle, foot) else { return Some(at) };
+                if at.distance(handle) >= CLEAR {
+                    return Some(at);
+                }
+                let inward = (foot - handle).normalized();
+                let inward = if inward.is_finite() { inward } else { egui::vec2(-1.0, 0.0) };
+                Some(handle + inward * CLEAR)
+            })
+            .collect()
+    }
+
+    /// Rotate Around Axis's badge under `c`: `Some(Some(k))` on pick `k`'s cube
+    /// badge, `Some(None)` on the target badge (the axis).
+    pub(super) fn rotate_badge_at(&self, c: Pos2) -> Option<Option<usize>> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.curves || !t.badged || t.dragging.is_some() {
+        if t.curves || t.dragging.is_some() {
             return None;
         }
         let near = |at: Option<DVec3>| at.and_then(|p| self.to_screen(p)).is_some_and(|b| b.distance(c) <= 18.0);
-        if self.rotate_badge_screen().is_some_and(|b| b.distance(c) <= 18.0) {
-            return Some(true);
+        if let Some(k) = self.rotate_badge_spots().iter().position(|b| b.is_some_and(|b| b.distance(c) <= 18.0)) {
+            return Some(Some(k));
         }
-        (t.axis.is_some() && near(t.axis_at)).then_some(false)
+        (t.axis.is_some() && t.shows_badges(TurnField::Axis) && near(t.axis_at)).then_some(None)
+    }
+
+    /// Rotate Around Axis takes what is at `c` as the axis: a world axis, or a line, edge, round face or construction
+    /// axis, its target badge where it was clicked. False when nothing there can be one. `s` holds the model `hit` is on.
+    fn rotate_take_axis(&self, s: &Session, t: &mut RotateAxisTool, c: Pos2, hit: Option<(Pick, DVec3)>) -> bool {
+        if let Some(crate::workspace::tools::AxisPick::World(i)) = self.axis_under(c) {
+            t.set_world_axis(s, i);
+            return true;
+        }
+        let Some((p, at)) = hit else { return false };
+        if !t.set_axis(s, p) {
+            return false;
+        }
+        t.axis_at = Some(at);
+        true
     }
 
     /// A running pattern's pill: its Distance Type (0, linear only) or its Quantity (2). A linear pattern's are the
@@ -885,20 +937,114 @@ impl Workspace {
         true
     }
 
+    /// The running Rotate Around Axis lets go of one pick of what turns. A turn already applied stays as its own step.
+    pub(in crate::workspace) fn let_go_turned(&mut self, gone: Pick) {
+        let live = self.is_live();
+        let Tool::RotateAxis(t) = &mut self.tool else { return };
+        let Some(k) = t.picks.iter().position(|(p, _)| *p == gone) else { return };
+        if live {
+            // After a turn, what turns is read again where it went (faces can be numbered anew), and the pick lets go
+            // there: a face by its place among its body's faces while their count is the same, else all that body's
+            // faces. Edges aren't picked again after a turn.
+            let faces_of = |picks: &[(Pick, DVec3)], b: shapecraft_doc::ItemId| -> Vec<usize> {
+                picks.iter().enumerate().filter(|(_, (p, _))| matches!(p, Pick::Face { body, .. } if *body == b)).map(|(i, _)| i).collect()
+            };
+            let before = match gone {
+                Pick::Face { body, .. } => faces_of(&t.picks, body),
+                _ => Vec::new(),
+            };
+            let place = before.iter().position(|i| *i == k);
+            if !t.take_selection(&self.session) {
+                t.let_go_bodies();
+            }
+            match gone {
+                Pick::Face { body, .. } => {
+                    let now = faces_of(&t.picks, body);
+                    match place.and_then(|s| now.get(s)) {
+                        Some(&i) if now.len() == before.len() => {
+                            t.picks.remove(i);
+                        }
+                        _ => t.picks.retain(|(p, _)| !matches!(p, Pick::Face { body: b, .. } if *b == body)),
+                    }
+                }
+                Pick::Edge { .. } => {}
+                p => t.picks.retain(|(q, _)| *q != p),
+            }
+        } else {
+            t.picks.remove(k);
+        }
+        t.measure(&self.session);
+        self.session.selection = t.selection();
+        self.live_step = None;
+        self.predicted = false;
+        self.preview = None;
+    }
+
+    /// The field of an opened Rotate Around Axis step that clicks pick for.
+    fn edited_field(&self) -> Option<TurnField> {
+        if let Tool::RotateAxis(t) = &self.tool { t.editing } else { None }
+    }
+
+    /// A click while an opened Rotate Around Axis step's To Rotate is edited: a badge lets go of its pick, a face or
+    /// edge as it was before the step joins what turns or leaves it. The step follows ([`step_card::sync_rotate_step`]).
+    ///
+    /// [`step_card::sync_rotate_step`]: crate::workspace::step_card::sync_rotate_step
+    fn edit_turned_at(&mut self, c: Pos2) {
+        let badge = self.rotate_badge_at(c).flatten();
+        let hit = if badge.is_none() { self.pick_at(c) } else { None };
+        let (Some(before), Tool::RotateAxis(t)) = (self.card.rotate_before.as_ref(), &mut self.tool) else { return };
+        if let Some(k) = badge {
+            t.picks.remove(k);
+            t.measure(before);
+            self.card.rotate_wait = None;
+        } else if let Some((p @ (Pick::Face { .. } | Pick::Edge { .. }), at)) = hit {
+            t.toggle(before, p, badge_spot(before, p).unwrap_or(at));
+            // It may be the first of a double-click, which takes the whole body: the step waits for that.
+            self.card.rotate_wait = Some(self.now + DOUBLE_CLICK);
+            self.card.rotate_asked = None;
+        }
+        self.preview = None;
+    }
+
+    /// A click while an opened Rotate Around Axis step's Axis is edited: its badge, or the axis itself, lets it go; any
+    /// other axis there takes its place.
+    fn edit_axis_at(&mut self, c: Pos2) {
+        let (Some(before), Tool::RotateAxis(t)) = (self.edited_before(), &self.tool) else { return };
+        let mut new = t.clone();
+        if self.rotate_badge_at(c).is_some() {
+            new.let_go_axis();
+        } else if self.rotate_take_axis(before, &mut new, c, self.pick_at(c)) {
+            // A step keeps a sketch line only as the line it is.
+            let sketched = matches!(new.about, Some(AxisPick::Topo(Pick::SketchEntity { .. })));
+            if (new.about == t.about || sketched) && same_line(new.axis, t.axis) {
+                new.let_go_axis();
+            }
+        } else {
+            return;
+        }
+        self.tool = Tool::RotateAxis(new);
+        self.preview = None;
+    }
+
     fn click_at(&mut self, c: Pos2, shift: bool) {
+        match self.edited_field() {
+            Some(TurnField::Turned) => return self.edit_turned_at(c),
+            Some(TurnField::Axis) => return self.edit_axis_at(c),
+            None => {}
+        }
         // A Rotate Around Axis badge lets go of its half before anything under it is picked; a turn already applied
         // stays as its own step.
-        if let Some(bodies) = self.rotate_badge_at(c)
+        if let Some(badge) = self.rotate_badge_at(c)
             && let Tool::RotateAxis(t) = &mut self.tool
         {
-            if bodies {
-                t.let_go_bodies();
-                self.session.selection.clear();
-            } else {
-                t.let_go_axis();
-                // A turn already applied moved the bodies: measure them where they are now.
-                t.take_bodies(&self.session);
+            let gone = badge.and_then(|k| t.picks.get(k)).map(|(p, _)| *p);
+            if let Some(p) = gone {
+                self.let_go_turned(p);
+                return;
             }
+            t.let_go_axis();
+            // A turn already applied moved the bodies: measure them where they are now.
+            t.take_selection(&self.session);
             self.live_step = None;
             self.predicted = false;
             self.preview = None;
@@ -929,8 +1075,19 @@ impl Workspace {
             return;
         }
         // A step's picks being picked again.
-        if self.pick_edit.is_some() {
-            let hit = self.pick_at(c).map(|(p, _)| p);
+        if let Some(ed) = self.pick_edit.as_ref() {
+            let hit = if ed.turns_about() {
+                match self.axis_under(c) {
+                    Some(crate::workspace::tools::AxisPick::World(i)) => {
+                        crate::workspace::step_picks::take_world_axis(self, i);
+                        return;
+                    }
+                    Some(crate::workspace::tools::AxisPick::Topo(p)) => Some(p),
+                    _ => None,
+                }
+            } else {
+                self.pick_at(c).map(|(p, _)| p)
+            };
             crate::workspace::step_picks::click(self, hit);
             return;
         }
@@ -1186,12 +1343,15 @@ impl Workspace {
                     }
                 }
             }
-            Tool::Project => match self.pick_at(c) {
+            Tool::Project => match self.pick_to_project(c) {
                 Some((Pick::Edge { body, edge }, _)) => {
                     let _ = self.run("project", json!({ "edges": [{ "body": body.0, "edge": edge }] }));
                 }
                 Some((Pick::Face { body, face }, _)) => {
                     let _ = self.run("project", json!({ "faces": [{ "body": body.0, "face": face }] }));
+                }
+                Some((Pick::SketchEntity { sketch, entity }, _)) => {
+                    let _ = self.run("project", json!({ "curves": [{ "sketch": sketch.0, "entity": entity }] }));
                 }
                 _ => {}
             },
@@ -1208,17 +1368,11 @@ impl Workspace {
                 }
             }
             Tool::Align { items, from, to, flip, edge, chosen, from_at, drag } => match (from, self.pick_at(c)) {
-                (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => {
-                    self.session.selection = vec![Pick::Face { body, face }];
-                    self.tool = Tool::Align { items, from: Some((body, face)), to, flip, edge: false, chosen, from_at: None, drag };
-                }
+                (None, Some((Pick::Face { body, face }, _))) if items.contains(&body) => self.pick_align_from((body, face), false),
                 // A straight edge of the items: it'll turn parallel to the edge picked next.
-                (None, Some((Pick::Edge { body, edge: e }, _))) if items.contains(&body) => {
-                    self.session.selection = vec![Pick::Edge { body, edge: e }];
-                    self.tool = Tool::Align { items, from: Some((body, e)), to, flip, edge: true, chosen, from_at: None, drag };
-                }
-                (Some((fb, ff)), hit) if hit.is_none() || self.world_axis_under(c).is_some() || self.tile_under(c).is_some() => {
-                    // A world axis (for an edge) or a world plane (for a face) where nothing of the model is.
+                (None, Some((Pick::Edge { body, edge: e }, _))) if items.contains(&body) => self.pick_align_from((body, e), true),
+                (Some((fb, ff)), hit) if hit.is_none() || self.align_world_under(c) => {
+                    // A world axis (for an edge) or a world plane (for a face), or nothing at all.
                     let world = match (edge, self.world_axis_under(c), self.tile_under(c)) {
                         (true, Some(a), _) => {
                             let name = ["x", "y", "z"].get(a).copied().unwrap_or("z");
@@ -1250,6 +1404,13 @@ impl Workspace {
                         }
                         None => self.tool = Tool::Align { items, from: Some((fb, ff)), to, flip, edge, chosen, from_at, drag },
                     }
+                }
+                // Another face or edge of the items takes over; the same one is let go.
+                (Some(_), Some((Pick::Face { body, face }, _))) if to.is_none() && items.contains(&body) => {
+                    self.pick_align_from((body, face), false);
+                }
+                (Some(_), Some((Pick::Edge { body, edge: e }, _))) if to.is_none() && items.contains(&body) => {
+                    self.pick_align_from((body, e), true);
                 }
                 (Some((fb, ff)), Some((target, _))) => {
                     let target = match target {
@@ -1801,26 +1962,43 @@ impl Workspace {
             }
             // Brought up by the pick itself (faces or bodies plus an edge): a click picks again, as on a bare
             // selection, and what that predicts takes over.
+            // An opened step's picks and axis change only while its card's Edit... has them edited.
+            Tool::RotateAxis(t) if t.step.is_some() => {}
             Tool::RotateAxis(_) if self.predicted => {
                 self.tool = Tool::Idle;
                 self.click_at(c, shift);
             }
-            Tool::RotateAxis(mut t) => {
-                // Turning bodies with none picked yet: a face or edge picks its whole body (only bodies turn), and
-                // anything else is a try for the axis.
-                let hit = self.pick_at(c);
-                if !t.curves
-                    && t.items.is_empty()
-                    && let Some((Pick::Face { body, .. } | Pick::Edge { body, .. }, _)) = hit
-                {
-                    self.session.selection = vec![Pick::Body { body }];
-                    if t.take_bodies(&self.session) {
-                        t.body_at = hit.map(|(_, at)| at);
+            Tool::RotateAxis(mut t) if !t.curves => {
+                // A turn already applied stays as its own step; what turns is read again where it went.
+                if self.is_live() {
+                    self.live_step = None;
+                    if !t.take_selection(&self.session) {
+                        t.let_go_bodies();
                     }
-                    self.tool = Tool::RotateAxis(t);
-                    self.preview = None;
-                    return;
                 }
+                let hit = self.pick_at(c);
+                let part = hit.filter(|(p, _)| matches!(p, Pick::Face { .. } | Pick::Edge { .. }));
+                if t.picking_turned || t.about.is_some() || !t.has_picks() {
+                    // A face or edge joins what turns or leaves it; a world axis, sketch line or construction axis
+                    // is the axis while there is none.
+                    if let Some((p, at)) = part {
+                        t.toggle(&self.session, p, at);
+                    } else if t.about.is_none() && !t.picking_turned {
+                        self.rotate_take_axis(&self.session, &mut t, c, hit);
+                    }
+                } else if !self.rotate_take_axis(&self.session, &mut t, c, hit)
+                    && let Some((p, at)) = part
+                {
+                    // What turns picked and no axis yet: the axis is tried first; what can't be one (a flat face)
+                    // turns.
+                    t.toggle(&self.session, p, at);
+                }
+                self.session.selection = t.selection();
+                self.tool = Tool::RotateAxis(t);
+                self.preview = None;
+            }
+            Tool::RotateAxis(mut t) => {
+                let hit = self.pick_at(c);
                 // Turning sketch curves: a sketch point under the pointer is the axis, a curve joins (or leaves)
                 // what turns.
                 let point = if t.curves { self.sketch_point_at(c) } else { None };
@@ -2431,7 +2609,7 @@ mod world_axis_tests {
     use shapecraft_doc::Pick;
 
     use crate::workspace::tools::{AXES, AxisPick, Tool};
-    use crate::workspace::{ToolKind, Workspace};
+    use crate::workspace::{ToolKind, Workspace, step_picks};
 
     /// A new workspace with these commands run, the open sketch left, drawn once so model points have a place on screen.
     fn ready(setup: &[(&str, Value)]) -> Workspace {
@@ -2597,7 +2775,11 @@ mod world_axis_tests {
     #[test]
     fn a_body_on_the_axis_has_a_handle_beside_it() {
         let mut ws = with_block([-5.0, -5.0], [5.0, 5.0], ToolKind::RotateAxis);
-        click(&mut ws, DVec3::Z * 10.0);
+        // Over the top, up the axis from the block's own badge.
+        let on_axis = DVec3::Z * 12.0;
+        let c = ws.to_screen(on_axis).unwrap();
+        assert!(ws.rotate_badge_at(c).is_none() && matches!(ws.pick_at(c), Some((Pick::Face { .. }, _))));
+        click(&mut ws, on_axis);
         let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
         assert_eq!(t.about, Some(AxisPick::World(2)));
         assert!((t.center - t.foot().unwrap()).length() > 5.0, "{:?}", t.center);
@@ -2612,6 +2794,137 @@ mod world_axis_tests {
         assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { .. }))), "{:?}", t.about);
     }
 
+    /// A block turned about an origin axis, and that step's Axis ▸ Edit... started.
+    fn axis_edit(corner: [f64; 2], opposite: [f64; 2], from: usize) -> (Workspace, usize) {
+        let mut ws = with_block(corner, opposite, ToolKind::RotateAxis);
+        click(&mut ws, AXES[from] * -20.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.about, Some(AxisPick::World(from)));
+        t.angle = 90.0;
+        ws.commit_tool();
+        ws.tool = Tool::Idle;
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        (ws, step)
+    }
+
+    fn picked(ws: &Workspace) -> (&[Pick], Option<(DVec3, DVec3)>) {
+        let ed = ws.pick_edit.as_ref().unwrap();
+        (&ed.picks, ed.line)
+    }
+
+    /// The light blue lines drawn over the model.
+    fn lit(ws: &Workspace) -> Vec<(DVec3, DVec3)> {
+        let blue = shapecraft_render::Rgba::hex(0x4fb3ff);
+        let line = |o| match o {
+            shapecraft_render::Overlay::Line { a, b, color, .. } if color == blue => Some((a, b)),
+            _ => None,
+        };
+        ws.overlays().into_iter().filter_map(line).collect()
+    }
+
+    #[test]
+    fn a_steps_axis_picked_again_takes_a_clicked_origin_axis() {
+        let (mut ws, step) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        hover(&mut ws, DVec3::X * -20.0);
+        assert_eq!((ws.hover_axis, ws.hover), (Some(0), None));
+        click(&mut ws, DVec3::X * -20.0);
+        step_picks::end(&mut ws, true);
+        let h = &ws.session.all_steps()[step];
+        let p = &h.entries[0].params;
+        assert!(h.error.is_none());
+        assert_eq!((&p["origin"], &p["axis"]), (&json!([0.0, 0.0, 0.0]), &json!([1.0, 0.0, 0.0])), "{p}");
+    }
+
+    #[test]
+    fn an_edge_over_an_origin_axis_wins_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([0.0, 0.0], [10.0, 10.0], 0);
+        click(&mut ws, DVec3::Z * 5.0);
+        assert!(matches!(picked(&ws), ([Pick::Edge { .. }], None)), "{:?}", picked(&ws));
+    }
+
+    #[test]
+    fn a_flat_face_does_not_hide_the_axis_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([-5.0, -5.0], [5.0, 5.0], 0);
+        click(&mut ws, DVec3::Z * 10.0);
+        assert_eq!(picked(&ws), (&[][..], Some((DVec3::ZERO, DVec3::Z))));
+    }
+
+    /// A block turned about Z with a line of a shown sketch beside it, and that step's Axis ▸ Edit... started.
+    fn axis_edit_by_a_line() -> (Workspace, usize, DVec3) {
+        let mut ws = ready(&[
+            ("sketch", json!({ "plane": "xy" })),
+            ("rectangle", json!({ "corner": [5, 5], "opposite": [15, 15] })),
+            ("extrude", json!({ "sketch": 1, "region": 0, "distance": 10 })),
+            ("sketch", json!({ "plane": "xz" })),
+            ("line", json!({ "a": [20, 0], "b": [20, 10] })),
+        ]);
+        let body = ws.session.doc.bodies[0].id.0;
+        let turn = json!({ "items": [body], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 90, "tool": "axis" });
+        ws.session.execute("rotate", &turn).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        let slot = step_picks::step_slots(&ws.session.all_steps()[step])[1];
+        step_picks::begin(&mut ws, step, slot, serde_json::Map::new());
+        (ws, step, DVec3::new(20.0, 0.0, 5.0))
+    }
+
+    #[test]
+    fn a_steps_axis_picked_again_takes_a_clicked_sketch_line() {
+        let (mut ws, _, on_line) = axis_edit_by_a_line();
+        click(&mut ws, on_line);
+        let (picks, line) = picked(&ws);
+        assert!(matches!(picks, [Pick::SketchEntity { .. }]), "{picks:?}");
+        assert!(line.is_some_and(|(o, d)| o.x == 20.0 && d.z.abs() == 1.0), "{line:?}");
+    }
+
+    /// A double-click picks as one click does: the sketch under it doesn't open and the step stays rolled back for it.
+    #[test]
+    fn a_double_click_on_a_sketch_line_picks_it_in_a_steps_axis_edit() {
+        let (mut ws, step, on_line) = axis_edit_by_a_line();
+        let at = ws.to_screen(on_line).unwrap();
+        ws.click_at(at, false);
+        ws.double_click(at);
+        step_picks::tend(&mut ws);
+        let steps: Vec<_> = ws.session.all_steps().iter().map(|h| h.kind.clone()).collect();
+        assert!(ws.pick_edit.is_some(), "sketch open: {:?}, steps {steps:?}", ws.session.active_sketch);
+        assert_eq!(picked(&ws).0.len(), 1);
+        assert_eq!(ws.session.active_sketch, None);
+        step_picks::end(&mut ws, true);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["origin"][0], json!(20.0));
+    }
+
+    #[test]
+    fn origin_axes_switched_off_are_not_picked_in_a_steps_axis_edit() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        ws.settings.show_axes = false;
+        click(&mut ws, DVec3::X * -20.0);
+        assert_eq!(picked(&ws), (&[][..], Some((DVec3::ZERO, DVec3::Z))));
+    }
+
+    #[test]
+    fn a_steps_axis_is_lit_while_picked_again() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        let on = lit(&ws);
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert!(on.iter().all(|(a, b)| *a == DVec3::ZERO && b.x == 0.0 && b.y == 0.0) && on[0].1.z * on[1].1.z < 0.0, "{on:?}");
+        step_picks::take_world_axis(&mut ws, 2);
+        assert_eq!(lit(&ws), []);
+    }
+
+    #[test]
+    fn a_free_line_is_lit_where_it_lies() {
+        let (mut ws, _) = axis_edit([5.0, 5.0], [15.0, 15.0], 2);
+        let at = DVec3::Z * 10.0;
+        ws.pick_edit.as_mut().unwrap().line = Some((at, DVec3::Y));
+        let on = lit(&ws);
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert!(on.iter().all(|(a, b)| *a == at && b.x == 0.0 && b.z == 10.0) && on[0].1.y * on[1].1.y < 0.0, "{on:?}");
+    }
+
     /// Sketch curves turn around a sketch point only.
     #[test]
     fn sketch_curves_leave_the_world_axis() {
@@ -2624,6 +2937,75 @@ mod world_axis_tests {
         assert_eq!(ws.hover_axis, None);
         click(&mut ws, DVec3::X * -20.0);
         assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_none()), "{:?}", ws.tool);
+    }
+
+    #[test]
+    fn rotate_starts_with_the_face_edge_and_body_that_were_picked() {
+        let mut ws = two_blocks(ToolKind::RotateAxis, 0);
+        ws.tool = Tool::Idle;
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        ws.session.selection = vec![Pick::Face { body: a, face: 0 }, Pick::Edge { body: a, edge: 0 }, Pick::Body { body: b }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.counts(), [1, 1, 1], "{t:?}");
+        assert!(t.about.is_none() && !t.curves, "{t:?}");
+        assert_eq!(ws.session.selection, t.selection());
+    }
+
+    #[test]
+    fn a_lone_picked_edge_is_what_turns_not_the_axis() {
+        let mut ws = two_blocks(ToolKind::RotateAxis, 0);
+        ws.tool = Tool::Idle;
+        ws.session.selection = vec![Pick::Edge { body: ws.session.doc.bodies[0].id, edge: 0 }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        assert_eq!(t.counts(), [0, 1, 0], "{t:?}");
+        assert!(t.about.is_none(), "{t:?}");
+    }
+
+    #[test]
+    fn rotate_asks_for_faces_edges_and_bodies_under_their_own_names() {
+        use shapecraft_doc::ItemId;
+        let (b1, b2, b3) = (ItemId(1), ItemId(2), ItemId(3));
+        let mut t = crate::workspace::tools::RotateAxisTool {
+            picks: vec![
+                (Pick::Face { body: b1, face: 4 }, DVec3::ZERO),
+                (Pick::Edge { body: b2, edge: 7 }, DVec3::ZERO),
+                (Pick::Body { body: b3 }, DVec3::ZERO),
+            ],
+            about: Some(AxisPick::World(2)),
+            axis: Some((DVec3::ZERO, DVec3::Z)),
+            ..crate::workspace::tools::RotateAxisTool::waiting()
+        };
+        let (id, v) = t.request(20.0).unwrap();
+        assert_eq!(id, "rotate");
+        assert_eq!(v["items"], json!([3]));
+        assert_eq!(v["faces"], json!([{ "body": 1, "faces": [4] }]));
+        assert_eq!(v["edges"], json!([{ "body": 2, "edge": 7 }]));
+        assert_eq!(v["tool"], "axis");
+        t.picks.truncate(1);
+        let (_, v) = t.request(20.0).unwrap();
+        assert!(v.get("items").is_none() && v.get("edges").is_none(), "{v}");
+        assert_eq!(v["faces"], json!([{ "body": 1, "faces": [4] }]));
+    }
+
+    #[test]
+    fn taking_a_body_lets_go_of_its_faces_and_edges() {
+        let ws = two_blocks(ToolKind::RotateAxis, 0);
+        let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
+        let mut t = crate::workspace::tools::RotateAxisTool {
+            picks: vec![
+                (Pick::Face { body: a, face: 0 }, DVec3::ZERO),
+                (Pick::Face { body: a, face: 1 }, DVec3::ZERO),
+                (Pick::Edge { body: a, edge: 0 }, DVec3::ZERO),
+                (Pick::Face { body: b, face: 2 }, DVec3::ZERO),
+            ],
+            ..crate::workspace::tools::RotateAxisTool::waiting()
+        };
+        t.take_body(&ws.session, a, DVec3::ONE);
+        assert_eq!(t.items(), vec![a]);
+        assert_eq!(t.faces(), vec![(b, vec![2])]);
+        assert!(t.edges().is_empty());
     }
 
     /// Pattern - Circular started with nothing picked: a click takes the face under it, a double-click the whole
@@ -2831,10 +3213,10 @@ mod world_axis_tests {
         assert!(v.get("result").is_none() && v.get("items").is_none(), "{v}");
     }
 
-    /// With the tool waiting, a click on any face picks the whole body it turns. A double-click does the same: its second
-    /// click isn't one on the axis, not even on a round side, which could be.
+    /// With the tool waiting, a click on any face picks that face to turn; a double-click picks the whole body. Neither is
+    /// taken as the axis, not even on a round side, which could be.
     #[test]
-    fn a_click_or_a_double_click_picks_the_whole_body_to_turn() {
+    fn a_click_picks_the_face_and_a_double_click_the_whole_body_to_turn() {
         for (shape, at) in [("rectangle", DVec3::new(10.0, 5.0, 5.0)), ("circle", DVec3::new(10.0, 5.0, 5.0))] {
             let params = match shape {
                 "circle" => json!({ "center": [10, 10], "radius": 5 }),
@@ -2849,12 +3231,13 @@ mod world_axis_tests {
             let body = ws.session.doc.bodies[0].id;
             ws.start_tool(ToolKind::RotateAxis);
             let c = ws.to_screen(at).unwrap();
-            assert!(matches!(ws.pick_at(c), Some((Pick::Face { .. }, _))), "{shape}: {:?}", ws.pick_at(c));
+            let Some((face @ Pick::Face { .. }, _)) = ws.pick_at(c) else { panic!("{shape}: {:?}", ws.pick_at(c)) };
             click(&mut ws, at);
-            assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
+            assert_eq!(ws.session.selection, vec![face], "{shape}");
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.about.is_none()), "{shape}: {:?}", ws.tool);
             assert!(ws.double_click(c), "{shape}: the second click is taken");
             assert_eq!(ws.session.selection, vec![Pick::Body { body }], "{shape}");
-            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items == [body] && t.about.is_none()), "{shape}: {:?}", ws.tool);
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items() == [body] && t.about.is_none()), "{shape}: {:?}", ws.tool);
         }
     }
 
@@ -2906,7 +3289,7 @@ mod world_axis_tests {
         ws.session.selection = vec![top, edge];
         ws.predict_tool();
         let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
-        assert_eq!(t.items, vec![body]);
+        assert_eq!(t.items(), vec![body]);
         assert!(t.axis.is_some());
         t.angle = 90.0;
         assert_eq!(ws.session.selection, vec![Pick::Body { body }, edge]);
@@ -2921,16 +3304,16 @@ mod world_axis_tests {
         assert!(turned.iter().any(|w| (mid - *w).length() < 1e-3), "{b:?}");
     }
 
-    /// A face, or an edge, picked before the tool: the whole body is what turns.
+    /// A face, or an edge, picked before the tool: it is what turns, not its whole body, and it stays picked.
     #[test]
-    fn a_picked_face_or_edge_starts_the_tool_on_its_body() {
+    fn a_picked_face_or_edge_starts_the_tool_turning_just_it() {
         for at in [DVec3::new(5.0, 5.0, 10.0), DVec3::new(10.0, 0.0, 5.0)] {
             let mut ws = block();
-            let body = ws.session.doc.bodies[0].id;
-            ws.session.selection = vec![ws.pick_at(ws.to_screen(at).unwrap()).unwrap().0];
+            let pick = ws.pick_at(ws.to_screen(at).unwrap()).unwrap().0;
+            ws.session.selection = vec![pick];
             ws.start_tool(ToolKind::RotateAxis);
-            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.items == [body] && t.about.is_none()), "{:?}", ws.tool);
-            assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+            assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.selection() == [pick] && t.about.is_none()), "{:?}", ws.tool);
+            assert_eq!(ws.session.selection, vec![pick]);
         }
     }
 
@@ -2958,7 +3341,7 @@ mod world_axis_tests {
         }
     }
 
-    /// Nothing picked: a world axis clicked first is the axis; then a click on a face picks its whole body.
+    /// Nothing picked: a world axis clicked first is the axis; then a double-click on a face picks its whole body.
     #[test]
     fn the_axis_can_come_first() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
@@ -2966,17 +3349,17 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(t.items().is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         let t = turning(&mut ws);
-        assert_eq!(t.items, vec![body]);
+        assert_eq!(t.items(), vec![body]);
         t.angle = 180.0;
         ws.commit_tool();
         assert!((middle(&ws, 0) - DVec3::new(-15.0, -5.0, 5.0)).length() < 1e-3, "{}", middle(&ws, 0));
     }
 
-    /// Nothing picked: a sketch line clicked first is the axis, then the body is picked.
+    /// Nothing picked: a sketch line clicked first is the axis, then a face of the body is picked.
     #[test]
     fn a_sketch_line_can_be_the_first_click() {
         let mut ws = ready(&[
@@ -2991,35 +3374,34 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::new(0.0, 0.0, 5.0));
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && matches!(t.about, Some(AxisPick::Topo(Pick::SketchEntity { .. }))), "{t:?}");
+        assert!(t.items().is_empty() && matches!(t.about, Some(AxisPick::Topo(Pick::SketchEntity { .. }))), "{t:?}");
         click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
-        assert_eq!(turning(&mut ws).items, vec![body]);
+        let t = turning(&mut ws);
+        assert!(t.counts() == [1, 0, 0] && t.faces()[0].0 == body, "{t:?}");
     }
 
-    /// Nothing picked: a click on an edge picks the whole body, it doesn't become the axis.
+    /// Nothing picked: a click on an edge picks that edge to turn, it doesn't become the axis.
     #[test]
-    fn an_edge_clicked_first_picks_its_body() {
+    fn an_edge_clicked_first_is_what_turns() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
-        let body = ws.session.doc.bodies[0].id;
         let at = DVec3::new(20.0, 0.0, 5.0);
-        assert!(matches!(ws.pick_at(ws.to_screen(at).unwrap()), Some((Pick::Edge { .. }, _))));
+        let Some((edge @ Pick::Edge { .. }, _)) = ws.pick_at(ws.to_screen(at).unwrap()) else { panic!("no edge") };
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, at);
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.about.is_none(), "{t:?}");
-        assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
+        assert!(t.selection() == [edge] && t.about.is_none(), "{t:?}");
+        assert_eq!(ws.session.selection, vec![edge]);
     }
 
-    /// The axis taken first: a click on the body's edge picks the body, the axis stays.
+    /// The axis taken first: a click on the body's edge picks that edge to turn, the axis stays.
     #[test]
-    fn with_the_axis_taken_an_edge_picks_the_body() {
+    fn with_the_axis_taken_an_edge_joins_what_turns() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
-        let body = ws.session.doc.bodies[0].id;
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         click(&mut ws, DVec3::new(20.0, 0.0, 5.0));
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(t.counts() == [0, 1, 0] && t.about == Some(AxisPick::World(2)), "{t:?}");
     }
 
     /// A body turns around an edge of another body, which stays where it is.
@@ -3048,7 +3430,7 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 20.0);
         click(&mut ws, DVec3::new(2.0, 2.0, 10.0));
         let t = turning(&mut ws);
-        assert!(!t.items.is_empty(), "{t:?}");
+        assert!(t.has_picks(), "{t:?}");
         assert!((t.center - t.foot().unwrap()).length() > 1.0, "{t:?}");
     }
 
@@ -3086,12 +3468,12 @@ mod world_axis_tests {
             }
             let _ = ws.run("select", json!({ "picks": [Pick::Body { body }] }));
             let t = turning(&mut ws);
-            assert_eq!(t.items, vec![body], "axis first {axis_first}");
+            assert_eq!(t.items(), vec![body], "axis first {axis_first}");
             assert_eq!(t.about.is_some(), axis_first);
         }
     }
 
-    /// A double-click on a body, the axis waiting or already taken, picks the body once and lets nothing go.
+    /// A double-click on a body, the axis waiting or already taken, picks the whole body and keeps the axis.
     #[test]
     fn a_double_click_picks_the_body_and_nothing_else() {
         for axis_first in [false, true] {
@@ -3106,25 +3488,27 @@ mod world_axis_tests {
             let about = turning(&mut ws).about;
             assert!(ws.double_click(ws.to_screen(at).unwrap()), "the second click is taken");
             let t = turning(&mut ws);
-            assert_eq!(t.items, vec![body], "axis first {axis_first}");
+            assert_eq!(t.items(), vec![body], "axis first {axis_first}");
             assert_eq!(t.about, about, "axis first {axis_first}");
             assert_eq!(ws.session.selection, vec![Pick::Body { body }]);
         }
     }
 
-    /// Waiting for the axis, a double-click on an edge takes it once; the second click changes nothing.
+    /// Waiting for the axis, a double-click on an edge takes its body to turn: the axis its first click took is let go.
     #[test]
-    fn a_double_click_on_an_axis_takes_it_once() {
+    fn a_double_click_on_an_edge_takes_its_body_not_the_axis() {
         let mut ws = blocks(&[([0.0, 0.0], [10.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
         let (a, b) = (ws.session.doc.bodies[0].id, ws.session.doc.bodies[1].id);
         ws.session.selection = vec![Pick::Body { body: a }];
         ws.start_tool(ToolKind::RotateAxis);
         let edge = DVec3::new(30.0, 0.0, 5.0);
         click(&mut ws, edge);
+        assert!(turning(&mut ws).about.is_some(), "the first click is the axis");
         assert!(ws.double_click(ws.to_screen(edge).unwrap()), "the second click is taken");
         let t = turning(&mut ws);
-        assert_eq!(t.items, vec![a]);
-        assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { body, .. })) if body == b), "{t:?}");
+        assert_eq!(t.items(), vec![a, b]);
+        assert!(t.about.is_none() && t.axis.is_none(), "{t:?}");
+        assert_eq!(ws.session.selection, vec![Pick::Body { body: a }, Pick::Body { body: b }]);
     }
 
     fn on_screen(ws: &Workspace, p: DVec3) -> egui::Pos2 {
@@ -3145,20 +3529,38 @@ mod world_axis_tests {
         assert!(turning(&mut ws).handle_at(0.0).is_some());
     }
 
-    /// No badge until both halves are picked; then a cube badge on the body and a target badge at the origin.
+    /// Each pick has its badge as soon as it is made, whichever comes first: a cube badge on the face, a target badge at
+    /// the origin.
     #[test]
-    fn badges_come_once_both_are_picked() {
-        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
-        ws.start_tool(ToolKind::RotateAxis);
-        click(&mut ws, DVec3::Z * 20.0);
-        let top = DVec3::new(15.0, 5.0, 10.0);
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), None);
-        click(&mut ws, top);
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, top)), Some(true));
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(false));
+    fn a_badge_comes_with_the_first_pick() {
+        let (axis, top) = (DVec3::Z * 20.0, DVec3::new(15.0, 5.0, 10.0));
+        for face_first in [true, false] {
+            let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+            let (face, origin) = (on_screen(&ws, top), on_screen(&ws, DVec3::ZERO));
+            ws.start_tool(ToolKind::RotateAxis);
+            assert_eq!((ws.rotate_badge_at(face), ws.rotate_badge_at(origin)), (None, None));
+            click(&mut ws, if face_first { top } else { axis });
+            let first = if face_first { (Some(Some(0)), None) } else { (None, Some(None)) };
+            assert_eq!((ws.rotate_badge_at(face), ws.rotate_badge_at(origin)), first, "face first: {face_first}");
+            click(&mut ws, if face_first { axis } else { top });
+            let [cube] = ws.rotate_badges_screen()[..] else { panic!("one cube badge") };
+            assert_eq!((ws.rotate_badge_at(cube), ws.rotate_badge_at(origin)), (Some(Some(0)), Some(None)));
+        }
     }
 
-    /// The cube badge lets go of the body and keeps the axis; the next body is taken.
+    /// A face's badge comes up under the pointer: the second click of a double-click still takes the whole body.
+    #[test]
+    fn a_double_click_takes_the_body_though_the_faces_badge_is_there() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        let top = DVec3::new(15.0, 5.0, 10.0);
+        assert!(double(&mut ws, top), "the second click is taken");
+        assert_eq!(turning(&mut ws).items(), [body]);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, top)), Some(Some(0)));
+    }
+
+    /// The cube badge lets go of the face and keeps the axis; the next face is taken.
     #[test]
     fn the_cube_badge_lets_go_of_what_turns() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
@@ -3167,14 +3569,16 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 20.0);
         let a_top = DVec3::new(15.0, 5.0, 10.0);
         click(&mut ws, a_top);
-        click(&mut ws, a_top);
+        let badge = ws.rotate_badges_screen()[0];
+        ws.click_at(badge, false);
         let t = turning(&mut ws);
-        assert!(t.items.is_empty() && t.about == Some(AxisPick::World(2)), "{t:?}");
+        assert!(!t.has_picks() && t.about == Some(AxisPick::World(2)), "{t:?}");
         assert!(ws.session.selection.is_empty());
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, a_top)), None);
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(false));
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), Some(None));
         click(&mut ws, DVec3::new(35.0, 5.0, 10.0));
-        assert_eq!(turning(&mut ws).items, vec![b]);
+        let t = turning(&mut ws);
+        assert!(t.counts() == [1, 0, 0] && t.faces()[0].0 == b, "{t:?}");
     }
 
     /// The target badge lets go of the axis and keeps the body; an edge of another body becomes the new axis.
@@ -3185,17 +3589,17 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let b_top = DVec3::new(35.0, 5.0, 10.0);
-        click(&mut ws, b_top);
+        assert!(double(&mut ws, b_top), "the second click is taken");
         click(&mut ws, DVec3::ZERO);
         let t = turning(&mut ws);
-        assert!(t.about.is_none() && t.axis.is_none() && t.items == [b], "{t:?}");
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, b_top)), Some(true));
+        assert!(t.about.is_none() && t.axis.is_none() && t.items() == [b], "{t:?}");
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, b_top)), Some(Some(0)));
         assert_eq!(ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)), None);
         let edge = DVec3::new(20.0, 0.0, 5.0);
         click(&mut ws, edge);
         let t = turning(&mut ws);
         assert!(matches!(t.about, Some(AxisPick::Topo(Pick::Edge { body, .. })) if body == a), "{t:?}");
-        assert_eq!(ws.rotate_badge_at(on_screen(&ws, edge)), Some(false));
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, edge)), Some(None));
     }
 
     /// A turn applied before a badge click stays as its own step.
@@ -3205,17 +3609,17 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let top = DVec3::new(15.0, 5.0, 10.0);
-        click(&mut ws, top);
+        assert!(double(&mut ws, top), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         let first = middle(&ws, 0);
         assert!((first - DVec3::new(15.0, 5.0, 5.0)).length() > 1.0, "turned: {first}");
         let steps = ws.session.doc.history.len();
-        let badge = ws.rotate_badge_screen().unwrap();
+        let badge = ws.rotate_badges_screen()[0];
         ws.click_at(badge, false);
-        assert!(turning(&mut ws).items.is_empty());
+        assert!(turning(&mut ws).items().is_empty());
         assert!((middle(&ws, 0) - first).length() < 1e-6, "still turned");
-        click(&mut ws, first + DVec3::Z * 5.0);
+        assert!(double(&mut ws, first + DVec3::Z * 5.0), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         assert_eq!(ws.session.doc.history.len(), steps + 1, "a step of its own");
@@ -3223,20 +3627,23 @@ mod world_axis_tests {
         assert!((middle(&ws, 0) - first).length() < 1e-6, "undo takes back only the second turn: {}", middle(&ws, 0));
     }
 
-    /// Two bodies picked before the tool: one cube badge on top of their middle, which lets both go.
+    /// Two bodies picked before the tool: each one's cube badge sits on top of its middle; a click on one lets go of
+    /// that body only.
     #[test]
-    fn two_bodies_share_one_cube_badge() {
+    fn two_bodies_each_have_a_cube_badge_on_their_top() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let b = ws.session.doc.bodies[1].id;
         ws.session.selection = ws.session.doc.bodies.iter().map(|b| Pick::Body { body: b.id }).collect();
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        let badge = turning(&mut ws).body_at.unwrap();
-        assert!((badge - DVec3::new(25.0, 5.0, 10.0)).length() < 1e-6, "on top of their middle: {badge}");
-        let at = on_screen(&ws, badge);
-        assert_eq!(ws.rotate_badge_at(at), Some(true));
+        let tops: Vec<DVec3> = turning(&mut ws).picks.iter().map(|p| p.1).collect();
+        assert_eq!(tops, vec![DVec3::new(15.0, 5.0, 10.0), DVec3::new(35.0, 5.0, 10.0)], "on top of each");
+        assert_eq!(ws.rotate_badges_screen().len(), 2);
+        let at = on_screen(&ws, tops[0]);
+        assert_eq!(ws.rotate_badge_at(at), Some(Some(0)));
         ws.click_at(at, false);
-        assert!(turning(&mut ws).items.is_empty());
-        assert!(ws.session.selection.is_empty());
+        assert_eq!(turning(&mut ws).items(), vec![b]);
+        assert_eq!(ws.session.selection, vec![Pick::Body { body: b }]);
     }
 
     /// A body picked before the tool: its cube badge sits on top of it, clear of the handle at its middle.
@@ -3248,7 +3655,7 @@ mod world_axis_tests {
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
         let t = turning(&mut ws).clone();
-        let (Some(badge), Some(handle)) = (t.body_at, t.handle_at(0.0)) else { panic!("{t:?}") };
+        let (Some(badge), Some(handle)) = (t.picks.first().map(|p| p.1), t.handle_at(0.0)) else { panic!("{t:?}") };
         assert!((badge - DVec3::new(15.0, 5.0, 10.0)).length() < 1e-6, "{badge}");
         assert!(on_screen(&ws, badge).distance(on_screen(&ws, handle)) > 18.0 + 14.0);
     }
@@ -3262,7 +3669,7 @@ mod world_axis_tests {
         ws.click_at(on_screen(&ws, DVec3::new(20.0, 0.0, 5.0)), true);
         assert!(matches!(ws.session.selection.as_slice(), [Pick::Body { .. }, Pick::Edge { .. }]), "{:?}", ws.session.selection);
         let t = turning(&mut ws);
-        assert!(t.items == [body] && t.axis.is_some(), "{t:?}");
+        assert!(t.items() == [body] && t.axis.is_some(), "{t:?}");
     }
 
     /// While a body turns, a see-through copy of it stays where it was.
@@ -3272,7 +3679,7 @@ mod world_axis_tests {
         let body = ws.session.doc.bodies[0].id;
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.cursor = None;
         ws.update_preview();
@@ -3295,17 +3702,17 @@ mod world_axis_tests {
         let body = ws.session.doc.bodies[0].id;
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         let ghost_tint = |ws: &Workspace| ws.boolean_ghosts().into_iter().find(|(id, _)| *id == Workspace::before_id(body)).map(|(_, c)| c);
         let rest = ghost_tint(&ws).expect("a ghost at rest");
         assert!(rest.2 > rest.0 + 60, "teal at rest: {rest:?}");
-        assert!(ws.rotate_badge_screen().is_some());
+        assert!(ws.rotate_badges_screen().len() == 1);
         turning(&mut ws).dragging = Some((0.0, 90.0));
         let held = ghost_tint(&ws).expect("a ghost while dragging");
         assert!(held.2.abs_diff(held.0) < 16, "grey while dragging: {held:?}");
-        assert!(ws.rotate_badge_screen().is_none() && ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)).is_none());
+        assert!(ws.rotate_badges_screen().is_empty() && ws.rotate_badge_at(on_screen(&ws, DVec3::ZERO)).is_none());
     }
 
     /// Turned with Copy on: the body that stays where it was shows picked as usual (plain while the handle is held), its
@@ -3316,7 +3723,7 @@ mod world_axis_tests {
         let body = ws.session.doc.bodies[0].id;
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         assert_eq!(ws.turned_shows_picked(), Some(Vec::new()));
@@ -3340,7 +3747,7 @@ mod world_axis_tests {
         let body = ws.session.doc.bodies[0].id;
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         assert!(ws.is_live());
@@ -3351,18 +3758,86 @@ mod world_axis_tests {
         assert!(ws.pick_doc().body(Workspace::before_id(body)).is_none(), "clicks go through the ghost");
     }
 
+    /// Faces and edges that turn stay see-through where they were, as a body does: grey while the handle is held, teal
+    /// once let go. A copy leaves them where they are, so there's nothing to show.
+    #[test]
+    fn turning_faces_and_edges_stay_see_through_where_they_were() {
+        use shapecraft_render::Overlay;
+        // A small block on a cylinder's side, and a box.
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Turn");
+        for p in [
+            json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 15}),
+            json!({"kind": "box", "at": [20, 0, 9], "length": 6, "width": 5, "height": 6, "result": "union"}),
+            json!({"kind": "box", "at": [45, 0, 0], "length": 18, "width": 18, "height": 15}),
+        ] {
+            s.execute("primitive", &p).unwrap();
+        }
+        let (part, block) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        let mesh = s.doc.bodies[1].mesh.clone();
+        let upright = |l: &[[f32; 3]]| l.iter().all(|p| p[0] > 53.9 && p[1] > 8.9);
+        let edge = mesh.edge_ids[mesh.edges.iter().position(|l| upright(l)).unwrap()];
+        let faces = [2, 3, 5, 6].map(|face| Pick::Face { body: part, face }).to_vec();
+        // Each with where all of it was.
+        for (picks, angle, lo, hi) in [
+            (faces, 60.0, DVec3::new(19.0, -2.5, 9.0), DVec3::new(23.0, 2.5, 15.0)),
+            (vec![Pick::Edge { body: block, edge }], 2.0, DVec3::new(54.0, 9.0, 0.0), DVec3::new(54.0, 9.0, 15.0)),
+        ] {
+            let session = s.fork();
+            let mut ws = Workspace::new(session, crate::settings::Settings::default());
+            ws.session.selection = picks.clone();
+            ws.start_tool(ToolKind::RotateAxis);
+            let t = turning(&mut ws);
+            assert_eq!(t.selection(), picks);
+            t.about = Some(crate::workspace::tools::AxisPick::World(2));
+            t.axis = Some((DVec3::ZERO, DVec3::Z));
+            // The colours of the faces and lines drawn all within where the picks were, and the box around them.
+            let ghost = |ws: &Workspace| {
+                let within = |p: &DVec3| p.cmpge(lo - 0.6).all() && p.cmple(hi + 0.6).all();
+                let (mut colours, mut points) = (Vec::new(), Vec::new());
+                for o in ws.overlays() {
+                    let (color, p) = match o {
+                        Overlay::Fill { tris, color } => (color, tris.into_flattened()),
+                        Overlay::Line { a, b, color, .. } => (color, vec![a, b]),
+                        _ => continue,
+                    };
+                    if !p.is_empty() && p.iter().all(within) {
+                        colours.push(color);
+                        points.extend(p);
+                    }
+                }
+                let far = points.iter().copied().reduce(DVec3::max);
+                (colours, far.is_some_and(|p| p.distance(hi) < 1e-3))
+            };
+            assert!(ghost(&ws).0.is_empty(), "nothing has turned yet");
+            turning(&mut ws).angle = angle;
+            turning(&mut ws).dragging = Some((0.0, angle));
+            ws.cursor = None;
+            ws.update_preview();
+            assert!(ws.has_live_preview(), "{:?}", ws.preview.as_ref().and_then(|p| p.error.clone()));
+            let (held, whole) = ghost(&ws);
+            assert!(whole && held.iter().all(|c| c.2.abs_diff(c.0) < 16), "grey while dragging: {held:?}");
+            turning(&mut ws).dragging = None;
+            ws.commit_tool();
+            assert!(ws.is_live());
+            let (rest, whole) = ghost(&ws);
+            assert!(whole && rest.iter().all(|c| c.2 > c.0 + 60), "teal at rest: {rest:?}");
+            turning(&mut ws).copy = true;
+            assert!(ghost(&ws).0.is_empty(), "a copy leaves them where they are");
+        }
+    }
+
     /// The cube badge stays where the body was while it turns, and is clicked where it is drawn.
     #[test]
     fn the_cube_badge_stays_where_the_body_was() {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(17.0, 7.0, 10.0));
-        let before = ws.rotate_badge_screen();
+        assert!(double(&mut ws, DVec3::new(17.0, 7.0, 10.0)), "the second click is taken");
+        let before = ws.rotate_badges_screen();
         turning(&mut ws).angle = 90.0;
-        assert_eq!(ws.rotate_badge_screen(), before);
-        let Some(at) = before else { panic!("no badge") };
-        assert_eq!(ws.rotate_badge_at(at), Some(true));
+        assert_eq!(ws.rotate_badges_screen(), before);
+        let [at] = before[..] else { panic!("no badge") };
+        assert_eq!(ws.rotate_badge_at(at), Some(Some(0)));
     }
 
     /// A body clicked right over its handle: the cube badge moves off the handle and its arrows, toward the axis.
@@ -3373,10 +3848,11 @@ mod world_axis_tests {
         click(&mut ws, DVec3::Z * 20.0);
         let middle = on_screen(&ws, DVec3::new(15.0, 5.0, 5.0));
         ws.click_at(middle, false);
+        assert!(ws.double_click(middle), "the second click takes the body");
         let t = turning(&mut ws).clone();
         let (Some(handle), Some(foot)) = (t.handle_at(0.0), t.foot()) else { panic!("{t:?}") };
         let (handle, foot) = (on_screen(&ws, handle), on_screen(&ws, foot));
-        let Some(badge) = ws.rotate_badge_screen() else { panic!("no badge") };
+        let [badge] = ws.rotate_badges_screen()[..] else { panic!("no badge") };
         assert!(badge.distance(handle) >= 47.0, "{badge:?} vs {handle:?}");
         assert!(badge.distance(foot) < handle.distance(foot), "toward the axis");
     }
@@ -3387,15 +3863,15 @@ mod world_axis_tests {
         let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
         ws.start_tool(ToolKind::RotateAxis);
         click(&mut ws, DVec3::Z * 20.0);
-        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        assert!(double(&mut ws, DVec3::new(15.0, 5.0, 10.0)), "the second click is taken");
         turning(&mut ws).angle = 90.0;
         ws.commit_tool();
         let moved = middle(&ws, 0);
         ws.click_at(on_screen(&ws, DVec3::ZERO), false);
         let t = turning(&mut ws);
-        assert!(t.axis.is_none() && !t.items.is_empty());
+        assert!(t.axis.is_none() && !t.items().is_empty());
         assert!((t.center - moved).length() < 1e-6, "{} vs {moved}", t.center);
-        assert!(t.body_at.is_some_and(|b| (b - moved).truncate().length() < 1e-6), "{:?}", t.body_at);
+        assert!(t.picks.first().is_some_and(|p| (p.1 - moved).truncate().length() < 1e-6), "{:?}", t.picks);
     }
 
     /// Rotate Sketch Around Axis with its sketch point picked still says to drag or type.
@@ -3420,11 +3896,180 @@ mod world_axis_tests {
         ws.predict_tool();
         assert!(ws.predicted);
         let foot = on_screen(&ws, DVec3::new(20.0, 0.0, 5.0));
-        assert_eq!(ws.rotate_badge_at(foot), Some(false));
+        assert_eq!(ws.rotate_badge_at(foot), Some(None));
         ws.click_at(foot, false);
         assert!(!ws.predicted);
         let t = turning(&mut ws);
-        assert!(t.about.is_none() && t.items == [body], "{t:?}");
+        assert!(t.about.is_none() && t.items() == [body], "{t:?}");
+    }
+
+    #[test]
+    fn a_face_click_joins_what_turns_and_a_second_click_takes_it_out() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 5.0, 10.0));
+        let t = turning(&mut ws);
+        assert_eq!(t.counts(), [1, 0, 0], "{t:?}");
+        let (_, v) = t.request(10.0).unwrap();
+        assert!(v.get("items").is_none() && v["faces"][0]["body"] == json!(body.0), "{v}");
+        // Elsewhere on the same face, clear of its badge.
+        let again = DVec3::new(11.0, 1.0, 10.0);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, again)), None);
+        click(&mut ws, again);
+        assert_eq!(turning(&mut ws).counts(), [0, 0, 0]);
+        assert!(ws.session.selection.is_empty());
+    }
+
+    #[test]
+    fn an_edge_click_is_the_axis_until_there_is_one_then_it_turns() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Body { body }];
+        ws.start_tool(ToolKind::RotateAxis);
+        let (upright, other) = (DVec3::new(20.0, 0.0, 5.0), DVec3::new(15.0, 0.0, 10.0));
+        for at in [upright, other] {
+            assert!(matches!(ws.pick_at(on_screen(&ws, at)), Some((Pick::Edge { .. }, _))), "{at}");
+        }
+        click(&mut ws, upright);
+        let t = turning(&mut ws);
+        assert!(t.about.is_some() && t.counts() == [0, 0, 1], "{t:?}");
+        let axis = t.axis;
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, other)), None);
+        click(&mut ws, other);
+        let t = turning(&mut ws);
+        assert_eq!(t.counts(), [0, 1, 1], "{t:?}");
+        assert_eq!(t.axis, axis);
+    }
+
+    #[test]
+    fn with_the_card_picking_what_turns_an_edge_click_never_becomes_the_axis() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0])]);
+        let body = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Body { body }];
+        ws.start_tool(ToolKind::RotateAxis);
+        turning(&mut ws).picking_turned = true;
+        click(&mut ws, DVec3::new(20.0, 0.0, 5.0));
+        let t = turning(&mut ws);
+        assert!(t.counts() == [0, 1, 1] && t.about.is_none(), "{t:?}");
+    }
+
+    #[test]
+    fn a_double_click_takes_the_body_and_lets_go_of_its_faces() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let b1 = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let (top, front) = (DVec3::new(15.0, 5.0, 10.0), DVec3::new(15.0, 0.0, 5.0));
+        assert!(matches!(ws.pick_at(on_screen(&ws, front)), Some((Pick::Face { .. }, _))));
+        click(&mut ws, top);
+        click(&mut ws, front);
+        assert_eq!(turning(&mut ws).counts(), [2, 0, 0]);
+        let spot = DVec3::new(12.0, 7.0, 10.0);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, spot)), None);
+        assert!(double(&mut ws, spot), "the second click is taken");
+        let t = turning(&mut ws);
+        assert_eq!(t.items(), vec![b1]);
+        assert!(t.faces().is_empty(), "{t:?}");
+        assert_eq!(t.about, Some(AxisPick::World(2)));
+        let (_, v) = t.request(10.0).unwrap();
+        assert_eq!(v["items"], json!([b1.0]));
+        assert!(v.get("faces").is_none(), "{v}");
+        assert_eq!(ws.session.selection, vec![Pick::Body { body: b1 }]);
+    }
+
+    #[test]
+    fn each_pick_has_its_own_badge_and_a_click_on_one_lets_go_of_that_pick() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0]), ([50.0, 0.0], [60.0, 10.0])]);
+        let b3 = ws.session.doc.bodies[2].id;
+        let face = ws.pick_at(on_screen(&ws, DVec3::new(15.0, 5.0, 10.0))).unwrap().0;
+        let edge = ws.pick_at(on_screen(&ws, DVec3::new(40.0, 0.0, 5.0))).unwrap().0;
+        assert!(matches!(face, Pick::Face { .. }) && matches!(edge, Pick::Edge { .. }), "{face:?} {edge:?}");
+        ws.session.selection = vec![face, edge, Pick::Body { body: b3 }];
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let badges = ws.rotate_badges_screen();
+        assert_eq!(badges.len(), 3);
+        assert_eq!(ws.rotate_badge_at(badges[1]), Some(Some(1)));
+        ws.click_at(badges[1], false);
+        let t = turning(&mut ws);
+        assert_eq!(t.counts(), [1, 0, 1], "{t:?}");
+        assert_eq!(t.about, Some(AxisPick::World(2)));
+        assert_eq!(ws.session.selection, vec![face, Pick::Body { body: b3 }]);
+    }
+
+    #[test]
+    fn a_pick_changed_after_a_turn_reads_the_faces_where_they_went() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let b1 = ws.session.doc.bodies[0].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let side = DVec3::new(15.0, 0.0, 5.0);
+        assert!(matches!(ws.pick_at(on_screen(&ws, side)), Some((Pick::Face { .. }, _))));
+        click(&mut ws, side);
+        let steps = ws.session.doc.history.len();
+        turning(&mut ws).angle = 10.0;
+        ws.commit_tool();
+        assert!(ws.toasts.is_empty(), "the turn applied");
+        assert_eq!(ws.session.doc.history.len(), steps + 1);
+        let turned = ws.session.selection.clone();
+        let other = DVec3::new(35.0, 5.0, 10.0);
+        assert_eq!(ws.rotate_badge_at(on_screen(&ws, other)), None);
+        click(&mut ws, other);
+        assert_eq!(ws.session.doc.history.len(), steps + 1, "the turn stays");
+        let t = turning(&mut ws);
+        let faces: Vec<Pick> = t.selection().into_iter().filter(|p| matches!(p, Pick::Face { body, .. } if *body == b1)).collect();
+        assert!(!faces.is_empty() && faces.iter().all(|p| turned.contains(p)), "{faces:?} vs {turned:?}");
+        assert_eq!(t.angle, 0.0);
+    }
+
+    /// Pulled back to 0°: the turn goes and the picks are the faces of the model as it is again.
+    #[test]
+    fn a_turn_pulled_back_to_nothing_picks_the_faces_as_they_were() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        click(&mut ws, DVec3::new(15.0, 0.0, 5.0));
+        let picked = turning(&mut ws).selection();
+        let steps = ws.session.doc.history.len();
+        turning(&mut ws).angle = 10.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.history.len(), steps + 1, "the turn applied");
+        assert_ne!(ws.session.selection, picked, "the face has another number after the turn");
+        turning(&mut ws).angle = 0.0;
+        ws.commit_tool();
+        assert_eq!(ws.session.doc.history.len(), steps, "the turn is gone");
+        assert_eq!(ws.session.selection, picked);
+    }
+
+    #[test]
+    fn a_badge_clicked_after_a_turn_lets_go_of_that_pick_and_keeps_the_rest_where_they_went() {
+        let mut ws = blocks(&[([10.0, 0.0], [20.0, 10.0]), ([30.0, 0.0], [40.0, 10.0])]);
+        let b2 = ws.session.doc.bodies[1].id;
+        ws.start_tool(ToolKind::RotateAxis);
+        click(&mut ws, DVec3::Z * 20.0);
+        let side = DVec3::new(15.0, 0.0, 5.0);
+        assert!(matches!(ws.pick_at(on_screen(&ws, side)), Some((Pick::Face { .. }, _))));
+        click(&mut ws, side);
+        assert!(double(&mut ws, DVec3::new(35.0, 5.0, 10.0)), "the second click is taken");
+        assert_eq!(turning(&mut ws).counts(), [1, 0, 1]);
+        let steps = ws.session.doc.history.len();
+        turning(&mut ws).angle = 10.0;
+        ws.commit_tool();
+        assert!(ws.toasts.is_empty() && ws.is_live(), "the turn applied");
+        assert_eq!(ws.session.doc.history.len(), steps + 1);
+        let turned = ws.session.selection.clone();
+        let k = turning(&mut ws).picks.iter().position(|(p, _)| *p == Pick::Body { body: b2 }).unwrap();
+        let badge = ws.rotate_badges_screen()[k];
+        assert_eq!(ws.rotate_badge_at(badge), Some(Some(k)));
+        ws.click_at(badge, false);
+        assert_eq!(ws.session.doc.history.len(), steps + 1, "the turn stays");
+        let t = turning(&mut ws);
+        assert!(t.items().is_empty(), "{t:?}");
+        let faces: Vec<Pick> = t.selection().into_iter().filter(|p| matches!(p, Pick::Face { .. })).collect();
+        assert!(!faces.is_empty() && faces.iter().all(|p| turned.contains(p)), "{faces:?} vs {turned:?}");
+        assert_eq!(t.angle, 0.0);
     }
 
     /// A spot near the window's corner where nothing is: no model, origin square, world axis or plane square.
@@ -4606,6 +5251,29 @@ mod arc_typing {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+mod project_pill_tests {
+    use super::super::in_app::{painted, sketch_with};
+    use crate::workspace::ToolKind;
+    use serde_json::json;
+
+    /// Project's Cancel has the bottom of the view to itself: the picked copy's "1 edge" shows once the tool ends.
+    #[test]
+    fn cancel_isnt_drawn_over_the_selection() {
+        let (mut ws, ctx) = sketch_with(&[json!(["circle", {"center": [0, 0], "radius": 20}])]);
+        ws.session.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        ws.start_tool(ToolKind::Project);
+        ws.session.execute("project", &json!({"curves": [{"sketch": 1, "entity": 0}]})).unwrap();
+        let picked = ws.session.selection_summary().unwrap().replace(' ', "");
+        let mut shows = |ws: &mut _| painted(&ctx, ws).iter().any(|(t, ..)| *t == picked);
+        assert!(!shows(&mut ws));
+        assert_eq!(ws.seen_bottom, ["Cancel"]);
+        ws.tool = crate::workspace::Tool::Idle;
+        assert!(shows(&mut ws), "{picked}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod open_step_click_tests {
     use std::sync::Arc;
 
@@ -4613,9 +5281,11 @@ mod open_step_click_tests {
     use serde_json::json;
     use shapecraft_doc::Pick;
 
-    use super::super::in_app::frame;
+    use super::super::in_app::{frame, pass};
+    use super::super::scene::ALIGN_TINT;
     use crate::workspace::Workspace;
-    use crate::workspace::tools::{ExtrudeTool, Tool};
+    use crate::workspace::step_card::{rotate_edit, rotate_edit_end, rotate_step_drop};
+    use crate::workspace::tools::{ExtrudeTool, Tool, TurnField};
 
     /// Box A (0..20 square, 10 high) and box B (40..60 square, 10 high), each its own body; A's Extrude step opened.
     fn opened() -> (Workspace, usize) {
@@ -4733,6 +5403,567 @@ mod open_step_click_tests {
         click(&mut ws, DVec3::new(10.0, 10.0, 10.0));
         assert_eq!(ws.history.open, Some(step));
         assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step), "its tool stays: {:?}", ws.tool);
+    }
+
+    /// Two 10 mm blocks at x = 0 and 30; the second turned whole and the first's top tilted, 20° about the line along
+    /// Y through (0, 0, 10), with Rotate Around Axis (or only the second turned). Its step opened.
+    fn opened_axis_turn(body_only: bool) -> (Workspace, usize, egui::Context) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Open turn clicks");
+        let mut ids = Vec::new();
+        for x in [0, 30] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + 10, 10]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+            ids.push(s.doc.bodies.last().unwrap().id.0);
+        }
+        let b = s.doc.body(shapecraft_doc::ItemId(ids[0])).unwrap();
+        let top = (0..s.kernel.face_count(&b.shape).unwrap())
+            .find(|&f| s.kernel.face_plane(&b.shape, f).unwrap().is_some_and(|p| p.normal.z > 0.99))
+            .unwrap();
+        let mut turn = json!({"items": [ids[1]], "origin": [0, 0, 10], "axis": [0, 1, 0], "angle": 20, "tool": "axis"});
+        if !body_only {
+            turn["faces"] = json!([{"body": ids[0], "faces": [top]}]);
+        }
+        s.execute("rotate", &turn).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(matches!(&ws.tool, Tool::RotateAxis(t) if t.step.is_some()), "{:?}", ws.tool);
+        (ws, step, ctx)
+    }
+
+    /// On an opened Rotate Around Axis step, a click on the model changes neither what turns nor the step.
+    #[test]
+    fn clicks_on_an_opened_rotate_step_leave_its_picks() {
+        let (mut ws, step, _) = opened_axis_turn(false);
+        let (before, held) = (turn_params(&ws, step), turn_tool(&ws).selection());
+        assert_eq!(held.len(), 2);
+        click(&mut ws, DVec3::new(5.0, 0.0, 3.0));
+        assert_eq!(turn_tool(&ws).selection(), held, "{:?}", ws.tool);
+        assert_eq!(turn_params(&ws, step), before);
+        assert_eq!(ws.tool.opened_step().map(|(i, _)| i), Some(step));
+    }
+
+    fn turn_params(ws: &Workspace, step: usize) -> serde_json::Value {
+        ws.session.all_steps()[step].entries[0].params.clone()
+    }
+
+    fn turn_tool(ws: &Workspace) -> &crate::workspace::tools::RotateAxisTool {
+        let Tool::RotateAxis(t) = &ws.tool else { panic!("{:?}", ws.tool) };
+        t
+    }
+
+    /// The opened step's To Rotate being edited.
+    fn editing_turned() -> (Workspace, usize, egui::Context) {
+        let (mut ws, step, ctx) = opened_axis_turn(false);
+        rotate_edit(&mut ws, TurnField::Turned);
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Turned));
+        (ws, step, ctx)
+    }
+
+    /// Clicks the badge of the first pick `which` takes.
+    fn click_badge(ws: &mut Workspace, which: fn(&Pick) -> bool) {
+        let k = turn_tool(ws).selection().iter().position(which).unwrap();
+        let at = ws.rotate_badges_screen()[k];
+        ws.click_at(at, false);
+    }
+
+    const FACE: fn(&Pick) -> bool = |p| matches!(p, Pick::Face { .. });
+    const BODY: fn(&Pick) -> bool = |p| matches!(p, Pick::Body { .. });
+
+    #[test]
+    fn an_opened_rotate_step_shows_no_badges() {
+        let (ws, ..) = opened_axis_turn(false);
+        assert!(ws.rotate_badges_screen().is_empty());
+        let axis = ws.to_screen(turn_tool(&ws).axis_at.unwrap()).unwrap();
+        assert_eq!(ws.rotate_badge_at(axis), None);
+    }
+
+    #[test]
+    fn editing_to_rotate_keeps_the_tool_and_result_up() {
+        let (ws, step, _) = editing_turned();
+        let t = turn_tool(&ws);
+        assert!(t.step.is_some_and(|(i, _)| i == step) && t.angle == 20.0 && ws.pick_edit.is_none(), "{t:?}");
+        let turned = ws.session.doc.bodies.last().unwrap();
+        let bb = shapecraft_engine::cmd::body_box(&ws.session, turned).unwrap();
+        assert!(bb.min.z < -1.0, "still turned: {bb:?}");
+        assert_eq!(ws.rotate_badges_screen().len(), 2);
+        assert_eq!(ws.rotate_badge_at(ws.to_screen(t.axis_at.unwrap()).unwrap()), None);
+    }
+
+    #[test]
+    fn a_badge_and_a_click_change_a_rotate_steps_picks() {
+        let (mut ws, step, ctx) = editing_turned();
+        let (start, depth) = (turn_params(&ws, step), ws.session.undo_depth());
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        let p = turn_params(&ws, step);
+        assert!(p["faces"].as_array().is_none_or(Vec::is_empty) && p["angle"] == 20, "{p}");
+        assert_eq!((turn_tool(&ws).editing, turn_tool(&ws).angle), (Some(TurnField::Turned), 20.0));
+        click(&mut ws, DVec3::new(5.0, 5.0, 10.0));
+        pass(&ctx, &mut ws, 1.0);
+        let p = turn_params(&ws, step);
+        assert_eq!((&p["faces"], &p["angle"]), (&start["faces"], &start["angle"]), "{p}");
+        assert_eq!(ws.session.undo_depth(), depth + 2);
+        assert!(ws.session.selection.is_empty());
+    }
+
+    #[test]
+    fn a_click_on_only_the_turned_result_picks_nothing() {
+        let (mut ws, step, ctx) = editing_turned();
+        let (start, held) = (turn_params(&ws, step), turn_tool(&ws).selection());
+        let at = DVec3::new(31.2, 0.0, -6.7);
+        assert!(ws.pick_at(ws.to_screen(at).unwrap()).is_none(), "nothing was there before the turn");
+        click(&mut ws, at);
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!((turn_params(&ws, step), turn_tool(&ws).selection()), (start, held));
+    }
+
+    #[test]
+    fn a_refused_pick_leaves_the_rotate_step_as_it_was() {
+        let (mut ws, step, ctx) = editing_turned();
+        let (start, held) = (turn_params(&ws, step), turn_tool(&ws).selection());
+        click(&mut ws, DVec3::new(10.0, 0.0, 5.0));
+        assert_eq!(turn_tool(&ws).selection().len(), 3);
+        pass(&ctx, &mut ws, 1.0);
+        assert!(!ws.toasts.is_empty(), "it says why");
+        assert_eq!((turn_params(&ws, step), turn_tool(&ws).selection()), (start, held));
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Turned));
+    }
+
+    #[test]
+    fn a_double_click_while_editing_takes_the_whole_body() {
+        let (mut ws, step, ctx) = editing_turned();
+        let depth = ws.session.undo_depth();
+        let front = DVec3::new(5.0, 0.0, 5.0);
+        click(&mut ws, front);
+        pass(&ctx, &mut ws, 0.1);
+        assert!(ws.double_click(ws.to_screen(front).unwrap()));
+        pass(&ctx, &mut ws, 1.0);
+        let p = turn_params(&ws, step);
+        assert_eq!(p["items"].as_array().map(Vec::len), Some(2), "{p}");
+        assert!(p["faces"].as_array().is_none_or(Vec::is_empty), "{p}");
+        assert!(ws.toasts.is_empty());
+        assert_eq!(ws.session.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn done_and_escape_end_the_editing_and_keep_the_step_open() {
+        for escape in [false, true] {
+            let (mut ws, step, ctx) = editing_turned();
+            let start = turn_params(&ws, step);
+            if escape {
+                ws.escape()
+            } else {
+                rotate_edit(&mut ws, TurnField::Turned)
+            }
+            pass(&ctx, &mut ws, 0.0);
+            assert_eq!((turn_tool(&ws).editing, ws.history.open), (None, Some(step)));
+            assert_eq!(turn_params(&ws, step), start);
+        }
+    }
+
+    #[test]
+    fn cancel_after_editing_restores_the_step() {
+        let (mut ws, step, ctx) = editing_turned();
+        let start = turn_params(&ws, step);
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        assert_ne!(turn_params(&ws, step), start);
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        assert_eq!(turn_params(&ws, step), start);
+    }
+
+    /// A pick clicked just before the step's Done goes into it.
+    #[test]
+    fn done_right_after_a_click_keeps_the_pick() {
+        let (mut ws, step, ctx) = editing_turned();
+        let start = turn_params(&ws, step);
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        click(&mut ws, DVec3::new(5.0, 5.0, 10.0));
+        ws.finish_live();
+        assert_eq!(turn_params(&ws, step)["faces"], start["faces"]);
+    }
+
+    #[test]
+    fn the_last_pick_taken_out_leaves_the_step_until_another_is_picked() {
+        let (mut ws, step, ctx) = editing_turned();
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        let one = turn_params(&ws, step);
+        click_badge(&mut ws, BODY);
+        pass(&ctx, &mut ws, 0.0);
+        assert!(!turn_tool(&ws).has_picks());
+        assert_eq!(turn_params(&ws, step), one);
+        rotate_edit_end(&mut ws);
+        assert_eq!(turn_tool(&ws).selection().len(), 1);
+    }
+
+    #[test]
+    fn undo_while_editing_brings_the_pick_back() {
+        let (mut ws, _, ctx) = editing_turned();
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(ws.rotate_badges_screen().len(), 1);
+        for (id, badges) in [("undo", 2), ("redo", 1)] {
+            ws.act(crate::workspace::toolbar::Action::Command(id), id);
+            pass(&ctx, &mut ws, 0.0);
+            assert_eq!((ws.rotate_badges_screen().len(), turn_tool(&ws).editing), (badges, Some(TurnField::Turned)), "{id}");
+        }
+    }
+
+    #[test]
+    fn opening_another_step_ends_the_editing() {
+        for other in [Some(0), None] {
+            let (mut ws, step, ctx) = editing_turned();
+            let start = turn_params(&ws, step);
+            match other {
+                Some(i) => ws.open_history_step(i),
+                None => ws.history.open = None,
+            }
+            pass(&ctx, &mut ws, 0.0);
+            assert!(!matches!(&ws.tool, Tool::RotateAxis(t) if t.editing.is_some()), "{:?}", ws.tool);
+            assert_eq!(turn_params(&ws, step), start);
+        }
+    }
+
+    /// The opened step's Axis being edited, with only the second block turned.
+    fn editing_axis() -> (Workspace, usize, egui::Context) {
+        let (mut ws, step, ctx) = opened_axis_turn(true);
+        rotate_edit(&mut ws, TurnField::Axis);
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Axis));
+        (ws, step, ctx)
+    }
+
+    fn click_axis_badge(ws: &mut Workspace) {
+        let at = ws.to_screen(turn_tool(ws).axis_at.unwrap()).unwrap();
+        ws.click_at(at, false);
+    }
+
+    #[test]
+    fn editing_the_axis_shows_only_its_badge() {
+        let (ws, ..) = editing_axis();
+        assert!(ws.rotate_badges_screen().is_empty());
+        let at = ws.to_screen(turn_tool(&ws).axis_at.unwrap()).unwrap();
+        assert_eq!(ws.rotate_badge_at(at), Some(None));
+    }
+
+    #[test]
+    fn the_axis_badge_lets_the_axis_go_and_a_click_takes_another() {
+        let (mut ws, step, ctx) = editing_axis();
+        let start = turn_params(&ws, step);
+        click_axis_badge(&mut ws);
+        pass(&ctx, &mut ws, 0.0);
+        assert!(turn_tool(&ws).about.is_none() && turn_tool(&ws).has_picks());
+        assert_eq!(turn_params(&ws, step), start);
+        click(&mut ws, DVec3::Z * -20.0);
+        pass(&ctx, &mut ws, 0.0);
+        let p = turn_params(&ws, step);
+        assert_eq!((&p["origin"], &p["axis"], &p["angle"]), (&json!([0.0, 0.0, 0.0]), &json!([0.0, 0.0, 1.0]), &json!(20)), "{p}");
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Axis));
+    }
+
+    #[test]
+    fn an_original_edge_taken_as_the_axis_goes_into_the_step() {
+        let (mut ws, step, ctx) = editing_axis();
+        let first = ws.session.doc.bodies[0].id.0;
+        click(&mut ws, DVec3::new(10.0, 0.0, 5.0));
+        pass(&ctx, &mut ws, 0.0);
+        let p = turn_params(&ws, step);
+        assert!(p["about"]["body"] == first && p["about"]["edge"].is_u64(), "{p}");
+        assert!(p["origin"].is_null() && p["axis"].is_null() && p["angle"] == 20, "{p}");
+        // The same edge again: let go, the step left alone.
+        click(&mut ws, DVec3::new(10.0, 0.0, 3.0));
+        pass(&ctx, &mut ws, 0.0);
+        assert!(turn_tool(&ws).about.is_none(), "{:?}", ws.tool);
+        assert_eq!(turn_params(&ws, step), p);
+    }
+
+    #[test]
+    fn a_flat_face_is_no_axis_for_an_opened_step() {
+        let (mut ws, step, ctx) = editing_axis();
+        let (start, about) = (turn_params(&ws, step), turn_tool(&ws).about);
+        click(&mut ws, DVec3::new(5.0, 0.0, 5.0));
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!((turn_params(&ws, step), turn_tool(&ws).about), (start, about));
+    }
+
+    #[test]
+    fn editing_one_field_ends_the_other() {
+        let (mut ws, ..) = editing_turned();
+        rotate_edit(&mut ws, TurnField::Axis);
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Axis));
+        assert!(ws.rotate_badges_screen().is_empty());
+    }
+
+    #[test]
+    fn ending_with_no_axis_brings_the_old_one_back() {
+        let (mut ws, _, ctx) = editing_axis();
+        let axis = turn_tool(&ws).axis;
+        click_axis_badge(&mut ws);
+        pass(&ctx, &mut ws, 0.0);
+        assert!(turn_tool(&ws).axis.is_none());
+        ws.escape();
+        assert_eq!((turn_tool(&ws).axis, turn_tool(&ws).editing), (axis, None));
+    }
+
+    /// Only the axis lights up under the pointer while Axis is edited, and never while it isn't.
+    #[test]
+    fn a_world_axis_lights_up_only_while_the_axis_is_edited() {
+        for (field, lit) in [(TurnField::Axis, Some(2)), (TurnField::Turned, None)] {
+            let (mut ws, ..) = opened_axis_turn(true);
+            rotate_edit(&mut ws, field);
+            ws.cursor = ws.to_screen(DVec3::Z * -20.0);
+            ws.update_hover();
+            assert_eq!(ws.hover_axis, lit, "{field:?}");
+        }
+    }
+
+    /// The teal shapes drawn over the model: how see-through each is, and its lowest and highest corner.
+    fn teal(ws: &Workspace) -> Vec<(u8, DVec3, DVec3)> {
+        let shape = |o| match o {
+            shapecraft_render::Overlay::Fill { tris, color } if color.with_alpha(0) == ALIGN_TINT.with_alpha(0) => {
+                let (lo, hi) =
+                    tris.iter().flatten().fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+                Some((color.3, lo.round(), hi.round()))
+            }
+            _ => None,
+        };
+        ws.overlays().into_iter().filter_map(shape).collect()
+    }
+
+    /// The turned block and the tilted top, where they were.
+    fn originals() -> Vec<(u8, DVec3, DVec3)> {
+        let a = ALIGN_TINT.3;
+        vec![(a, DVec3::new(30.0, 0.0, 0.0), DVec3::new(40.0, 10.0, 10.0)), (a, DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 10.0, 10.0))]
+    }
+
+    #[test]
+    fn editing_to_rotate_lights_the_picks_where_they_were() {
+        let (mut ws, step, ctx) = editing_turned();
+        assert_eq!(ws.shown_look().map(|(s, _)| s), None);
+        assert_eq!(teal(&ws), originals());
+        rotate_edit_end(&mut ws);
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(ws.shown_look().map(|(s, _)| s), Some(step));
+        assert!(teal(&ws).is_empty());
+    }
+
+    #[test]
+    fn a_held_handle_while_editing_shows_no_ghost() {
+        let (mut ws, _, ctx) = editing_turned();
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        (t.dragging, t.angle) = (Some((0.0, 45.0)), 45.0);
+        for _ in 0..50 {
+            pass(&ctx, &mut ws, 0.0);
+            if ws.has_live_preview() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ws.has_live_preview());
+        assert!(ws.shown_look().is_none());
+        assert_eq!(teal(&ws), originals());
+    }
+
+    #[test]
+    fn hover_while_editing_lights_the_original() {
+        let (mut ws, ..) = editing_turned();
+        ws.cursor = ws.to_screen(DVec3::new(5.0, 5.0, 10.0));
+        ws.update_hover();
+        assert!(matches!(ws.hover, Some(Pick::Face { .. })), "{:?}", ws.hover);
+        assert_eq!(ws.scene_hover(), None);
+        let mut want = originals();
+        want.push((70, DVec3::new(0.0, 0.0, 10.0), DVec3::new(10.0, 10.0, 10.0)));
+        assert_eq!(teal(&ws), want);
+    }
+
+    /// The badge stays on its face where the handle started, the handle itself having gone on to the step's angle.
+    #[test]
+    fn an_opened_steps_badge_only_makes_way_for_the_handle_where_it_is() {
+        let (mut ws, _, ctx) = editing_turned();
+        click_badge(&mut ws, BODY);
+        pass(&ctx, &mut ws, 0.0);
+        let Tool::RotateAxis(t) = &mut ws.tool else { panic!("{:?}", ws.tool) };
+        t.angle = 90.0;
+        assert_eq!(t.center.round(), DVec3::new(5.0, 5.0, 10.0), "the handle starts on the face's middle");
+        let on_face = ws.to_screen(DVec3::new(5.0, 5.0, 10.0)).unwrap();
+        assert!(ws.rotate_badges_screen()[0].distance(on_face) < 1.0);
+    }
+
+    #[test]
+    fn undo_past_the_turn_puts_its_tool_away() {
+        let (mut ws, step, ctx) = editing_turned();
+        for _ in 0..3 {
+            ws.act(crate::workspace::toolbar::Action::Command("undo"), "Undo");
+            pass(&ctx, &mut ws, 0.0);
+        }
+        assert!(ws.session.all_steps().get(step).is_none());
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+    }
+
+    /// What is hidden now isn't picked, though it showed before the step.
+    #[test]
+    fn a_body_hidden_since_the_turn_is_not_picked_while_editing() {
+        let (mut ws, step, ctx) = editing_turned();
+        let first = ws.session.doc.bodies[0].id;
+        let front = DVec3::new(5.0, 0.0, 5.0);
+        let under = |ws: &Workspace| ws.pick_at(ws.to_screen(front).unwrap()).and_then(|(p, _)| p.body());
+        assert_eq!(under(&ws), Some(first));
+        ws.run("show_hide", json!({"items": [first.0], "visible": false})).unwrap();
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Turned));
+        assert_eq!(under(&ws), None);
+        ws.open_history_step(step);
+        ws.run("show_hide", json!({"items": [first.0], "visible": true})).unwrap();
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(under(&ws), Some(first));
+    }
+
+    #[test]
+    fn a_change_to_an_earlier_step_shows_in_the_picks_being_edited() {
+        let (mut ws, _, ctx) = editing_turned();
+        let block = ws.session.all_steps().iter().rposition(|h| h.kind == "extrude").unwrap();
+        ws.run("edit_step", json!({"step": block, "params": {"distance": 25}})).unwrap();
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(teal(&ws)[0].2, DVec3::new(40.0, 10.0, 25.0));
+        assert_eq!(turn_tool(&ws).editing, Some(TurnField::Turned));
+    }
+
+    #[test]
+    fn a_click_waiting_when_the_card_closes_is_forgotten() {
+        let (mut ws, _, ctx) = editing_turned();
+        click(&mut ws, DVec3::new(5.0, 0.0, 5.0));
+        assert!(ws.card.rotate_wait.is_some());
+        ws.history.open = None;
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!(ws.card.rotate_wait, None);
+    }
+
+    /// The menu acts on the model as it is, not on a face of the one from before the step.
+    #[test]
+    fn a_right_click_while_editing_is_on_no_original_face() {
+        let (mut ws, _, ctx) = editing_turned();
+        let at = ws.to_screen(DVec3::new(5.0, 0.0, 5.0)).unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, &mut ws, vec![button(true)]);
+        frame(&ctx, &mut ws, vec![button(false)]);
+        assert!(matches!(ws.context_menu, Some((_, None, _))), "{:?}", ws.context_menu);
+    }
+
+    /// A box and the four faces of a small block on a cylinder's side turned 60°, To Rotate being edited. The block turns
+    /// only with all four.
+    fn editing_a_block() -> (Workspace, usize, egui::Context) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Block turn");
+        for p in [
+            json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 15}),
+            json!({"kind": "box", "at": [20, 0, 9], "length": 6, "width": 5, "height": 6, "result": "union"}),
+            json!({"kind": "box", "at": [45, 0, 0], "length": 18, "width": 18, "height": 15}),
+        ] {
+            s.execute("primitive", &p).unwrap();
+        }
+        let turn = json!({"items": [2], "faces": [{"body": 1, "faces": [2, 3, 5, 6]}], "origin": [0, 0, 0], "axis": [0, 0, 1],
+                          "angle": 60, "tool": "axis"});
+        s.execute("rotate", &turn).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.open_history_step(step);
+        frame(&ctx, &mut ws, Vec::new());
+        rotate_edit(&mut ws, TurnField::Turned);
+        pass(&ctx, &mut ws, 1.0);
+        assert_eq!(turn_tool(&ws).selection().len(), 5);
+        (ws, step, ctx)
+    }
+
+    /// Takes the first face that turns out by its chip, and lets the step follow for a few frames.
+    fn drop_face(ws: &mut Workspace, step: usize, ctx: &egui::Context) {
+        let face = turn_tool(ws).selection().into_iter().find(FACE).unwrap();
+        let slot = crate::workspace::step_picks::step_slots(&ws.session.all_steps()[step])[0];
+        rotate_step_drop(ws, step, slot, face);
+        for _ in 0..3 {
+            pass(ctx, ws, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_face_taken_out_stays_out_when_the_rest_cannot_turn() {
+        let (mut ws, step, ctx) = editing_a_block();
+        let start = turn_params(&ws, step);
+        drop_face(&mut ws, step, &ctx);
+        assert_eq!(ws.toasts.len(), 1, "it says why, once");
+        assert_eq!((turn_tool(&ws).selection().len(), ws.rotate_badges_screen().len()), (4, 4));
+        assert_eq!(turn_params(&ws, step), start, "the step waits for picks that work");
+        for _ in 0..3 {
+            drop_face(&mut ws, step, &ctx);
+        }
+        let p = turn_params(&ws, step);
+        assert!(p["faces"].as_array().is_none_or(Vec::is_empty) && p["items"] == json!([2]) && p["angle"] == 60, "{p}");
+        assert_eq!(turn_tool(&ws).selection().len(), 1);
+    }
+
+    #[test]
+    fn a_face_taken_out_while_not_editing_starts_editing_when_the_rest_cannot_turn() {
+        let (mut ws, step, ctx) = editing_a_block();
+        rotate_edit_end(&mut ws);
+        drop_face(&mut ws, step, &ctx);
+        assert_eq!((turn_tool(&ws).selection().len(), turn_tool(&ws).editing), (4, Some(TurnField::Turned)));
+    }
+
+    #[test]
+    fn done_on_picks_that_cannot_turn_brings_the_steps_own_back() {
+        let (mut ws, step, ctx) = editing_a_block();
+        let start = turn_params(&ws, step);
+        drop_face(&mut ws, step, &ctx);
+        rotate_edit_end(&mut ws);
+        pass(&ctx, &mut ws, 0.0);
+        assert_eq!((turn_tool(&ws).selection().len(), turn_tool(&ws).editing), (5, None));
+        assert_eq!(turn_params(&ws, step), start);
+    }
+
+    /// The angle set on the card meanwhile goes into the step, and the picks stay as they were left.
+    #[test]
+    fn a_new_angle_keeps_what_was_taken_out() {
+        let (mut ws, step, ctx) = editing_a_block();
+        drop_face(&mut ws, step, &ctx);
+        ws.run("edit_step", json!({"step": step, "params": {"angle": 50}})).unwrap();
+        for _ in 0..3 {
+            pass(&ctx, &mut ws, 0.0);
+        }
+        assert_eq!((turn_tool(&ws).selection().len(), turn_tool(&ws).angle), (4, 50.0));
+        assert_eq!(turn_params(&ws, step)["angle"], 50);
+    }
+
+    #[test]
+    fn editing_a_turn_keeps_the_steps_after_it() {
+        let (mut ws, step, ctx) = opened_axis_turn(false);
+        ws.ui_action(crate::workspace::toolbar::UiAction::ToolCancel);
+        ws.run("primitive", json!({"kind": "box", "at": [80, 0, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        let (steps, bodies) = (ws.session.all_steps().len(), ws.session.doc.bodies.len());
+        ws.open_history_step(step);
+        pass(&ctx, &mut ws, 0.0);
+        rotate_edit(&mut ws, TurnField::Turned);
+        click_badge(&mut ws, FACE);
+        pass(&ctx, &mut ws, 0.0);
+        assert!(turn_params(&ws, step)["faces"].as_array().is_none_or(Vec::is_empty));
+        assert_eq!((ws.session.all_steps().len(), ws.session.doc.bodies.len()), (steps, bodies));
+        assert!(ws.session.all_steps().iter().all(|h| h.error.is_none()));
     }
 }
 

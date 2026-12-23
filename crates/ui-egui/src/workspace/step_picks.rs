@@ -1,12 +1,13 @@
 //! What a History step was made from, picked again from its card: each row's Edit... rolls the model back to just
 //! before the step with its picks lit, clicks in the view add or let go, and Done rebuilds the step with them.
 
+use glam::DVec3;
 use serde_json::{Map, Value, json};
 use shapecraft_doc::{HistoryStep, ItemId, Pick};
 use shapecraft_engine::history::BREAKPOINT;
 
 use super::Workspace;
-use super::tools::Tool;
+use super::tools::{AXES, Tool, sketch_line};
 
 /// How a step keeps a setting's picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub(super) enum Held {
     Bodies,
     /// One body id.
     Body,
+    /// What Rotate Around Axis turns: whole bodies (`"items"`), faces by body (`"faces"`) and edges (`"edges"`).
+    Turned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +118,32 @@ pub(super) fn slots(kind: &str) -> &'static [Slot] {
         "axis_perp_face" | "axis_cylinder" => FACE,
         _ => &[],
     }
+}
+
+/// The settings a step's card can pick again: a turn made with Rotate Around Axis has its To Rotate (bodies, faces and
+/// edges) and Axis; any other step those of its kind ([`slots`]).
+pub(super) fn step_slots(h: &HistoryStep) -> &'static [Slot] {
+    const TURNED: &[Slot] = &[Slot { label: "To Rotate", noun: "item", key: "items", held: Held::Turned, optional: false }, AXIS];
+    if h.kind == "rotate" && h.entries.first().is_some_and(|e| shapecraft_engine::history::by_axis_tool(&e.params)) {
+        TURNED
+    } else {
+        slots(&h.kind)
+    }
+}
+
+/// What a To Rotate pick is: 0 a face, 1 an edge, 2 a body (or plane).
+pub(super) fn turned_kind(p: &Pick) -> usize {
+    match p {
+        Pick::Face { .. } => 0,
+        Pick::Edge { .. } => 1,
+        _ => 2,
+    }
+}
+
+/// To Rotate's picks in the order of its chips: faces, edges, then bodies.
+pub(super) fn turned_order(mut picks: Vec<Pick>) -> Vec<Pick> {
+    picks.sort_by_key(turned_kind);
+    picks
 }
 
 fn ids(v: Option<&Value>) -> Vec<ItemId> {
@@ -228,7 +257,32 @@ pub(super) fn picks(step: &HistoryStep, slot: &Slot) -> Vec<Pick> {
             Some(id) => vec![Pick::Body { body: ItemId(id) }],
             None => e.selection.iter().filter_map(Pick::body).take(1).map(|body| Pick::Body { body }).collect(),
         },
+        Held::Turned => {
+            let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+            if ["items", "faces", "edges"].iter().all(|k| given(k).is_none()) {
+                return picks(step, &Slot { held: Held::Bodies, ..*slot });
+            }
+            let bodies = ids(given("items")).into_iter().map(|body| Pick::Body { body });
+            let parts =
+                ["faces", "edges"].into_iter().flat_map(|k| given(k).and_then(Value::as_array).into_iter().flatten().flat_map(entry));
+            bodies.chain(parts).collect()
+        }
     }
+}
+
+/// The free line a turn goes about (an origin axis, or a sketch line as it lay) when nothing picked is its axis: a
+/// point on it and its direction, as the step has them.
+pub(super) fn free_line(step: &HistoryStep, slot: &Slot) -> Option<(DVec3, DVec3)> {
+    let p = &step.entries.first()?.params;
+    if slot.key != AXIS.key || p.get(AXIS.key).is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let point = |k: &str| -> Option<DVec3> {
+        let l: Vec<f64> = p.get(k)?.as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
+        let [x, y, z] = l.as_slice() else { return None };
+        Some(DVec3::new(*x, *y, *z)).filter(|v| v.is_finite())
+    };
+    Some((point("origin")?, point("axis")?))
 }
 
 /// Whether a click on `p` belongs in the setting, as the pick it stands for.
@@ -241,7 +295,8 @@ fn takes(held: Held, p: Pick) -> Option<Pick> {
         | (Held::Target { .. }, Pick::Face { .. } | Pick::Plane { .. })
         | (Held::Target { bodies: true }, Pick::Body { .. })
         | (Held::Axis, Pick::Edge { .. } | Pick::Face { .. } | Pick::Axis { .. })
-        | (Held::Bodies | Held::Body, Pick::Body { .. }) => Some(p),
+        | (Held::Bodies | Held::Body, Pick::Body { .. })
+        | (Held::Turned, Pick::Body { .. } | Pick::Face { .. } | Pick::Edge { .. }) => Some(p),
         (Held::Bodies | Held::Body, _) => p.body().map(|body| Pick::Body { body }),
         _ => None,
     }
@@ -308,6 +363,24 @@ fn params(slot: &Slot, picks: &[Pick]) -> Map<String, Value> {
                 m.insert(slot.key.into(), json!(b.0));
             }
         }
+        Held::Turned => {
+            let items: Vec<u64> = picks.iter().filter_map(|p| if let Pick::Body { body } = p { Some(body.0) } else { None }).collect();
+            // Faces grouped by body, the bodies in the order first picked.
+            let mut faces: Vec<(ItemId, Vec<u32>)> = Vec::new();
+            for p in picks {
+                if let Pick::Face { body, face } = *p {
+                    match faces.iter_mut().find(|(b, _)| *b == body) {
+                        Some((_, l)) => l.push(face),
+                        None => faces.push((body, vec![face])),
+                    }
+                }
+            }
+            let faces: Vec<Value> = faces.iter().map(|(b, f)| json!({ "body": b.0, "faces": f })).collect();
+            let edges: Vec<Value> = picks.iter().filter(|p| matches!(p, Pick::Edge { .. })).map(pick_json).collect();
+            m.insert("items".into(), json!(items));
+            m.insert("faces".into(), json!(faces));
+            m.insert("edges".into(), json!(edges));
+        }
     }
     m
 }
@@ -322,21 +395,40 @@ pub(crate) struct PickEdit {
     held: Option<usize>,
     pub(super) slot: Slot,
     pub(crate) picks: Vec<Pick>,
+    /// A turn's axis as a free line, a point on it and its direction: an origin axis (then `picks` is empty) or the
+    /// sketch line in `picks`.
+    pub(crate) line: Option<(DVec3, DVec3)>,
     /// Set along with the picks (Extent becoming To Object).
     extra: Map<String, Value>,
+}
+
+impl PickEdit {
+    /// How many are picked: a free line alone is one.
+    pub(super) fn count(&self) -> usize {
+        self.picks.len().max(usize::from(self.line.is_some()))
+    }
+
+    /// Whether what's picked is the axis a turn goes about.
+    pub(super) fn turns_about(&self) -> bool {
+        self.slot.key == AXIS.key
+    }
 }
 
 /// Starts picking one of a step's settings: the model rolls back to just before the step, its picks lit.
 pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<String, Value>) {
     let all = ws.session.all_steps();
     let Some(h) = all.get(step) else { return };
-    let picks = picks(h, &slot);
+    let (picks, line) = (picks(h, &slot), free_line(h, &slot));
     let mut extra = extra;
     // A circular or linear pattern repeats bodies or faces, not both: picking one lets go of the other. Result is for
     // bodies only, so faces let go of it too.
     let other: &[&str] = match (h.kind.as_str(), slot.key) {
         ("pattern_circular" | "pattern", "faces") => &["items", "result", "merge", "from"],
         ("pattern_circular" | "pattern", "items") => &["body", "faces"],
+        // A Rotate Around Axis turn's axis picked again takes the place of a free one.
+        ("rotate", "about") if h.entries.first().is_some_and(|e| shapecraft_engine::history::by_axis_tool(&e.params)) => {
+            &["origin", "axis"]
+        }
         _ => &[],
     };
     for k in other {
@@ -357,14 +449,17 @@ pub(super) fn begin(ws: &mut Workspace, step: usize, slot: Slot, extra: Map<Stri
     ws.cut_edit = None;
     // Sketches a feature hid show again by themselves here: the rollback shows the model as the step found it.
     ws.session.selection = picks.clone();
-    ws.pick_edit = Some(PickEdit { step: rolled, orig: step, depth: ws.session.undo_depth(), held, slot, picks, extra });
+    ws.pick_edit = Some(PickEdit { step: rolled, orig: step, depth: ws.session.undo_depth(), held, slot, picks, line, extra });
     ws.toast(if slot.held.single() { "Click what to use instead, then Done" } else { "Click to add or remove, then Done" });
 }
 
 /// A click while picking: adds, lets go, or (a single pick) takes its place.
 pub(super) fn click(ws: &mut Workspace, hit: Option<Pick>) {
     let Some(ed) = ws.pick_edit.as_mut() else { return };
-    let Some(p) = hit.and_then(|p| takes(ed.slot.held, p)) else { return };
+    // A turn goes about a sketch line too, kept as the line it is now.
+    let line = hit.filter(|_| ed.turns_about()).and_then(|p| sketch_line(&ws.session, p));
+    let Some(p) = hit.and_then(|p| if line.is_some() { Some(p) } else { takes(ed.slot.held, p) }) else { return };
+    ed.line = line.filter(|_| !ed.picks.contains(&p));
     if let Some(i) = ed.picks.iter().position(|x| *x == p) {
         ed.picks.remove(i);
     } else if ed.slot.held.single() {
@@ -380,10 +475,21 @@ pub(super) fn click(ws: &mut Workspace, hit: Option<Pick>) {
     ws.session.selection = picks;
 }
 
+/// A click on an origin axis (its place in [`AXES`]) while a turn's axis is picked: it takes the axis's place, or lets
+/// go when it is the axis already.
+pub(super) fn take_world_axis(ws: &mut Workspace, i: usize) {
+    let Some(ed) = ws.pick_edit.as_mut().filter(|ed| ed.turns_about()) else { return };
+    let Some(line) = AXES.get(i).map(|a| (DVec3::ZERO, *a)) else { return };
+    let held = ed.picks.is_empty() && ed.line == Some(line);
+    ed.line = (!held).then_some(line);
+    ed.picks.clear();
+    ws.session.selection.clear();
+}
+
 /// Ends the picking: with `apply`, the step is rebuilt with what's picked (nothing picked keeps picking).
 pub(super) fn end(ws: &mut Workspace, apply: bool) {
     let Some(ed) = ws.pick_edit.take() else { return };
-    if apply && ed.picks.is_empty() && !ed.slot.optional {
+    if apply && ed.count() == 0 && !ed.slot.optional {
         ws.pick_edit = Some(ed);
         ws.toast("Pick at least one");
         return;
@@ -398,8 +504,16 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
         d.0 = ed.orig;
     }
     if apply {
-        let mut m = params(&ed.slot, &ed.picks);
-        m.extend(ed.extra);
+        // What was picked wins over what `begin` clears.
+        let mut m = ed.extra;
+        match ed.line {
+            Some((o, d)) => {
+                m.insert(ed.slot.key.into(), Value::Null);
+                m.insert("origin".into(), json!(o.to_array()));
+                m.insert("axis".into(), json!(d.to_array()));
+            }
+            None => m.extend(params(&ed.slot, &ed.picks)),
+        }
         let _ = ws.run("edit_step", json!({ "step": ed.orig, "params": m }));
     }
 }
@@ -407,6 +521,11 @@ pub(super) fn end(ws: &mut Workspace, apply: bool) {
 /// A chip's ×: the step goes on without that pick (all of them when `k` is past the end).
 pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
     if let Some(ed) = ws.pick_edit.as_mut() {
+        // Another setting is being picked again: its picks aren't this chip's.
+        if ed.step != step || ed.slot != slot {
+            return;
+        }
+        ed.line = None;
         if k < ed.picks.len() {
             ed.picks.remove(k);
         } else {
@@ -429,6 +548,7 @@ pub(super) fn drop_one(ws: &mut Workspace, step: usize, slot: Slot, k: usize) {
         begin(ws, step, slot, Map::new());
         if let Some(ed) = ws.pick_edit.as_mut() {
             ed.picks.clear();
+            ed.line = None;
         }
         ws.session.selection.clear();
         return;
@@ -479,5 +599,46 @@ mod tests {
         assert!(volume(&ws) < before - 1.0, "one more side open");
         let _ = ws.run("undo", json!({}));
         assert!((volume(&ws) - before).abs() < 1e-9);
+    }
+
+    fn rotate_step(params: Value) -> HistoryStep {
+        let entry =
+            shapecraft_doc::LogEntry { command: "rotate".into(), params, selection: Vec::new(), active_sketch: None, refs: Vec::new() };
+        HistoryStep { label: "Rotate 01".into(), kind: "rotate".into(), entries: vec![entry], ..Default::default() }
+    }
+
+    #[test]
+    fn a_turned_slot_reads_and_writes_bodies_faces_and_edges() {
+        let given = json!({"items": [3], "faces": [{"body": 5, "faces": [1, 2]}], "edges": [{"body": 7, "edge": 4}], "tool": "axis"});
+        let h = rotate_step(given.clone());
+        let slot = step_slots(&h)[0];
+        let (b3, b5, b7) = (ItemId(3), ItemId(5), ItemId(7));
+        let want =
+            [Pick::Body { body: b3 }, Pick::Face { body: b5, face: 1 }, Pick::Face { body: b5, face: 2 }, Pick::Edge { body: b7, edge: 4 }];
+        assert_eq!(picks(&h, &slot), want);
+        let m = params(&slot, &want);
+        assert_eq!(m.len(), 3, "{m:?}");
+        for k in ["items", "faces", "edges"] {
+            assert_eq!(m[k], given[k], "{k}");
+        }
+        let m = params(&slot, &[Pick::Body { body: b3 }]);
+        assert_eq!((m["items"].clone(), m["faces"].clone(), m["edges"].clone()), (json!([3]), json!([]), json!([])));
+        assert!(!Held::Turned.single());
+    }
+
+    #[test]
+    fn chips_go_faces_edges_then_bodies() {
+        let body = ItemId(1);
+        let (f1, f2, e, b) =
+            (Pick::Face { body, face: 1 }, Pick::Face { body, face: 2 }, Pick::Edge { body, edge: 4 }, Pick::Body { body });
+        assert_eq!(turned_order(vec![b, e, f2, f1]), [f2, f1, e, b]);
+    }
+
+    #[test]
+    fn only_a_turn_by_the_axis_tool_has_the_to_rotate_slot() {
+        let marked = rotate_step(json!({"items": [3], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10, "tool": "axis"}));
+        let plain = rotate_step(json!({"items": [3], "origin": [0, 0, 0], "axis": [0, 0, 1], "angle": 10}));
+        assert_eq!(step_slots(&marked)[0].label, "To Rotate");
+        assert_eq!(step_slots(&plain)[0].label, "Items");
     }
 }

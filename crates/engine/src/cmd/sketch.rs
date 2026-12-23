@@ -422,8 +422,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             label: "Project",
             menu: "Sketch/Project",
             shortcut: Some("P"),
-            help: "Copy body edges (or a face's outline) into the sketch, flattened onto its plane",
-            params: r#"{"edges": [{"body": id, "edge": n}]?, "faces": [{"body": id, "face": n}]?, "sketch": id?}  (default: the selected edges and faces)"#,
+            help: "Copy body edges, a face's outline or another sketch's curves into the sketch, flattened onto its plane",
+            params: r#"{"edges": [{"body": id, "edge": n}]?, "faces": [{"body": id, "face": n}]?, "curves": [{"sketch": id, "entity": n} | {"sketch": id, "entities": [n]} | {"sketch": id} (all of them)]? (of other sketches), "sketch": id?}  (default: the selected edges, faces and curves)"#,
             modifies: true,
             enabled: in_sketch,
             run: project,
@@ -926,6 +926,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             let start = if shapecraft_doc::constraints::share_corner((p0, p1), (q0, q1)) { near } else { q0.midpoint(q1) - dir / 2.0 };
             let (a, b) = if near == q0 { (start, start + dir) } else { (start + dir, start) };
             let turned = SketchEntity::Line { a, b };
+            let drawn = sketch.entities.clone();
             if let Some(slot) = sketch.entities.get_mut(eb as usize) {
                 *slot = turned;
             }
@@ -934,7 +935,7 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
             use shapecraft_doc::constraints::{points, with_point};
             let size = sketch.entities.iter().flat_map(points).fold(1.0f64, |m, p| m.max(p.length()));
             let eps = size * 1e-7;
-            for (i, e) in sketch.entities.iter_mut().enumerate() {
+            'joined: for (i, e) in sketch.entities.iter_mut().enumerate() {
                 if i == eb as usize || matches!(e, SketchEntity::Text { .. }) {
                     continue;
                 }
@@ -946,13 +947,13 @@ fn add_constraint(s: &mut Session, p: &Params) -> Result<Value> {
                     } else {
                         continue;
                     };
-                    // A locked element can't come along, and the join can't break.
+                    // A locked element can't come along, and the join can't break: the line goes back as drawn, and
+                    // the solver looks for another way to the angle.
                     if p.distance(to) > eps
                         && sketch.constraints.iter().any(|c| matches!(c, Constraint::Lock { entity } if *entity as usize == i))
                     {
-                        return Err(EngineError::NotAvailable(
-                            "Angle can't be added: it conflicts with the sketch's other constraints".into(),
-                        ));
+                        sketch.entities = drawn;
+                        break 'joined;
                     }
                     if let Some(moved) = with_point(e, k, to) {
                         *e = moved;
@@ -2591,11 +2592,88 @@ fn project_sketch(s: &mut Session, p: &Params) -> Result<Value> {
     Ok(json!({ "sketch": id.0, "name": name }))
 }
 
+/// A curve of another sketch that Project copied, as its step keeps it, so that a replay finds the curve again after the
+/// sketch changed: the curve as it was, how many curves its sketch had, and what it became. A curve that's gone leaves its
+/// last copy.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Projected {
+    sketch: u64,
+    entity: u32,
+    was: SketchEntity,
+    of: usize,
+    copy: Vec<SketchEntity>,
+}
+
+/// Whether two curves are the same one in the same place.
+fn same_curve(a: &SketchEntity, b: &SketchEntity) -> bool {
+    if a == b {
+        return true;
+    }
+    if std::mem::discriminant(a) != std::mem::discriminant(b) || matches!(a, SketchEntity::Text { .. }) {
+        return false;
+    }
+    let (p, q) = (a.outline(), b.outline());
+    p.len() == q.len() && p.iter().zip(&q).all(|(p, q)| p.distance(*q) < 1e-6)
+}
+
+/// Points a Project step about to be replayed at the other sketches' curves as they are now.
+pub(crate) fn follow_projected(s: &Session, e: &mut shapecraft_doc::LogEntry) {
+    let id = e.params.get("sketch").and_then(Value::as_u64).map(ItemId).or(e.active_sketch);
+    let Some(to) = id.and_then(|id| s.doc.sketch(id)).map(|k| k.plane) else { return };
+    let Some(curves) = e.params.get_mut("curves").and_then(Value::as_array_mut) else { return };
+    for v in curves {
+        let Ok(mut c) = serde_json::from_value::<Projected>(v.clone()) else { continue };
+        let Some(from) = s.doc.sketch(ItemId(c.sketch)).filter(|k| Some(k.id) != id) else { continue };
+        let kind = |e: &&SketchEntity| std::mem::discriminant(*e) == std::mem::discriminant(&c.was);
+        let own = from.entities.get(c.entity as usize);
+        let at = if own.is_some_and(|e| same_curve(e, &c.was)) {
+            Some(c.entity as usize)
+        } else {
+            // Moved along the list by a deletion, or changed in its place.
+            let edited = own.filter(|_| from.entities.len() >= c.of).filter(kind).map(|_| c.entity as usize);
+            from.entities.iter().position(|e| same_curve(e, &c.was)).or(edited)
+        };
+        let Some((at, now)) = at.and_then(|i| Some((i, from.entities.get(i)?))) else { continue };
+        let copy = shapecraft_doc::sketch_ops::flatten(now, crate::formats::plane_to_plane(&from.plane, &to));
+        (c.entity, c.was, c.of, c.copy) = (at as u32, now.clone(), from.entities.len(), copy);
+        if let Ok(now) = serde_json::to_value(&c) {
+            *v = now;
+        }
+    }
+}
+
+/// The other sketches' curves a Project call names: `{"sketch": id, "entity": n}`, `"entities": [n]`, or all of them.
+fn curves_named(s: &Session, v: &Value, out: &mut Vec<(ItemId, u32)>) -> Result<()> {
+    let c = Params::new(v);
+    let sketch = c.id("sketch")?;
+    let count = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?.entities.len();
+    let list = match (c.has("entity"), c.has("entities")) {
+        (true, _) => vec![c.f64("entity")? as u32],
+        (_, true) => c.u32s("entities")?,
+        _ => (0..count as u32).collect(),
+    };
+    if let Some(n) = list.iter().find(|n| **n as usize >= count) {
+        return Err(EngineError::BadParams(format!("sketch {} has no curve {n}", sketch.0)));
+    }
+    for e in list {
+        if !out.contains(&(sketch, e)) {
+            out.push((sketch, e));
+        }
+        if out.len() > 10_000 {
+            return Err(EngineError::BadParams("too many curves".into()));
+        }
+    }
+    Ok(())
+}
+
 fn project(s: &mut Session, p: &Params) -> Result<Value> {
     let id = target_sketch(s, p)?;
     let mut edges: Vec<(ItemId, u32)> = Vec::new();
     let mut faces: Vec<(ItemId, u32)> = Vec::new();
-    if p.has("edges") || p.has("faces") {
+    let mut curves: Vec<(ItemId, u32)> = Vec::new();
+    // What another sketch's curves came to when the step ran, for its replay.
+    let mut copies: Vec<SketchEntity> = Vec::new();
+    if p.has("edges") || p.has("faces") || p.has("curves") {
         for v in p.parse::<Vec<Value>>("edges").unwrap_or_default() {
             let e = Params::new(&v);
             edges.push((e.id("body")?, e.f64("edge")? as u32));
@@ -2604,18 +2682,30 @@ fn project(s: &mut Session, p: &Params) -> Result<Value> {
             let f = Params::new(&v);
             faces.push((f.id("body")?, f.f64("face")? as u32));
         }
+        let named = if p.has("curves") { p.parse::<Vec<Value>>("curves")? } else { Vec::new() };
+        for v in named {
+            match serde_json::from_value::<Projected>(v.clone()) {
+                Ok(c) if s.replaying => copies.extend(c.copy),
+                _ => curves_named(s, &v, &mut curves)?,
+            }
+        }
+        if curves.iter().any(|(sketch, _)| *sketch == id) {
+            return Err(EngineError::BadParams("those curves are already in this sketch".into()));
+        }
     } else {
         for pk in &s.selection {
             match *pk {
                 Pick::Edge { body, edge } => edges.push((body, edge)),
                 Pick::Face { body, face } => faces.push((body, face)),
+                Pick::SketchEntity { sketch, entity } if sketch != id => curves.push((sketch, entity)),
                 _ => {}
             }
         }
     }
-    if edges.len() + faces.len() > 10_000 {
+    if edges.len() + faces.len() + curves.len() > 10_000 {
         return Err(EngineError::BadParams("too many edges".into()));
     }
+    let picked = (edges.clone(), faces.clone());
     for (body, face) in faces {
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
         for e in s.kernel.face_edges(&b.shape, face)? {
@@ -2624,22 +2714,54 @@ fn project(s: &mut Session, p: &Params) -> Result<Value> {
             }
         }
     }
-    if edges.is_empty() {
-        return Err(EngineError::NotAvailable("select edges or faces to project".into()));
+    if edges.is_empty() && curves.is_empty() && copies.is_empty() && !s.replaying {
+        return Err(EngineError::NotAvailable("select edges, faces or another sketch's curves to project".into()));
     }
-    let plane = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?.plane;
+    let target = s.doc.sketch(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
+    let plane = target.plane;
     let mut made = Vec::new();
     for (body, edge) in edges {
         let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
         made.extend(edge_entity(&plane, s.kernel.edge_curve(&b.shape, edge)?));
+    }
+    made.extend(copies);
+    // A curve copied before isn't copied again: the copy that's there is picked.
+    let mut there: Vec<u32> = Vec::new();
+    let mut kept: Vec<Projected> = Vec::new();
+    for (sketch, entity) in curves {
+        let from = s.doc.sketch(sketch).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", sketch.0)))?;
+        let Some(was) = from.entities.get(entity as usize) else { continue };
+        let copy = shapecraft_doc::sketch_ops::flatten(was, crate::formats::plane_to_plane(&from.plane, &plane));
+        if copy.is_empty() {
+            continue;
+        }
+        let same: Option<Vec<u32>> = copy.iter().map(|c| target.entities.iter().position(|e| same_curve(e, c)).map(|i| i as u32)).collect();
+        if let Some(same) = same {
+            there.extend(same);
+            continue;
+        }
+        made.extend(copy.iter().cloned());
+        kept.push(Projected { sketch: sketch.0, entity, was: was.clone(), of: from.entities.len(), copy });
+    }
+    if made.is_empty() && there.is_empty() && !s.replaying {
+        return Err(EngineError::NotAvailable("that runs straight at the sketch, so there's no curve to copy".into()));
     }
     let sketch = s.doc.sketch_mut(id).ok_or_else(|| EngineError::BadParams(format!("no sketch {}", id.0)))?;
     if sketch.entities.len() + made.len() > 100_000 {
         return Err(EngineError::BadParams("sketch is full".into()));
     }
     let first = sketch.entities.len() as u32;
-    let count = made.len() as u32;
+    let last = first + made.len() as u32;
     sketch.entities.extend(made);
-    s.selection = (first..first + count).map(|entity| Pick::SketchEntity { sketch: id, entity }).collect();
-    Ok(json!({ "sketch": id.0, "entities": (first..first + count).collect::<Vec<_>>() }))
+    let entities: Vec<u32> = there.into_iter().chain(first..last).collect();
+    s.selection = entities.iter().map(|&entity| Pick::SketchEntity { sketch: id, entity }).collect();
+    if !kept.is_empty() && !s.replaying {
+        let (edges, faces) = picked;
+        let mut logged = p.all().as_object().cloned().unwrap_or_default();
+        logged.insert("edges".into(), edges.iter().map(|(b, e)| json!({ "body": b.0, "edge": e })).collect());
+        logged.insert("faces".into(), faces.iter().map(|(b, f)| json!({ "body": b.0, "face": f })).collect());
+        logged.insert("curves".into(), json!(kept));
+        s.log_params = Some(Value::Object(logged));
+    }
+    Ok(json!({ "sketch": id.0, "entities": entities }))
 }

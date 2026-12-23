@@ -16,6 +16,11 @@ Arris (https://github.com/arris-labs/arris), a B-rep kernel in pure Rust under t
 is the exact geometry behind the optional pure-Rust kernel (crates/kernel-rs, Preferences > Advanced). It is
 an ordinary Cargo dependency, used unmodified.
 
+HIDAPI (https://github.com/libusb/hidapi, by Alan Ott, Signal 11 Software, and contributors), through the hidapi crate
+(MIT), reads 3D mice on macOS and Windows. Of its three licences ShapeCraft uses it under the original HIDAPI
+licence. On Linux ShapeCraft reads the device itself, or connects to spacenavd's socket; no spacenavd or libspnav code
+is included.
+
 Software dependencies are listed in Cargo.lock, each under its own licence.
 
 Icons are drawn in code. Every file asset (images, fonts, materials) is listed with its author, source and
@@ -28,4 +33,5 @@ format for interoperability only. No vendor code, SDK or library is included or 
 
 ShapeCraft is an independent project. It is not affiliated with, sponsored by or endorsed by Shapr3D Zrt.,
 Siemens, Autodesk, the Open Design Alliance or any other CAD vendor. Shapr3D, Parasolid, AutoCAD and DWG
-are trademarks of their respective owners and are named only to describe file compatibility.
+are trademarks of their respective owners and are named only to describe file compatibility. So are 3Dconnexion and
+SpaceMouse, named only to say which devices work.

@@ -81,6 +81,41 @@ impl Workspace {
         edges
     }
 
+    /// The other shown sketches' ends, middles and centers, straight onto a sketch plane (#201), kept while nothing
+    /// changes. A drawing's worth of them is cut short.
+    pub(super) fn sketch_points_on(&self, plane: &SketchPlane) -> Arc<Vec<PlanePoint>> {
+        use std::hash::{Hash, Hasher};
+        const MOST: usize = 5000;
+        let doc = &self.session.doc;
+        let others = || doc.sketches.iter().filter(|s| Some(s.id) != self.session.active_sketch && doc.item_shown(s.id));
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.session.revision.hash(&mut h);
+        for v in [plane.origin, plane.x, plane.y] {
+            v.to_array().map(f64::to_bits).hash(&mut h);
+        }
+        for s in others() {
+            (s.id, s.entities.as_ptr() as usize, s.entities.len()).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((was, points)) = self.plane_sketch_points.borrow().as_ref()
+            && *was == key
+        {
+            return points.clone();
+        }
+        let points = others()
+            .flat_map(|s| {
+                let own = s.entities.iter().filter(|e| !matches!(e, SketchEntity::Text { .. })).flat_map(named_key_points);
+                let middles = shapecraft_doc::rectangle_centers(&s.entities).into_iter().map(|p| (p, "Sketch Center"));
+                own.chain(middles).map(|(p, name)| (plane.to_local(s.plane.to_world(p)), name, name == "Endpoint"))
+            })
+            .filter(|(p, ..)| p.is_finite())
+            .take(MOST)
+            .collect::<Vec<_>>();
+        let points = Arc::new(points);
+        *self.plane_sketch_points.borrow_mut() = Some((key, points.clone()));
+        points
+    }
+
     fn find_body_points_on(&self, plane: &SketchPlane) -> Vec<PlanePoint> {
         let n = plane.normal();
         // On the plane to within what single-precision mesh points carry. Not further: as observed, a board's
@@ -213,6 +248,12 @@ impl Workspace {
         for &(p, n, _) in self.body_points_on(&plane).iter() {
             keys.push(p);
             names.push(n);
+        }
+        if self.tool.is_sketch_tool() || dragged.is_some() {
+            for &(p, n, _) in self.sketch_points_on(&plane).iter() {
+                keys.push(p);
+                names.push(n);
+            }
         }
         let named = keys.len();
         match self.tool {
@@ -884,6 +925,112 @@ mod plane_point_tests {
         let tops: Vec<f64> = ws.body_points_on(&side).iter().filter(|p| p.2).map(|p| p.0.y).filter(|y| *y > 1.0).collect();
         assert_eq!(tops.len(), 2, "{tops:?}");
         assert!(tops.iter().all(|y| *y == 20.6), "{tops:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod other_sketch_tests {
+    use super::super::in_app::{frame, tap};
+    use super::*;
+    use serde_json::json;
+    use shapecraft_engine::Session;
+
+    /// #201's drawing: a line and an arc on XY, a plane 20 above it and a sketch on that, seen at a slant.
+    fn above_a_sketch() -> (Workspace, egui::Context, [shapecraft_doc::ItemId; 2]) {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Two sketches");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [-20, -8], "b": [20, -8]})).unwrap();
+        s.execute("arc", &json!({"a": [20, 0], "mid": [0, 20], "b": [-20, 0]})).unwrap();
+        let low = s.active_sketch.unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+        s.execute("offset_plane", &json!({"from": "xy", "distance": 20})).unwrap();
+        s.execute("sketch", &json!({"construction": s.doc.planes[0].id.0})).unwrap();
+        let high = s.active_sketch.unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.anim = None;
+        ws.camera.target = DVec3::new(0.0, 0.0, 10.0);
+        (ws.camera.pitch, ws.camera.yaw, ws.camera.distance, ws.camera.ortho) = (0.6, 0.7, 160.0, 0.0);
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx, [low, high])
+    }
+
+    fn press(ctx: &egui::Context, ws: &mut Workspace, key: egui::Key) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(ctx, ws, vec![event(true)]);
+        frame(ctx, ws, vec![event(false)]);
+        frame(ctx, ws, Vec::new());
+    }
+
+    /// The pointer comes to `to` (right after a tool starts, one that hasn't moved doesn't count).
+    fn aim(ctx: &egui::Context, ws: &mut Workspace, to: Pos2) {
+        for p in [to + vec2(30.0, 30.0), to] {
+            frame(ctx, ws, vec![egui::Event::PointerMoved(p)]);
+        }
+    }
+
+    fn at(ws: &Workspace, x: f64, y: f64, z: f64) -> Pos2 {
+        ws.to_screen(DVec3::new(x, y, z)).unwrap()
+    }
+
+    #[test]
+    fn project_takes_another_sketchs_curves_by_click() {
+        let (mut ws, ctx, [low, high]) = above_a_sketch();
+        press(&ctx, &mut ws, egui::Key::P);
+        assert!(matches!(ws.tool, Tool::Project));
+        assert!(ws.tool.hint().is_some_and(|(_, text)| text.contains("another sketch's curves")));
+        for (n, spot) in [DVec3::new(5.0, -8.0, 0.0), DVec3::new(0.0, 20.0, 0.0)].into_iter().enumerate() {
+            let spot = ws.to_screen(spot).unwrap();
+            aim(&ctx, &mut ws, spot);
+            assert_eq!(ws.hover, Some(Pick::SketchEntity { sketch: low, entity: n as u32 }), "it lights up");
+            tap(&ctx, &mut ws, spot);
+            assert_eq!(ws.session.active_sketch().unwrap().entities.len(), n + 1);
+        }
+        let made = &ws.session.doc.sketch(high).unwrap().entities;
+        assert!(matches!(made[..], [SketchEntity::Line { .. }, SketchEntity::Arc { .. }]), "{made:?}");
+        // Its own curve doesn't light up and a click on it does nothing.
+        let own = at(&ws, 5.0, -8.0, 20.0);
+        aim(&ctx, &mut ws, own);
+        assert_eq!(ws.hover, None);
+        tap(&ctx, &mut ws, own);
+        assert!(ws.session.active_sketch().unwrap().entities.len() == 2 && matches!(ws.tool, Tool::Project));
+        // Hidden, the other sketch gives nothing.
+        ws.session.execute("undo", &json!({})).unwrap();
+        ws.session.execute("show_hide", &json!({"items": [low.0]})).unwrap();
+        let arc = at(&ws, 0.0, 20.0, 0.0);
+        tap(&ctx, &mut ws, arc);
+        assert_eq!(ws.session.active_sketch().unwrap().entities.len(), 1);
+    }
+
+    /// The Line tool lands on the other sketch's ends and middles, straight above them, with Snap ▸ Points on.
+    #[test]
+    fn lines_snap_to_another_sketchs_points() {
+        let (mut ws, ctx, _) = above_a_sketch();
+        let world = |ws: &Workspace, p: DVec2| ws.sketch_plane().unwrap().to_world(p);
+        let near = at(&ws, 20.0, 0.0, 20.0) + vec2(4.0, 3.0);
+        aim(&ctx, &mut ws, near);
+        assert!(!ws.sketch_snap().unwrap().point, "with no tool there's nothing of this sketch there");
+        press(&ctx, &mut ws, egui::Key::L);
+        for (spot, name) in [((20.0, 0.0), "Endpoint"), ((0.0, 20.0), "Midpoint"), ((0.0, -8.0), "Midpoint")] {
+            let near = at(&ws, spot.0, spot.1, 20.0) + vec2(4.0, 3.0);
+            aim(&ctx, &mut ws, near);
+            let snap = ws.sketch_snap().unwrap();
+            assert!(snap.point && snap.name == Some(name), "{spot:?}: {:?}", snap.name);
+            assert!(world(&ws, snap.p).distance(DVec3::new(spot.0, spot.1, 20.0)) < 1e-9);
+        }
+        ws.snap_opts.guide_points = false;
+        assert!(!ws.sketch_snap().unwrap().point, "the switch turns it off");
+        ws.snap_opts.guide_points = true;
+        for (x, y) in [(20.0, 0.0), (0.0, -8.0)] {
+            let near = at(&ws, x, y, 20.0) + vec2(3.0, 3.0);
+            tap(&ctx, &mut ws, near);
+        }
+        let sk = ws.session.active_sketch().unwrap();
+        let [SketchEntity::Line { a, b }] = sk.entities[..] else { unreachable!("{:?}", sk.entities) };
+        assert!(sk.plane.to_world(a).distance(DVec3::new(20.0, 0.0, 20.0)) < 1e-9);
+        assert!(sk.plane.to_world(b).distance(DVec3::new(0.0, -8.0, 20.0)) < 1e-9);
     }
 }
 

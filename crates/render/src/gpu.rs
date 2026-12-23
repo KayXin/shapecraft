@@ -66,6 +66,8 @@ struct Globals {
     analysis: [f32; 4],
     /// Visualization: x light intensity, y the backdrop's brightness, z the light rotation (radians), w 1 when on.
     visual: [f32; 4],
+    /// Visualization's light: xyz its colour (white is 1), w how soft it is (0..1).
+    tone: [f32; 4],
     /// The camera's screen-right, screen-up and backward directions; right.w and up.w are the tangents of half the
     /// field of view across and up (the panorama backdrop is seen through a perspective even in an orthographic
     /// view), back.w the backdrop's mip level.
@@ -1144,6 +1146,12 @@ impl Renderer {
                 [intensity, 0.2126 * bd[0] + 0.7152 * bd[1] + 0.0722 * bd[2], (scene.doc.visual.light_rotation as f32).to_radians(), 1.0]
             } else {
                 [1.0, 0.0, 0.0, 0.0]
+            },
+            tone: if scene.presentation {
+                let [r, g, b] = scene.doc.visual.light_tint();
+                [r, g, b, scene.doc.visual.light_softness as f32]
+            } else {
+                [1.0, 1.0, 1.0, 0.0]
             },
             cam_right: [cam_r.x as f32, cam_r.y as f32, cam_r.z as f32, tan_y * aspect],
             cam_up: [cam_u.x as f32, cam_u.y as f32, cam_u.z as f32, tan_y],

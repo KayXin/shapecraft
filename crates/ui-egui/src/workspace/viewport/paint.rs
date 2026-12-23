@@ -476,21 +476,7 @@ pub(super) fn value_field(painter: &egui::Painter, center: Pos2, typed: &str) {
     let field = Rect::from_min_size(panel.min + vec2(4.0, 4.0), vec2(176.0, 26.0));
     painter.rect_filled(field, radius(7), alpha(theme::c(0x444448), 153));
     painter.rect_stroke(field, radius(7), Stroke::new(2.0, theme::c(0x2f4793)), StrokeKind::Inside);
-    let g = painter.layout_no_wrap(typed.to_string(), theme::body(14.0), Tokens::text_strong());
-    let tw = g.size().x;
-    let text_at = pos2(field.left() + 8.0, field.center().y - g.size().y / 2.0);
-    // Filled from a clicked pill: the text shows selected (the next key replaces it), no caret.
-    let fresh = state.fresh;
-    if fresh && tw > 0.0 {
-        let sel = Rect::from_min_size(text_at - vec2(1.0, 1.0), g.size() + vec2(2.0, 2.0));
-        painter.rect_filled(sel, radius(2), Tokens::accent().gamma_multiply(0.55));
-    }
-    painter.galley(text_at, g, Tokens::text_strong());
-    // The caret right after the text.
-    let cx = field.left() + 9.0 + tw;
-    if !fresh {
-        painter.line_segment([pos2(cx, field.top() + 6.0), pos2(cx, field.bottom() - 6.0)], Stroke::new(1.5, Tokens::accent()));
-    }
+    field_text(painter, field, 8.0, typed, theme::body(14.0), &state);
     let ink = theme::c(0xd8d8d8);
     // Out of the way until the project has a variable to insert.
     if state.vars {
@@ -507,10 +493,58 @@ pub(super) fn value_field(painter: &egui::Painter, center: Pos2, typed: &str) {
     }
 }
 
+/// The text in an open value field with its caret or selection, `pad` in from the field's edge. Text too long for the
+/// field scrolls to keep the caret in sight.
+fn field_text(painter: &egui::Painter, field: Rect, pad: f32, typed: &str, font: egui::FontId, state: &FieldState) {
+    let g = painter.layout_no_wrap(typed.to_string(), font, Tokens::text_strong());
+    let x_of = |i: usize| g.pos_from_cursor(egui::text::CCursor::new(i)).min.x;
+    let (from, caret) = (x_of(state.caret.0), x_of(state.caret.1));
+    let mut inner = field.shrink2(vec2(pad, 0.0));
+    if state.vars {
+        inner.max.x -= 22.0;
+    }
+    let (id, room) = (egui::Id::unique(FIELD_SCROLL), inner.width() - 2.0);
+    let over = (g.size().x - room).max(0.0);
+    let was = painter.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let scroll = if state.fresh { 0.0 } else { was.max(caret - room).min(caret).min(over).max(0.0) };
+    let text_at = pos2(inner.left() - scroll, field.center().y - g.size().y / 2.0);
+    painter.ctx().data_mut(|d| {
+        d.insert_temp(id, scroll);
+        d.insert_temp(egui::Id::unique(FIELD_TEXT), Some((field, text_at, g.clone())));
+    });
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(inner.expand2(vec2(2.0, 0.0))));
+    if from != caret {
+        let sel = Rect::from_x_y_ranges(from.min(caret)..=from.max(caret), 0.0..=g.size().y).translate(text_at.to_vec2());
+        painter.rect_filled(sel.expand(1.0), radius(2), Tokens::accent().gamma_multiply(0.55));
+    }
+    painter.galley(text_at, g, Tokens::text_strong());
+    if from == caret {
+        let x = text_at.x + caret + 1.0;
+        painter.line_segment([pos2(x, field.top() + 5.0), pos2(x, field.bottom() - 5.0)], Stroke::new(1.5, Tokens::accent()));
+    }
+}
+
 /// Where this frame's value pills were drawn, with their text: a click on one opens the value field with that
 /// value in it (some people click rather than type).
 pub(in crate::workspace) fn value_pills(ctx: &egui::Context) -> Vec<(Rect, String)> {
     ctx.data(|d| d.get_temp::<Vec<(Rect, String)>>(egui::Id::unique("sc-value-pills"))).unwrap_or_default()
+}
+
+/// The text of the value pill at `p`. A slanted pill's bounds reach over its neighbours: those keep their own clicks.
+pub(super) fn value_pill_at(ctx: &egui::Context, p: Pos2) -> Option<String> {
+    let capsules = ctx.data(|d| d.get_temp::<Vec<([Pos2; 2], Rect)>>(egui::Id::unique(CAPSULES))).unwrap_or_default();
+    let on = |(ends, _): &([Pos2; 2], Rect)| seg_distance(p, *ends) <= PILL_H / 2.0 + 1.8;
+    value_pills(ctx).into_iter().find_map(|(r, text)| {
+        let mine = capsules.iter().find(|c| c.1 == r).is_none_or(on);
+        let other = || capsules.iter().any(|c| c.1 != r && on(c));
+        (r.expand(3.0).contains(p) && (mine || !other())).then_some(text)
+    })
+}
+
+fn seg_distance(p: Pos2, [a, b]: [Pos2; 2]) -> f32 {
+    let d = b - a;
+    let t = if d.length_sq() > 1e-6 { ((p - a).dot(d) / d.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + d * t)
 }
 
 /// Where Pattern - Linear's pills were last drawn, by direction: its Distance Type, distance and quantity. `None`
@@ -528,6 +562,8 @@ pub(super) fn set_pattern_pills(ctx: &egui::Context, pills: [Option<[Rect; 3]>; 
 pub(in crate::workspace) struct FieldState {
     /// Filled from a clicked pill: the text shows selected and the next key replaces it.
     pub fresh: bool,
+    /// The selection's other end and the caret, in characters.
+    pub caret: (usize, usize),
     /// The text doesn't make a value (yet): a yellow warning sign beside the box.
     pub invalid: bool,
     /// Return was pressed on it: why, in a callout under the box.
@@ -543,6 +579,16 @@ const VAR_BUTTON: &str = "sc-var-button";
 const VAR_CREATE: &str = "sc-var-create";
 /// The open value field with its buttons and callout: the pointer over it doesn't move what's being drawn.
 const FIELD_RECT: &str = "sc-field-rect";
+/// The field itself, where its text starts and the text as laid out; and how far that is scrolled.
+const FIELD_TEXT: &str = "sc-field-text";
+const FIELD_SCROLL: &str = "sc-field-scroll";
+/// Every pill drawn along a handle: the middles of its two round ends, and its bounds.
+const CAPSULES: &str = "sc-pill-capsules";
+type FieldText = (Rect, Pos2, std::sync::Arc<egui::Galley>);
+
+pub(super) fn field_text_at(ctx: &egui::Context) -> Option<FieldText> {
+    ctx.data(|d| d.get_temp::<Option<FieldText>>(egui::Id::unique(FIELD_TEXT))).flatten()
+}
 
 pub(in crate::workspace) fn field_rect(ctx: &egui::Context) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Option<Rect>>(egui::Id::unique(FIELD_RECT))).flatten()
@@ -573,13 +619,20 @@ fn var_button(painter: &egui::Painter, x: Pos2, ink: Color32, back: Color32) {
     painter.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(VAR_BUTTON), Some(r)));
 }
 
-pub(super) fn clear_value_pills(ctx: &egui::Context, state: FieldState) {
+pub(super) fn clear_value_pills(ctx: &egui::Context, state: Option<FieldState>) {
+    let typing = state.is_some();
+    let state = state.unwrap_or_default();
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique("sc-value-pills"), Vec::<(Rect, String)>::new());
         d.insert_temp(egui::Id::unique("sc-field-state"), state);
         d.insert_temp(egui::Id::unique(VAR_BUTTON), Option::<Rect>::None);
         d.insert_temp(egui::Id::unique(VAR_CREATE), Option::<Rect>::None);
         d.insert_temp(egui::Id::unique(FIELD_RECT), Option::<Rect>::None);
+        d.insert_temp(egui::Id::unique(FIELD_TEXT), Option::<FieldText>::None);
+        d.insert_temp(egui::Id::unique(CAPSULES), Vec::<([Pos2; 2], Rect)>::new());
+        if !typing {
+            d.insert_temp(egui::Id::unique(FIELD_SCROLL), 0.0f32);
+        }
     });
 }
 
@@ -700,6 +753,9 @@ pub(super) fn axis_copy_pill(painter: &egui::Painter, center: Pos2, dir: egui::V
     r
 }
 
+/// How thick a pill along a handle is.
+const PILL_H: f32 = 17.0;
+
 fn axis_pill_drawn(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, text: &str, blue_edge: bool, value: bool, lit: bool) -> Rect {
     // Keep text upright; near-vertical text reads upwards, as in the reference.
     let mut angle = dir.y.atan2(dir.x);
@@ -711,7 +767,7 @@ fn axis_pill_drawn(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, text:
     }
     let ink = if lit { Color32::WHITE } else { PILL_INK };
     let galley = axis_pill_galley(painter, text, ink);
-    let (w, h) = (galley.size().x + 12.0, 17.0);
+    let (w, h) = (galley.size().x + 12.0, PILL_H);
     let (ax, ay) = (vec2(angle.cos(), angle.sin()), vec2(-angle.sin(), angle.cos()));
     let corners: Vec<Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .iter()
@@ -733,6 +789,10 @@ fn axis_pill_drawn(painter: &egui::Painter, center: Pos2, dir: egui::Vec2, text:
     let top_left = center - ax * (size.x / 2.0) - ay * (size.y / 2.0);
     painter.add(egui::epaint::TextShape::new(top_left, galley, ink).with_angle(angle));
     let r = Rect::from_points(&corners);
+    let half = ax * (w / 2.0 - h / 2.0).max(0.0);
+    painter.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<([Pos2; 2], Rect)>>(egui::Id::unique(CAPSULES)).push(([center - half, center + half], r));
+    });
     if value {
         note_value_pill(painter, r, text);
     }
@@ -901,6 +961,7 @@ fn value_box_drawn(painter: &egui::Painter, center: Pos2, text: &str, typed: Opt
         None => (text.to_string(), false),
     };
     let galley = painter.layout_no_wrap(shown.clone(), theme::mono(11.5), Tokens::text_strong());
+    let state = field_state(painter.ctx());
     let w = galley.size().x.max(if editing { 84.0 } else { 0.0 }) + 12.0;
     let r = Rect::from_center_size(center, vec2(w, 20.0));
     // Plain labels float on the view (no box), the live field gets the blue-bordered box.
@@ -911,16 +972,13 @@ fn value_box_drawn(painter: &egui::Painter, center: Pos2, text: &str, typed: Opt
     let r = Rect::from_min_size(r.min, vec2(r.width() + 18.0, r.height()));
     painter.rect_filled(r, radius(4), theme::c(0x1b1f2b));
     let border = Stroke::new(1.5, Tokens::accent());
-    let state = field_state(painter.ctx());
     note_field(painter, r.expand2(vec2(4.0 + if state.invalid { 24.0 } else { 0.0 }, 4.0)));
     // The insert-variable button at the right end of the field, once there are variables.
     if state.vars {
         var_button(painter, pos2(r.right() - 12.0, r.center().y), Tokens::text_dim(), theme::c(0x1b1f2b));
     }
     painter.rect_stroke(r, radius(4), border, StrokeKind::Inside);
-    let anchor = if editing { Align2::LEFT_CENTER } else { Align2::CENTER_CENTER };
-    let pos = if editing { pos2(r.left() + 6.0, r.center().y) } else { r.center() };
-    painter.text(pos, anchor, shown, theme::mono(11.5), Tokens::text_strong());
+    field_text(painter, r, 6.0, &shown, theme::mono(11.5), &state);
     if state.invalid {
         warning_sign(painter, pos2(r.right() + 12.0, r.center().y), 14.0);
     }

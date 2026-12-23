@@ -9,7 +9,7 @@ use shapecraft_render::{PickContext, PlaneTile, Rgba, pick};
 
 use crate::workspace::ToolKind;
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AXES, AxisPick, Tool, sketch_line};
+use crate::workspace::tools::{AXES, AxisPick, Tool, TurnField, sketch_line};
 
 /// A square picked as a splitting tool.
 const SPLIT_PICKED: Rgba = Rgba::hex(0x8a7cf0).with_alpha(200);
@@ -270,21 +270,25 @@ impl Workspace {
         best.map(|(_, i)| i)
     }
 
-    /// The axis a click at `cursor` gives the running tool, if it takes one: what it picks on the model or in its sketch,
-    /// else the world axis there.
+    /// The axis a click at `cursor` gives the running tool, or a turn's step whose axis is edited, if it takes one:
+    /// what it picks on the model or in its sketch, else the world axis there.
     pub(super) fn axis_under(&self, cursor: Pos2) -> Option<AxisPick> {
+        let again = self.pick_edit.as_ref().is_some_and(|ed| ed.turns_about());
         let sketch = match &self.tool {
+            _ if again => None,
             Tool::Revolve(t) => t.sketch(),
             // The first axis stays, and sketch curves only turn around a sketch point.
-            Tool::RotateAxis(t) if !t.curves && t.about.is_none() => None,
+            Tool::RotateAxis(t) if t.step.is_some() && t.editing == Some(TurnField::Axis) => None,
+            Tool::RotateAxis(t) if !t.curves && t.step.is_none() && t.about.is_none() => None,
             _ => return None,
         };
         let usable = |i| !matches!(&self.tool, Tool::Revolve(t) if !t.spins_around(&self.session, i));
         // Bodies turn around a line of any shown sketch.
-        let turns = matches!(self.tool, Tool::RotateAxis(_));
-        let line = |p| (turns && sketch_line(&self.session, p).is_some()).then_some(AxisPick::Topo(p));
+        let turns = again || matches!(self.tool, Tool::RotateAxis(_));
+        let s = self.edited_before().unwrap_or(&self.session);
+        let line = |p| (turns && sketch_line(s, p).is_some()).then_some(AxisPick::Topo(p));
         self.pick_at(cursor)
-            .and_then(|(p, _)| line(p).or_else(|| AxisPick::from_click(&self.session, p, sketch)))
+            .and_then(|(p, _)| line(p).or_else(|| AxisPick::from_click(s, p, sketch)))
             .or_else(|| self.world_axis_among(cursor, usable).map(AxisPick::World))
     }
 
@@ -397,17 +401,27 @@ impl Workspace {
         (normal.length() > 0.5).then_some((at, normal))
     }
 
-    pub(in crate::workspace) fn pick_at(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
-        let doc = self.pick_doc();
-        let ctx = PickContext {
-            doc: &doc,
+    fn pick_context<'a>(&'a self, doc: &'a shapecraft_doc::Document) -> PickContext<'a> {
+        PickContext {
+            doc,
             active_sketch: self.session.active_sketch,
             camera: &self.camera,
             size: self.size(),
             section: self.section.map(|s| (s.origin(), s.normal)),
             slop: self.pick_slop as f64,
             prefer: self.hover.filter(|_| self.pick_slop > 1.0),
-        };
+        }
+    }
+
+    /// What Project would copy from under the cursor.
+    pub(super) fn pick_to_project(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
+        let doc = self.pick_doc();
+        shapecraft_render::pick_to_project(&self.pick_context(&doc), self.local(cursor))
+    }
+
+    pub(in crate::workspace) fn pick_at(&self, cursor: Pos2) -> Option<(Pick, DVec3)> {
+        let doc = self.pick_doc();
+        let ctx = self.pick_context(&doc);
         let local = self.local(cursor);
         let hit = if matches!(self.tool, Tool::Idle) && matches!(self.pick_filter, "all" | "edges") {
             shapecraft_render::pick_with_sketch_edges(&ctx, local)
@@ -455,16 +469,7 @@ impl Workspace {
     /// Everything along the ray under a screen point, nearest first, each with how far along the ray it is.
     pub(super) fn hits_through(&self, cursor: Pos2) -> Vec<(Pick, f64)> {
         let doc = self.pick_doc();
-        let ctx = PickContext {
-            doc: &doc,
-            active_sketch: self.session.active_sketch,
-            camera: &self.camera,
-            size: self.size(),
-            section: self.section.map(|s| (s.origin(), s.normal)),
-            slop: self.pick_slop as f64,
-            prefer: self.hover.filter(|_| self.pick_slop > 1.0),
-        };
-        shapecraft_render::pick_through(&ctx, self.local(cursor))
+        shapecraft_render::pick_through(&self.pick_context(&doc), self.local(cursor))
     }
 }
 

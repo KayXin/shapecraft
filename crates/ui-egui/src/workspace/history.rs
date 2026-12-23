@@ -71,20 +71,21 @@ pub struct HistoryUi {
 
 /// How a hovered step that took material away is shown (as observed): the faces it made green, what it took a
 /// dark see-through ghost. A pattern: its copies green (joined on: only faintly), the bodies it repeated
-/// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through.
+/// green once it joins, cuts or intersects, and the bodies an Intersect worked on as they were, see-through. A turn
+/// made with Rotate Around Axis: what it turned as it was, see-through, and the turned bodies green.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StepLook {
     pub made: Vec<[glam::DVec3; 3]>,
     pub gone: Vec<[glam::DVec3; 3]>,
     /// Drawn like `made`, much fainter.
     pub faint: Vec<[glam::DVec3; 3]>,
-    /// Bodies as they were before the step, drawn in their grey, see-through.
+    /// Bodies, or parts of them, as they were before the step, drawn in their grey, see-through.
     pub was: Vec<[glam::DVec3; 3]>,
     /// The edges of the solid a step made, drawn over everything like its faces.
     pub outline: Vec<[glam::DVec3; 2]>,
 }
 
-fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
+pub(in crate::workspace) fn triangles(m: &shapecraft_kernel::Mesh) -> impl Iterator<Item = (usize, [glam::DVec3; 3])> + '_ {
     let at = |i: u32| m.positions.get(i as usize).map(|p| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
     m.indices.as_chunks::<3>().0.iter().enumerate().filter_map(move |(k, t)| Some((k, [at(t[0])?, at(t[1])?, at(t[2])?])))
 }
@@ -110,46 +111,61 @@ fn to_triangle(p: glam::DVec3, t: &[glam::DVec3; 3]) -> f64 {
     seg(a, b).min(seg(b, c)).min(seg(c, a))
 }
 
+type Meshes = [std::sync::Arc<shapecraft_kernel::Mesh>];
+
+fn all_triangles(ms: &Meshes) -> Vec<[glam::DVec3; 3]> {
+    ms.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect()
+}
+
+pub(in crate::workspace) fn all_edges(ms: &Meshes) -> Vec<[glam::DVec3; 2]> {
+    let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+    ms.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect()
+}
+
+/// A turn made with Rotate Around Axis: the turned bodies green, and what turned as it was before, see-through and
+/// outlined (none with Copy, which leaves it there). `None` for any other step, or when the models aren't kept.
+fn rotate_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
+    let turned_from = s.step_turned_from(step)?;
+    let result = s.step_result(step).filter(|m| !m.is_empty())?;
+    let copies = s.doc.history.get(step)?.entries.iter().any(|e| e.params.get("copy").and_then(serde_json::Value::as_bool) == Some(true));
+    let was = if copies { Vec::new() } else { turned_from };
+    Some(StepLook { made: all_triangles(&result), was: all_triangles(&was), outline: all_edges(&was), ..Default::default() })
+}
+
 /// A pattern of bodies (linear or circular), by its Result. New Body: the copies green. Union: the copies faint. Subtract:
 /// what they cut away a dark ghost, outlined. Intersect: the bodies worked on, as they were, see-through, the
 /// pieces left of them outlined. All but New Body: the bodies repeated green. `None` for any other step, a
 /// pattern of faces, or when the models aren't kept.
 fn pattern_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
-    type Meshes = [std::sync::Arc<shapecraft_kernel::Mesh>];
     let p = &s.doc.history.get(step)?.entries.iter().find(|e| matches!(e.command.as_str(), "pattern_circular" | "pattern"))?.params;
     let copies = s.step_made(step).filter(|m| !m.is_empty())?;
     let sources = s.step_sources(step)?;
-    let tris = |ms: &Meshes| -> Vec<[glam::DVec3; 3]> { ms.iter().flat_map(|m| triangles(m).map(|(_, t)| t)).collect() };
-    let at = |p: &[f32; 3]| glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
-    let edges = |ms: &Meshes| -> Vec<[glam::DVec3; 2]> {
-        ms.iter().flat_map(|m| m.edges.iter()).flat_map(|e| e.windows(2).map(|w| [at(&w[0]), at(&w[1])])).collect()
-    };
     let merged = p.get("merge").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let result = p.get("result").and_then(serde_json::Value::as_str).unwrap_or(if merged { "union" } else { "new" });
     let mut look = StepLook::default();
     if result == "new" {
-        look.made = tris(&copies);
-        look.outline = edges(&copies);
+        look.made = all_triangles(&copies);
+        look.outline = all_edges(&copies);
         return Some(look);
     }
-    look.made = tris(&sources);
-    look.outline = edges(&sources);
+    look.made = all_triangles(&sources);
+    look.outline = all_edges(&sources);
     match result {
         "union" => {
-            look.faint = tris(&copies);
-            look.outline.extend(edges(&copies));
+            look.faint = all_triangles(&copies);
+            look.outline.extend(all_edges(&copies));
         }
         "intersect" => {
             let before = s.step_changed_before(step)?;
-            look.was = tris(&before);
-            look.outline.extend(edges(&before));
+            look.was = all_triangles(&before);
+            look.outline.extend(all_edges(&before));
             // The pieces left, inside the see-through bodies.
-            look.outline.extend(edges(&s.step_result(step)?));
+            look.outline.extend(all_edges(&s.step_result(step)?));
         }
         _ => {
             let cut = s.step_removed(step)?;
-            look.gone = tris(&cut);
-            look.outline.extend(edges(&cut));
+            look.gone = all_triangles(&cut);
+            look.outline.extend(all_edges(&cut));
         }
     }
     Some(look)
@@ -158,7 +174,7 @@ fn pattern_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook>
 /// What a step took away, and the faces of its result that lie on that (the ones it made). `None` when it took
 /// nothing away, so the step's whole result is shown.
 pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<StepLook> {
-    if let Some(look) = pattern_look(s, step) {
+    if let Some(look) = pattern_look(s, step).or_else(|| rotate_look(s, step)) {
         return Some(look);
     }
     let removed = s.step_removed(step)?;
@@ -197,7 +213,8 @@ pub(crate) fn step_look(s: &shapecraft_engine::Session, step: usize) -> Option<S
 
 impl Workspace {
     /// The History step whose look the view shows: the one under the pointer, else the one open (its card, or its
-    /// handles on the canvas) while History shows in Modeling. Never a sketch, a suppressed or failed step, or one
+    /// handles on the canvas) while History shows in Modeling, unless that one's picks are edited on the model from
+    /// before it. Never a sketch, a suppressed or failed step, or one
     /// after the breakpoint.
     pub(in crate::workspace) fn shown_step(&self) -> Option<usize> {
         let hovered = self.history.hovered.filter(|(_, seen)| self.now - seen < 0.1).map(|(i, _)| i);
@@ -208,7 +225,7 @@ impl Workspace {
             .opened_step()
             .map(|(i, _)| i)
             .or(self.history.open.filter(|_| matches!(self.tool, super::tools::Tool::Idle)))
-            .filter(|_| modeling);
+            .filter(|_| modeling && self.edited_before().is_none());
         let step = hovered.or(open)?;
         let h = self.session.doc.history.get(step)?;
         (h.kind != "sketch" && !h.suppressed && h.error.is_none()).then_some(step)

@@ -193,6 +193,17 @@ impl Camera {
         self.set_orientation(turn * self.orientation());
     }
 
+    /// Turns the model in front of the camera about the target: `turn` is an angle about the screen's right, its up
+    /// and towards the person, right-handed. The camera goes round the other way.
+    pub fn turn_model(&mut self, turn: DVec3) {
+        if !turn.is_finite() {
+            return;
+        }
+        self.ortho = 0.0;
+        let q = self.orientation();
+        self.set_orientation(q * DQuat::from_scaled_axis(-turn));
+    }
+
     /// The view's frame (right, up, towards the eye) as a rotation.
     fn orientation(&self) -> DQuat {
         let (right, up) = self.basis();
@@ -437,6 +448,30 @@ mod tests {
         }
         let end = frame(&c);
         assert!(start.1.distance(end.1) < 1e-6 && start.2.distance(end.2) < 1e-6);
+    }
+
+    /// The model turns with the hand: its near side goes right for a turn about up, down for one about right, and the
+    /// picture counter-clockwise for one towards the person.
+    #[test]
+    fn turning_the_model() {
+        let size = DVec2::new(100.0, 100.0);
+        let near = |c: &Camera| c.target + c.back() * 2.0;
+        let start = Camera { roll: 0.4, ..Camera::default() };
+        let seen = |turn: DVec3, p: DVec3| {
+            let mut c = start;
+            c.turn_model(turn);
+            assert!((c.eye().distance(c.target) - start.eye().distance(start.target)).abs() < 1e-6 && c.target == start.target);
+            c.project(p, size).unwrap_or_default().0 - size / 2.0
+        };
+        let up = seen(DVec3::new(0.0, 0.2, 0.0), near(&start));
+        assert!(up.x > 0.1 && up.y.abs() < 1e-6, "{up:?}");
+        let right = seen(DVec3::new(0.2, 0.0, 0.0), near(&start));
+        assert!(right.y > 0.1 && right.x.abs() < 1e-6, "{right:?}");
+        let lean = seen(DVec3::new(0.0, 0.0, 0.2), start.target + start.basis().0 * 2.0);
+        assert!(lean.x > 0.1 && lean.y < -0.1, "{lean:?}");
+        let mut c = start;
+        c.turn_model(DVec3::NAN);
+        assert_eq!(c, start);
     }
 
     /// From a turned view back to a standard one: steadily, and exactly there at the end.

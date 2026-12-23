@@ -2,6 +2,52 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.29
+**3D mice, softer and warmer studio light, camera tours, and Shell at rounded rims.**
+### New
+- **3D mouse.** A 3Dconnexion SpaceMouse turns, pans and zooms the view, and its buttons fit the model and open the
+  standard views. Speed and directions are in Preferences ▸ Input. It hasn't been tried on a real device yet, so
+  tell us how yours does: [docs/3d-mouse.md](docs/3d-mouse.md). Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#191).
+- **Light Temperature and Light Softness** in an environment's settings: warm or cool light, and harder or softer
+  shadows. Thanks [@jgjd691995](https://github.com/jgjd691995) (#211).
+- **Turntable and Play Saved Views** in the View menu move the camera by themselves, handy for a screen recording.
+  Thanks [@jgjd691995](https://github.com/jgjd691995) (#212).
+### Fixed
+- **Shell opens faces with a filleted, chamfered or round rim** that it used to refuse. Thanks
+  [@Kennybo](https://github.com/Kennybo) (#190).
+- **Scaled domes: one cause of a missing rim is fixed** when a project is opened again. A reopened dome can still
+  measure the wrong volume; the rest of the fix comes in the next version. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#157).
+- **Project's Cancel button** is no longer drawn over the selection's measurements.
+
+## 0.14.28
+**Align snaps, value fields you can click into, Project takes other sketches' curves, and a pacman repository.**
+### New
+- **Rotate Around Axis turns faces and edges too,** along with bodies, in one step. Each pick has its badge, the card
+  holds To Rotate, Axis, Angle and Copy, and the History step opens the tool again. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#215).
+- **Project copies another sketch's curves.** With Project (P), click the lines, arcs and other curves of any visible
+  sketch to copy them into the one you're drawing. Drawing tools also snap to the other sketch's end points, midpoints
+  and centers. Thanks [@Rafita3D](https://github.com/Rafita3D) (#201).
+- **Align snaps while you drag.** The piece catches where the sides or centers of the two faces line up, with a purple
+  line to show it. Thanks [@jgjd691995](https://github.com/jgjd691995) (#207).
+- **Install with pacman.** Arch, CachyOS and friends have a signed repository, so ShapeCraft updates with the rest of
+  the system. Thanks [@johanl19](https://github.com/johanl19) (#133).
+### Changed
+- **Value fields take the mouse like any text field.** Click to place the cursor, drag or double-click to select, and
+  move with the arrow keys, so 767.09+5 is easy to type. Thanks [@jgjd691995](https://github.com/jgjd691995) (#209).
+- **Every running modeling tool shows its own button,** with its options mark and Cancel in the same place. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#213).
+### Fixed
+- **Offset Face keeps its value** when you switch its Distance Type to Offset. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#209).
+- **A picked face or edge in Align can be let go or swapped** by clicking again, its highlight comes back, and picked
+  edges are as clear as faces. Thanks [@jgjd691995](https://github.com/jgjd691995) (#207).
+- **A typed sketch angle that fits is no longer refused** when a line ends on something locked: the corner moves
+  instead. Thanks [@jmtscaff](https://github.com/jmtscaff) (#208).
+- **A sketch whose step can't be rebuilt no longer opens** and breaks the steps after it. ShapeCraft says which step
+  failed. Thanks [@jmtscaff](https://github.com/jmtscaff) (#214).
+
 ## 0.14.27
 **Scale stretches round walls and tube tops.**
 ### New

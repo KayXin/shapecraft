@@ -1,0 +1,17 @@
+[package]
+name = "shapecraft-spacemouse"
+description = "3D mice (3Dconnexion SpaceMouse and older): what the puck and its buttons do, on macOS, Windows and Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log = "0.4"
+
+# macOS and Windows read the device through HIDAPI, shared with whatever else uses it (3Dconnexion's own driver).
+# Linux needs no library: spacenavd's socket and /dev/hidraw* are files. Android and iOS have none of it.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device", "windows-native"] }
+
+[lints]
+workspace = true

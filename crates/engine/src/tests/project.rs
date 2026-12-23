@@ -287,6 +287,8 @@ fn decals_place_move_save_and_stay_out_of_history() {
         (v.environment, v.light_rotation, v.ground, v.background(2), v.aperture),
         (2, 180.0, shapecraft_doc::Ground::Xy, Some([1.0, 0.5, 0.0]), 2.0)
     );
+    s.execute("visual_settings", &json!({"light_temperature": 3000, "light_softness": 0.5})).unwrap();
+    assert_eq!((s.doc.visual.light_temperature, s.doc.visual.light_softness), (3000.0, 0.5));
     assert!(s.execute("visual_settings", &json!({"ground": "moon"})).is_err());
     s.execute("visual_settings", &json!({"focus": null})).unwrap();
     assert!(s.doc.visual.focus.is_none());

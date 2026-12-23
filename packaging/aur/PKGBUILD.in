@@ -1,7 +1,8 @@
 # Maintainer: ShapeCraft contributors <https://github.com/jackharvest/shapecraft/issues>
 #
 # Made from packaging/aur/PKGBUILD.in by the release workflow (packaging/aur/render.sh); edit that file, not the copy
-# in the AUR. It repackages the release's .deb: the same files the Debian/Ubuntu package installs, in /opt/shapecraft.
+# in the AUR. packaging/linux/repo/build-pacman.sh builds ShapeCraft's own pacman repository from it too. It repackages
+# the release's .deb: the same files the Debian/Ubuntu package installs, in /opt/shapecraft.
 pkgname=shapecraft-bin
 pkgver=@PKGVER@
 _tag=@TAG@
@@ -29,7 +30,7 @@ package() {
   bsdtar -xf data.tar.* -C "$pkgdir"
   # pacman, not the .deb's own update path, updates this copy (crates/update/src/install.rs).
   rm -f "$pkgdir/opt/shapecraft/installed-by-package.txt"
-  printf 'This copy of ShapeCraft was installed from the AUR package shapecraft-bin. Your package manager updates it.\n' \
+  printf 'This copy of ShapeCraft was installed with pacman (shapecraft-bin). Your package manager updates it.\n' \
     > "$pkgdir/opt/shapecraft/installed-by-pacman.txt"
   for f in LICENSE-MIT LICENSE-APACHE; do
     install -Dm644 "$pkgdir/opt/shapecraft/$f" "$pkgdir/usr/share/licenses/$pkgname/$f"

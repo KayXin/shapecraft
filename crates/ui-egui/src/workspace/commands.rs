@@ -229,6 +229,7 @@ impl Workspace {
             Tool::Shell(t) => t.dragging.is_some(),
             Tool::Pattern(t) => t.dragging.is_some(),
             Tool::CircularPattern(t) => t.dragging.is_some(),
+            Tool::RotateAxis(t) => t.dragging.is_some(),
             _ => false,
         };
         if self.tool.opened_step().is_some() && !held {
@@ -257,7 +258,8 @@ impl Workspace {
                 let th = t.thickness;
                 (th > 1e-9).then(|| t.request(th))
             }
-            Tool::Move(t) => t.moves(t.value).then(|| t.request(t.value)),
+            // (Pulled back to nothing added, Align's own step may still show the last pull.)
+            Tool::Move(t) => (t.align.is_some() || t.moves(t.value)).then(|| t.request(t.value)),
             Tool::Primitive(t) => t.request(),
             Tool::OffsetFace(t) => (t.distance.abs() > 1e-9).then(|| t.request(t.distance)),
             Tool::Scale(t) => {
@@ -358,22 +360,26 @@ impl Workspace {
     }
 
     /// The model before Rotate Around Axis turned its bodies (or turned copies of them), while they're turned by a
-    /// preview or its live step.
+    /// preview or its live step. (An opened History step has none: its look shows what it turned where it was.)
     pub(crate) fn turned_from(&self) -> Option<&shapecraft_doc::Document> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
-        if t.curves || t.items.is_empty() || t.angle == 0.0 {
+        if t.curves || !t.has_picks() || t.angle == 0.0 || t.step.is_some() {
             return None;
         }
         if self.is_live() { self.session.before_last_step() } else { self.has_live_preview().then_some(&self.session.doc) }
     }
 
     /// What shows picked while Rotate Around Axis has turned its bodies: with Copy the bodies it copied (where they
-    /// stay) unless the handle is held, otherwise nothing; the colour is on the ghost where they were.
+    /// stay) unless the handle is held, otherwise nothing; the colour is on the ghost where they were. An opened
+    /// History step shows nothing picked while its handle is held.
     pub(crate) fn turned_shows_picked(&self) -> Option<Vec<shapecraft_doc::Pick>> {
         let Tool::RotateAxis(t) = &self.tool else { return None };
+        if t.step.is_some() && t.dragging.is_some() {
+            return Some(Vec::new());
+        }
         self.turned_from()?;
         Some(if t.copy && t.dragging.is_none() {
-            t.items.iter().map(|&body| shapecraft_doc::Pick::Body { body }).collect()
+            t.items().into_iter().map(|body| shapecraft_doc::Pick::Body { body }).collect()
         } else {
             Vec::new()
         })
@@ -391,6 +397,12 @@ impl Workspace {
     /// What picking sees: as shown, but a cut's part with its live hole (face numbers follow the real shape).
     pub(crate) fn pick_doc(&self) -> std::borrow::Cow<'_, shapecraft_doc::Document> {
         self.doc_as_shown(false)
+    }
+
+    /// The model from before the opened Rotate Around Axis step, while one of the step's fields is edited: what clicks
+    /// pick from.
+    pub(crate) fn edited_before(&self) -> Option<&shapecraft_engine::Session> {
+        self.card.rotate_before.as_ref().filter(|_| matches!(&self.tool, Tool::RotateAxis(t) if t.editing.is_some()))
     }
 
     fn doc_as_shown(&self, show_uncut: bool) -> std::borrow::Cow<'_, shapecraft_doc::Document> {
@@ -415,7 +427,8 @@ impl Workspace {
         let preview = if at_unmodified_edge { self.session.before_last_step() } else { self.preview.as_ref().and_then(|p| p.doc.as_ref()) };
         // Translate's points snap to the model as it is, never to the items following the pointer.
         let preview = preview.filter(|_| show_uncut || !matches!(self.tool, Tool::Translate { .. }));
-        let base = preview.unwrap_or(&self.session.doc);
+        let before = self.edited_before().filter(|_| !show_uncut).map(|s| &s.doc);
+        let base = before.or(preview).unwrap_or(&self.session.doc);
         // A cut shows the part still whole, the red volume it takes drawn over it (26.202, s36-disc-pull).
         let base: std::borrow::Cow<'_, shapecraft_doc::Document> = match &self.cut_base {
             Some(before)
@@ -469,7 +482,7 @@ impl Workspace {
         let base = match (self.turned_from(), &self.tool) {
             (Some(was), Tool::RotateAxis(t)) if show_uncut && !t.copy => {
                 let mut d = base.into_owned();
-                for id in &t.items {
+                for id in &t.items() {
                     if let Some(old) = was.body(*id) {
                         let mut ghost = old.clone();
                         ghost.id = Self::before_id(*id);

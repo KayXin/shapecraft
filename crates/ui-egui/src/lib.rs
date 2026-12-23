@@ -26,6 +26,7 @@ pub mod report;
 pub mod saving;
 pub mod settings;
 pub mod setup;
+mod spacemouse;
 pub mod system_theme;
 pub mod tablet;
 pub mod theme;

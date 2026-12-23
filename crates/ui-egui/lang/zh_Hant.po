@@ -112,6 +112,10 @@ msgstr "1 張圖片"
 msgid "1 item"
 msgstr "1 個條目"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "1 line"
+msgstr "1 條直線"
+
 #: crates/ui-egui/src/workspace/panels/context_menu.rs
 msgid "1 open end"
 msgstr "1 個開放端點"
@@ -954,6 +958,10 @@ msgstr "相機"
 msgid "Camera Properties"
 msgstr "相機屬性"
 
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Can't be read"
+msgstr "無法讀取"
+
 #: crates/ui-egui/src/backup.rs
 msgid "Can't reach it now. ShapeCraft tries again every 10 minutes."
 msgstr "目前無法訪問。ShapeCraft 每 10 分鐘重試一次。"
@@ -1296,13 +1304,21 @@ msgstr "點選圓弧"
 msgid "Click any piece of a curve between crossings to cut it away."
 msgstr "點選兩個交點之間的曲線段，把它剪掉。"
 
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn around the axis"
+msgstr "點選要繞軸旋轉的實體、面或稜邊"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Click bodies, faces or edges to turn, or the axis"
+msgstr "點選要旋轉的實體、面或稜邊，或點選軸"
+
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Click bodies, faces, planes or sketches in the view to change them"
 msgstr "點選檢視中的實體、面、平面或草圖來更改"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
-msgid "Click body edges or faces to copy them into the sketch"
-msgstr "點選實體的稜邊或面，複製到草圖"
+msgid "Click body edges, faces or another sketch's curves to copy them into the sketch"
+msgstr "點選實體的稜邊、面或其他草圖的曲線，複製到草圖"
 
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click both ends of one side, then pull out the width. Type to set it"
@@ -1722,6 +1738,58 @@ msgstr "無法開啟“{}”：其實體檔案無法讀取（{}）"
 #: crates/ui-egui/src/app.rs
 msgid "Couldn't open “{}”: {}"
 msgstr "無法開啟“{}”：{}"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Device"
+msgstr "裝置"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Pan"
+msgstr "反轉平移"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Rotation"
+msgstr "反轉旋轉"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Invert Zoom"
+msgstr "反轉縮放"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
+msgstr "裝置已插入，但 Windows 不允許 ShapeCraft 讀取。請拔下後重新插入。"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
+msgstr "裝置已插入，但 macOS 不允許 ShapeCraft 讀取。請在「系統設定」▸「隱私權與安全性」▸「輸入監控」中允許。"
+
+#: crates/ui-egui/src/spacemouse.rs
+msgid "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
+msgstr "裝置已插入，但此帳號無權讀取。只需操作一次的解決方法請見 ShapeCraft GitHub 頁面上的 docs/3d-mouse.md。"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "Keep the horizon level"
+msgstr "保持地平線水平"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Softness"
+msgstr "光線柔和度"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Light Temperature"
+msgstr "光線色溫"
+
+#: crates/ui-egui/src/workspace/prefs.rs
+msgid "No SpaceMouse found"
+msgstr "找不到 SpaceMouse"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Play Saved Views"
+msgstr "播放已儲存的視圖"
+
+#: crates/ui-egui/src/workspace/tour.rs
+msgid "Save at least two views first"
+msgstr "請先儲存至少兩個視圖"
 
 #: crates/ui-egui/src/app.rs
 msgid "ShapeCraft can't open “{}”"
@@ -7470,6 +7538,10 @@ msgstr "重現步驟（可選）"
 msgid "Stone & Ceramic"
 msgstr "石材與陶瓷"
 
+#: crates/ui-egui/src/workspace/panels/popups.rs
+msgid "Stop"
+msgstr "停止"
+
 msgid "Stop at the biggest size that fits"
 msgstr "停在可容納的最大尺寸"
 
@@ -8106,6 +8178,10 @@ msgid "To Object"
 msgstr "到物件"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Rotate"
+msgstr "要旋轉的"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 msgid "To Split"
 msgstr "要分割的"
 
@@ -8279,6 +8355,10 @@ msgstr "已為列印旋轉"
 #: crates/ui-egui/src/plugins.rs
 msgid "Turned off. Turn it on to change its settings."
 msgstr "已關閉。開啟後才能更改它的設定。"
+
+#: crates/ui-egui/src/workspace/panels/right_popover.rs
+msgid "Turntable"
+msgstr "轉盤"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"

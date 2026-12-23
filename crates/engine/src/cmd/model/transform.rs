@@ -8,7 +8,7 @@ use shapecraft_kernel::{Axis, BoolOp, Shape, SubShape};
 
 use super::add_body;
 use super::extrude::{boolean_targets, explicit_targets};
-use super::faces::{face_feature, face_target};
+use super::faces::{face_feature, face_target, shift_faces, turn_edge};
 use super::sweep::topo_axis;
 use super::{
     Moved, add_moved, add_moved_copy, body_bounds, body_box, face_frame, no_meshes, put_moved, reflection, rotation, scaling,
@@ -75,9 +75,10 @@ fn item_pick(s: &Session, id: ItemId) -> Pick {
     }
 }
 
-/// The selected curves of one sketch, when no bodies are selected (sketch-mode Move, Mirror, Pattern).
+/// The selected curves of one sketch, when no bodies, faces or edges are given or selected (sketch-mode Move, Mirror,
+/// Pattern).
 fn selected_entities(s: &Session, p: &Params) -> Option<(ItemId, Vec<u32>)> {
-    if p.has("items") || s.selection.iter().any(|pk| pk.body().is_some()) {
+    if p.has("items") || p.has("faces") || p.has("edges") || s.selection.iter().any(|pk| pk.body().is_some()) {
         return None;
     }
     let mut sketch = None;
@@ -1201,11 +1202,19 @@ pub(super) fn rotate(s: &mut Session, p: &Params) -> Result<Value> {
         return sketch_xform(s, sel, &[m], copy, false);
     }
     let angle = p.f64("angle")?.to_radians();
-    let ids = if p.has("items") { p.ids("items")? } else { selected_movables(s) };
-    if ids.is_empty() {
+    let picked = p.has("faces") || p.has("edges");
+    let ids = if p.has("items") {
+        p.ids("items")?
+    } else if picked {
+        Vec::new()
+    } else {
+        selected_movables(s)
+    };
+    let copy = p.bool_or("copy", false);
+    let (face_turns, edge_turns) = if picked { picked_parts(s, p, &ids, &axis, angle, copy)? } else { (Vec::new(), Vec::new()) };
+    if ids.is_empty() && face_turns.is_empty() && edge_turns.is_empty() {
         return Err(EngineError::NotAvailable("select bodies to rotate".into()));
     }
-    let copy = p.bool_or("copy", false);
     let mut made = Vec::new();
     let mut bodies = Vec::new();
     let q = glam::DQuat::from_axis_angle(axis.dir.normalize_or(DVec3::Z), angle);
@@ -1230,10 +1239,84 @@ pub(super) fn rotate(s: &mut Session, p: &Params) -> Result<Value> {
     }
     if copy {
         super::copy_folders(s, &pairs);
-        s.selection = made.iter().map(|&id| item_pick(s, id)).collect();
+    }
+    // Faces, then edges, each turned about the same axis; the faces' own picks come after the whole bodies.
+    let unit = Axis::new(axis.origin, axis.dir.normalize_or(DVec3::Z));
+    let mut repicked = Vec::new();
+    for (body, faces) in &face_turns {
+        shift_faces(s, *body, faces, DVec3::ZERO, Some((unit, angle)), copy)?;
+        repicked.append(&mut s.selection);
+    }
+    for (body, edge) in &edge_turns {
+        turn_edge(s, *body, *edge, unit, angle.to_degrees())?;
+    }
+    if copy || picked {
+        let whole = if copy { &made } else { &ids };
+        s.selection = whole.iter().map(|&id| item_pick(s, id)).chain(repicked).collect();
     }
     freeze_copies(s, p, &bodies)?;
-    Ok(json!({ "rotated": ids.len(), "copies": made.iter().map(|b| b.0).collect::<Vec<_>>() }))
+    let turned = ids.len() + face_turns.len() + edge_turns.len();
+    Ok(json!({ "rotated": turned, "copies": made.iter().map(|b| b.0).collect::<Vec<_>>() }))
+}
+
+type PickedParts = (Vec<(ItemId, Vec<u32>)>, Vec<(ItemId, u32)>);
+
+/// The faces and edges `rotate` was asked to turn, checked before anything changes: finite angle and axis, bodies
+/// that exist, faces and edges that belong to them. Those of a body that is turned whole are dropped.
+fn picked_parts(s: &Session, p: &Params, whole: &[ItemId], axis: &Axis, radians: f64, copy: bool) -> Result<PickedParts> {
+    #[derive(serde::Deserialize)]
+    struct Faces {
+        body: ItemId,
+        faces: Vec<u32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct EdgeOf {
+        body: ItemId,
+        edge: u32,
+    }
+    if !radians.is_finite() || !axis.origin.is_finite() || !axis.dir.is_finite() || axis.dir.length() < 1e-12 {
+        return Err(EngineError::BadParams("a turn needs a finite origin, axis and angle".into()));
+    }
+    let faces: Vec<Faces> = if p.has("faces") { p.parse("faces")? } else { Vec::new() };
+    let edges: Vec<EdgeOf> = if p.has("edges") { p.parse("edges")? } else { Vec::new() };
+    // One entry per body, in the order the bodies first appear; its faces keep their order, without repeats.
+    let mut merged: Vec<(ItemId, Vec<u32>)> = Vec::new();
+    for f in faces.into_iter().filter(|f| !whole.contains(&f.body)) {
+        if !merged.iter().any(|(b, _)| *b == f.body) {
+            merged.push((f.body, Vec::new()));
+        }
+        if let Some((_, list)) = merged.iter_mut().find(|(b, _)| *b == f.body) {
+            for n in f.faces {
+                if !list.contains(&n) {
+                    list.push(n);
+                }
+            }
+        }
+    }
+    let faces = merged;
+    let edges: Vec<(ItemId, u32)> = edges.into_iter().filter(|e| !whole.contains(&e.body)).map(|e| (e.body, e.edge)).collect();
+    if copy && !edges.is_empty() {
+        return Err(EngineError::NotAvailable("an edge can't be copied; turn Copy off or take the edge out".into()));
+    }
+    if edges.iter().enumerate().any(|(i, (b, _))| edges[..i].iter().any(|(o, _)| o == b)) {
+        return Err(EngineError::NotAvailable("turn this body's edges one at a time".into()));
+    }
+    if faces.iter().any(|(fb, _)| edges.iter().any(|(eb, _)| eb == fb)) {
+        return Err(EngineError::NotAvailable("turn this body's faces and edges in separate steps".into()));
+    }
+    let body_of = |id: ItemId| s.doc.body(id).ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)));
+    for (id, list) in &faces {
+        let count = s.kernel.face_count(&body_of(*id)?.shape)?;
+        if let Some(f) = list.iter().find(|f| **f >= count) {
+            return Err(EngineError::BadParams(format!("body {} has no face {f}", id.0)));
+        }
+    }
+    for (id, edge) in &edges {
+        if !body_of(*id)?.mesh.edge_ids.contains(edge) {
+            return Err(EngineError::BadParams(format!("body {} has no edge {edge}", id.0)));
+        }
+    }
+    Ok((faces, edges))
 }
 
 /// A mirrored copy stays linked to what it mirrors (as the reference's mirror keeps its result): when a line of the

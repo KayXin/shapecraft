@@ -34,11 +34,12 @@ pub fn assets() -> Result<()> {
 }
 
 /// Each crate's layer: a crate may depend only on crates in lower layers.
-const LAYERS: [(&str, u8); 21] = [
+const LAYERS: [(&str, u8); 22] = [
     ("shapecraft-kernel", 0),
     ("shapecraft-dwg", 0),
     ("shapecraft-update", 0),
     ("shapecraft-report", 0),
+    ("shapecraft-spacemouse", 0),
     ("shapecraft-plugin-host", 0),
     ("shapecraft-kernel-occt", 1),
     ("shapecraft-kernel-rs", 1),

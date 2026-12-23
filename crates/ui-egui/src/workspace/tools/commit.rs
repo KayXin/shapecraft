@@ -374,9 +374,19 @@ impl Workspace {
             Tool::RotateAxis(mut t) => {
                 // Live like Move: the turn applies at once and the handle stays to turn it further; Done ends it.
                 let angle = self.numeric_angle.take().unwrap_or(t.angle);
-                if let Some((id, params)) = t.request(angle)
+                if t.step.is_some() {
+                    // A History step opened on the canvas: what changed goes into the step, and its tool stays.
+                    t.angle = angle;
+                    t.dragging = None;
+                    self.tool = Tool::RotateAxis(t);
+                    crate::workspace::step_card::sync_rotate_step(self);
+                } else if let Some((id, params)) = t.request(angle)
                     && self.run_live(id, params, angle.abs() < 1e-9)
                 {
+                    // No turn left: the picks are of the model as it is again, not as the turn renumbered it.
+                    if !self.is_live() {
+                        self.session.selection = t.selection();
+                    }
                     t.angle = angle;
                     t.dragging = None;
                     self.tool = Tool::RotateAxis(t);

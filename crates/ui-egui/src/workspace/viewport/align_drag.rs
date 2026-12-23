@@ -131,6 +131,11 @@ fn nearest_on_segment(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
     a + u * t.clamp(0.0, 1.0)
 }
 
+/// The body and face or edge (as `kind` says) an `align` target names.
+pub(super) fn align_to(to: &serde_json::Value, kind: &str) -> Option<(ItemId, u32)> {
+    Some((ItemId(to["body"].as_u64()?), u32::try_from(to[kind].as_u64()?).ok()?))
+}
+
 /// What [`Workspace::align_face_dots`] keeps an answer for: the body, the face, and the body's mesh.
 pub(in crate::workspace) type DotsKey = (ItemId, u32, usize);
 
@@ -231,16 +236,106 @@ impl Workspace {
     pub(super) fn align_lit_faces(&self) -> Vec<(ItemId, u32)> {
         let mut lit = Vec::new();
         match &self.tool {
-            Tool::Align { from, to: None, edge: false, drag, .. } => {
-                lit.extend(*from);
-                let grab = self.align_grab(self.align_hover).filter(|(face, edge)| !edge && Some(*face) != *from);
-                lit.extend(grab.map(|(face, _)| face));
+            Tool::Align { from, edge, drag, .. } => {
+                lit.extend(from.filter(|_| !edge));
+                let hover = self.align_hover_pick();
+                // By an edge a click picks the edge, so the face behind it stays plain.
+                if !matches!(hover, Some(Pick::Edge { .. })) {
+                    lit.extend(self.align_grab(self.align_hover).filter(|(_, edge)| !edge).map(|(face, _)| face));
+                }
+                lit.extend(hover.and_then(|p| if let Pick::Face { body, face } = p { Some((body, face)) } else { None }));
                 lit.extend(drag.as_ref().filter(|d| !d.edge).and_then(|d| d.over.as_ref()).map(|over| (over.body, over.index)));
             }
             Tool::Move(t) => lit.extend(t.align.as_deref().filter(|a| !a.edge).map(|a| a.from)),
             _ => {}
         }
+        let mut seen = Vec::new();
+        lit.retain(|face| {
+            let new = !seen.contains(face);
+            seen.push(*face);
+            new
+        });
         lit
+    }
+
+    /// Whether a lit face is one Align has picked (or a drag's end) rather than only under the pointer.
+    pub(super) fn align_picked_face(&self, on: (ItemId, u32)) -> bool {
+        !matches!(&self.tool, Tool::Align { from, edge, drag: None, .. } if *edge || *from != Some(on))
+    }
+
+    /// The edges Align draws purple, and whether each is picked: the one to align, the one it is aligned to (or would
+    /// be, during a drag), and the one under the pointer that a click would pick.
+    pub(super) fn align_lit_edges(&self) -> Vec<(Pick, bool)> {
+        let edge = |(body, edge): (ItemId, u32)| Pick::Edge { body, edge };
+        let mut lit = Vec::new();
+        match &self.tool {
+            Tool::Align { from, edge: by_edge, .. } => {
+                lit.extend(from.filter(|_| *by_edge).map(|f| (edge(f), true)));
+                lit.extend(self.align_drop_edge().map(|p| (p, true)));
+                let hover = self.align_hover_pick().filter(|p| matches!(p, Pick::Edge { .. }));
+                lit.extend(hover.filter(|p| !lit.iter().any(|(l, _)| l == p)).map(|p| (p, false)));
+            }
+            Tool::Move(t) => {
+                if let Some(al) = t.align.as_deref().filter(|al| al.edge) {
+                    lit.push((edge(al.from), true));
+                    lit.extend(align_to(&al.to, "edge").map(|on| (edge(on), true)));
+                }
+            }
+            _ => {}
+        }
+        lit
+    }
+
+    /// Whether a world target shows under `c` for what is picked to align: an axis for an edge, a plane's square for a
+    /// face. (The other kind takes no clicks away from the model.)
+    pub(super) fn align_world_under(&self, c: Pos2) -> bool {
+        let Tool::Align { from: Some(_), edge, .. } = &self.tool else { return false };
+        if *edge { self.world_axis_under(c).is_some() } else { self.tile_under(c).is_some() }
+    }
+
+    /// The face or edge under the pointer that a click would pick in Align: one of the bodies being aligned, or once
+    /// that is picked, a target of the same kind.
+    fn align_hover_pick(&self) -> Option<Pick> {
+        let Tool::Align { items, from, to: None, edge, chosen: true, drag: None, .. } = &self.tool else { return None };
+        if self.cursor.is_some_and(|c| self.align_world_under(c)) {
+            return None;
+        }
+        self.hover.filter(|p| match *p {
+            Pick::Face { body, face } => (items.contains(&body) || from.is_some() && !edge) && self.align_face_dots(body, face).is_some(),
+            Pick::Edge { body, .. } => items.contains(&body) || from.is_some() && *edge,
+            _ => false,
+        })
+    }
+
+    /// A click on a face or edge of the bodies being aligned: it is the one to align, instead of any other; the picked
+    /// one again is let go.
+    pub(super) fn pick_align_from(&mut self, on: (ItemId, u32), by_edge: bool) {
+        let Tool::Align { items, from, edge, from_at, .. } = &mut self.tool else { return };
+        let again = *from == Some(on) && *edge == by_edge;
+        (*from, *edge, *from_at) = ((!again).then_some(on), by_edge && !again, None);
+        self.session.selection = match (again, by_edge) {
+            (true, _) => items.iter().map(|&body| Pick::Body { body }).collect(),
+            (_, true) => vec![Pick::Edge { body: on.0, edge: on.1 }],
+            (_, false) => vec![Pick::Face { body: on.0, face: on.1 }],
+        };
+    }
+
+    /// The target of an applied Align clicked again is let go: the bodies go back and what aligns stays picked.
+    pub(super) fn drop_align_target(&mut self, al: &AlignLive) {
+        self.run_live("align", al.request(DVec3::ZERO, 0.0), true);
+        self.numeric = None;
+        let (body, index) = al.from;
+        self.session.selection = vec![if al.edge { Pick::Edge { body, edge: index } } else { Pick::Face { body, face: index } }];
+        self.tool = Tool::Align {
+            items: al.items.clone(),
+            from: Some(al.from),
+            to: None,
+            flip: al.flip,
+            edge: al.edge,
+            chosen: true,
+            from_at: None,
+            drag: None,
+        };
     }
 
     /// Whether Align shows this in its own way, so it doesn't also light up as what a click would select: the face
@@ -248,7 +343,10 @@ impl Workspace {
     pub(super) fn align_shows(&self, pick: &Pick) -> bool {
         match &self.tool {
             Tool::Align { drag: Some(_), .. } => true,
-            Tool::Align { .. } => matches!(pick, Pick::Face { body, face } if self.align_hover == Some((*body, *face))),
+            Tool::Align { .. } => {
+                self.align_hover_pick() == Some(*pick)
+                    || matches!(pick, Pick::Face { body, face } if self.align_hover == Some((*body, *face)))
+            }
             _ => false,
         }
     }

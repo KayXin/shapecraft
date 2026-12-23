@@ -10,6 +10,8 @@ struct Globals {
     analysis: vec4<f32>,
     // x: light intensity (Visualization)
     visual: vec4<f32>,
+    // the light's colour (Visualization)
+    tone: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -93,7 +95,7 @@ fn fs_decal(v: DecalOut) -> @location(0) vec4<f32> {
     let key = pow(max(dot(n, l), 0.0), 1.5);
     let top = pow(l.z, 1.5);
     let shade = mix(1.0, min((0.08 + 0.92 * key) / (0.08 + 0.92 * top), 1.0), 0.35);
-    return vec4<f32>(c.rgb * shade * g.visual.x, c.a * d.center.w);
+    return vec4<f32>(c.rgb * shade * g.visual.x * g.tone.rgb, c.a * d.center.w);
 }
 
 // A custom material: the picture tiled over the body, each face taking the two axes it faces least (box projection),
@@ -125,5 +127,5 @@ fn material(v: DecalOut, n: vec3<f32>) -> vec4<f32> {
     let key = pow(max(dot(n, l), 0.0), 1.5);
     let top = pow(l.z, 1.5);
     let shade = (0.08 + 0.92 * key) / (0.08 + 0.92 * top);
-    return vec4<f32>(c.rgb * shade * g.visual.x, d.center.w);
+    return vec4<f32>(c.rgb * shade * g.visual.x * g.tone.rgb, d.center.w);
 }

@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::theme::{Tokens, radius};
 use crate::workspace::toolbar::UiAction;
-use crate::workspace::{RightPop, Workspace};
+use crate::workspace::{RightPop, TourKind, Workspace};
 
 /// The right column's popovers, with what each row does.
 pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: Pos2, opened: f64) {
@@ -267,10 +267,17 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                     current: here == Some(k + 1),
                 });
             }
-            let grid = FIRST_SLOT + slots.len() + 3;
+            let tours = FIRST_SLOT + slots.len() + 1;
+            let grid = tours + 4;
             let in_grid = |i: usize| (grid..grid + 3).contains(&i);
             rows.extend([
                 Row::Tip("Saves the camera view with the project"),
+                Row::Choice {
+                    label: "Play Saved Views",
+                    checked: ws.touring() == Some(TourKind::SavedViews),
+                    enabled: ws.can_tour_views(),
+                },
+                Row::Choice { label: "Turntable", checked: ws.touring() == Some(TourKind::Turntable), enabled: true },
                 Row::Separator,
                 Row::Header("Grid Position"),
                 Row::Choice { label: "XY Plane", checked: ws.grid_plane == 0, enabled: true },
@@ -306,6 +313,8 @@ pub(super) fn right_popover(ws: &mut Workspace, ui: &mut Ui, pop: RightPop, at: 
                     ws.view_rename = None;
                 }
                 Some((i, _)) if let Some(slot) = slot_of(i) => ws.go_to_saved_view(slot),
+                Some((i, _)) if i == tours => ws.toggle_tour(TourKind::SavedViews),
+                Some((i, _)) if i == tours + 1 => ws.toggle_tour(TourKind::Turntable),
                 Some((i, _)) if in_grid(i) => ws.ui_action(UiAction::GridPosition((i - grid) as u8)),
                 _ => {}
             }

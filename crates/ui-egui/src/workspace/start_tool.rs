@@ -124,9 +124,8 @@ impl Workspace {
             self.toast(crate::tablet::VIEW_ONLY_NOTE);
             return;
         }
-        self.tool_from_nothing = self.session.selection.is_empty();
         self.aim_hold = Some(None);
-        // The key of the tool a pick already started leaves it as it is (s24 matrix).
+        // The key of the tool a pick already started leaves it as it is, now a picked tool.
         let same = match &self.tool {
             Tool::OffsetFace(_) => kind == ToolKind::OffsetFace,
             Tool::Extrude(_) => kind == ToolKind::Extrude,
@@ -170,9 +169,9 @@ impl Workspace {
             return;
         }
         if self.predicted && self.live_step.is_none() && same {
-            // Extrude's key on the Extrude a region started: it becomes a picked tool with its card open (s24 matrix).
+            self.predicted = false;
+            // Extrude's key on the Extrude a region started opens its card too.
             if matches!(self.tool, Tool::Extrude(_)) {
-                self.predicted = false;
                 self.options_menu = Some(self.viewport_rect.left_top());
             }
             return;
@@ -286,9 +285,13 @@ impl Workspace {
                 None => self.await_selection(ToolKind::Extrude, "Select a sketch region or a flat face to extrude"),
             },
             ToolKind::Chamfer => {
+                // A Fillet already up would take this as its key pressed again and flip its size type.
+                self.tool = Tool::Idle;
                 self.start_tool(ToolKind::Fillet);
-                if let Tool::Fillet(t) = &mut self.tool {
-                    t.chamfer = true;
+                match &mut self.tool {
+                    Tool::Fillet(t) => t.chamfer = true,
+                    Tool::Await { kind, .. } => *kind = ToolKind::Chamfer,
+                    _ => {}
                 }
             }
             ToolKind::Fillet => {
@@ -511,9 +514,9 @@ impl Workspace {
             ToolKind::RotateAxis => match tools::RotateAxisTool::from_selection(&self.session) {
                 Some(t) => {
                     self.remember("rotate");
-                    // A picked face or edge stands for its body, which is what turns: that is what shows picked.
-                    if self.session.selection.iter().any(|p| p.body().is_some()) {
-                        self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
+                    // A picked face or edge turns as itself: what turns is what shows picked.
+                    if t.has_picks() {
+                        self.session.selection = t.selection();
                     }
                     self.tool = Tool::RotateAxis(t);
                 }
@@ -557,7 +560,11 @@ impl Workspace {
             // Project from outside a sketch is Project as Sketch: items, then the face or plane to project onto (s24 matrix).
             ToolKind::Project if self.session.active_sketch.is_some() => {
                 self.remember("project");
-                if self.session.selection.iter().any(|p| matches!(p, Pick::Edge { .. } | Pick::Face { .. })) {
+                let open = self.session.active_sketch;
+                if self.session.selection.iter().any(|p| match p {
+                    Pick::SketchEntity { sketch, .. } => Some(*sketch) != open,
+                    p => matches!(p, Pick::Edge { .. } | Pick::Face { .. }),
+                }) {
                     let _ = self.run("project", json!({}));
                 }
                 self.tool = Tool::Project;
@@ -833,7 +840,7 @@ impl Workspace {
         // axis), and show picked whole. The edge stays picked: a selection without it would predict Move/Rotate.
         if let Some(t) = tools::RotateAxisTool::items_and_axis(&self.session) {
             let edges = self.session.selection.iter().filter(|p| matches!(p, Pick::Edge { .. })).copied();
-            self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).chain(edges).collect::<Vec<_>>();
+            self.session.selection = t.selection().into_iter().chain(edges).collect::<Vec<_>>();
             self.tool = Tool::RotateAxis(t);
             self.predicted = true;
             return;
@@ -866,9 +873,9 @@ impl Workspace {
         // Rotate Around Axis waiting for what turns takes the bodies picked (in Items, say).
         if let Tool::RotateAxis(t) = &mut self.tool
             && !t.curves
-            && t.items.is_empty()
+            && !t.has_picks()
         {
-            t.take_bodies(&self.session);
+            t.take_selection(&self.session);
             return;
         }
         if self.predicted {

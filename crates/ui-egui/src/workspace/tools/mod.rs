@@ -152,7 +152,7 @@ pub enum Tool {
     RotateAxis(RotateAxisTool),
     OffsetPlane(OffsetPlaneTool),
     CircularPattern(CircularPatternTool),
-    /// Project: click body edges or faces to copy them into the sketch.
+    /// Project: click body edges, faces or another sketch's curves to copy them into the sketch.
     Project,
     /// Text: where it starts (after the first click) and what's typed so far.
     /// Text (26.200): `at` None while the Add Text dialog is up; then the block sits centered on `at`, turned by
@@ -1656,10 +1656,12 @@ pub fn spacing_step(total: f64, count: u32) -> f64 {
     if (total.abs() - 360.0).abs() < 1e-6 { total / n } else { total / (n - 1.0) }
 }
 
-/// Rotate Around Axis: the bodies, the edge, round face or axis they turn around, and the angle.
+/// Rotate Around Axis: the bodies, faces and edges that turn, the edge, round face or axis they turn around, and the
+/// angle.
 #[derive(Clone, Debug)]
 pub struct RotateAxisTool {
-    pub items: Vec<ItemId>,
+    /// What turns, in the order picked: bodies, planes, faces and edges, each with where its cube badge sits.
+    pub picks: Vec<(Pick, DVec3)>,
     pub about: Option<AxisPick>,
     pub angle: f64,
     /// The items' middle: the handle sits there, as observed (340).
@@ -1673,12 +1675,22 @@ pub struct RotateAxisTool {
     pub unlinked: bool,
     /// Sketch curves turning in their plane around a sketch point (Rotate Sketch Around Axis), not bodies.
     pub curves: bool,
-    /// Where the cube badge on what turns sits: the click that picked it, or the bodies' middle.
-    pub body_at: Option<DVec3>,
     /// Where the target badge on the axis sits: the click on it, or the origin for a world axis.
     pub axis_at: Option<DVec3>,
-    /// Both halves have been picked once: from then on each badge shows while its half is picked.
-    pub badged: bool,
+    /// The History step it has open and the undo depth then.
+    pub step: Option<(usize, usize)>,
+    /// Clicks go to To Rotate only (the card's To Rotate row is being picked).
+    pub picking_turned: bool,
+    /// The field of the opened step being edited: clicks pick for it, on the model from before the step.
+    pub editing: Option<TurnField>,
+}
+
+/// A field of a Rotate Around Axis step that is picked on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnField {
+    /// To Rotate: what turns.
+    Turned,
+    Axis,
 }
 
 /// Where the cube badge goes on bodies picked before the tool: the middle of their top, clear of the handle at their
@@ -1688,11 +1700,73 @@ fn top_middle(min: DVec3, max: DVec3) -> DVec3 {
     DVec3::new(c.x, c.y, max.z)
 }
 
+/// The box a body, plane, face or edge takes up; None for anything else, or what can't be measured.
+fn pick_bounds(s: &Session, p: Pick) -> Option<(DVec3, DVec3)> {
+    let grow = |(min, max): (DVec3, DVec3), q: DVec3| (min.min(q), max.max(q));
+    let empty = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    let bb = match p {
+        Pick::Body { body } => {
+            let bb = s.doc.body(body).and_then(|b| shapecraft_engine::cmd::body_box(s, b).ok())?;
+            (bb.min, bb.max)
+        }
+        Pick::Plane { plane } => {
+            let p = s.doc.plane(plane)?;
+            [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+                .into_iter()
+                .map(|(u, v)| p.plane.origin + p.plane.x * (u * p.size) + p.plane.y * (v * p.size))
+                .fold(empty, grow)
+        }
+        Pick::Face { body, face } => {
+            let b = s.doc.body(body)?;
+            let bb = s.kernel.face(&b.shape, face).and_then(|f| s.kernel.bounds(&f)).ok()?;
+            (bb.min, bb.max)
+        }
+        Pick::Edge { body, edge } => {
+            let m = &s.doc.body(body)?.mesh;
+            let k = m.edge_ids.iter().position(|e| *e == edge)?;
+            m.edges.get(k)?.iter().map(|q| DVec3::from_array(q.map(f64::from))).fold(empty, grow)
+        }
+        _ => return None,
+    };
+    bb.0.is_finite().then_some(bb)
+}
+
+/// Where a pick's cube badge goes: the middle of a body's top, the middle of anything else.
+pub(crate) fn badge_spot(s: &Session, p: Pick) -> Option<DVec3> {
+    let (min, max) = pick_bounds(s, p)?;
+    Some(if matches!(p, Pick::Body { .. }) { top_middle(min, max) } else { (min + max) / 2.0 })
+}
+
+/// The bodies, planes, faces and edges picked, each with where its cube badge goes.
+fn selected_picks(s: &Session) -> Vec<(Pick, DVec3)> {
+    let mut picks: Vec<(Pick, DVec3)> = Vec::new();
+    for &p in &s.selection {
+        if picks.iter().any(|(q, _)| *q == p) {
+            continue;
+        }
+        if let Some(at) = badge_spot(s, p) {
+            picks.push((p, at));
+        }
+    }
+    picks
+}
+
+/// What an axis is called on the Rotate Around Axis card: an edge, a round face, a sketch line, or a world or
+/// construction axis.
+pub fn axis_noun(about: &AxisPick) -> &'static str {
+    match about {
+        AxisPick::Topo(Pick::Edge { .. }) => "edge",
+        AxisPick::Topo(Pick::Face { .. }) => "face",
+        AxisPick::Line(_) | AxisPick::Topo(Pick::SketchEntity { .. }) => "line",
+        AxisPick::Topo(_) | AxisPick::World(_) => "axis",
+    }
+}
+
 impl RotateAxisTool {
     /// Bodies to turn, nothing picked yet: the first click picks a body or the axis, the next one the other.
     pub fn waiting() -> Self {
         Self {
-            items: Vec::new(),
+            picks: Vec::new(),
             about: None,
             angle: 0.0,
             center: DVec3::ZERO,
@@ -1701,29 +1775,131 @@ impl RotateAxisTool {
             copy: false,
             unlinked: false,
             curves: false,
-            body_at: None,
             axis_at: None,
-            badged: false,
+            step: None,
+            picking_turned: false,
+            editing: None,
         }
     }
 
-    /// Takes the picked bodies as what turns. False when no body is picked.
-    pub fn take_bodies(&mut self, s: &Session) -> bool {
-        let Some((items, min, max)) = selected_items_bounds(s) else { return false };
-        self.items = items;
-        self.center = (min + max) / 2.0;
-        self.body_at = Some(top_middle(min, max));
-        self.angle = 0.0;
+    /// Whether `field`'s badges may show: always on the running tool, on an opened step only while it is edited.
+    pub fn shows_badges(&self, field: TurnField) -> bool {
+        self.step.is_none() || self.editing == Some(field)
+    }
+
+    /// The angle starts over, except on an opened step, which keeps its own.
+    fn unturn(&mut self) {
+        if self.step.is_none() {
+            self.angle = 0.0;
+        }
+    }
+
+    /// The whole bodies and planes that turn.
+    pub fn items(&self) -> Vec<ItemId> {
+        self.picks
+            .iter()
+            .filter_map(|(p, _)| match *p {
+                Pick::Body { body } => Some(body),
+                Pick::Plane { plane } => Some(plane),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The faces that turn, by body, the bodies in the order first picked.
+    pub fn faces(&self) -> Vec<(ItemId, Vec<u32>)> {
+        let mut out: Vec<(ItemId, Vec<u32>)> = Vec::new();
+        for (p, _) in &self.picks {
+            if let Pick::Face { body, face } = *p {
+                match out.iter_mut().find(|(b, _)| *b == body) {
+                    Some((_, faces)) => faces.push(face),
+                    None => out.push((body, vec![face])),
+                }
+            }
+        }
+        out
+    }
+
+    /// The edges that turn.
+    pub fn edges(&self) -> Vec<(ItemId, u32)> {
+        self.picks.iter().filter_map(|(p, _)| if let Pick::Edge { body, edge } = *p { Some((body, edge)) } else { None }).collect()
+    }
+
+    pub fn has_picks(&self) -> bool {
+        !self.picks.is_empty()
+    }
+
+    /// How many faces, edges and bodies (planes with them) turn.
+    #[cfg(test)]
+    pub fn counts(&self) -> [usize; 3] {
+        let mut n = [0; 3];
+        for (p, _) in &self.picks {
+            match p {
+                Pick::Face { .. } => n[0] += 1,
+                Pick::Edge { .. } => n[1] += 1,
+                _ => n[2] += 1,
+            }
+        }
+        n
+    }
+
+    /// A pick leaves what turns if it was in, or joins it with its badge at `at`.
+    pub fn toggle(&mut self, s: &Session, p: Pick, at: DVec3) {
+        match self.picks.iter().position(|(q, _)| *q == p) {
+            Some(k) => {
+                self.picks.remove(k);
+            }
+            None => self.picks.push((p, at)),
+        }
+        self.measure(s);
+    }
+
+    /// A body joins whole (or leaves, if it was in whole), and every face and edge of it leaves.
+    pub fn take_body(&mut self, s: &Session, body: ItemId, at: DVec3) {
+        let whole = Pick::Body { body };
+        let was_in = self.picks.iter().any(|(q, _)| *q == whole);
+        self.picks.retain(|(q, _)| q.body() != Some(body));
+        if !was_in {
+            self.picks.push((whole, at));
+        }
+        self.measure(s);
+    }
+
+    /// The box everything that turns takes up.
+    fn bounds(&self, s: &Session) -> Option<(DVec3, DVec3)> {
+        self.picks.iter().filter_map(|(p, _)| pick_bounds(s, *p)).reduce(|(a0, a1), (b0, b1)| (a0.min(b0), a1.max(b1)))
+    }
+
+    /// The handle goes to the middle of what turns, unturned.
+    pub fn measure(&mut self, s: &Session) {
+        if let Some((min, max)) = self.bounds(s) {
+            self.center = (min + max) / 2.0;
+        }
+        self.unturn();
+        self.dragging = None;
         self.arm_off_axis(s);
-        self.badged |= self.axis.is_some();
+    }
+
+    /// What turns, as picks for the selection.
+    pub fn selection(&self) -> Vec<Pick> {
+        self.picks.iter().map(|(p, _)| *p).collect()
+    }
+
+    /// Takes the picked bodies, planes, faces and edges as what turns. False when none is picked.
+    pub fn take_selection(&mut self, s: &Session) -> bool {
+        let picks = selected_picks(s);
+        if picks.is_empty() {
+            return false;
+        }
+        self.picks = picks;
+        self.measure(s);
         true
     }
 
     /// The cube badge clicked: what turns lets go, the axis stays.
     pub fn let_go_bodies(&mut self) {
-        self.items.clear();
-        self.body_at = None;
-        self.angle = 0.0;
+        self.picks.clear();
+        self.unturn();
         self.dragging = None;
     }
 
@@ -1732,7 +1908,7 @@ impl RotateAxisTool {
         self.about = None;
         self.axis = None;
         self.axis_at = None;
-        self.angle = 0.0;
+        self.unturn();
         self.dragging = None;
     }
 
@@ -1745,33 +1921,17 @@ impl RotateAxisTool {
         if rest.is_empty() || !rest.iter().all(|p| matches!(p, Pick::Body { .. } | Pick::Face { .. })) {
             return None;
         }
-        let mut items: Vec<ItemId> = Vec::new();
-        for b in rest.iter().filter_map(Pick::body) {
-            if !items.contains(&b) {
-                items.push(b);
+        let mut picks: Vec<(Pick, DVec3)> = Vec::new();
+        for body in rest.iter().filter_map(Pick::body) {
+            let p = Pick::Body { body };
+            if !picks.iter().any(|(q, _)| *q == p) {
+                let (min, max) = pick_bounds(s, p)?;
+                picks.push((p, top_middle(min, max)));
             }
         }
-        let (mut min, mut max) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
-        for id in &items {
-            let bb = s.doc.body(*id).and_then(|b| shapecraft_engine::cmd::body_box(s, b).ok())?;
-            min = min.min(bb.min);
-            max = max.max(bb.max);
-        }
-        let mut t = Self {
-            items,
-            about: None,
-            angle: 0.0,
-            center: (min + max) / 2.0,
-            axis: None,
-            dragging: None,
-            copy: false,
-            unlinked: false,
-            curves: false,
-            body_at: None,
-            axis_at: None,
-            badged: false,
-        };
-        t.body_at = Some(top_middle(min, max));
+        let mut t = Self { picks, ..Self::waiting() };
+        let (min, max) = t.bounds(s)?;
+        t.center = (min + max) / 2.0;
         if !t.set_axis(s, *edge) {
             return None;
         }
@@ -1779,27 +1939,16 @@ impl RotateAxisTool {
         Some(t)
     }
 
-    /// Picked bodies, or (with none) picked sketch curves, which then turn in their sketch's plane.
+    /// Picked bodies, planes, faces and edges, each turning as what it is, or (with none) picked sketch curves,
+    /// which then turn in their sketch's plane.
     pub fn from_selection(s: &Session) -> Option<Self> {
-        let (items, center, body_at) = match selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)) {
-            Some((items, min, max)) => (items, (min + max) / 2.0, Some(top_middle(min, max))),
-            None => (Vec::new(), selected_curves_center(s)?.1, None),
+        let picks = selected_picks(s);
+        let mut t = Self { curves: picks.is_empty(), picks, ..Self::waiting() };
+        t.center = match t.bounds(s) {
+            Some((min, max)) => (min + max) / 2.0,
+            None => selected_curves_center(s)?.1,
         };
-        let curves = body_at.is_none();
-        Some(Self {
-            items,
-            about: None,
-            angle: 0.0,
-            center,
-            axis: None,
-            dragging: None,
-            copy: false,
-            unlinked: false,
-            curves,
-            body_at,
-            axis_at: None,
-            badged: false,
-        })
+        Some(t)
     }
 
     /// Takes a straight or round edge (or a round face) as the axis. Sketch curves turn in their plane, so for them
@@ -1852,15 +2001,15 @@ impl RotateAxisTool {
         self.take_axis(s, AxisPick::World(i), DVec3::ZERO, AXES[i]);
     }
 
-    fn take_axis(&mut self, s: &Session, about: AxisPick, origin: DVec3, dir: DVec3) {
+    /// Takes the line through `origin` along `dir` as the axis, `about` being what it was picked as.
+    pub(crate) fn take_axis(&mut self, s: &Session, about: AxisPick, origin: DVec3, dir: DVec3) {
         let d = dir.normalize_or(DVec3::Z);
         self.about = Some(about);
         self.axis = Some((origin, d));
         self.axis_at = Some(origin);
-        self.angle = 0.0;
-        if !self.items.is_empty() {
+        self.unturn();
+        if self.has_picks() {
             self.arm_off_axis(s);
-            self.badged = true;
         }
     }
 
@@ -1868,8 +2017,7 @@ impl RotateAxisTool {
     fn arm_off_axis(&mut self, s: &Session) {
         let Some((_, d)) = self.axis else { return };
         if self.foot().is_some_and(|f| f.distance(self.center) < 1e-6) {
-            let size =
-                selected_items_bounds(s).or_else(|| setup::selected_planes_bounds(s)).map_or(20.0, |(_, min, max)| min.distance(max));
+            let size = self.bounds(s).map_or(20.0, |(min, max)| min.distance(max));
             self.center += d.any_orthonormal_vector() * (size / 2.0);
         }
     }
@@ -1877,7 +2025,7 @@ impl RotateAxisTool {
     /// The point on the axis nearest the handle (where the dashed radius starts). None until something turns: the
     /// axis alone has no handle, radius or Copy.
     pub fn foot(&self) -> Option<DVec3> {
-        if !self.curves && self.items.is_empty() {
+        if !self.curves && !self.has_picks() {
             return None;
         }
         let (o, d) = self.axis?;
@@ -1897,11 +2045,22 @@ impl RotateAxisTool {
             let (o, d) = self.axis?;
             return Some(("rotate", json!({ "origin": [o.x, o.y, o.z], "axis": [d.x, d.y, d.z], "angle": angle, "copy": self.copy })));
         }
-        if self.items.is_empty() {
+        if !self.has_picks() {
             return None;
         }
-        let items: Vec<u64> = self.items.iter().map(|i| i.0).collect();
-        let mut v = json!({ "items": items, "angle": angle, "copy": self.copy });
+        let items: Vec<u64> = self.items().iter().map(|i| i.0).collect();
+        let mut v = json!({ "angle": angle, "copy": self.copy, "tool": "axis" });
+        if !items.is_empty() {
+            v["items"] = json!(items);
+        }
+        let faces = self.faces();
+        if !faces.is_empty() {
+            v["faces"] = faces.iter().map(|(b, f)| json!({ "body": b.0, "faces": f })).collect();
+        }
+        let edges = self.edges();
+        if !edges.is_empty() {
+            v["edges"] = edges.iter().map(|(b, e)| json!({ "body": b.0, "edge": e })).collect();
+        }
         match self.about? {
             // A world axis, or a sketch line as it lies now.
             AxisPick::World(_) | AxisPick::Topo(Pick::SketchEntity { .. }) => {
@@ -1911,7 +2070,7 @@ impl RotateAxisTool {
             }
             about => v["about"] = about.json(),
         }
-        if self.copy && self.unlinked {
+        if self.copy && self.unlinked && !items.is_empty() {
             v["linked"] = json!(false);
         }
         Some(("rotate", v))
@@ -2073,6 +2232,7 @@ impl Tool {
             Tool::Shell(t) => t.step,
             Tool::CircularPattern(t) => t.step,
             Tool::Pattern(t) => t.step,
+            Tool::RotateAxis(t) => t.step,
             _ => None,
         }
     }
@@ -2087,6 +2247,7 @@ impl Tool {
             Tool::Shell(t) => t.request(t.thickness).1,
             Tool::CircularPattern(t) => t.request(t.angle)?.1,
             Tool::Pattern(t) => t.request(t.active_dir().distance).1,
+            Tool::RotateAxis(t) => t.request(t.angle)?.1,
             _ => return None,
         };
         Some((step, params))
@@ -2245,10 +2406,12 @@ impl Tool {
             Tool::RotateAxis(t) if t.curves && t.about.is_none() => {
                 ("Rotate Around Axis", "Click more curves to turn, then a sketch point to turn them around")
             }
-            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() && t.about.is_none() => {
-                ("Rotate Around Axis", "Click a body to turn, or an axis to turn it around")
+            Tool::RotateAxis(t) if !t.curves && !t.has_picks() && t.about.is_none() => {
+                ("Rotate Around Axis", "Click bodies, faces or edges to turn, or the axis")
             }
-            Tool::RotateAxis(t) if !t.curves && t.items.is_empty() => ("Rotate Around Axis", "Click a body to turn around the axis"),
+            Tool::RotateAxis(t) if !t.curves && !t.has_picks() => {
+                ("Rotate Around Axis", "Click bodies, faces or edges to turn around the axis")
+            }
             Tool::RotateAxis(t) if t.about.is_none() => {
                 ("Rotate Around Axis", "Click a straight or round edge, a round face or an axis to turn around")
             }
@@ -2284,7 +2447,7 @@ impl Tool {
             }
             Tool::SketchFillet { .. } => ("Fillet", "Drag the arrow to set the radius; click corners to add or take them away."),
             Tool::Trim { .. } => ("Trim (T)", "Click any piece of a curve between crossings to cut it away."),
-            Tool::Project => ("Project (P)", "Click body edges or faces to copy them into the sketch"),
+            Tool::Project => ("Project (P)", "Click body edges, faces or another sketch's curves to copy them into the sketch"),
             Tool::Text { at: None, .. } => return None,
             Tool::Text { .. } => ("Drag the handles to move or turn the text", ""),
             Tool::OffsetPlane(_) => ("Plane - Offset", "Pick a face or plane to start from, then set how far away."),

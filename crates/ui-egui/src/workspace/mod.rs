@@ -38,6 +38,7 @@ pub(crate) mod step_card;
 mod step_picks;
 pub mod toolbar;
 mod tools;
+mod tour;
 pub mod tutorial;
 mod viewport;
 mod visual;
@@ -59,6 +60,7 @@ use shapecraft_render::{Camera, StandardView};
 pub(crate) use panels::select_all;
 use toolbar::{Action, Category, ToolKind};
 pub use tools::Tool;
+pub use tour::TourKind;
 pub use viewport::ViewportGpu;
 pub(crate) use viewport::unmix;
 
@@ -304,8 +306,6 @@ pub struct Workspace {
     pub cut_edit: Option<(usize, Vec<ItemId>)>,
     /// A fillet's or chamfer's Edge ▸ Edit...: the edges being picked again with the model rolled back (#89).
     pub(crate) edge_edit: Option<step_card::EdgeEdit>,
-    /// The running tool was started with nothing picked: its column is the idle one.
-    pub(crate) tool_from_nothing: bool,
     /// Any other step's picks being picked again from its card, with the model rolled back.
     pub(crate) pick_edit: Option<step_picks::PickEdit>,
     /// The bodies the open step's cut works on, found for a revision (the card asks every frame).
@@ -324,16 +324,22 @@ pub struct Workspace {
     /// The key points of what lies on a sketch plane, with what they were found for ([`Workspace::body_points_on`]).
     pub(crate) plane_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
     plane_edges: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<shapecraft_engine::links::BodyEdgeOn>>)>>,
+    /// The other shown sketches' key points on it, likewise ([`Workspace::sketch_points_on`]).
+    plane_sketch_points: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<viewport::PlanePoint>>)>>,
     /// The snap points of the faces Align last asked about, with what they were found for
     /// ([`Workspace::align_face_dots`]).
     align_dots: std::cell::RefCell<viewport::align_drag::KeptDots>,
     /// The flat face of a body being aligned under the pointer: its points can be grabbed
     /// ([`Workspace::align_face_under`]).
     align_hover: Option<(ItemId, u32)>,
+    /// What the piece on Align's gizmo lines up with while one of its handles is dragged.
+    align_snaps: Option<viewport::align_snap::AlignSnaps>,
     /// Escape ended Align's drag of a point with the button still down: until it is let go, moving the pointer
     /// does nothing (it doesn't turn the view).
     align_let_go: bool,
     pub(crate) anim: Option<Anim>,
+    /// The view goes round by itself, or through the saved views.
+    tour: Option<tour::Tour>,
     pub tool: Tool,
     /// A sketch tool chosen before a plane was picked; started once there is one.
     pub(super) pending_tool: Option<ToolKind>,
@@ -524,12 +530,18 @@ pub struct Workspace {
     /// When the last popup (flyout, menu, window) opened, so the click that opened it doesn't close it.
     pub(crate) popup_opened_at: f64,
     pub(crate) display_menu_at: Pos2,
+    /// Where the View button is, for its popover opened without it.
+    pub(crate) view_menu_at: Pos2,
     /// The view's pixels per point, from the last frame (the Screenshot tool's Actual size).
     pub(crate) ppp: f32,
     /// Digits typed while a tool is running (a value box opens as soon as you type).
     pub numeric: Option<String>,
     /// `numeric` was filled from a clicked value pill and shows selected: the first key typed replaces it.
     pub numeric_fresh: bool,
+    /// The caret in `numeric` once it has been moved (else it is after the text), and whether the field's text was
+    /// pressed: a drag then selects.
+    pub(crate) numeric_caret: Option<viewport::Caret>,
+    pub(crate) field_press: bool,
     /// Why the typed value didn't work, shown under the value box after Return (it stays open to fix).
     pub numeric_error: Option<String>,
     /// Where the touch numpad opens: beside the value pill the pen tapped.
@@ -814,8 +826,10 @@ impl Workspace {
         // A History step opened on the canvas: Done keeps its edits and closes it.
         if self.tool.opened_step().is_some() {
             self.numeric = None;
+            self.card.rotate_wait = None;
             step_card::sync_circular_step(self);
             step_card::sync_linear_step(self);
+            step_card::sync_rotate_step(self);
             self.tool = tools::Tool::Idle;
             self.history.open = None;
             return;
@@ -985,7 +999,6 @@ impl Workspace {
             cut_edit: None,
             edge_edit: None,
             pick_edit: None,
-            tool_from_nothing: false,
             cut_found: Default::default(),
             through: None,
             menu_hover: None,
@@ -1006,11 +1019,14 @@ impl Workspace {
             session,
             camera,
             anim: None,
+            tour: None,
             selection_box: Default::default(),
             plane_points: Default::default(),
             plane_edges: Default::default(),
+            plane_sketch_points: Default::default(),
             align_dots: Default::default(),
             align_hover: None,
+            align_snaps: None,
             align_let_go: false,
             tool: Tool::Idle,
             pending_tool: None,
@@ -1114,9 +1130,12 @@ impl Workspace {
             variables_dialog: None,
             popup_opened_at: -1.0,
             display_menu_at: Pos2::ZERO,
+            view_menu_at: Pos2::ZERO,
             ppp: 0.0,
             numeric: None,
             numeric_fresh: false,
+            numeric_caret: None,
+            field_press: false,
             numeric_error: None,
             numpad_at: None,
             rect_width: None,
@@ -1280,7 +1299,7 @@ impl Workspace {
         out
     }
 
-    /// A modeling tool you picked yourself that changes the model in place: Cancel shows at the bottom from the
+    /// A modeling tool you picked yourself: Cancel shows at the bottom from the
     /// start (26.200, s11-111).
     pub(super) fn picked_modify_tool(&self) -> bool {
         !self.predicted
@@ -1307,6 +1326,14 @@ impl Workspace {
                     | Tool::Align { .. }
                     | Tool::Onto(_)
                     | Tool::Move(_)
+                    | Tool::Thread(_)
+                    | Tool::Primitive(_)
+                    | Tool::EdgePlane(_)
+                    | Tool::PointPlane { .. }
+                    | Tool::Plane3 { .. }
+                    | Tool::Axis2 { .. }
+                    | Tool::Midplane
+                    | Tool::MidplanePick
             )
     }
 

@@ -11,6 +11,8 @@ struct Globals {
     analysis: vec4<f32>,
     // x: light intensity (Visualization)
     visual: vec4<f32>,
+    // rgb: the light's colour, w: how soft it is, 0..1 (Visualization)
+    tone: vec4<f32>,
     // The camera's right, up and back directions; right.w / up.w: tan of half the field of view across / up,
     // back.w: the backdrop's mip level
     cam_right: vec4<f32>,
@@ -69,7 +71,7 @@ fn fs_backdrop(v: BackdropOut) -> @location(0) vec4<f32> {
     let d = -g.cam_back.xyz + g.cam_right.xyz * (v.ndc.x * g.cam_right.w) + g.cam_up.xyz * (v.ndc.y * g.cam_up.w);
     let lod = clamp(g.cam_back.w, 0.0, g.envp.z);
     let c = textureSampleLevel(env_radiance, env_sampler, env_uv(d), lod).rgb;
-    return vec4<f32>(c * g.visual.x, 1.0);
+    return vec4<f32>(c * g.visual.x * g.tone.rgb, 1.0);
 }
 
 fn cut_away(p: vec3<f32>) -> bool {
@@ -290,7 +292,9 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
     let gloss = select(0.35, b.material.y, b.material.z > 0.5);
     let l = normalize(g.light.xyz);
     let h = normalize(l + to_eye);
-    let spec = pow(max(dot(n, h), 0.0), mix(12.0, 220.0, gloss * gloss)) * mix(0.15, 1.2, gloss);
+    // A softer light spreads its highlight, wraps further around the body and fades the edges of the soft boxes.
+    let soft = g.tone.w;
+    let spec = pow(max(dot(n, h), 0.0), mix(12.0, 220.0, gloss * gloss) * mix(1.0, 0.12, soft)) * mix(0.15, 1.2, gloss) * mix(1.0, 0.4, soft);
     // Glass: what isn't reflected passes through (tinted), more of it head on than at a glance.
     let passes = b.wash.z;
     let bends = (b.material.z - 1.0) / (b.material.z + 1.0);
@@ -306,8 +310,8 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
         let a = g.visual.z;
         let flat = normalize(vec2<f32>(r.x, r.y) + vec2<f32>(1e-5, 0.0));
         let tall = smoothstep(-0.75, -0.35, r.z) * (1.0 - smoothstep(0.55, 0.85, r.z));
-        let box1 = smoothstep(0.86, 0.96, dot(flat, vec2<f32>(cos(a + 0.8), sin(a + 0.8))));
-        let box2 = smoothstep(0.90, 0.98, dot(flat, vec2<f32>(cos(a + 3.6), sin(a + 3.6))));
+        let box1 = smoothstep(0.86 - 0.5 * soft, 0.96, dot(flat, vec2<f32>(cos(a + 0.8), sin(a + 0.8))));
+        let box2 = smoothstep(0.90 - 0.5 * soft, 0.98, dot(flat, vec2<f32>(cos(a + 3.6), sin(a + 3.6))));
         env = env + vec3<f32>(1.3, 1.3, 1.3) * box1 * tall + vec3<f32>(0.6, 0.6, 0.6) * box2 * tall;
     }
     let f0 = mix(vec3<f32>(bends * bends), base, metal);
@@ -319,11 +323,12 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
         let refl = env_radiance_at(r, 1.0 + 8.0 * pow(1.0 - clamp(gloss, 0.0, 1.0), 0.7));
         let diffuse_ibl = base * irr * (1.0 - 0.85 * metal);
         let lit_ibl = diffuse_ibl + fresnel * refl * mix(0.3, 1.0, gloss) * (0.35 + 0.65 * metal);
-        return through_glass(mix(lit_ibl * g.visual.x, base * 1.8, b.wash.w), fresnel, passes);
+        return through_glass(mix(lit_ibl * g.visual.x * g.tone.rgb, base * 1.8, b.wash.w), fresnel, passes);
     }
-    let diffuse = base * shade * (1.0 - 0.85 * metal);
+    let wrapped = 0.55 + 0.45 * dot(n, l) / max(l.z, 0.1);
+    let diffuse = base * mix(shade, max(wrapped, 0.2), soft * 0.8) * (1.0 - 0.85 * metal);
     let lit = diffuse + fresnel * (env * mix(0.15, 0.9, gloss) * (0.35 + 0.65 * metal)) + f0 * spec;
-    return through_glass(mix(lit * g.visual.x, base * 1.8, b.wash.w), fresnel, passes);
+    return through_glass(mix(lit * g.visual.x * g.tone.rgb, base * 1.8, b.wash.w), fresnel, passes);
 }
 
 // ---- screen-space lines ----

@@ -9,10 +9,11 @@ https://jackharvest.github.io/shapecraft/.
 |---|---|---|---|---|
 | apt repository (GitHub Pages) | Debian 12+, Ubuntu 22.04+, Mint, Pop!_OS | the release's .deb | release.yml `linux-repos` | `setup-publishing.sh repos` |
 | rpm repository (GitHub Pages) | Fedora (dnf), openSUSE Tumbleweed and Leap 16 (zypper) | the release's .rpm | release.yml `linux-repos` | (same key) |
-| AUR `shapecraft-bin` | Arch, CachyOS, EndeavourOS, Manjaro | the release's .deb | release.yml `aur` | `setup-publishing.sh aur` |
-| Snap Store `shapecraft` (beta, edge) | Ubuntu and any distribution with snapd | the release's .deb | release.yml `snap` | `setup-publishing.sh snap` |
+| pacman repository (GitHub Pages) | Arch, CachyOS, EndeavourOS, Manjaro | the release's .deb | release.yml `linux-repos` | (same key) |
+| AUR `shapecraft-bin` (not yet) | Arch, CachyOS, EndeavourOS, Manjaro | the release's .deb | release.yml `aur` | `setup-publishing.sh aur` |
+| Snap Store `shapecraft` (beta, edge; not yet) | Ubuntu and any distribution with snapd | the release's .deb | release.yml `snap` | `setup-publishing.sh snap` |
 
-All four repackage the same programs as the GitHub release (built once on Ubuntu 22.04, glibc 2.35), so there is
+All of them repackage the same programs as the GitHub release (built once on Ubuntu 22.04, glibc 2.35), so there is
 nothing new to build or keep in step per release: tagging a release publishes all of them. `packages.yml` installs
 each one in a clean container of every distribution in the table and runs the CLI's kernel smoke test; run it
 before changing anything here.
@@ -24,10 +25,10 @@ A copy installed by a package manager leaves updating to it. ShapeCraft still ch
 
 - apt/dnf/zypper repository: the source file (`/etc/apt/sources.list.d/shapecraft.sources`,
   `/etc/yum.repos.d/shapecraft.repo`, `/etc/zypp/repos.d/shapecraft.repo`) is there.
-- AUR: `/opt/shapecraft/installed-by-pacman.txt` (the PKGBUILD writes it instead of the .deb's marker).
+- pacman repository or AUR: `/opt/shapecraft/installed-by-pacman.txt` (the PKGBUILD writes it instead of the .deb's marker).
 - Snap: `$SNAP`. Flatpak, if it ever comes: `$FLATPAK_ID`.
 - A .deb or .rpm installed by hand still updates itself through pkexec, as before. A package converted to pacman's
-  format on Arch (debtap) is left to pacman and points at the AUR package.
+  format on Arch (debtap) is left to pacman and points at the pacman repository.
 
 ## Dependencies
 
@@ -58,7 +59,7 @@ for the same reason.
 
 | Secret | What | Expires |
 |---|---|---|
-| `PACKAGES_GPG_PRIVATE_KEY` | RSA 4096 key signing the apt Release files, the rpm packages and repomd.xml | 5 years |
+| `PACKAGES_GPG_PRIVATE_KEY` | RSA 4096 key signing the apt Release files, the rpm packages and repomd.xml, the pacman package and database | 5 years |
 | `AUR_SSH_PRIVATE_KEY` | ssh key of the AUR account that owns shapecraft-bin | never |
 | `SNAPCRAFT_STORE_CREDENTIALS` | `snapcraft export-login`, shapecraft only, beta and edge only | 1 year |
 

@@ -14,7 +14,7 @@ use super::paint::{
 use super::snap::{ellipse_minor, seg_dist, slot_end, slot_ends, slot_radius, to_d};
 use crate::theme::{self, Tokens, radius};
 use crate::workspace::Workspace;
-use crate::workspace::tools::{FilletTool, Handle, Tool};
+use crate::workspace::tools::{FilletTool, Handle, Tool, TurnField};
 
 /// How much longer than its pills a linear pattern's dashed line is before they sit on it, in pixels.
 const PATTERN_PILL_ROOM: f32 = 60.0;
@@ -27,6 +27,7 @@ impl Workspace {
             let doc = &self.session.doc;
             super::paint::FieldState {
                 fresh: self.numeric_fresh,
+                caret: self.field_caret(),
                 invalid: !t.trim().is_empty() && self.check_typed(t).is_err(),
                 error: self.numeric_error.clone(),
                 vars: !doc.variables.is_empty(),
@@ -36,7 +37,7 @@ impl Workspace {
                     .and_then(|_| shapecraft_doc::expr::missing_variable(t, &doc.variables, self.typed_kind(), doc.units.scale())),
             }
         });
-        super::paint::clear_value_pills(ui.ctx(), state.unwrap_or_default());
+        super::paint::clear_value_pills(ui.ctx(), state);
         let units = self.session.doc.units;
         let typed = self.numeric.as_deref();
         let plane = self.sketch_plane();
@@ -375,17 +376,18 @@ impl Workspace {
                 }
             }
         }
-        // Rotate Around Axis's badges, once both halves have been picked: each stays put while its half is picked, and both
-        // step aside while the handle is held.
+        // Rotate Around Axis's badges, each from the moment its pick is made: a cube badge per body, face or edge that turns
+        // and the target badge on the axis, each staying put while its pick is held; all step aside while the handle is
+        // held. An opened step shows only those of the field being edited.
         if let Tool::RotateAxis(t) = &self.tool
-            && t.badged
             && !t.curves
             && t.dragging.is_none()
         {
-            if let Some(c) = self.rotate_badge_screen() {
+            for c in self.rotate_badges_screen() {
                 body_badge(&painter, c);
             }
             if t.axis.is_some()
+                && t.shows_badges(TurnField::Axis)
                 && let Some(c) = t.axis_at.and_then(|p| self.to_screen(p))
             {
                 target_badge(&painter, c);
@@ -506,6 +508,7 @@ impl Workspace {
             }
         }
         self.paint_align_drag(&painter);
+        self.paint_align_snaps(&painter);
         if let Tool::Boolean(t) = &self.tool
             && t.op == "subtract"
         {
@@ -1082,8 +1085,8 @@ impl Workspace {
                     K::Radius => "Radius ⌄",
                     K::Diameter => "Diameter ⌄",
                 };
-                // Offset, as observed: only the arrow until it's pulled.
-                if t.kinds && (mode != K::Offset || t.distance.abs() > 1e-9 || typed.is_some()) {
+                // Offset has its pills before a pull too: without them there was no way to a value or back to Total (#209).
+                if t.kinds {
                     kind_pill = Some((s0 + sdir * 40.0, kind));
                 }
                 label_at = s0 + sdir * 86.0;
@@ -1193,13 +1196,18 @@ impl Workspace {
                 } else {
                     at
                 };
-                let pr = axis_pill(&painter, kind_at, label_dir, kind, false);
-                ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("offset-kind-pill"), pr));
+                let width = super::paint::axis_pill_half_width(&painter, kind) * 2.0;
+                let bounds = |at: Pos2| Rect::from_center_size(at, label_dir.abs() * width + label_dir.rot90().abs() * 17.0);
+                let pr = bounds(kind_at);
                 // The value follows the type pill along the same line, a small gap after it however long it reads.
                 if !value_first && matches!(&self.tool, Tool::OffsetFace(t) if t.fillet.is_none()) {
                     let along = (pr.width().max(pr.height()) / 2.0).max(10.0);
                     label_at = at + label_dir * (along + 5.0 + half);
                 }
+                // The open field is see-through and lies over the value: a type pill under it stays out of its text.
+                let covered = typed.is_some() && super::paint::value_field_rect(painter.ctx(), label_at - vec2(13.0, 0.0)).intersects(pr);
+                let pr = if covered { Rect::NOTHING } else { axis_pill(&painter, kind_at, label_dir, kind, false) };
+                ui.ctx().data_mut(|d| d.insert_temp(ui.scope_id().with("offset-kind-pill"), pr));
             }
             if let Tool::Fillet(t) = &self.tool {
                 let half = super::paint::axis_pill_half_width(&painter, &shown);
@@ -1219,14 +1227,11 @@ impl Workspace {
                     }
                 }
             }
-            // Offset Face's plain Offset shows no value until it's pulled (as observed, s37).
-            let unpulled_offset = matches!(&self.tool, Tool::OffsetFace(t)
-                if t.kinds && t.fillet.is_none() && t.distance.abs() < 1e-9 && self.offset_kind(t) == crate::workspace::tools::OffsetKind::Offset);
             // Before anything is typed the value is the blue-rimmed pill on the line (26.202, s39-of-side: "13 mm"
             // after "Total ⌄"); a key opens the field over it.
             if let Some(t) = typed {
                 value_field(&painter, label_at - vec2(13.0, 0.0), t);
-            } else if !unpulled_offset {
+            } else {
                 axis_pill(&painter, label_at, label_dir, &shown, true);
             }
             // Its badge (G1, or the chamfer's Type) once there's a fillet to change, and from the start when Fillet

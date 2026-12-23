@@ -303,6 +303,9 @@ pub fn packages() -> Result<()> {
     copy(&root().join("packaging/linux/installed-by-package.txt"), &opt.join("installed-by-package.txt"))?;
     let share = tree.join("usr/share");
     copy(&root().join("packaging/linux/shapecraft.desktop"), &share.join("applications/shapecraft.desktop"))?;
+    // Reading a 3D mouse without spacenavd (docs/3d-mouse.md).
+    let rule = "70-shapecraft-spacemouse.rules";
+    copy(&root().join("packaging/linux").join(rule), &tree.join("usr/lib/udev/rules.d").join(rule))?;
     copy(&root().join("assets/icon/shapecraft.svg"), &share.join("icons/hicolor/scalable/apps/shapecraft.svg"))?;
     for n in [16, 32, 48, 64, 128, 256, 512] {
         copy(
@@ -364,9 +367,13 @@ contents:
   - src: {share}/
     dst: /usr/share/
     type: tree
+  - src: {rules}/
+    dst: /usr/lib/udev/rules.d/
+    type: tree
 "#,
         opt = opt.display(),
         share = share.display(),
+        rules = tree.join("usr/lib/udev/rules.d").display(),
         deb_depends = deb_depends.iter().map(|d| format!("      - {d}")).collect::<Vec<_>>().join("\n"),
         rpm_depends = rpm_depends.iter().map(|d| format!("      - {d}")).collect::<Vec<_>>().join("\n"),
     );
