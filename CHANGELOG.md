@@ -3,6 +3,8 @@
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
 ## 0.14.31
+**Mirror faces, change an Extrude's profiles, and a better Visualization.**
+
 ### New
 - **Mirror takes faces as well as bodies,** so a hole or a boss can be mirrored within its body. The result shows before
   you apply it, each pick has a badge, and a card holds To Mirror, the plane and Keep Original. Open its step in History
@@ -24,14 +26,14 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **Field of View changes the perspective, not the size.** The camera moves in or out with it, so the model stays as big as
   it was. Thanks [@jgjd691995](https://github.com/jgjd691995) (#229).
 ### Fixed
-- **Light Temperature colours the light, not the picture.** The background, what a shiny surface mirrors and what glows by
-  itself keep their own colours. Thanks [@jgjd691995](https://github.com/jgjd691995) (#227).
+- **Light Temperature colors the light, not the picture.** The background, what a shiny surface mirrors and what glows by
+  itself keep their own colors. Thanks [@jgjd691995](https://github.com/jgjd691995) (#227).
 - **Floor shadows:** none when you look from below the floor, none from bodies under the XY plane (a table catches them
   instead), and only the upper part of a body that goes through it casts one. Over a panorama, overlapping shadows no
   longer add up. Thanks [@jgjd691995](https://github.com/jgjd691995) (#228).
 - **Materials made from a picture follow Roughness and Opacity.** They always looked matte, and the picture vanished as soon
   as they were see-through. Thanks [@jgjd691995](https://github.com/jgjd691995) (#230).
-- **Depth of field no longer glows around things.** What's in focus keeps a clean edge and doesn't colour what's behind it.
+- **Depth of field no longer glows around things.** What's in focus keeps a clean edge and doesn't color what's behind it.
   Thanks [@jgjd691995](https://github.com/jgjd691995) (#229).
 - **Isolate from the Items list keeps everything you picked,** a sketch and a body together too. A right-click used to
   isolate only the row under the pointer. Thanks [@jgjd691995](https://github.com/jgjd691995) (#232).
