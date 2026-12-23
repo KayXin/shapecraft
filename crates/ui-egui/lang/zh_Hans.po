@@ -1352,6 +1352,10 @@ msgstr "点击一个角，再点击对角"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "点击一个角，再点击对角。输入可设定尺寸"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Click the bodies in the view, then Done"
+msgstr "在视图中点击实体，然后点“完成”"
+
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -2227,6 +2231,10 @@ msgid "Direction #3"
 msgstr "方向 3"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies..."
+msgstr "选择实体…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 msgid "Select sketch profiles..."
 msgstr "选择草图轮廓…"
 
@@ -2237,6 +2245,10 @@ msgstr "全部清除"
 #: crates/engine/src/cmd/model/extrude.rs
 msgid "Pick at least one sketch profile"
 msgstr "至少选择一个草图轮廓"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The bodies are found when the pattern is made: open its step to pick them"
+msgstr "实体在创建阵列时确定：打开该步骤即可选择"
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Distant Edges"
@@ -5233,6 +5245,10 @@ msgstr "选择和按压。悬停会点亮轻点将选中的东西。"
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "至少选择一个"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Pick at least one body"
+msgstr "至少选择一个实体"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"
@@ -8396,6 +8412,18 @@ msgstr "已关闭。打开后才能更改它的设置。"
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Turntable"
 msgstr "转盘"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Union With"
+msgstr "合并到"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Intersect With"
+msgstr "与之相交"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Angle Type"
+msgstr "角度类型"
 
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"
