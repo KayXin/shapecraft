@@ -97,7 +97,7 @@ pub fn ask(requests: Vec<TabletRequest>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     while let Some(r) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
         let shown = match r {
-            TabletRequest::Pick { id, .. } => show_open(mtm, id),
+            TabletRequest::Pick { id, accept, .. } => show_open(mtm, id, &accept),
             TabletRequest::Saved(dir) => {
                 let mut files: Vec<PathBuf> =
                     std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
@@ -111,13 +111,23 @@ pub fn ask(requests: Vec<TabletRequest>) {
     }
 }
 
-fn show_open(mtm: MainThreadMarker, id: u64) -> bool {
+fn show_open(mtm: MainThreadMarker, id: u64, accept: &[String]) -> bool {
     let (Some(cls), Some(ut)) = (AnyClass::get(c"UIDocumentPickerViewController"), AnyClass::get(c"UTType")) else { return false };
-    // Any file: STEP, Parasolid and the rest have no system type of their own, and the app sorts them by extension.
-    // SAFETY: +[UTType typeWithIdentifier:] (UniformTypeIdentifiers, iOS 14), returns nil for an unknown identifier.
-    let data: Option<Retained<AnyObject>> = unsafe { msg_send![ut, typeWithIdentifier: &*NSString::from_str("public.data")] };
-    let Some(data) = data else { return false };
-    let types = NSArray::from_retained_slice(&[data]);
+    // Any file: the app sorts them by extension. Another app may have named a type for one of ours (a 3MF, say) as 3D
+    // content or an archive and not as data, so those are asked for too, and whatever type each extension has here.
+    // SAFETY: +[UTType typeWithIdentifier:] and +[UTType typeWithFilenameExtension:] (UniformTypeIdentifiers, iOS 14),
+    // nil for an unknown one.
+    let named = ["public.data", "public.content", "public.archive"]
+        .into_iter()
+        .filter_map(|t| -> Option<Retained<AnyObject>> { unsafe { msg_send![ut, typeWithIdentifier: &*NSString::from_str(t)] } });
+    let ours = accept
+        .iter()
+        .filter_map(|e| -> Option<Retained<AnyObject>> { unsafe { msg_send![ut, typeWithFilenameExtension: &*NSString::from_str(e)] } });
+    let types: Vec<Retained<AnyObject>> = named.chain(ours).collect();
+    if types.is_empty() {
+        return false;
+    }
+    let types = NSArray::from_retained_slice(&types);
     // SAFETY: -[UIDocumentPickerViewController initForOpeningContentTypes:asCopy:] (iOS 14).
     let picker: Option<Retained<AnyObject>> = unsafe {
         let a: Allocated<AnyObject> = msg_send![cls, alloc];

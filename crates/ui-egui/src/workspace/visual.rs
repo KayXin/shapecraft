@@ -1796,7 +1796,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sc-stretch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("wood.png");
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([100, 60, 20, 255])).save(&file).unwrap();
+        let mut enc = png::Encoder::new(std::fs::File::create(&file).unwrap(), 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[100, 60, 20, 255].repeat(16)).unwrap();
         let mut w = Window::new(10.0, true);
         let picture = w.ws.run("import_material", json!({ "path": file })).unwrap().value["image"].as_u64().unwrap();
         let body = w.ws.session.doc.bodies[0].id;

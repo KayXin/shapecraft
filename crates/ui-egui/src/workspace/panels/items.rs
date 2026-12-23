@@ -1385,6 +1385,29 @@ mod rename_tests {
         }
     }
 
+    /// #232: Isolate in a row's menu keeps every picked row, a sketch and a body here; from a row that isn't picked, only
+    /// that one.
+    #[test]
+    fn right_click_isolate_takes_the_picked_rows() {
+        let (ctx, mut ws, row) = setup();
+        let (body, sketch) = (ws.session.doc.bodies[0].id, ws.session.doc.sketches[0].id);
+        let shown = |ws: &Workspace| (ws.isolation_shows(body), ws.isolation_shows(sketch));
+        for i in 0..2 {
+            for picks in [vec![Pick::Body { body }, Pick::Sketch { sketch }], Vec::new()] {
+                let both = !picks.is_empty();
+                ws.isolated = None;
+                ws.session.selection = picks;
+                frame(&ctx, &mut ws, Vec::new());
+                let at = row(&ws, i);
+                click(&ctx, &mut ws, at, PointerButton::Secondary);
+                let (on, _) = ws.item_menu.unwrap();
+                click(&ctx, &mut ws, at + vec2(20.0, 24.0 * 2.0 + 12.0), PointerButton::Primary);
+                assert!(ws.isolated.is_some(), "Isolate is on");
+                assert_eq!(shown(&ws), (both || on == body, both || on == sketch), "row {i}");
+            }
+        }
+    }
+
     fn edit_sketch_from_items(ctx: &egui::Context, ws: &mut Workspace, row: Pos2, sketch: ItemId) {
         click(ctx, ws, row, PointerButton::Secondary);
         let (id, at) = ws.item_menu.unwrap();

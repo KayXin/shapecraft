@@ -968,8 +968,8 @@ impl Workspace {
     }
 
     /// Where a dragged gizmo center lands: on the world origin when near it (`true`, to turn or copy around it), on
-    /// a corner or an edge's middle near it (`true`, as observed), on the model under the pointer, snapping to a
-    /// face's center when near it (`true`), else on the ground.
+    /// a corner or an edge's middle near it (`true`, as observed), on the center of the round edge or curve under the
+    /// pointer (`true`, #226), on the model there, snapping to a face's center when near it (`true`), else on the ground.
     pub(super) fn relocation_target(&self, p: Pos2) -> Option<(DVec3, bool)> {
         let picked = self.pick_at(p);
         // The origin, unless the model hides it there: then the face in front of it is meant.
@@ -978,8 +978,14 @@ impl Workspace {
         if !hidden && self.to_screen(DVec3::ZERO).is_some_and(|s| (s - p).length() < 12.0) {
             return Some((DVec3::ZERO, true));
         }
-        if let Some(k) = self.snap_key_point(p) {
+        let round = picked.as_ref().and_then(|(pick, _)| self.round_center(pick));
+        // A rim's seam and the point across from it are no places of their own.
+        let seam = |k: DVec3| round.is_some_and(|(c, r)| r.is_some_and(|r| (k.distance(c) - r).abs() < 1e-3 * (1.0 + r)));
+        if let Some(k) = self.snap_key_point(p).filter(|k| !seam(*k)) {
             return Some((k, true));
+        }
+        if let Some((c, _)) = round {
+            return Some((c, true));
         }
         let Some((pick, hit)) = picked else {
             // Off the model: where the pointer's ray meets the ground, in front of the camera only.
@@ -998,6 +1004,33 @@ impl Workspace {
         };
         let near = center.filter(|c| self.to_screen(*c).is_some_and(|s| (s - p).length() < 16.0));
         Some((near.unwrap_or(hit), near.is_some()))
+    }
+
+    /// The center of a picked round edge or sketch curve, with its radius when it goes all the way round.
+    fn round_center(&self, pick: &Pick) -> Option<(DVec3, Option<f64>)> {
+        use shapecraft_kernel::EdgeCurve;
+        match *pick {
+            Pick::Edge { body, edge } => {
+                let shape = &self.session.doc.body(body)?.shape;
+                match self.session.kernel.edge_curve(shape, edge).ok()?.recognized() {
+                    EdgeCurve::Circle { center, radius, .. } => Some((center, Some(radius))),
+                    EdgeCurve::Arc { a, mid, b } => super::align_drag::circle_center(a, mid, b).map(|c| (c, None)),
+                    _ => None,
+                }
+            }
+            Pick::SketchEntity { sketch, entity } => {
+                let sk = self.session.doc.sketch(sketch)?;
+                match *sk.entities.get(entity as usize)? {
+                    SketchEntity::Circle { center, radius } => Some((sk.plane.to_world(center), Some(radius))),
+                    SketchEntity::Arc { a, mid, b } => {
+                        let [a, mid, b] = [a, mid, b].map(|q| sk.plane.to_world(q));
+                        super::align_drag::circle_center(a, mid, b).map(|c| (c, None))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1265,6 +1298,67 @@ mod plane_point_tests {
         let ground = DVec3::new(-10.0, 40.0, 0.0);
         let (at, snapped) = ws.relocation_target(ws.to_screen(ground).unwrap()).unwrap();
         assert!(at.distance(ground) < 0.1 && !snapped, "{at}");
+    }
+
+    /// #226: dragging Move's center dot over the rim of a donut puts it on the rim's center, all the way round (a rim's
+    /// seam is no corner); over a rounded corner's edge, on that round's center.
+    #[test]
+    fn a_gizmo_center_over_a_round_edge_takes_its_center() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Donut");
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 5})).unwrap();
+        let donut = s.doc.bodies[0].id;
+        let hole = json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 16, "height": 5, "result": "subtract", "from": [donut.0]});
+        s.execute("primitive", &hole).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        let ctx = egui::Context::default();
+        let frame = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+        };
+        frame(&mut ws, Vec::new());
+        ws.camera = shapecraft_render::Camera::standard(shapecraft_render::StandardView::Default, DVec3::ZERO, 120.0);
+        let top = ws.session.kernel.bounds(&ws.session.doc.bodies[0].shape).unwrap().max.z;
+        for (r, turn) in [(20.0, 0.0), (20.0, 1.0), (20.0, 2.5), (20.0, -0.8), (8.0, 0.3), (8.0, 3.0)] {
+            ws.tool = Tool::Idle;
+            ws.session.selection = vec![Pick::Body { body: donut }];
+            ws.start_tool(crate::workspace::toolbar::ToolKind::Move);
+            frame(&mut ws, Vec::new());
+            let Tool::Move(t) = &ws.tool else { panic!("no Move") };
+            let from = ws.to_screen(t.shown_pivot()).unwrap();
+            let rim = DVec3::new(r * f64::cos(turn), r * f64::sin(turn), top);
+            let to = ws.to_screen(rim).unwrap();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut ws, vec![egui::Event::PointerMoved(from)]);
+            frame(&mut ws, vec![button(from, true)]);
+            for k in 1..=6 {
+                frame(&mut ws, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0))]);
+            }
+            frame(&mut ws, vec![button(to, false)]);
+            let Tool::Move(t) = &ws.tool else { panic!("no Move") };
+            assert!(t.pivot.distance(DVec3::new(0.0, 0.0, top)) < 1e-3 && t.snapped, "r {r}, {turn}: {} {}", t.pivot, t.snapped);
+        }
+
+        // A rounded corner: its edge gives the round's center, the corner beside it still itself.
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Slot");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("slot", &json!({"a": [-15, 0], "b": [15, 0], "radius": 10})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 5})).unwrap();
+        s.active_sketch = None;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        frame(&mut ws, Vec::new());
+        ws.camera = shapecraft_render::Camera::standard(shapecraft_render::StandardView::Top, DVec3::ZERO, 120.0);
+        let (s1, c1) = 0.7_f64.sin_cos();
+        let over = ws.to_screen(DVec3::new(15.0 + 10.0 * c1, 10.0 * s1, 5.0)).unwrap();
+        let (at, snapped) = ws.relocation_target(over).unwrap();
+        assert!(snapped && at.distance(DVec3::new(15.0, 0.0, 5.0)) < 1e-3, "{at}");
+        let corner = DVec3::new(15.0, 10.0, 5.0);
+        assert!(ws.relocation_target(ws.to_screen(corner).unwrap()).is_some_and(|(at, _)| at.distance(corner) < 1e-3));
     }
 
     /// A block 20.6 high: the corners of its side face are 20.6 exactly, not the 20.6000004 its display mesh

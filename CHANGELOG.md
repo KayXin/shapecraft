@@ -26,12 +26,20 @@ How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest fi
 - **Light Temperature colours the light, not the picture.** The background, what a shiny surface mirrors and what glows by
   itself keep their own colours. Thanks [@jgjd691995](https://github.com/jgjd691995) (#227).
 - **Floor shadows:** none when you look from below the floor, none from bodies under the XY plane (a table catches them
-  instead), only the upper part of a body that goes through it casts one, and over a panorama overlapping shadows no longer add up.
-  Thanks [@jgjd691995](https://github.com/jgjd691995) (#228).
+  instead), and only the upper part of a body that goes through it casts one. Over a panorama, overlapping shadows no
+  longer add up. Thanks [@jgjd691995](https://github.com/jgjd691995) (#228).
 - **Materials made from a picture follow Roughness and Opacity.** They always looked matte, and the picture vanished as soon
   as they were see-through. Thanks [@jgjd691995](https://github.com/jgjd691995) (#230).
 - **Depth of field no longer glows around things.** What's in focus keeps a clean edge and doesn't colour what's behind it.
   Thanks [@jgjd691995](https://github.com/jgjd691995) (#229).
+- **Isolate from the Items list keeps everything you picked,** a sketch and a body together too. A right-click used to
+  isolate only the row under the pointer. Thanks [@jgjd691995](https://github.com/jgjd691995) (#232).
+- **Move's center dot snaps to the center of a circle or an arc** when you drag it over a round edge or sketch curve. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#226).
+- **The iPad and iPhone file picker offers more files.** Files whose type another app calls 3D content or an archive, as a
+  3MF can be, were left out. Not yet tried on a real iPad. Thanks Damonte.
+- **Shell says so when it can't follow a body's curved faces,** as on a loft from a circle to a slot, instead of blaming
+  the thickness. Hollowing those bodies is still to come. Thanks [@Rafita3D](https://github.com/Rafita3D) (#220).
 
 ## 0.14.30
 **Sketches snap to the whole model, better pen and touch, and picking faces with a box.**

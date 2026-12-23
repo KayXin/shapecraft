@@ -49,7 +49,7 @@ fn push(dots: &mut Vec<AlignDot>, at: DVec3, kind: DotKind) {
 }
 
 /// The center of the circle through three points, if they aren't in a line.
-fn circle_center(a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
+pub(super) fn circle_center(a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
     let (ab, ac) = (b - a, c - a);
     let n = ab.cross(ac);
     let d = 2.0 * n.length_squared();
