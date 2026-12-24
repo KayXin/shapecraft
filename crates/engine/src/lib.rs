@@ -321,6 +321,9 @@ impl Session {
         }
         match result {
             Ok(Ok(value)) => {
+                if id == "exit_sketching" && !self.replaying && before.active_sketch.is_some_and(|sk| self.cancel_blank_sketch(sk)) {
+                    return Ok(Outcome { value, changed: true });
+                }
                 let mut changed = spec.modifies && before.doc.as_ref().is_some_and(|before_doc| self.doc_changed(before_doc));
                 if changed && !history::UNLOGGED.contains(&spec.id) {
                     let logged = self.log_params.take().unwrap_or_else(|| params.clone());
@@ -420,6 +423,27 @@ impl Session {
         {
             self.undo.pop();
         }
+    }
+
+    /// Exit removed the untouched sketch. Cancel its creation too, so neither History nor Undo
+    /// brings back a drawing that never got its first curve. Never rewind an existing sketch.
+    fn cancel_blank_sketch(&mut self, sk: ItemId) -> bool {
+        if self.doc.sketch(sk).is_some() || !self.doc.future.is_empty() {
+            return false;
+        }
+        let Some(step) = self.doc.history.last() else { return false };
+        if step.sketch != Some(sk) || !matches!(step.entries.as_slice(), [entry] if entry.command == "sketch") {
+            return false;
+        }
+        // Picking while drawing may have put selection-only snapshots above the creation.
+        let Some(i) = self.undo.iter().rposition(|s| s.doc.is_some()) else { return false };
+        let start = &self.undo[i];
+        let Some(doc) = &start.doc else { return false };
+        if start.active_sketch.is_some() || doc.next_id().max(1) != sk.0 || doc.history.len() + 1 != self.doc.history.len() {
+            return false;
+        }
+        self.undo.truncate(i + 1);
+        self.take_back_last_step()
     }
 
     /// Takes the last step back without keeping it for redo (a live pull dragged back to nothing).
