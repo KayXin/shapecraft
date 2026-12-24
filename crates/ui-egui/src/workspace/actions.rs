@@ -890,6 +890,28 @@ mod view_switches {
         assert_eq!(switches(&next.settings), (true, false, false));
     }
 
+    #[test]
+    fn escape_before_the_second_rectangle_click_leaves_no_sketch_step() {
+        let mut ws = workspace(Settings::default());
+        let depth = ws.session.undo_depth();
+        for _ in 0..2 {
+            assert!(ws.start_sketch_on(serde_json::json!({"plane":"xy"})));
+            ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+            ws.escape();
+            assert!(ws.session.active_sketch.is_none());
+            assert!(ws.session.doc.sketches.is_empty());
+            assert!(ws.session.doc.history.is_empty());
+            assert_eq!(ws.session.undo_depth(), depth);
+        }
+        assert!(ws.start_sketch_on(serde_json::json!({"plane":"xy"})));
+        assert!(ws.run("rectangle", serde_json::json!({"corner":[0,0],"opposite":[10,5]})).is_some());
+        ws.tool = Tool::Rectangle { first: Some(glam::DVec2::ZERO) };
+        ws.escape();
+        assert_eq!(ws.session.doc.history.len(), 1);
+        assert_eq!(ws.session.doc.sketches[0].name, "Sketch 01");
+        assert_eq!(ws.session.doc.sketches[0].entities.len(), 4);
+    }
+
     /// Show Hidden Edges starts off in every project.
     #[test]
     fn hidden_edges_are_not_remembered() {
