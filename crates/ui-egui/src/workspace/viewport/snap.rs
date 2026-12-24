@@ -491,7 +491,7 @@ impl Workspace {
                 names.push(n);
             }
         }
-        let named = keys.len();
+
         match self.tool {
             Tool::Line { first: Some(f), last } => {
                 keys.push(f);
@@ -511,7 +511,7 @@ impl Workspace {
         // A pencil or a finger reaches a little farther for points and guide lines than a mouse.
         let slop = self.pick_slop.max(1.0) as f64 - 1.0;
         let (snap_px, align_px) = (SNAP_PX * (1.0 + slop * 0.6), ALIGN_PX * (1.0 + slop * 0.3));
-        let mut best: Option<(f64, DVec2, usize)> = None;
+        let mut best: Option<(f64, DVec2, &'static str)> = None;
         for (i, k) in keys.iter().enumerate() {
             // (Snap to 3D Guide Points has its own switch.)
             if !self.snap_opts.guide_points && !(first_3d..end_3d).contains(&i) {
@@ -521,12 +521,35 @@ impl Workspace {
                 && dpx < snap_px
                 && best.is_none_or(|(b, ..)| dpx < b)
             {
-                best = Some((dpx, *k, i));
+                best = Some((dpx, *k, names.get(i).copied().unwrap_or("Point")));
             }
         }
-        if let Some((_, p, i)) = best {
-            let name = names.get(i).copied().filter(|_| i < named).or(Some("Point"));
-            return Some(Snap { p, point: true, guides: Vec::new(), name, curve: None, body_edge: None, from: None });
+        // Compete with key points before either curve can capture the pointer on its own.
+        // Only test nearby model edges, using the same drag exclusions as sketch crossings.
+        if drawing
+            && self.snap_opts.points_3d
+            && self.snap_opts.guide_points
+            && (self.curve_drag.is_none() || dragged.is_some())
+            && let Some(entities) = &snap_curves
+            && !entities.is_empty()
+            && entities.len() <= 200
+        {
+            for edge in self.body_edges_on(&plane).iter() {
+                if nearest_on(&edge.curve, local).and_then(screen_dist).is_none_or(|d| d > snap_px * 2.0) {
+                    continue;
+                }
+                for p in shapecraft_doc::sketch_ops::edge_crossings(entities, &edge.curve) {
+                    if let Some(d) = screen_dist(p)
+                        && d < snap_px
+                        && best.is_none_or(|(b, ..)| d < b)
+                    {
+                        best = Some((d, p, "Intersection"));
+                    }
+                }
+            }
+        }
+        if let Some((_, p, name)) = best {
+            return Some(Snap { p, point: true, guides: Vec::new(), name: Some(name), curve: None, body_edge: None, from: None });
         }
         // A body's point off the plane, straight onto it.
         if drawing
@@ -1593,6 +1616,22 @@ mod picked_plane_tests {
         assert!((plane.origin.z - 10.0).abs() < 1e-6 && plane.normal().z.abs() > 0.999, "{plane:?}");
         assert!(matches!(ws.tool, Tool::Circle { .. }) && ws.animating());
         assert!(ws.body_points_on(&plane).iter().any(|p| p.1 == "Center") && ws.session.selection.is_empty());
+    }
+
+    #[test]
+    fn drawing_snaps_to_a_sketch_line_crossing_the_body_rim() {
+        let (mut ws, ctx) = clicked(glam::DVec3::new(3.0, -3.0, 10.0));
+        ws.settings.animate_camera = false;
+        press(&ctx, &mut ws, egui::Key::L);
+        ws.run("line", json!({"a": [-25, 12], "b": [25, 12]})).unwrap();
+        let plane = ws.session.active_sketch().unwrap().plane;
+        let hit = DVec2::new(16.0, 12.0);
+        ws.cursor = Some(ws.to_screen(plane.to_world(hit)).unwrap() + egui::vec2(2.0, 1.0));
+        let snap = ws.sketch_snap().unwrap();
+        assert_eq!(snap.name, Some("Intersection"));
+        assert!(snap.p.distance(hit) < 1e-8);
+        ws.snap_opts.points_3d = false;
+        assert_ne!(ws.sketch_snap().unwrap().name, Some("Intersection"));
     }
 
     /// With a curved face picked the tool waits for a plane, as with nothing picked.

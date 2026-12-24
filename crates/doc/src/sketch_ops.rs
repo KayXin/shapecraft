@@ -127,6 +127,24 @@ fn intersections(p: Prim, q: Prim) -> Vec<DVec2> {
     raw.into_iter().filter(|x| on(p, *x) && on(q, *x)).collect()
 }
 
+/// Crossings with a coplanar reference edge. Never intersect reference edges with each other.
+pub fn edge_crossings(entities: &[SketchEntity], edge: &SketchEntity) -> Vec<DVec2> {
+    let boundary = prims(edge);
+    let mut hits = Vec::new();
+    for p in entities.iter().flat_map(prims) {
+        for &q in &boundary {
+            // Parallel segments have no isolated crossing. Their endpoints are already snap targets.
+            if let (Prim::Seg(a, b), Prim::Seg(c, d)) = (p, q)
+                && (b - a).perp_dot(d - c).abs() < EPS * (b - a).length().max(1.0) * (d - c).length().max(1.0)
+            {
+                continue;
+            }
+            hits.extend(intersections(p, q));
+        }
+    }
+    hits
+}
+
 /// Where the elements' curves cross each other (not where an element meets itself, and not shared ends: those are
 /// key points already), for snapping while drawing. At most `cap` points.
 pub fn crossings(entities: &[SketchEntity], cap: usize) -> Vec<DVec2> {
@@ -1490,6 +1508,20 @@ mod fillet_tests {
 #[allow(clippy::unwrap_used)]
 mod crossing_tests {
     use super::*;
+
+    #[test]
+    fn edge_crossings_clip_to_the_finite_edge() {
+        let circle = SketchEntity::Circle { center: DVec2::ZERO, radius: 5.0 };
+        let edge = |x| SketchEntity::Line { a: DVec2::new(x, 3.0), b: DVec2::new(8.0, 3.0) };
+        let curves = &[circle];
+        let hits = edge_crossings(curves, &edge(-8.0));
+        assert_eq!(hits.len(), 2);
+        for x in [-4.0, 4.0] {
+            assert!(hits.iter().any(|p| p.distance(DVec2::new(x, 3.0)) < 1e-9));
+        }
+        assert_eq!(edge_crossings(curves, &edge(0.0)).len(), 1);
+        assert!(edge_crossings(curves, &edge(5.0)).is_empty());
+    }
 
     #[test]
     fn crossings_skip_shared_ends() {
