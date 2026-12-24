@@ -1352,6 +1352,10 @@ msgstr "Haz clic en una esquina y luego en la opuesta"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "Haz clic en una esquina y luego en la opuesta. Escribe para fijar el tamaño"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Click the bodies in the view, then Done"
+msgstr "Haz clic en los cuerpos en la vista y luego en Hecho"
+
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -2225,6 +2229,26 @@ msgstr "Dirección 2"
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Direction #3"
 msgstr "Dirección 3"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies..."
+msgstr "Selecciona cuerpos..."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select sketch profiles..."
+msgstr "Selecciona perfiles de boceto..."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Clear All"
+msgstr "Quitar todo"
+
+#: crates/engine/src/cmd/model/extrude.rs
+msgid "Pick at least one sketch profile"
+msgstr "Elige al menos un perfil de boceto"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The bodies are found when the pattern is made: open its step to pick them"
+msgstr "Los cuerpos se buscan al crear el patrón: abre su paso para elegirlos"
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Distant Edges"
@@ -3680,6 +3704,11 @@ msgstr "Conservar versiones anteriores:"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/toolbar.rs
+msgid "Keep Original"
+msgstr "Conservar original"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+#: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Keep Originals"
 msgstr "Conservar originales"
 
@@ -4165,6 +4194,10 @@ msgstr "Mallas con sus materiales para la web, motores de juegos y visores AR."
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Metal"
 msgstr "Metal"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "Metalizado"
 
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
@@ -5216,6 +5249,10 @@ msgstr "Elige y pulsa. Al pasar por encima se ilumina lo que elegirá el toque."
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "Elige al menos uno"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Pick at least one body"
+msgstr "Elige al menos un cuerpo"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"
@@ -6318,6 +6355,18 @@ msgstr "Modo de escala"
 msgid "Scale Sketch"
 msgstr "Escalar boceto"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "Escala X"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Escala Y"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Escala Z"
+
 msgid "Scene"
 msgstr "Escena"
 
@@ -6576,6 +6625,14 @@ msgstr "Selecciona un objeto para tumbarlo de otra forma"
 #: crates/ui-egui/src/workspace/measure.rs
 msgid "Select any item to measure."
 msgstr "Selecciona cualquier elemento para medirlo."
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
+msgstr "Selecciona los cuerpos o caras que reflejar y luego el plano o la cara plana de simetría."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr "Selecciona cuerpos o caras..."
 
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
@@ -7062,6 +7119,10 @@ msgstr "Vaciado"
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Shell (H)"
 msgstr "Vaciado (H)"
+
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "Vaciado todavía no puede seguir las caras curvas de este cuerpo, con ningún grosor."
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
@@ -7607,6 +7668,10 @@ msgstr "Proponer una idea…"
 msgid "Sun Elevation"
 msgstr "Elevación del sol"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "Luz del sol"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "Suprimir"
@@ -7810,6 +7875,10 @@ msgstr "Los arcos entre las flechas lo giran"
 #: crates/kernel/src/lib.rs
 msgid "The body couldn't be split there."
 msgstr "El cuerpo no se pudo dividir ahí."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr "El punto de interrupción quedó antes de {}; arrástralo hacia abajo para ver los pasos posteriores"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
@@ -8173,6 +8242,10 @@ msgid "Title Block"
 msgstr "Cajetín"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
+msgstr "Elementos a reflejar"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "A objeto"
@@ -8360,6 +8433,18 @@ msgstr "Desactivada. Actívala para cambiar sus ajustes."
 msgid "Turntable"
 msgstr "Plato giratorio"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Union With"
+msgstr "Unir con"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Intersect With"
+msgstr "Intersecar con"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Angle Type"
+msgstr "Tipo de ángulo"
+
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"
 msgstr "Modo tutorial"
@@ -8472,6 +8557,10 @@ msgstr "Uniforme"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "Orientación uniforme"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "Escala uniforme"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs
@@ -9161,6 +9250,10 @@ msgstr "pon la misma unidad en tu laminador."
 msgid "the app closed"
 msgstr "la aplicación se cerró"
 
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
+msgstr "Las caras reflejadas no caen sobre su cuerpo"
+
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "the quantity must be a whole number"
 msgstr "la cantidad debe ser un número entero"
@@ -9172,6 +9265,14 @@ msgstr "el servicio"
 #: crates/ui-egui/src/workspace/viewport/gpu.rs
 msgid "the view couldn't be rendered"
 msgstr "no se ha podido renderizar la vista"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be copied on their own; pick the whole feature"
+msgstr "Estas caras no se pueden copiar por sí solas; elige la forma completa"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be moved on their own; pick the whole feature"
+msgstr "Estas caras no se pueden mover por sí solas; elige la forma completa"
 
 #: crates/ui-egui/src/workspace/print.rs
 msgid "too big"
@@ -9348,6 +9449,10 @@ msgstr "{} también sincroniza esta carpeta. Los proyectos se abren más rápido
 
 msgid "{} was working on it {}."
 msgstr "{} trabajaba en él {}."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "{} would fail: {}"
+msgstr "{} fallaría: {}"
 
 msgid "{} · Curve {#}"
 msgstr "{} · Curva {#}"

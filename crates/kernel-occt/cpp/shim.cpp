@@ -2771,6 +2771,9 @@ int sk_shell(const SkShape* s, const uint32_t* faces, size_t n, double thickness
         // The plain way below.
       }
     }
+    // An edge that bends inwards along one stretch and outwards along another, as a loft from a circle to a slot has
+    // (#220): OCCT can't offset it by any distance.
+    bool mixed = false;
     try {
       if (n == 0) {
         // Nothing to open: a closed hollow, the outer skin plus the skin offset inwards as a void.
@@ -2780,6 +2783,7 @@ int sk_shell(const SkShape* s, const uint32_t* faces, size_t n, double thickness
         off.PerformByJoin(s->shape, -thickness, 1.0e-4, BRepOffset_Skin, Standard_False, Standard_False, join);
         TopExp_Explorer inner;
         if (off.IsDone()) inner.Init(off.Shape(), TopAbs_SHELL);
+        mixed = off.MakeOffset().Error() == BRepOffset_MixedConnectivity;
         if (inner.More()) {
           BRepBuilderAPI_MakeSolid ms(TopoDS::Shell(outer.Current()));
           ms.Add(TopoDS::Shell(inner.Current().Reversed()));
@@ -2794,12 +2798,13 @@ int sk_shell(const SkShape* s, const uint32_t* faces, size_t n, double thickness
         mk.MakeThickSolidByJoin(s->shape, open, -thickness, 1.0e-4, BRepOffset_Skin, Standard_False, Standard_False, join);
         mk.Build();
         if (mk.IsDone() && accept(mk.Shape()) == 0) return 0;
+        mixed = mk.MakeOffset().Error() == BRepOffset_MixedConnectivity;
       }
     } catch (const Standard_Failure&) {
       // Through the opened faces below.
     }
     const TopoDS_Shape hollow = hollow_through(s->shape, open, thickness, join);
-    if (hollow.IsNull()) return fail("shell failed (wall too thick?)");
+    if (hollow.IsNull()) return fail(mixed ? "shell failed (mixed edges)" : "shell failed (wall too thick?)");
     BRepAlgoAPI_Cut cut(s->shape, hollow);
     if (!cut.IsDone() || cut.HasErrors()) return fail("shell failed (wall too thick?)");
     return accept(merged_result(cut));

@@ -10,7 +10,7 @@ use shapecraft_kernel::{Axis, BoolOp, Shape, SubShape};
 
 use super::add_body;
 use super::extrude::{boolean_targets, explicit_targets};
-use super::faces::{face_feature, face_target, shift_faces, turn_edge};
+use super::faces::{FaceFeature, face_feature, face_target, shift_faces, turn_edge};
 use super::sweep::topo_axis;
 use super::{
     Moved, add_moved, add_moved_copy, body_bounds, body_box, face_frame, no_meshes, put_moved, reflection, rotation, scaling,
@@ -1479,9 +1479,16 @@ pub(super) fn mirror(s: &mut Session, p: &Params) -> Result<Value> {
         }
         return Ok(out);
     }
-    let ids = if p.has("items") { p.ids("items")? } else { selected_bodies(s) };
-    if ids.is_empty() {
-        return Err(EngineError::NotAvailable("select bodies to mirror".into()));
+    let ids = if p.has("items") {
+        p.ids("items")?
+    } else if p.has("faces") {
+        Vec::new()
+    } else {
+        selected_bodies(s)
+    };
+    let features = if p.has("faces") { mirrored_faces(s, p, &ids, origin, normal)? } else { Vec::new() };
+    if ids.is_empty() && features.is_empty() {
+        return Err(EngineError::NotAvailable("select bodies or faces to mirror".into()));
     }
     let mut made = Vec::new();
     for id in &ids {
@@ -1492,7 +1499,82 @@ pub(super) fn mirror(s: &mut Session, p: &Params) -> Result<Value> {
             put_moved(s, *id, m)?;
         }
     }
+    for (body, faces) in &features {
+        mirror_faces(s, *body, faces, origin, normal, copy)?;
+    }
+    if !features.is_empty() {
+        // The changed bodies' faces are numbered anew.
+        s.selection.retain(|pk| !matches!(pk, Pick::Face { .. }));
+    }
     Ok(json!({ "bodies": made }))
+}
+
+/// The faces `mirror` was asked to mirror, checked before anything changes: a finite plane, bodies that exist, faces
+/// that belong to them. One entry per body, in the order the bodies first appear; its faces keep their order, without
+/// repeats. Those of a body that is mirrored whole are dropped.
+fn mirrored_faces(s: &Session, p: &Params, whole: &[ItemId], origin: DVec3, normal: DVec3) -> Result<Vec<(ItemId, Vec<u32>)>> {
+    #[derive(serde::Deserialize)]
+    struct Faces {
+        body: ItemId,
+        faces: Vec<u32>,
+    }
+    let length = normal.length();
+    if !origin.is_finite() || !length.is_finite() || length < 1e-12 {
+        return Err(EngineError::BadParams("a mirror needs a finite origin and a finite normal that isn't zero".into()));
+    }
+    let mut merged: Vec<(ItemId, Vec<u32>)> = Vec::new();
+    for f in p.parse::<Vec<Faces>>("faces")? {
+        if whole.contains(&f.body) || f.faces.is_empty() {
+            continue;
+        }
+        let at = merged.iter().position(|(b, _)| *b == f.body).unwrap_or_else(|| {
+            merged.push((f.body, Vec::new()));
+            merged.len() - 1
+        });
+        for n in f.faces {
+            if !merged[at].1.contains(&n) {
+                merged[at].1.push(n);
+            }
+        }
+    }
+    let body_of = |id: ItemId| s.doc.body(id).ok_or_else(|| EngineError::BadParams(format!("no body {}", id.0)));
+    for id in whole {
+        body_of(*id)?;
+    }
+    for (id, list) in &merged {
+        let b = body_of(*id)?;
+        no_meshes(s, &[*id], "Mirroring faces")?;
+        let count = s.kernel.face_count(&b.shape)?;
+        if let Some(f) = list.iter().find(|f| **f >= count) {
+            return Err(EngineError::BadParams(format!("body {} has no face {f}", id.0)));
+        }
+    }
+    Ok(merged)
+}
+
+/// Mirrors `faces` of `body` across the plane as one feature, within the same body: with `copy` a second one is made,
+/// without it the feature leaves its old place.
+fn mirror_faces(s: &mut Session, body: ItemId, faces: &[u32], origin: DVec3, normal: DVec3, copy: bool) -> Result<()> {
+    let shape = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?.shape.clone();
+    let refused = || EngineError::NotAvailable("the mirrored faces don't land on their body".into());
+    let volume = |sh: &Shape| s.kernel.mass_props(sh).map(|m| m.volume);
+    let tiny = 1e-9 * volume(&shape)?.abs().max(1.0);
+    let FaceFeature { without, added, cut } = face_feature(s, &shape, faces, copy)?;
+    let mut out = if copy { shape.clone() } else { without };
+    for (op, piece) in [(BoolOp::Subtract, cut), (BoolOp::Union, added)] {
+        let Some(piece) = piece else { continue };
+        let next = s.kernel.boolean(op, &out, &s.kernel.mirror(&piece, origin, normal)?)?;
+        if (volume(&next)? - volume(&out)?).abs() <= tiny {
+            return Err(refused());
+        }
+        out = next;
+    }
+    // Pieces that came apart, or a feature that landed on its own place.
+    let differs = |a: &Shape, b: &Shape| s.kernel.boolean(BoolOp::Subtract, a, b).and_then(|d| volume(&d)).is_ok_and(|v| v > tiny);
+    if s.kernel.solids(&out)?.len() != s.kernel.solids(&shape)?.len() || !(differs(&shape, &out) || differs(&out, &shape)) {
+        return Err(refused());
+    }
+    set_body_shape(s, body, out)
 }
 
 /// Where each copy of a grid goes: every cell but the first, which is the original. The first direction runs

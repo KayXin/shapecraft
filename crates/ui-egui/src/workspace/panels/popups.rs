@@ -227,7 +227,7 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 Tool::Move(t) if t.items.is_empty() => Icon::SketchMove,
                 Tool::Move(_) => Icon::MoveRotate,
                 Tool::Mirror(t) if t.split => Icon::SplitBody,
-                Tool::Mirror(_) => Icon::Mirror,
+                Tool::Mirror(_) | Tool::BodyMirror(_) => Icon::Mirror,
                 Tool::OffsetFace(_) => Icon::OffsetFace,
                 Tool::Scale(_) => Icon::Scale,
                 Tool::Pattern(_) | Tool::CircularPattern(_) => Icon::Pattern,
@@ -717,7 +717,12 @@ pub(in crate::workspace) fn popups(ws: &mut Workspace, ui: &mut Ui) {
                 ws.item_menu = None;
             }
             Some("Isolate") => {
-                ws.isolate(vec![id]);
+                // The picked rows together when this is one of them, else the row alone.
+                let mut rows = super::items::picked_rows(ws);
+                if !rows.iter().any(|r| *r == id || ws.session.doc.is_within(id, *r)) {
+                    rows = vec![id];
+                }
+                ws.isolate(rows);
                 ws.item_menu = None;
             }
             Some("Exit Isolation") => {

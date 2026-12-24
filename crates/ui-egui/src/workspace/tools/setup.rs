@@ -1012,15 +1012,6 @@ impl MirrorTool {
     }
 }
 
-impl MirrorTool {
-    /// Mirroring across the plane picked first, once there are items.
-    pub fn across_request(&self) -> Option<(&'static str, serde_json::Value)> {
-        let plane = self.across.filter(|_| !self.items.is_empty() && !self.split)?;
-        let items: Vec<u64> = self.items.iter().map(|i| i.0).collect();
-        Some(("mirror", json!({ "plane": { "plane": plane.0 }, "items": items, "copy": self.keep })))
-    }
-}
-
 impl OffsetFaceTool {
     /// `at` is where the face was clicked: the arrow sits there, as in the reference (else on the face's middle).
     pub fn from_selection(s: &Session, at: Option<DVec3>) -> Option<Self> {

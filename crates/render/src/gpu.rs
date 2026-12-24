@@ -81,7 +81,7 @@ struct Globals {
     sketch: [f32; 4],
     /// x: how solid what's in front of the sketch plane is drawn (0: not sketching); yzw: the background (sRGB).
     sketch_look: [f32; 4],
-    /// x: how long a pixel is where the camera looks, in millimetres.
+    /// x: how long a pixel is where the camera looks, in millimetres; yzw: towards the sun, as long as it is strong.
     measure: [f32; 4],
 }
 
@@ -379,6 +379,9 @@ pub struct Renderer {
     dot_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
     fill_overlay_pipeline: wgpu::RenderPipeline,
+    /// The floor's shadows: marked in the picture's alpha, then taken off the light once, however many lie there.
+    shadow_pipelines: [wgpu::RenderPipeline; 2],
+    shadows: Stream,
     cap_pipeline: wgpu::RenderPipeline,
     caps: Stream,
     image_pipeline: wgpu::RenderPipeline,
@@ -536,7 +539,7 @@ impl Renderer {
         device.on_uncaptured_error(std::sync::Arc::new(|e| eprintln!("graphics error: {e}")));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shapecraft shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("studio.wgsl"), include_str!("shader.wgsl")).into()),
         });
         let globals_layout = globals_layout(&device);
         let body_layout = uniform_layout(&device, "body", wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT);
@@ -765,6 +768,33 @@ impl Renderer {
                 blend: alpha,
             },
         );
+        let blend = |color: [wgpu::BlendFactor; 2], alpha: [wgpu::BlendFactor; 2]| {
+            let part = |[src_factor, dst_factor]: [wgpu::BlendFactor; 2]| wgpu::BlendComponent {
+                src_factor,
+                dst_factor,
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState { color: part(color), alpha: part(alpha) })
+        };
+        use wgpu::BlendFactor::{DstAlpha, One, Zero};
+        // Everything drawn leaves the picture's alpha at 1, so the second pass finds the share of light the first one put
+        // there, and puts back 1.
+        let marked = ("fs_fill", blend([Zero, One], [One, Zero]));
+        let shadow_pipelines = [marked, ("fs_shaded", blend([Zero, DstAlpha], [One, Zero]))].map(|(fs, blend)| {
+            make(
+                &flat_layout,
+                PipelineSpec {
+                    label: "floor shadows",
+                    vs: "vs_shadow",
+                    fs,
+                    buffers: &fill_buf,
+                    topology: tri,
+                    depth_write: false,
+                    depth_compare: LessEqual,
+                    blend,
+                },
+            )
+        });
         // The panorama behind everything (Visualization with a custom environment): one triangle over the view.
         let backdrop_pipeline = make(
             &flat_layout,
@@ -905,6 +935,8 @@ impl Renderer {
             dot_pipeline,
             fill_pipeline,
             fill_overlay_pipeline,
+            shadow_pipelines,
+            shadows: Stream::new("floor shadows"),
             cap_pipeline,
             caps: Stream::new("section caps"),
             image_pipeline,
@@ -1133,6 +1165,7 @@ impl Renderer {
         let texel = std::f32::consts::TAU / self.env.log2_width.exp2().max(1.0);
         let pixel = 2.0 * tan_y / px.y.max(1.0) as f32;
         let backdrop_lod = (pixel / texel).log2().clamp(0.0, self.env.max_lod);
+        let sun = if scene.presentation { (scene.doc.visual.light_dir() * scene.doc.visual.sunlight).as_vec3() } else { glam::Vec3::ZERO };
         let (sketch, sketch_look) = crate::scene::sketch_look(scene, camera);
         let globals = Globals {
             view_proj: camera.view_proj(px).to_cols_array_2d(),
@@ -1159,7 +1192,7 @@ impl Renderer {
             envp: [if panorama.is_some() { 1.0 } else { 0.0 }, self.env.log2_width, self.env.max_lod, crate::scene::dash_scale()],
             sketch,
             sketch_look,
-            measure: [camera.world_per_pixel(f64::from(size.1)) as f32, 0.0, 0.0, 0.0],
+            measure: [camera.world_per_pixel(f64::from(size.1)) as f32, sun.x, sun.y, sun.z],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -1335,7 +1368,10 @@ impl Renderer {
                 .prepare(&self.device, &self.queue, scene.doc)
                 .into_iter()
                 .map(|(d, b)| (d, b as usize * KEYS + level_of.get(&shapecraft_doc::ItemId(b)).copied().unwrap_or(0)))
-                .filter(|(d, b)| draws.contains(b) || (d & crate::decal::MATERIAL == 0 && see_draws.contains(b)))
+                .filter(|(d, b)| {
+                    let material = d & crate::decal::MATERIAL != 0;
+                    draws.contains(b) || (!material && see_draws.contains(b)) || (material && layer_draws.iter().any(|(_, k)| k == b))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1501,9 +1537,10 @@ impl Renderer {
                     }
                 }
             }
+            let in_layers = |key: &usize| layer_draws.iter().any(|(_, k)| k == key);
             if !decal_draws.is_empty() {
                 pass.set_pipeline(&self.decals.pipeline);
-                for (decal, key) in &decal_draws {
+                for (decal, key) in decal_draws.iter().filter(|(_, k)| !in_layers(k)) {
                     if let (Some(b), Some(bind)) = (self.bodies.get(key), self.decals.bind(*decal)) {
                         pass.set_bind_group(1, bind, &[]);
                         pass.set_vertex_buffer(0, b.vertices.slice(..));
@@ -1542,6 +1579,18 @@ impl Renderer {
                 () => {
                     for (_, key) in &layer_draws {
                         let Some(b) = self.bodies.get(key) else { continue };
+                        // One made of a picture shows that instead of a plain colour.
+                        let picture = decal_draws.iter().find(|(_, k)| k == key).and_then(|(d, _)| self.decals.bind(*d));
+                        if let Some(bind) = picture {
+                            pass.set_bind_group(1, bind, &[]);
+                            pass.set_vertex_buffer(0, b.vertices.slice(..));
+                            pass.set_index_buffer(b.indices.slice(..), b.format);
+                            for pl in &self.decals.layers {
+                                pass.set_pipeline(pl);
+                                pass.draw_indexed(0..b.count, 0, 0..1);
+                            }
+                            continue;
+                        }
                         let passes: &[&wgpu::RenderPipeline] = if b.closed_outward && scene.section.is_none() {
                             &[&self.layer_back_pipeline, &self.layer_front_pipeline]
                         } else {
@@ -1574,6 +1623,15 @@ impl Renderer {
                 (&self.dot_pipeline, &self.dots),
             ];
             for (pipeline, stream) in streams {
+                if std::ptr::eq(stream, &self.fills)
+                    && let Some(slice) = self.shadows.slice()
+                {
+                    pass.set_vertex_buffer(0, slice);
+                    for pipeline in &self.shadow_pipelines {
+                        pass.set_pipeline(pipeline);
+                        pass.draw(0..self.shadows.len, 0..1);
+                    }
+                }
                 if let Some([full, copied]) = &edge_parts
                     && let Some((which, coarse)) = if std::ptr::eq(stream, &self.edges) {
                         Some((0, &self.coarse_edges))
@@ -1644,7 +1702,7 @@ impl Renderer {
         {
             self.glass_generation += 1;
         }
-        if let (Some(f), Some(t), Some(blurred), Some(dof)) = (focus, self.target.as_ref(), self.blur.view(), self.dof.as_ref()) {
+        if let (Some(f), Some(t), Some(dof)) = (focus, self.target.as_ref(), self.dof.as_ref()) {
             let v = &scene.doc.visual;
             // Distances as fs_depth measures them; differences count against the focus distance (the camera's in an
             // orthographic view). A wider aperture (smaller ƒ) and more Blur Intensity blur more.
@@ -1653,14 +1711,16 @@ impl Renderer {
             } else {
                 ((f - camera.eye()).length(), (f - camera.eye()).length())
             };
+            // Moving in or out to keep the size with another field of view leaves the blur as it was.
+            let against = against * (camera.fov_y / 2.0).tan() / 15f64.to_radians().tan();
+            let widest = (f64::from(t.size.1) * 0.03).clamp(12.0, 80.0);
             let strength = v.blur * 10.0 / v.aperture.max(0.1);
             dof.composite(
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                blurred,
                 &t.resolve_view,
-                [fd as f32, against as f32, strength as f32, 0.0],
+                [fd as f32, against as f32, strength as f32, widest as f32],
             );
         }
         if let Some(copy) = &self.display_copy {
@@ -1871,6 +1931,9 @@ impl Renderer {
         }
         self.caps.upload(&self.device, &self.queue, &caps);
         self.fills.upload(&self.device, &self.queue, &fills);
+        let color = [0.0, 0.0, 0.0, built.shade];
+        let shadows: Vec<FillVertex> = built.shadows.iter().flatten().map(|p| FillVertex { pos: p.as_vec3().to_array(), color }).collect();
+        self.shadows.upload(&self.device, &self.queue, &shadows);
         self.fill_overlays.upload(&self.device, &self.queue, &fill_overlays);
     }
 

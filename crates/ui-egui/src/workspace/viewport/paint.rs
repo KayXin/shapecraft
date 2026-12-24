@@ -990,13 +990,45 @@ fn value_box_drawn(painter: &egui::Painter, center: Pos2, text: &str, typed: Opt
 /// A tool's target badge (Replace Face, Project as Edge, Split Body): white, a purple ring, a crosshair.
 pub(super) fn target_badge(painter: &egui::Painter, c: Pos2) {
     painter.circle_filled(c, 18.0, Color32::WHITE);
-    painter.circle_stroke(c, 15.0, Stroke::new(1.6, theme::c(0xa162f8)));
+    painter.circle_stroke(c, 15.0, Stroke::new(1.6, theme::c(TARGET_RING)));
+    crosshair(painter, c, 1.0);
+}
+
+/// The purple of a target badge's ring.
+const TARGET_RING: u32 = 0xa162f8;
+
+/// A target badge's crosshair, 20 px across at `scale` 1.
+fn crosshair(painter: &egui::Painter, c: Pos2, scale: f32) {
     let ink = Stroke::new(1.6, PILL_INK);
-    painter.circle_stroke(c, 6.5, ink);
-    painter.circle_filled(c, 2.0, PILL_INK);
+    painter.circle_stroke(c, 6.5 * scale, ink);
+    painter.circle_filled(c, 2.0 * scale, PILL_INK);
     for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
-        painter.line_segment([c + d * 6.5, c + d * 10.0], ink);
+        painter.line_segment([c + d * 6.5 * scale, c + d * 10.0 * scale], ink);
     }
+}
+
+/// A white capsule with a ring in `ring`.
+fn capsule(painter: &egui::Painter, c: Pos2, ring: Color32) {
+    let r = Rect::from_center_size(c, vec2(34.0, 24.0));
+    painter.rect_filled(r, radius(12), Color32::WHITE);
+    painter.rect_stroke(r.shrink(2.5), radius(10), Stroke::new(1.6, ring), StrokeKind::Inside);
+}
+
+/// 3D Mirror's badge on its plane: a capsule as on what it mirrors, with a purple ring and a crosshair.
+pub(super) fn plane_badge(painter: &egui::Painter, c: Pos2) {
+    capsule(painter, c, theme::c(TARGET_RING));
+    crosshair(painter, c, 0.68);
+}
+
+/// A white capsule with a blue ring around a tool's glyph.
+pub(super) fn capsule_badge(painter: &egui::Painter, c: Pos2, icon: crate::icons::Icon) {
+    capsule(painter, c, theme::c(0x1f9bff));
+    crate::icons::paint_on(painter, Rect::from_center_size(c, vec2(16.0, 16.0)), icon, PILL_INK, Color32::WHITE);
+}
+
+/// Mirror's badge on what is mirrored.
+pub(super) fn mirror_badge(painter: &egui::Painter, c: Pos2) {
+    capsule_badge(painter, c, crate::icons::Icon::Mirror);
 }
 
 /// Rotate Around Axis's badge on what turns: white, a blue ring, a blue block with an arrow turning under it.

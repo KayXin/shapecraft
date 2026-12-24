@@ -1352,6 +1352,10 @@ msgstr "한 꼭짓점을 클릭한 다음 반대쪽을 클릭하세요"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "한 꼭짓점을 클릭한 다음 반대쪽을 클릭하세요. 입력해 크기를 정합니다"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Click the bodies in the view, then Done"
+msgstr "뷰에서 바디를 클릭한 다음 완료를 누르세요"
+
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -2225,6 +2229,26 @@ msgstr "방향 2"
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Direction #3"
 msgstr "방향 3"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies..."
+msgstr "바디 선택…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select sketch profiles..."
+msgstr "스케치 프로파일 선택…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Clear All"
+msgstr "모두 지우기"
+
+#: crates/engine/src/cmd/model/extrude.rs
+msgid "Pick at least one sketch profile"
+msgstr "스케치 프로파일을 하나 이상 선택하세요"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The bodies are found when the pattern is made: open its step to pick them"
+msgstr "바디는 패턴을 만들 때 정해집니다. 선택하려면 해당 단계를 여세요"
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Distant Edges"
@@ -3680,6 +3704,11 @@ msgstr "이전 버전 보관:"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/toolbar.rs
+msgid "Keep Original"
+msgstr "원본 유지"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+#: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Keep Originals"
 msgstr "원본 유지"
 
@@ -4165,6 +4194,10 @@ msgstr "웹, 게임 엔진, AR 뷰어용 재질 메시."
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Metal"
 msgstr "금속"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "금속성"
 
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
@@ -5216,6 +5249,10 @@ msgstr "고르고 누르기. 위에 올리면 탭이 고를 것이 빛납니다.
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "하나 이상 선택하세요"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Pick at least one body"
+msgstr "바디를 하나 이상 선택하세요"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"
@@ -6318,6 +6355,18 @@ msgstr "크기 조절 모드"
 msgid "Scale Sketch"
 msgstr "스케치 축척"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "X 축척"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Y 축척"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Z 축척"
+
 msgid "Scene"
 msgstr "장면"
 
@@ -6576,6 +6625,14 @@ msgstr "다른 방향으로 눕힐 객체를 선택하세요"
 #: crates/ui-egui/src/workspace/measure.rs
 msgid "Select any item to measure."
 msgstr "잴 항목을 선택하세요."
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
+msgstr "미러할 바디나 면을 선택한 다음, 대칭 평면이 될 평면이나 평평한 면을 선택하세요."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr "바디나 면 선택…"
 
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
@@ -7062,6 +7119,10 @@ msgstr "쉘"
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Shell (H)"
 msgstr "쉘(H)"
+
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "쉘은 아직 어떤 두께로도 이 바디의 곡면을 따라갈 수 없습니다."
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
@@ -7607,6 +7668,10 @@ msgstr "아이디어 제안…"
 msgid "Sun Elevation"
 msgstr "태양 높이"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "햇빛"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "억제"
@@ -7810,6 +7875,10 @@ msgstr "화살표 사이의 호는 컵을 돌립니다"
 #: crates/kernel/src/lib.rs
 msgid "The body couldn't be split there."
 msgstr "그곳에서는 바디를 나누지 못했습니다."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr "중단점이 {} 앞에 남아 있습니다. 이후 단계를 보려면 아래로 끌어 내리세요"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
@@ -8173,6 +8242,10 @@ msgid "Title Block"
 msgstr "표제란"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
+msgstr "미러할 대상"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "객체까지"
@@ -8360,6 +8433,18 @@ msgstr "꺼져 있습니다. 설정을 바꾸려면 켜세요."
 msgid "Turntable"
 msgstr "턴테이블"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Union With"
+msgstr "합칠 대상"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Intersect With"
+msgstr "교차할 대상"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Angle Type"
+msgstr "각도 유형"
+
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"
 msgstr "시연 모드"
@@ -8472,6 +8557,10 @@ msgstr "균일"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "균일한 방향"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "균일 축척"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs
@@ -9161,6 +9250,10 @@ msgstr "슬라이서에서 같은 단위를 설정하세요."
 msgid "the app closed"
 msgstr "앱이 닫혔습니다"
 
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
+msgstr "미러한 면이 원래 바디에 놓이지 않습니다"
+
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "the quantity must be a whole number"
 msgstr "수량은 정수여야 합니다"
@@ -9172,6 +9265,14 @@ msgstr "서비스"
 #: crates/ui-egui/src/workspace/viewport/gpu.rs
 msgid "the view couldn't be rendered"
 msgstr "뷰를 그리지 못했습니다"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be copied on their own; pick the whole feature"
+msgstr "이 면들만으로는 복사할 수 없습니다. 형상 전체를 선택하세요"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be moved on their own; pick the whole feature"
+msgstr "이 면들만으로는 이동할 수 없습니다. 형상 전체를 선택하세요"
 
 #: crates/ui-egui/src/workspace/print.rs
 msgid "too big"
@@ -9348,6 +9449,10 @@ msgstr "{}도 이 폴더를 동기화합니다. 이 컴퓨터에 내려받아 �
 
 msgid "{} was working on it {}."
 msgstr "{}이(가) {} 작업하고 있었습니다."
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "{} would fail: {}"
+msgstr "{}이(가) 실패합니다: {}"
 
 msgid "{} · Curve {#}"
 msgstr "{} · 곡선 {#}"

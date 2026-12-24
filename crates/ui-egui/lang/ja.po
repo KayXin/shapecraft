@@ -1352,6 +1352,10 @@ msgstr "1つの角、次に反対の角をクリック"
 msgid "Click one corner, then the opposite one. Type to set the size"
 msgstr "1つの角、次に反対の角をクリック。入力してサイズを決められます"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Click the bodies in the view, then Done"
+msgstr "ビューでボディをクリックし、完了を押します"
+
 #: crates/engine/src/cmd/sketch.rs
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Click the center, then a corner. Type to set the size"
@@ -2225,6 +2229,26 @@ msgstr "方向 2"
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Direction #3"
 msgstr "方向 3"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies..."
+msgstr "ボディを選択…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select sketch profiles..."
+msgstr "スケッチのプロファイルを選択…"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Clear All"
+msgstr "すべてクリア"
+
+#: crates/engine/src/cmd/model/extrude.rs
+msgid "Pick at least one sketch profile"
+msgstr "スケッチのプロファイルを1つ以上選んでください"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The bodies are found when the pattern is made: open its step to pick them"
+msgstr "ボディはパターンの作成時に決まります。選ぶにはそのステップを開いてください"
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 msgid "Distant Edges"
@@ -3680,6 +3704,11 @@ msgstr "以前のバージョンを残す："
 
 #: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/toolbar.rs
+msgid "Keep Original"
+msgstr "元を残す"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+#: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Keep Originals"
 msgstr "元を残す"
 
@@ -4165,6 +4194,10 @@ msgstr "Web、ゲームエンジン、ARビューア用のマテリアル付き�
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Metal"
 msgstr "金属"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Metalness"
+msgstr "金属感"
 
 #: crates/engine/src/cmd/edit.rs
 #: crates/ui-egui/src/menubar.rs
@@ -5216,6 +5249,10 @@ msgstr "選択と押下。かざすとタップで選ばれるものが光りま
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "Pick at least one"
 msgstr "1つ以上選んでください"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Pick at least one body"
+msgstr "ボディを1つ以上選んでください"
 
 #: crates/ui-egui/src/workspace/step_card.rs
 msgid "Pick at least one edge"
@@ -6318,6 +6355,18 @@ msgstr "拡大縮小モード"
 msgid "Scale Sketch"
 msgstr "スケッチをスケール"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale X"
+msgstr "X スケール"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Y"
+msgstr "Y スケール"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Scale Z"
+msgstr "Z スケール"
+
 msgid "Scene"
 msgstr "シーン"
 
@@ -6576,6 +6625,14 @@ msgstr "別の向きに置くオブジェクトを選択"
 #: crates/ui-egui/src/workspace/measure.rs
 msgid "Select any item to measure."
 msgstr "測る項目を選択します。"
+
+#: crates/ui-egui/src/workspace/tools/mod.rs
+msgid "Select bodies or faces to mirror, then a plane or a flat face to mirror them across."
+msgstr "ミラーするボディか面を選び、次にミラー平面にする平面か平らな面を選びます。"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Select bodies or faces..."
+msgstr "ボディか面を選択…"
 
 #: crates/ui-egui/src/workspace/start_tool.rs
 msgid "Select bodies or sketch curves to mirror"
@@ -7062,6 +7119,10 @@ msgstr "シェル"
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "Shell (H)"
 msgstr "シェル（H）"
+
+#: crates/kernel/src/lib.rs
+msgid "Shell can't follow this body's curved faces yet, at any thickness."
+msgstr "シェルは、このボディの曲面にはどの厚さでもまだ対応できません。"
 
 #: crates/ui-egui/src/workspace/panels/right_popover.rs
 #: crates/ui-egui/src/workspace/prefs.rs
@@ -7607,6 +7668,10 @@ msgstr "アイデアを提案…"
 msgid "Sun Elevation"
 msgstr "太陽の高さ"
 
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Sunlight"
+msgstr "太陽光"
+
 #: crates/ui-egui/src/workspace/history.rs
 msgid "Suppress"
 msgstr "抑制"
@@ -7810,6 +7875,10 @@ msgstr "矢印の間の弧で回せます"
 #: crates/kernel/src/lib.rs
 msgid "The body couldn't be split there."
 msgstr "そこではボディを分割できませんでした。"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "The breakpoint was left before {}; drag it down to see the later steps"
+msgstr "ブレークポイントは{}の前に残っています。後のステップを見るには下へドラッグしてください"
 
 #: crates/ui-egui/src/tutorials.rs
 msgid "The candles go around its middle"
@@ -8173,6 +8242,10 @@ msgid "Title Block"
 msgstr "表題欄"
 
 #: crates/ui-egui/src/workspace/step_card.rs
+msgid "To Mirror"
+msgstr "ミラーする対象"
+
+#: crates/ui-egui/src/workspace/step_card.rs
 #: crates/ui-egui/src/workspace/step_picks.rs
 msgid "To Object"
 msgstr "オブジェクトまで"
@@ -8360,6 +8433,18 @@ msgstr "オフです。設定を変えるにはオンにします。"
 msgid "Turntable"
 msgstr "ターンテーブル"
 
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Union With"
+msgstr "結合先"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Intersect With"
+msgstr "交差する相手"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "Angle Type"
+msgstr "角度のタイプ"
+
 #: crates/ui-egui/src/workspace/prefs.rs
 msgid "Tutorial Mode"
 msgstr "デモモード"
@@ -8472,6 +8557,10 @@ msgstr "均一"
 #: crates/ui-egui/src/workspace/toolbar.rs
 msgid "Uniform Orientation"
 msgstr "均一な向き"
+
+#: crates/ui-egui/src/workspace/visual.rs
+msgid "Uniform Scale"
+msgstr "均一スケール"
 
 #: crates/engine/src/cmd/model/mod.rs
 #: crates/engine/src/history.rs
@@ -9161,6 +9250,10 @@ msgstr "スライサーで同じ単位を設定してください。"
 msgid "the app closed"
 msgstr "アプリが閉じました"
 
+#: crates/engine/src/cmd/model/transform.rs
+msgid "the mirrored faces don't land on their body"
+msgstr "ミラーした面が元のボディの上に来ません"
+
 #: crates/ui-egui/src/workspace/tools/mod.rs
 msgid "the quantity must be a whole number"
 msgstr "数量は整数にしてください"
@@ -9172,6 +9265,14 @@ msgstr "サービス"
 #: crates/ui-egui/src/workspace/viewport/gpu.rs
 msgid "the view couldn't be rendered"
 msgstr "ビューを描画できませんでした"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be copied on their own; pick the whole feature"
+msgstr "これらの面だけではコピーできません。形状全体を選んでください"
+
+#: crates/engine/src/cmd/model/faces.rs
+msgid "these faces can't be moved on their own; pick the whole feature"
+msgstr "これらの面だけでは移動できません。形状全体を選んでください"
 
 #: crates/ui-egui/src/workspace/print.rs
 msgid "too big"
@@ -9348,6 +9449,10 @@ msgstr "{}もこのフォルダを同期しています。このコンピュー�
 
 msgid "{} was working on it {}."
 msgstr "{}が{}に作業していました。"
+
+#: crates/ui-egui/src/workspace/step_card.rs
+msgid "{} would fail: {}"
+msgstr "{}が失敗します: {}"
 
 msgid "{} · Curve {#}"
 msgstr "{} · 曲線 {#}"

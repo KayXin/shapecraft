@@ -4,7 +4,7 @@ use egui::Ui;
 use shapecraft_doc::Pick;
 
 use crate::workspace::Workspace;
-use crate::workspace::tools::{AxisPick, Tool};
+use crate::workspace::tools::{AxisPick, MirrorPlane, Tool};
 
 impl Workspace {
     pub(super) fn navigate(&mut self, ui: &Ui, resp: &egui::Response) {
@@ -207,6 +207,11 @@ impl Workspace {
             self.hover = None;
             return;
         };
+        // A step's profiles being picked: only its sketch's regions light up.
+        if self.profile_edit.is_some() {
+            self.hover = None;
+            return;
+        }
         if self.section_pick.is_some() {
             let tile = self.tile_under(c);
             self.section_pick = Some(tile);
@@ -250,6 +255,20 @@ impl Workspace {
                         matches!(p, Pick::Face { .. } | Pick::Plane { .. })
                             || matches!(p, Pick::SketchEntity { sketch: s, .. } if split || Some(*s) == sketch)
                     })
+                } else {
+                    None
+                };
+            }
+            Tool::BodyMirror(_) => {
+                let tile = self.mirror_tile_under(c);
+                if let Tool::BodyMirror(t) = &mut self.tool {
+                    t.hovered = tile;
+                }
+                self.hover = if tile.is_none() {
+                    let s = &self.session;
+                    self.mirror_pick_at(c)
+                        .map(|(p, _)| p)
+                        .filter(|p| matches!(p, Pick::Body { .. } | Pick::Face { .. }) || MirrorPlane::of(s, *p).is_some())
                 } else {
                     None
                 };

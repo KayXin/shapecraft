@@ -124,6 +124,10 @@ impl Workspace {
             self.toast(crate::tablet::VIEW_ONLY_NOTE);
             return;
         }
+        // A Mirror step's field being edited ends first: the tool starts on the model with the step in it.
+        if self.edits_mirror_step() {
+            super::step_card::mirror_edit_end(self, false);
+        }
         self.aim_hold = Some(None);
         // The key of the tool a pick already started leaves it as it is, now a picked tool.
         let same = match &self.tool {
@@ -175,6 +179,15 @@ impl Workspace {
                 self.options_menu = Some(self.viewport_rect.left_top());
             }
             return;
+        }
+        // Another tool ends the open History step as Done does, so that step's Cancel can't take back the tool's work.
+        // Picks of it being edited are let go of first, as Escape does.
+        super::step_card::edge_end(self, false);
+        super::step_picks::end(self, false);
+        self.cut_edit = None;
+        self.profile_edit = None;
+        if self.open_step_alone() {
+            self.accept_open_step();
         }
         let only_faces = !self.session.selection.is_empty() && self.session.selection.iter().all(|p| matches!(p, Pick::Face { .. }));
         match kind {
@@ -421,10 +434,23 @@ impl Workspace {
                     self.tool = Tool::Translate { items, from: None, to: None, copy: false, aim: None, dots };
                 }
             }
-            ToolKind::Mirror => match tools::MirrorTool::from_selection(&self.session) {
-                Some(t) => self.tool = Tool::Mirror(t),
-                None => self.await_selection(ToolKind::Mirror, "Select bodies or sketch curves to mirror"),
-            },
+            ToolKind::Mirror => {
+                // Sketch curves, or anything while a sketch is open, are mirrored by a click on the plane or line.
+                let sketching = self.session.active_sketch.is_some();
+                let curves =
+                    tools::MirrorTool::from_selection(&self.session).filter(|t| t.across.is_none() && (sketching || t.items.is_empty()));
+                match curves {
+                    Some(t) => self.tool = Tool::Mirror(t),
+                    None if sketching => self.await_selection(ToolKind::Mirror, "Select bodies or sketch curves to mirror"),
+                    // Bodies and faces: the tool runs at once, either half picked first.
+                    None => {
+                        self.remember("mirror");
+                        let t = tools::BodyMirrorTool::from_selection(&self.session);
+                        self.session.selection = t.selection();
+                        self.tool = Tool::BodyMirror(t);
+                    }
+                }
+            }
             ToolKind::SplitBody => {
                 self.pending_tool = None;
                 let mut tool = tools::MirrorTool {
@@ -692,10 +718,14 @@ impl Workspace {
                 });
                 if regions && face {
                     self.tool = Tool::Idle;
+                    let before = self.session.undo_depth();
                     if self.run("wrap_emboss", json!({ "depth": 1.0 })).is_some() {
                         self.remember("wrap_emboss");
-                        self.show_history = true;
-                        self.history.open = self.session.doc.history.len().checked_sub(1);
+                        if let Some(step) = self.session.doc.history.len().checked_sub(1) {
+                            self.open_history_step(step);
+                            // Cancel takes the new step back too, not only what's changed in its card.
+                            self.history.open_depth = Some((step, before));
+                        }
                     }
                 } else if !matches!(self.tool, Tool::Await { kind: ToolKind::WrapEmboss, .. }) {
                     let keep = self.session.selection.clone();
@@ -883,6 +913,10 @@ impl Workspace {
             && !t.has_picks()
         {
             t.take_selection(&self.session);
+            return;
+        }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.mirror_selected_bodies();
             return;
         }
         if self.predicted {

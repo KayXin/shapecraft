@@ -187,6 +187,14 @@ pub fn feature(command: &str) -> Option<&'static Feature> {
 /// The most mesh indices a body may have for what a step took from it to be worked out while History is hovered.
 const MAX_SUBTRACTED: usize = 600_000;
 
+/// What a Mirror step made, and what it moved, where that was before ([`Session::step_mirrored`]).
+#[derive(Clone, Debug, Default)]
+pub struct Mirrored {
+    pub made: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
+    /// Empty when the step made a copy; leaves out mirrored faces that can be moved but not copied.
+    pub was: Vec<std::sync::Arc<shapecraft_kernel::Mesh>>,
+}
+
 /// Whether a `rotate` call comes from the Rotate Around Axis tool (it sends `"tool": "axis"`; the command ignores it).
 pub fn by_axis_tool(params: &Value) -> bool {
     params.get("tool").and_then(Value::as_str) == Some("axis")
@@ -218,6 +226,13 @@ pub fn profile_count(step: &HistoryStep) -> Option<usize> {
         return Some(1);
     }
     Some(e.selection.iter().filter(|p| matches!(p, Pick::Region { .. } | Pick::Face { .. })).count())
+}
+
+/// Whether a Move, Rotate, Scale, Mirror or Pattern call can work on picked sketch curves: it names no bodies, faces or
+/// edges itself.
+fn takes_picked_curves(params: &Value) -> bool {
+    let p = crate::Params::new(params);
+    !["items", "faces", "edges"].iter().any(|key| p.has(key))
 }
 
 impl Session {
@@ -253,19 +268,9 @@ impl Session {
         // their own.
         let sketch_edit = matches!(id, "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular")
             && open.is_some()
-            && params.get("items").is_none()
+            && takes_picked_curves(params)
             && !entry.selection.is_empty()
-            && entry.selection.iter().all(|p| {
-                matches!(
-                    p,
-                    Pick::SketchEntity { .. }
-                        | Pick::Region { .. }
-                        | Pick::Sketch { .. }
-                        | Pick::SketchPoint { .. }
-                        | Pick::SketchOrigin { .. }
-                        | Pick::SketchCenter { .. }
-                )
-            });
+            && entry.selection.iter().all(in_a_sketch);
         let sketch = if (feat.is_none() || sketch_edit) && !quiet { open } else { None };
         if let Some(sk) = sketch {
             // Only the latest step grows: replaying in a different order could hand out different ids.
@@ -554,6 +559,8 @@ impl Session {
         self.check_not_editing_past()?;
         let mut steps = self.all_steps();
         let step = steps.get_mut(index).ok_or_else(|| EngineError::BadParams(format!("no step {index}")))?;
+        // An Extrude left without a profile stays, marked as failing, until one is picked again.
+        let emptied = step.kind == "extrude" && changes.get("regions").and_then(Value::as_array).is_some_and(Vec::is_empty);
         let entry = step
             .entries
             .first_mut()
@@ -561,6 +568,7 @@ impl Session {
         let Value::Object(params) = &mut entry.params else {
             return Err(EngineError::BadParams(format!("{} has no parameters", step.label)));
         };
+        let was = Value::Object(params.clone());
         // An extrude given its first further profile makes a body of each, as a new one does.
         let several = |p: &Map<String, Value>| p.get("regions").and_then(Value::as_array).is_some_and(|r| r.len() > 1);
         if entry.command == "extrude" && several(changes) && !several(params) {
@@ -574,7 +582,17 @@ impl Session {
                 params.insert(k.clone(), v.clone());
             }
         }
-        self.rebuild(steps, Strict::Step(index))
+        if crate::refs::named(&was, &entry.selection) != crate::refs::named(&entry.params, &entry.selection) {
+            // The new numbers are those of the model just before the step, wherever a breakpoint stands.
+            let mut before = self.fork_empty();
+            before.replay(steps[..index].iter().filter(|h| h.kind != BREAKPOINT).cloned().collect())?;
+            if let Some(entry) = steps[index].entries.first_mut() {
+                crate::refs::follow_edit(&before, entry);
+            }
+            // (Kept, so the rebuild doesn't make them again.)
+            self.replayed = before.replayed;
+        }
+        self.rebuild(steps, if emptied { Strict::No } else { Strict::Step(index) })
     }
 
     /// Sets a variable (adding it if new, renaming it when `rename` is given) and rebuilds the model, since steps
@@ -714,6 +732,10 @@ impl Session {
         // plane from its sketch, #112), which here is the model at the sketch, so what they made can differ from a
         // real rebuild's.
         let kept = (self.doc.clone(), self.active_sketch, self.selection.clone(), std::sync::Arc::clone(&self.replayed));
+        // The open sketch's step isn't run again: the document holds what it made, so only the later steps run.
+        if let Some(with_sketch) = self.kept_with_open_sketch() {
+            self.replayed = std::sync::Arc::new(with_sketch);
+        }
         let made = self.rebuild(self.all_steps(), Strict::No);
         let present = std::mem::take(&mut self.doc.bodies);
         (self.doc, self.active_sketch, self.selection, self.replayed) = kept;
@@ -722,6 +744,28 @@ impl Session {
             self.doc.bodies = present;
         }
         self.present_slow = started.elapsed() > std::time::Duration::from_millis(1500);
+    }
+
+    /// The models kept after the steps before the open sketch's, and one more for its own step: the document as it
+    /// stands, with the bodies as they are at the sketch. `None` when the models before it aren't kept, or
+    /// when the step did more than change its sketch.
+    fn kept_with_open_sketch(&self) -> Option<Vec<Replayed>> {
+        let n = self.doc.history.len();
+        // (A body hidden or moved with the sketch open is a step of its own after the sketch's.)
+        let step = self.doc.history.last().filter(|h| h.kind == "sketch" && h.sketch == self.active_sketch)?;
+        // `doc.bodies` are the ones after every step. While the step only changed its sketch, the bodies at it are
+        // the ones before it; a body deleted or a primitive added with the sketch open is in its step too.
+        if !step.entries.iter().all(only_sketches) {
+            return None;
+        }
+        let bodies = if n == 1 { Vec::new() } else { self.model_before(n - 1)?.bodies };
+        let mut kept: Vec<Replayed> = self.replayed.iter().take(n - 1).cloned().collect();
+        let key = step_key(kept.last().map_or_else(|| replay_root(&self.doc), |r| r.key), step);
+        let mut doc = self.doc.clone();
+        doc.bodies = bodies;
+        doc.future.clear();
+        kept.push(Replayed { key, doc, active_sketch: self.active_sketch, error: None, ids: step.ids });
+        Some(kept)
     }
 
     /// Merge Modeling Steps, as observed (L17): the history becomes one "Merged Steps" step holding the model as it
@@ -784,7 +828,7 @@ impl Session {
         }
         let sketch = match id {
             "trim" | "extend" => params.get("sketch").and_then(Value::as_u64).map(ItemId)?,
-            "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular" if params.get("items").is_none() => {
+            "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular" if takes_picked_curves(params) => {
                 let mut of = self.selection.iter().map(|p| match *p {
                     Pick::SketchEntity { sketch, .. } | Pick::Region { sketch, .. } | Pick::Sketch { sketch } => Some(sketch),
                     _ => None,
@@ -944,6 +988,8 @@ impl Session {
                     let v = |d: glam::DVec3| [d.x, d.y, d.z];
                     obj.insert("at".into(), serde_json::json!({"origin": v(sk.plane.origin), "x": v(sk.plane.x), "y": v(sk.plane.y)}));
                 }
+                #[cfg(test)]
+                STEPS_RUN.with(|n| n.set(n.get() + 1));
                 if let Err(err) = fresh.run_step(step) {
                     step.error = Some(err.to_string());
                 }
@@ -986,6 +1032,17 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static STEPS_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many steps rebuilds ran (not taken from the kept models) on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn steps_run() -> usize {
+    STEPS_RUN.with(std::cell::Cell::take)
+}
+
 /// Steps a rebuild keeps the model after (from the first): a long history's later steps run again each time.
 const REPLAYS_KEPT: usize = 256;
 
@@ -996,7 +1053,7 @@ const LINEAR: &str = "pattern";
 
 /// The models after each step, made on another thread by [`Session::models_rebuilt`].
 #[derive(Clone)]
-pub struct KeptModels(std::sync::Arc<Vec<Replayed>>);
+pub struct KeptModels(pub(crate) std::sync::Arc<Vec<Replayed>>);
 
 /// The model as it stood after one step of a rebuild, and what the step came out as.
 #[derive(Clone)]
@@ -1007,6 +1064,29 @@ pub(crate) struct Replayed {
     active_sketch: Option<ItemId>,
     error: Option<String>,
     ids: u64,
+}
+
+/// Whether the pick is a sketch or part of one.
+fn in_a_sketch(p: &Pick) -> bool {
+    matches!(
+        p,
+        Pick::SketchEntity { .. }
+            | Pick::Region { .. }
+            | Pick::Sketch { .. }
+            | Pick::SketchPoint { .. }
+            | Pick::SketchOrigin { .. }
+            | Pick::SketchCenter { .. }
+    )
+}
+
+/// Whether a command logged in a sketch's step changed sketches only: a sketching command, or Delete, Move, Rotate,
+/// Scale, Mirror or a Pattern run on picked curves.
+fn only_sketches(e: &LogEntry) -> bool {
+    crate::cmd::is_sketching(&e.command)
+        || (matches!(e.command.as_str(), "delete" | "translate" | "rotate" | "scale" | "mirror" | "pattern" | "pattern_circular")
+            && takes_picked_curves(&e.params)
+            && !e.selection.is_empty()
+            && e.selection.iter().all(in_a_sketch))
 }
 
 /// What a rebuild starts from, hashed: the settings every step sees.
@@ -1413,6 +1493,81 @@ impl Session {
             }
         }
         Some(out)
+    }
+
+    /// What the Mirror step at `index` made, and what left its place: of a body mirrored whole all of it, of a body with
+    /// mirrored faces only the material added, cut or gone. `None` for any other step or a mirror of sketch curves, when
+    /// the models kept don't fit the history, or when a body is too big to work out quickly.
+    pub fn step_mirrored(&self, index: usize) -> Option<Mirrored> {
+        if !self.kept_fit(index) {
+            return None;
+        }
+        let step = &self.doc.history[index];
+        let e = step.entries.iter().find(|e| e.command == "mirror")?;
+        let p = crate::Params::new(&e.params);
+        // (With nothing named, the selection was mirrored.)
+        let whole: Vec<ItemId> = if p.has("items") {
+            p.ids("items").ok()?
+        } else if p.has("faces") {
+            Vec::new()
+        } else {
+            e.selection.iter().filter_map(Pick::body).collect()
+        };
+        let faces = e.params.get("faces").and_then(Value::as_array).into_iter().flatten();
+        let in_part: Vec<ItemId> = faces.filter_map(|f| f.get("body")?.as_u64()).map(ItemId).filter(|id| !whole.contains(id)).collect();
+        if whole.is_empty() && in_part.is_empty() {
+            return None;
+        }
+        let copy = p.bool_or("copy", true);
+        let (before, after) = (&self.replayed[index - 1].doc, &self.replayed[index].doc);
+        let mut out = Mirrored::default();
+        if copy {
+            out.made.extend(after.bodies.iter().filter(|b| before.body(b.id).is_none()).map(|b| b.mesh.clone()));
+        } else {
+            for b in before.bodies.iter().filter(|b| whole.contains(&b.id)) {
+                out.was.push(b.mesh.clone());
+                out.made.extend(after.body(b.id).map(|a| a.mesh.clone()));
+            }
+        }
+        if in_part.is_empty() {
+            return Some(out);
+        }
+        let changed: Vec<&Body> = before.bodies.iter().filter(|b| in_part.contains(&b.id)).collect();
+        if changed.iter().any(|b| b.mesh.indices.len() > MAX_SUBTRACTED) {
+            return None;
+        }
+        // The model with the mirrored features made and the old ones still there. (A feature that can be moved but not
+        // copied: only what the step changed.)
+        let copied = if copy { None } else { self.faces_mirrored_with_copy(step, before, &in_part) };
+        let both = copied.as_ref().map_or(after, |s| &s.doc);
+        for b in changed {
+            let (with, a) = (both.body(b.id)?, after.body(b.id)?);
+            // (A boss adds material, a hole cuts it.)
+            out.made.extend(self.left_over(&b.shape, &with.shape));
+            out.made.extend(self.left_over(&with.shape, &b.shape));
+            if copied.is_some() {
+                out.was.extend(self.left_over(&with.shape, &a.shape));
+                out.was.extend(self.left_over(&a.shape, &with.shape));
+            }
+        }
+        Some(out)
+    }
+
+    /// The Mirror `step` run again on the model `before` it, with a copy and only for the faces of `bodies`. `None` when
+    /// that fails.
+    fn faces_mirrored_with_copy(&self, step: &HistoryStep, before: &shapecraft_doc::Document, bodies: &[ItemId]) -> Option<Session> {
+        let mut step = step.clone();
+        for params in step.entries.iter_mut().filter(|e| e.command == "mirror").filter_map(|e| e.params.as_object_mut()) {
+            params.insert("copy".into(), serde_json::json!(true));
+            params.remove("items");
+            if let Some(faces) = params.get_mut("faces").and_then(Value::as_array_mut) {
+                faces.retain(|f| f.get("body").and_then(Value::as_u64).is_some_and(|id| bodies.contains(&ItemId(id))));
+            }
+        }
+        let mut fork = self.fork();
+        fork.doc = before.clone();
+        fork.run_step(&mut step).ok()?;
+        Some(fork)
     }
 
     /// The models kept for the steps up to `index` are those of the history as it is now.

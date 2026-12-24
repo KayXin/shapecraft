@@ -2,12 +2,13 @@
 //! and drawing the column.
 
 use egui::{Color32, Rect, Stroke, Ui, pos2, vec2};
-use shapecraft_doc::Pick;
-use shapecraft_engine::SelectionKind;
+use shapecraft_doc::{HistoryStep, Pick};
+use shapecraft_engine::{SelectionKind, history};
 
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, radius};
 use crate::workspace::Workspace;
+use crate::workspace::step_card::{carded_step, settle_typed};
 use crate::workspace::toolbar::{self, Action, ToolDef, ToolKind, UiAction};
 use crate::workspace::tools::Tool;
 
@@ -25,6 +26,32 @@ const EXIT_VISUALIZATION: ToolDef =
 /// The Print workspace's way back.
 const EXIT_PRINT: ToolDef =
     ToolDef { icon: Icon::Close, label: "Exit Print", sub: None, keys: "", action: Action::Ui(UiAction::Print), flyout: false };
+
+/// Scale in 3D (the first one the lists have is a sketch's).
+const SCALE: ToolDef =
+    ToolDef { icon: Icon::Scale, label: "Scale", sub: None, keys: "S", action: Action::Tool(ToolKind::Scale), flyout: false };
+
+/// The button of the tool that makes a step like this one. None for a step no tool makes (an import, a copy).
+fn step_tool_def(h: &HistoryStep) -> Option<ToolDef> {
+    let param = |key: &str| h.entries.first().and_then(|e| e.params.get(key));
+    let by_axis_tool = || h.entries.first().is_some_and(|e| history::by_axis_tool(&e.params));
+    let def = match h.kind.as_str() {
+        // Named for its shape: "Box", "Cylinder"…
+        "primitive" => toolbar::def_for_label(param("kind").and_then(|k| k.as_str()).unwrap_or("box")),
+        "translate" | "move_faces" => toolbar::def_for(ToolKind::Move),
+        "rotate" if !by_axis_tool() => toolbar::def_for(ToolKind::Move),
+        "scale" => Some(SCALE),
+        kind => {
+            let name = history::feature(kind)?.name;
+            match super::command_search::tool_for(kind) {
+                Some(tool) => toolbar::def_for(tool),
+                None if name.starts_with("Plane - ") || name.starts_with("Axis - ") => toolbar::def_for_label(name),
+                None => None,
+            }
+        }
+    };
+    def.map(|d| ToolDef { sub: None, flyout: false, ..d })
+}
 
 /// The contextual middle group of the toolbar, and the run-time sub-label of its first button.
 pub(in crate::workspace) fn context_tools(ws: &Workspace) -> (Vec<ToolDef>, Option<String>) {
@@ -204,6 +231,7 @@ fn bodies_overlap(ws: &Workspace) -> bool {
 pub(super) fn tool_options(ws: &Workspace) -> Vec<(ToolDef, bool)> {
     match &ws.tool {
         Tool::Mirror(t) if ws.session.active_sketch.is_none() => vec![(toolbar::KEEP_ORIGINALS, t.keep)],
+        Tool::BodyMirror(t) => vec![(toolbar::KEEP_ORIGINAL, t.keep)],
         Tool::Boolean(t) => {
             vec![(if t.op == "subtract" { toolbar::KEEP_ORIGINALS_OF } else { toolbar::KEEP_ORIGINALS }, t.keep_label() != "Off")]
         }
@@ -250,6 +278,7 @@ pub(super) fn tool_mode(ws: &Workspace) -> Option<Vec<ToolDef>> {
         ws.tool,
         Tool::Pattern(_)
             | Tool::Mirror(_)
+            | Tool::BodyMirror(_)
             | Tool::BodyEdgeOffset(_)
             | Tool::Translate { .. }
             | Tool::RotateAxis(_)
@@ -332,6 +361,7 @@ pub(in crate::workspace) fn is_active(ws: &Workspace, def: &ToolDef) -> bool {
         | (Action::Tool(K::Trim), Tool::Trim { .. })
         | (Action::Tool(K::OffsetEdge), Tool::OffsetEdge(_))
         | (Action::Tool(K::RotateAxis), Tool::RotateAxis(_))
+        | (Action::Tool(K::Mirror), Tool::BodyMirror(_))
         | (Action::Tool(K::OffsetPlane), Tool::OffsetPlane(_))
         | (Action::Tool(K::CircularPattern), Tool::CircularPattern(_))
         | (Action::Tool(K::Project), Tool::Project)
@@ -523,7 +553,7 @@ impl Workspace {
             }
         } else if !self.session.selection.is_empty()
             || self.isolated.is_some()
-            || matches!(self.tool, Tool::Onto(_) | Tool::Mirror(_))
+            || matches!(self.tool, Tool::Onto(_) | Tool::Mirror(_) | Tool::BodyMirror(_))
             || self.is_live() && !matches!(self.tool, Tool::Idle)
         {
             // A result waiting for Done keeps Isolate too (26.202: Extrude, Fillet, Offset Face; s40-010, s40-014).
@@ -551,10 +581,11 @@ impl Workspace {
             && !self.printing
             && mode.is_none()
             && !matches!(self.tool, Tool::Project)
-            && (!(self.running_tool().is_some()
-                || self.picked_modify_tool()
-                || self.is_live() && !matches!(self.tool, Tool::Idle)
-                || matches!(self.tool, Tool::Await { .. }))
+            && (carded_step(self).is_some()
+                || !(self.running_tool().is_some()
+                    || self.picked_modify_tool()
+                    || self.is_live() && !matches!(self.tool, Tool::Idle)
+                    || matches!(self.tool, Tool::Await { .. }))
                 || self.sketch_column_no_plane() && !matches!(&self.tool, Tool::Onto(t) if t.sketch)
                 || self.session.active_sketch.is_some() && matches!(self.tool, Tool::Await { .. }))
         {
@@ -925,6 +956,7 @@ impl Workspace {
 
 impl crate::workspace::Workspace {
     /// The running modeling tool's button: it stands alone under the normal list from the tool's start to its end.
+    /// A step open from History has the button of the tool that made it, also when it opens only its card.
     /// None for a tool a pick brought up by itself (until it changes the model), and for the sketch tools, which light
     /// up in their own list.
     pub(in crate::workspace) fn running_tool(&self) -> Option<ToolDef> {
@@ -932,6 +964,10 @@ impl crate::workspace::Workspace {
         let only_predicted = self.predicted && !self.is_live() && self.tool.opened_step().is_none();
         if elsewhere || only_predicted || self.session.active_sketch.is_some() || self.sketch_column_no_plane() {
             return None;
+        }
+        if matches!(self.tool, Tool::Idle) {
+            let doc = &self.session.doc;
+            return carded_step(self).and_then(|i| doc.history.iter().chain(&doc.future).nth(i)).and_then(step_tool_def);
         }
         let kind = match &self.tool {
             Tool::Await { kind, .. } => *kind,
@@ -944,7 +980,7 @@ impl crate::workspace::Workspace {
             Tool::Move(t) if t.align.is_some() => ToolKind::Align,
             Tool::Move(_) => ToolKind::Move,
             Tool::Mirror(t) if t.split => ToolKind::SplitBody,
-            Tool::Mirror(_) => ToolKind::Mirror,
+            Tool::Mirror(_) | Tool::BodyMirror(_) => ToolKind::Mirror,
             Tool::Pattern(_) => ToolKind::Pattern,
             Tool::CircularPattern(_) => ToolKind::CircularPattern,
             Tool::OffsetFace(_) => ToolKind::OffsetFace,
@@ -999,20 +1035,26 @@ impl crate::workspace::Workspace {
                 def.icon = toolbar::variant_icon("Primitives", t.kind).unwrap_or(def.icon);
             }
             // The first Scale listed is a sketch's.
-            (ToolKind::Scale | ToolKind::ScaleNonUniform, _) => (def.icon, def.label, def.keys) = (Icon::Scale, "Scale", "S"),
+            (ToolKind::Scale | ToolKind::ScaleNonUniform, _) => def = SCALE,
             _ => {}
         }
         Some(def)
     }
 
-    /// Whether a click on the running tool's button opens its options now: its button shows ≡. Not for a History step
-    /// opened on the canvas, whose card belongs to the History sidebar.
+    /// Whether a click on the running tool's button opens its options now, or hides or shows an open History step's
+    /// card: its button shows ≡. Not while the step's picks are edited, as Done is in the card then.
     pub(in crate::workspace) fn has_options(&self) -> bool {
-        self.tool.opened_step().is_none() && (self.card_tool() || !tool_options(self).is_empty())
+        let step_open = self.tool.opened_step().is_some() || self.edits_mirror_step();
+        carded_step(self).is_some() && self.open_step_alone() || !step_open && (self.card_tool() || !tool_options(self).is_empty())
     }
 
-    /// The running tool's options open at `at`, or close.
+    /// The running tool's options open at `at`, or close. An open History step's card hides or shows; the step stays open.
     fn toggle_options(&mut self, at: egui::Pos2) {
+        if carded_step(self).is_some() {
+            settle_typed(self);
+            self.card.toggle_hidden();
+            return;
+        }
         self.options_menu = if self.options_menu.is_some() { None } else { Some(at) };
         self.popup_opened_at = self.now;
     }
@@ -1037,6 +1079,7 @@ fn any_mesh_picked(ws: &crate::workspace::Workspace) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::workspace::step_card::step_card_shown;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1353,11 +1396,14 @@ mod tests {
         settle(&mut ws);
         assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
         shows_its_button(&ws, "Extrude");
-        // Its card is the step's, open with History: a click on the button opens nothing more.
-        assert!(!ws.has_options());
-        press(&mut ws, "Extrude");
-        assert!(ws.options_menu.is_none());
-        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        // A click on the button hides the step's card, the next one shows it again; the tool goes on.
+        for shown in [false, true] {
+            assert!(ws.has_options());
+            press(&mut ws, "Extrude");
+            assert_eq!(step_card_shown(&ws), shown);
+            assert!(ws.options_menu.is_none());
+            assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        }
     }
 
     #[test]
@@ -1603,5 +1649,435 @@ mod tests {
             assert_eq!(ws.is_live(), faces);
             cancels(&mut ws, "Midplane", steps);
         }
+    }
+
+    /// The scene with this command run on it, and the step it made opened from History.
+    fn step_opened(id: &str, params: serde_json::Value) -> (Workspace, usize) {
+        let mut ws = scene();
+        ws.session.execute(id, &params).unwrap();
+        ws.session.selection.clear();
+        let step = ws.session.all_steps().len() - 1;
+        settle(&mut ws);
+        ws.open_history_step(step);
+        settle(&mut ws);
+        (ws, step)
+    }
+
+    /// The first box's side looking along -X.
+    fn left_side() -> (u64, u32) {
+        let ws = scene();
+        let side = flat_face(&ws, glam::DVec3::NEG_X);
+        if let Pick::Face { body, face } = side { Some((body.0, face)) } else { None }.unwrap()
+    }
+
+    /// The first box's side pushed out 2 mm with Offset Face, and that step opened: only its card comes up.
+    fn offset_face_opened() -> (Workspace, usize) {
+        let (body, face) = left_side();
+        step_opened("offset_face", json!({"body": body, "faces": [face], "distance": 2}))
+    }
+
+    fn step_distance(ws: &Workspace, step: usize) -> Option<f64> {
+        ws.session.all_steps()[step].entries[0].params["distance"].as_f64()
+    }
+
+    fn scene_extrude_opened() -> (Workspace, usize) {
+        let mut ws = scene();
+        let step = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        settle(&mut ws);
+        ws.open_history_step(step);
+        settle(&mut ws);
+        assert!(ws.tool.opened_step().is_some(), "{:?}", ws.tool);
+        (ws, step)
+    }
+
+    #[track_caller]
+    fn keeps_section_view_and_measure(ws: &Workspace) {
+        for stays in ["Section View (Off)", "Measure"] {
+            assert!(ws.seen_column.iter().any(|l| l == stays), "{stays}: {:?}", ws.seen_column);
+        }
+    }
+
+    #[test]
+    fn each_kind_of_step_names_its_tool() {
+        let label = |kind: &str, params: serde_json::Value| {
+            let entry: shapecraft_doc::LogEntry = serde_json::from_value(json!({"command": kind, "params": params})).unwrap();
+            step_tool_def(&HistoryStep { kind: kind.into(), entries: vec![entry], ..Default::default() }).map(|d| d.label)
+        };
+        for (kind, want) in [
+            ("extrude", "Extrude"),
+            ("revolve", "Revolve"),
+            ("loft", "Loft"),
+            ("sweep", "Sweep"),
+            ("fill", "Fill (Beta)"),
+            ("fillet", "Fillet"),
+            ("chamfer", "Chamfer"),
+            ("shell", "Shell"),
+            ("union", "Union"),
+            ("subtract", "Subtract"),
+            ("intersect", "Intersect"),
+            ("offset_face", "Offset Face"),
+            ("replace_face", "Replace Face"),
+            ("project_edge", "Project as Edge"),
+            ("scale", "Scale"),
+            ("translate", "Move/Rotate"),
+            ("rotate", "Move/Rotate"),
+            ("move_faces", "Move/Rotate"),
+            ("mirror", "Mirror"),
+            ("align", "Align"),
+            ("pattern", "Pattern - Linear"),
+            ("pattern_circular", "Pattern - Circular"),
+            ("split_body", "Split Body"),
+            ("wrap_emboss", "Wrap & Emboss"),
+            ("thread", "Thread"),
+            ("offset_plane", "Plane - Offset"),
+            ("midplane", "Plane - Midplane"),
+            ("plane_3points", "Plane Through 3 Points"),
+            ("plane_through_edge", "Plane - Through Edge"),
+            ("plane_on_curve", "Plane - On Curve at Point"),
+            ("plane_perp_edge", "Plane Perpendicular to Edge at Point"),
+            ("plane_parallel_face", "Plane Parallel to Face at Point"),
+            ("axis_perp_face", "Axis - Perp. to Face"),
+            ("axis_along_edge", "Axis - Along Edge"),
+            ("axis_cylinder", "Axis - Cylinder/Cone"),
+            ("axis_2points", "Axis Through 2 Points"),
+            ("axis_2planes", "Axis - 2 Planes"),
+        ] {
+            assert_eq!(label(kind, json!({})), Some(want), "{kind}");
+        }
+        assert_eq!(label("rotate", json!({"tool": "axis"})), Some("Rotate Around Axis"));
+        for (kind, want) in [("box", "Box"), ("sphere", "Sphere"), ("cone", "Cone"), ("cylinder", "Cylinder")] {
+            assert_eq!(label("primitive", json!({"kind": kind})), Some(want));
+        }
+        for kind in ["import_file", "import_project", "unlinked_copy", "delete", "sketch", "merged", "print_fit_test"] {
+            assert_eq!(label(kind, json!({})), None, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_card_only_step_has_its_tools_button() {
+        let (body, face) = left_side();
+        for (id, params, label) in [
+            ("offset_face", json!({"body": body, "faces": [face], "distance": 2}), "Offset Face"),
+            ("mirror", json!({"items": [body], "origin": [-50, 0, 0], "normal": [1, 0, 0], "copy": true}), "Mirror"),
+        ] {
+            let (mut ws, _) = step_opened(id, params);
+            assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+            shows_its_button(&ws, label);
+            keeps_section_view_and_measure(&ws);
+            ws.show_history = false;
+            settle(&mut ws);
+            assert!(ws.running_tool().is_none(), "{label}: no card can show");
+        }
+    }
+
+    #[test]
+    fn an_opened_extrude_step_keeps_section_view_and_measure() {
+        let (ws, _) = scene_extrude_opened();
+        shows_its_button(&ws, "Extrude");
+        keeps_section_view_and_measure(&ws);
+    }
+
+    #[test]
+    fn the_button_stays_while_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (body, face) = left_side();
+        let (mut ws, step) = step_opened("shell", json!({"body": body, "faces": [face], "thickness": 1}));
+        step_picks::begin(&mut ws, step, step_picks::slots("shell")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_some());
+        shows_its_button(&ws, "Shell");
+        ws.escape();
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_none());
+        shows_its_button(&ws, "Shell");
+    }
+
+    #[test]
+    fn section_view_works_with_a_step_open() {
+        let (mut ws, step) = scene_extrude_opened();
+        ws.ui_action(UiAction::SectionView);
+        settle(&mut ws);
+        assert!(ws.section_pick.is_some());
+        // The cylinder's top, clear of the sidebars.
+        let at = ws.to_screen(glam::DVec3::new(-20.0, 0.0, 15.0)).unwrap();
+        assert!(ws.viewport_rect.contains(at));
+        click(&mut ws, at);
+        assert!(ws.section.is_some());
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn the_button_hides_the_card_and_the_step_stays_open() {
+        let (mut ws, step) = offset_face_opened();
+        for shown in [false, true] {
+            assert!(ws.has_options());
+            press(&mut ws, "Offset Face");
+            assert_eq!((step_card_shown(&ws), ws.history.open), (shown, Some(step)));
+            shows_its_button(&ws, "Offset Face");
+        }
+    }
+
+    #[test]
+    fn a_step_opened_after_a_hidden_card_shows_its_own() {
+        let (mut ws, step) = offset_face_opened();
+        press(&mut ws, "Offset Face");
+        assert!(!step_card_shown(&ws));
+        let extrude = ws.session.all_steps().iter().position(|h| h.kind == "extrude").unwrap();
+        for next in [extrude, step] {
+            ws.open_history_step(next);
+            settle(&mut ws);
+            assert!(step_card_shown(&ws), "step {next}");
+        }
+    }
+
+    #[test]
+    fn with_the_card_off_in_preferences_the_button_brings_it_up() {
+        let (mut ws, step) = offset_face_opened();
+        ws.settings.card_on_history_edit = false;
+        ws.open_history_step(step);
+        settle(&mut ws);
+        assert!(!step_card_shown(&ws));
+        shows_its_button(&ws, "Offset Face");
+        press(&mut ws, "Offset Face");
+        assert!(step_card_shown(&ws));
+    }
+
+    /// 5 typed in the open step's Distance, then a real click on the label `on`.
+    fn type_five_then_click(ws: &mut Workspace, on: &str) {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 1000.0));
+        let draw = |ws: &mut Workspace, events: Vec<egui::Event>| {
+            // Frames far enough apart that the side columns have slid in before the label's place is read.
+            let input = egui::RawInput { screen_rect: Some(screen), predicted_dt: 0.25, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        draw(ws, Vec::new());
+        assert!(ws.card.edit("distance"));
+        draw(ws, Vec::new());
+        draw(ws, vec![egui::Event::Text("5".into())]);
+        // The label beside the button is part of it.
+        let shapes = draw(ws, Vec::new());
+        let at = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == on => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            draw(ws, vec![event]);
+        }
+        for _ in 0..3 {
+            draw(ws, Vec::new());
+        }
+    }
+
+    #[test]
+    fn hiding_the_card_keeps_the_number_typed_in_it() {
+        let (mut ws, step) = offset_face_opened();
+        type_five_then_click(&mut ws, "Offset Face");
+        assert_eq!(step_distance(&ws, step), Some(5.0));
+        assert!(!step_card_shown(&ws));
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn done_keeps_the_number_still_being_typed() {
+        for (mut ws, step) in [offset_face_opened(), scene_extrude_opened()] {
+            type_five_then_click(&mut ws, "Done");
+            assert_eq!(step_distance(&ws, step), Some(5.0));
+            assert_eq!(ws.history.open, None);
+        }
+    }
+
+    #[test]
+    fn after_cancel_mid_typing_the_button_still_hides_the_card() {
+        let (mut ws, step) = offset_face_opened();
+        type_five_then_click(&mut ws, "Cancel");
+        assert_eq!((step_distance(&ws, step), ws.history.open), (Some(2.0), None));
+        ws.open_history_step(step);
+        settle(&mut ws);
+        press(&mut ws, "Offset Face");
+        assert!(!step_card_shown(&ws));
+        assert_eq!(step_distance(&ws, step), Some(2.0));
+    }
+
+    #[test]
+    fn cancel_takes_back_a_new_wrap_and_emboss() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Wrap");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        for (id, params) in [
+            ("sketch", json!({"plane": "xy"})),
+            ("circle", json!({"center": [0, 0], "radius": 10})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 20})),
+            ("sketch", json!({"plane": "xz"})),
+            ("rectangle", json!({"corner": [-2, 5], "opposite": [2, 15]})),
+            ("exit_sketching", json!({})),
+        ] {
+            ws.session.execute(id, &params).unwrap();
+        }
+        let body = shapecraft_doc::ItemId(2);
+        let round = {
+            let b = ws.session.doc.body(body).unwrap();
+            let mut faces = 0..ws.session.kernel.face_count(&b.shape).unwrap();
+            faces.find(|&f| ws.session.kernel.face_plane(&b.shape, f).ok().flatten().is_none()).unwrap()
+        };
+        ws.session.selection = vec![Pick::Region { sketch: shapecraft_doc::ItemId(3), region: 0 }, Pick::Face { body, face: round }];
+        let before = ws.session.all_steps().len();
+        ws.start_tool(ToolKind::WrapEmboss);
+        settle(&mut ws);
+        assert_eq!(ws.session.all_steps().len(), before + 1);
+        shows_its_button(&ws, "Wrap & Emboss");
+        ws.confirm_click = Some("Cancel");
+        settle(&mut ws);
+        assert_eq!((ws.session.all_steps().len(), ws.history.open), (before, None));
+    }
+
+    #[test]
+    fn another_tool_closes_the_open_step_and_keeps_its_edits() {
+        for (mut ws, step) in [offset_face_opened(), scene_extrude_opened()] {
+            ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+            ws.start_tool(ToolKind::Union);
+            settle(&mut ws);
+            assert_eq!((ws.history.open, step_distance(&ws, step)), (None, Some(5.0)));
+            assert!(!matches!(ws.tool, Tool::Idle));
+        }
+    }
+
+    #[test]
+    fn create_drawing_has_the_only_cancel() {
+        let (mut ws, _) = offset_face_opened();
+        ws.creating_drawing = true;
+        settle(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+    }
+
+    #[test]
+    fn the_card_stays_while_its_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (mut ws, step) = offset_face_opened();
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(!ws.has_options());
+        press(&mut ws, "Offset Face");
+        assert!(step_card_shown(&ws) && ws.pick_edit.is_some());
+    }
+
+    #[test]
+    fn a_step_with_its_card_hidden_is_finished_as_with_it_shown() {
+        for in_preferences in [false, true] {
+            for (how, kept) in [("return", true), ("empty click", true), ("escape", false)] {
+                let (mut ws, step) = offset_face_opened();
+                if in_preferences {
+                    ws.settings.card_on_history_edit = false;
+                    ws.open_history_step(step);
+                } else {
+                    press(&mut ws, "Offset Face");
+                }
+                settle(&mut ws);
+                assert!(!step_card_shown(&ws));
+                ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+                match how {
+                    "return" => ws.key(egui::Key::Enter, egui::Modifiers::NONE),
+                    "escape" => ws.escape(),
+                    _ => {
+                        let at = ws.to_screen(glam::DVec3::new(10.0, -20.0, 0.0)).unwrap();
+                        assert!(ws.viewport_rect.contains(at));
+                        click(&mut ws, at);
+                    }
+                }
+                assert_eq!(ws.history.open, None, "{how}, off in preferences: {in_preferences}");
+                assert_eq!(step_distance(&ws, step), Some(if kept { 5.0 } else { 2.0 }), "{how}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_only_step_offers_cancel_and_done() {
+        for hidden in [false, true] {
+            for (button, kept) in [("Cancel", 2.0), ("Done", 5.0)] {
+                let (mut ws, step) = offset_face_opened();
+                if hidden {
+                    press(&mut ws, "Offset Face");
+                }
+                assert_eq!(ws.seen_bottom, ["Cancel", "Done"]);
+                ws.run("edit_step", json!({"step": step, "params": {"distance": 5}})).unwrap();
+                ws.confirm_click = Some(button);
+                settle(&mut ws);
+                assert_eq!(ws.history.open, None, "{button}");
+                assert_eq!(step_distance(&ws, step), Some(kept), "{button}");
+                assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn picking_again_leaves_done_to_the_cards_row() {
+        use crate::workspace::step_picks;
+        let (body, face) = left_side();
+        let (mut ws, step) = step_opened("offset_face", json!({"body": body, "faces": [face], "distance": 2}));
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_some());
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+    }
+
+    #[test]
+    fn an_open_steps_cancel_and_done_go_to_the_column_when_preferences_say_so() {
+        let (mut ws, _) = offset_face_opened();
+        ws.settings.confirm_buttons = "Toolbar".into();
+        settle(&mut ws);
+        assert!(ws.seen_bottom.is_empty(), "{:?}", ws.seen_bottom);
+        for label in ["Done", "Cancel"] {
+            assert!(ws.seen_column.iter().any(|l| l == label), "{:?}", ws.seen_column);
+        }
+    }
+
+    #[test]
+    fn section_view_and_measure_keep_the_bottom_row() {
+        for action in [UiAction::SectionView, UiAction::Measure] {
+            let (mut ws, step) = offset_face_opened();
+            ws.ui_action(action);
+            settle(&mut ws);
+            assert!(ws.seen_bottom.is_empty(), "{action:?}: {:?}", ws.seen_bottom);
+            assert_eq!(ws.history.open, Some(step));
+            if action == UiAction::SectionView {
+                let at = ws.to_screen(glam::DVec3::new(-20.0, 0.0, 15.0)).unwrap();
+                click(&mut ws, at);
+                assert!(ws.section.is_some_and(|s| s.editing));
+                assert!(ws.seen_bottom.is_empty(), "the cut being edited: {:?}", ws.seen_bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn another_history_row_keeps_the_number_still_being_typed() {
+        for row in ["Extrude 01", "Offset Face 01"] {
+            let (mut ws, step) = offset_face_opened();
+            type_five_then_click(&mut ws, row);
+            assert_eq!(step_distance(&ws, step), Some(5.0), "{row}");
+            assert_ne!(ws.history.open, Some(step), "{row}");
+        }
+    }
+
+    #[test]
+    fn another_tool_closes_a_step_whose_picks_are_edited() {
+        use crate::workspace::step_picks;
+        let (mut ws, step) = offset_face_opened();
+        let steps = ws.session.all_steps().len();
+        step_picks::begin(&mut ws, step, step_picks::slots("offset_face")[0], serde_json::Map::new());
+        settle(&mut ws);
+        ws.start_tool(ToolKind::Union);
+        settle(&mut ws);
+        assert!(ws.pick_edit.is_none() && !matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        assert_eq!((ws.history.open, ws.session.all_steps().len(), step_distance(&ws, step)), (None, steps, Some(2.0)));
     }
 }

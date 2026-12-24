@@ -305,6 +305,8 @@ impl Workspace {
             Key::Enter if self.dim_edit.is_some() => self.commit_dim_edit(),
             Key::Enter if typing && self.section_typing() => self.commit_section_value(),
             Key::Escape => self.escape(),
+            // A step's profiles being picked and nothing typed: Return is the row's Done.
+            Key::Enter if !typing && self.profile_edit.is_some() => self.profile_edit = None,
             // A History step's card open and nothing typed: Return keeps its edits and closes it.
             Key::Enter if !typing && self.open_step_alone() => self.accept_open_step(),
             // Align picking its bodies: Return is Next.
@@ -584,12 +586,11 @@ impl Workspace {
         self.tool.opened_step().is_some_and(|(i, _)| self.history.open == Some(i))
     }
 
-    /// A History step's card is on screen with nothing else under way (no sketch, none of the card's picking): Return
-    /// or a click off the step ends it. With History hidden, in Visualize or on a drawing the card isn't shown.
+    /// A History step is open with nothing else under way (no sketch, none of its card's picking): Return or a click off
+    /// the step ends it, whether its card shows or is put away. Not with History hidden, in Visualize or on a drawing.
     pub(in crate::workspace) fn open_step_alone(&self) -> bool {
         self.history.open.is_some()
             && self.show_history
-            && self.settings.card_on_history_edit
             && !self.visualizing
             && self.drawings.is_none()
             && self.session.active_sketch.is_none()

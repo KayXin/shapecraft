@@ -37,6 +37,11 @@ impl Workspace {
                 // result mustn't stay drawn over the step taken back.
                 // A drawing tool stays armed, and a half-drawn shape has nothing to take back yet.
                 if matches!(id, "undo" | "redo") {
+                    // A Mirror step's field being edited: what was picked for it is what goes.
+                    if self.edits_mirror_step() {
+                        super::step_card::mirror_edit_end(self, false);
+                        return;
+                    }
                     // Undo while placing a spline's points takes back the last one placed (Backspace finishes it).
                     if id == "undo"
                         && let Tool::Spline { points: pts, .. } | Tool::ByPoints { pts, .. } = &mut self.tool
@@ -146,8 +151,9 @@ impl Workspace {
                     }
                 }
             }
-            // A History step opened on the canvas: Cancel takes back what was changed since it opened.
-            UiAction::ToolCancel if self.tool.opened_step().is_some() => {
+            // A History step open, with its tool on the canvas or only its card: Cancel takes back what was changed since
+            // it opened.
+            UiAction::ToolCancel if self.tool.opened_step().is_some() || matches!(self.tool, Tool::Idle) && self.open_step_alone() => {
                 if let Some((_, depth)) = self.tool.opened_step() {
                     while self.session.undo_depth() > depth {
                         if self.run("undo", json!({})).is_none() {
@@ -159,7 +165,10 @@ impl Workspace {
                 self.numeric = None;
                 self.tool = Tool::Idle;
                 self.history.open = None;
+                self.profile_edit = None;
             }
+            // A Mirror step's field: the step stays as it was, its card open.
+            UiAction::ToolCancel if self.edits_mirror_step() => super::step_card::mirror_edit_end(self, false),
             UiAction::ToolCancel => {
                 // Abandons the tool, taking back a step it already made (Align, observed 389; a pulled Extrude
                 // or Offset Face too: Cancel never keeps the result). With the picks from before the step; outside
@@ -200,6 +209,10 @@ impl Workspace {
                     }
                 }
                 Tool::RotateAxis(t) => t.copy = !t.copy,
+                Tool::BodyMirror(t) => {
+                    let t = tools::BodyMirrorTool { keep: !t.keep, ..t.clone() };
+                    self.set_mirror(t);
+                }
                 Tool::Boolean(t) => t.next_keep(),
                 Tool::Onto(t) if !t.project => {
                     let t = tools::OntoTool { flip: !t.flip, ..t.clone() };
@@ -617,7 +630,8 @@ impl Workspace {
         {
             return;
         }
-        // Picking a step's profile or the bodies it cuts ends first, then the open step's card.
+        // Picking the bodies a step cuts ends first, then the open step's card. Its profiles are the step's own
+        // changes: they go with it.
         if self.cut_edit.take().is_some() {
             self.session.selection.clear();
             return;
@@ -630,9 +644,11 @@ impl Workspace {
             super::step_picks::end(self, false);
             return;
         }
-        if self.profile_edit.take().is_some() {
+        if self.edits_mirror_step() {
+            super::step_card::mirror_edit_end(self, false);
             return;
         }
+        self.profile_edit = None;
         if self.history.open.is_some() && matches!(self.tool, Tool::Idle) && self.session.active_sketch.is_none() {
             self.undo_open_step();
             self.history.open = None;
@@ -689,6 +705,10 @@ impl Workspace {
     }
 
     pub fn delete_selection(&mut self) {
+        // The picks of a saved Mirror step are lit on the model from before it: nothing there to delete.
+        if self.edits_mirror_step() {
+            return;
+        }
         if let Some((sketch, index)) = self.selected_constraint.take() {
             let _ = self.run("delete_constraint", json!({ "sketch": sketch.0, "index": index }));
             return;

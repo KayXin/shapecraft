@@ -16,8 +16,8 @@ pub use sketch::{body_edge_entities, face_offset, offset_body_edges, offset_enti
 pub(crate) use sketch::{edge_entity, follow_projected, keep_sizes};
 
 pub use model::{
-    FillSide, ThreadFace, ThreadSpec, align_target, body_box, extrude_auto_body, fill_sides, revolve_auto, set_body_shape, thread_face,
-    to_object_level,
+    FillSide, ThreadFace, ThreadSpec, align_target, body_box, closest_on_triangle, extrude_auto_body, fill_sides, revolve_auto,
+    set_body_shape, thread_face, to_object_level,
 };
 
 pub type RunFn = fn(&mut Session, &Params) -> Result<Value>;
@@ -59,6 +59,12 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(print::commands());
         v
     })
+}
+
+/// Whether the command is one of the sketching ones, which change sketches and never bodies.
+pub(crate) fn is_sketching(id: &str) -> bool {
+    static IDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| sketch::commands().iter().map(|c| c.id).collect()).contains(&id)
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {

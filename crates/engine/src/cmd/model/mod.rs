@@ -13,6 +13,7 @@ use crate::{EngineError, Params, Result, Session};
 use boolean::{boolean_spec, split_body};
 use extrude::extrude;
 pub use extrude::{extrude_auto_body, to_object_level};
+pub use faces::closest_on_triangle;
 use faces::{chamfer, fillet, move_edge, move_faces, offset_face, project_edge, replace_face, shell};
 use fill::fill;
 pub use fill::{Side as FillSide, fill_sides};
@@ -192,8 +193,8 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             label: "Mirror",
             menu: "Transform/Mirror",
             shortcut: None,
-            help: "Mirror the selected bodies across a plane (as copies by default)",
-            params: r#"{"origin": [x,y,z], "normal": [x,y,z] | "plane": {"body": id, "face": n} | {"plane": id}, "items": [ids]?, "copy": true}"#,
+            help: "Mirror the selected bodies, or the faces given in \"faces\", across a plane (as copies by default)",
+            params: r#"{"origin": [x,y,z], "normal": [x,y,z] | "plane": {"body": id, "face": n} | {"plane": id} | {"world": "xy"|"xz"|"yz"}, "items": [ids]?, "faces": [{"body": id, "faces": [n]}]? (a whole hole, pocket or boss, mirrored within its body), "copy": true}"#,
             modifies: true,
             enabled: has_bodies_or_curves,
             run: mirror,
@@ -709,9 +710,6 @@ fn face_frame(s: &Session, v: &Value) -> Result<(DVec3, DVec3)> {
     }
     let body = p.id("body")?;
     let b = s.doc.body(body).ok_or_else(|| EngineError::BadParams(format!("no body {}", body.0)))?;
-    let fp = s
-        .kernel
-        .face_plane(&b.shape, p.f64("face")? as u32)?
-        .ok_or_else(|| EngineError::NotAvailable("align works with flat faces".into()))?;
+    let fp = s.kernel.face_plane(&b.shape, p.f64("face")? as u32)?.ok_or_else(|| EngineError::NotAvailable("pick a flat face".into()))?;
     Ok((fp.origin, fp.normal))
 }

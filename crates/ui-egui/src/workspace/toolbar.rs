@@ -626,6 +626,7 @@ pub const MIXED: &[ToolDef] = &[
 pub const TOOL_DONE: ToolDef = t(Icon::Check, "Done", "", U(UiAction::ToolDone));
 pub const TOOL_CANCEL: ToolDef = t(Icon::Close, "Cancel", "", U(UiAction::ToolCancel));
 pub const KEEP_ORIGINALS: ToolDef = t(Icon::Gear, "Keep Originals", "", U(UiAction::ToolOption));
+pub const KEEP_ORIGINAL: ToolDef = t(Icon::Gear, "Keep Original", "", U(UiAction::ToolOption));
 pub const KEEP_ORIGINALS_OF: ToolDef = t(Icon::Gear, "Keep Originals of", "", U(UiAction::ToolOption));
 /// Stands for Project as Edge's card (it has no switches; the card shows its picks).
 pub const ITEMS_TO_PROJECT: ToolDef = t(Icon::Gear, "Items to Project", "", U(UiAction::ToolOption));

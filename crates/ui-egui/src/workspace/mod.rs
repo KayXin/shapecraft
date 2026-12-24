@@ -300,8 +300,8 @@ pub struct Workspace {
     pub items_hover: Option<Pick>,
     /// Display Modes ▸ X-Ray ▸ Opacity.
     pub xray_opacity: f32,
-    /// A step card's Profile ▸ Edit...: the step, its sketch, and the regions picked so far (clicks toggle them).
-    pub profile_edit: Option<(usize, ItemId, Vec<u32>)>,
+    /// A step card's Profile ▸ Edit...: the step and its sketch (clicks toggle the regions the step has).
+    pub profile_edit: Option<(usize, ItemId)>,
     /// A step's Subtract From, Union With or Intersect With ▸ Edit...: the step and the bodies picked so far (clicks
     /// toggle them).
     pub cut_edit: Option<(usize, Vec<ItemId>)>,
@@ -816,6 +816,10 @@ impl Workspace {
         if matches!(self.tool, tools::Tool::Idle | tools::Tool::PickPlane { .. }) || self.tool.is_sketch_tool() {
             return;
         }
+        // A Mirror step's field being edited: the model is again the one with the step in it.
+        if self.edits_mirror_step() {
+            step_card::mirror_edit_end(self, false);
+        }
         self.live_step = None;
         self.numeric = None;
         self.preview = None;
@@ -831,6 +835,7 @@ impl Workspace {
             }
             self.finish_live();
         } else {
+            step_card::settle_typed(self);
             self.history.open = None;
             self.history.editing = None;
         }
@@ -841,6 +846,7 @@ impl Workspace {
     pub(crate) fn finish_live(&mut self) {
         // A History step opened on the canvas: Done keeps its edits and closes it.
         if self.tool.opened_step().is_some() {
+            step_card::settle_typed(self);
             self.numeric = None;
             self.card.rotate_wait = None;
             step_card::sync_circular_step(self);
@@ -1347,6 +1353,7 @@ impl Workspace {
                     | Tool::OffsetPlane(_)
                     | Tool::Boolean(_)
                     | Tool::Mirror(_)
+                    | Tool::BodyMirror(_)
                     | Tool::Translate { .. }
                     | Tool::Align { .. }
                     | Tool::Onto(_)
@@ -1401,10 +1408,13 @@ impl Workspace {
     }
 
     pub(crate) fn open_history_step(&mut self, step: usize) {
+        // The step open until now keeps a number still being typed in its card.
+        step_card::settle_typed(self);
         self.show_history = true;
         self.history.open = Some(step);
         self.history.open_depth = Some((step, self.session.undo_depth()));
         self.history.editing = None;
+        self.card.hidden = !self.settings.card_on_history_edit;
     }
 
     pub fn active_sketch_name(&self) -> Option<String> {
@@ -1595,6 +1605,7 @@ impl Workspace {
         }
         self.forget_label_spots();
         self.update_preview();
+        self.say_mirror_refusal(ui.ctx());
         if self.printing {
             let _ = self.print_scene();
             self.print_frame();

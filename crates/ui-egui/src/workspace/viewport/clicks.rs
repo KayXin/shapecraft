@@ -601,7 +601,7 @@ impl Workspace {
     /// Double-clicks, as observed (413–419): on a body's face or edge the whole body is selected (Move/Rotate comes
     /// up); on a finished sketch's curve or region that sketch opens for editing where it is in the history, the
     /// camera staying put, with the curve's chain or the region's outline selected. Elsewhere nothing happens.
-    fn double_click(&mut self, c: Pos2) -> bool {
+    pub(super) fn double_click(&mut self, c: Pos2) -> bool {
         // A step's picks being picked again: its first click was the pick.
         if self.pick_edit.is_some() {
             return true;
@@ -681,6 +681,10 @@ impl Workspace {
             }
             return true;
         }
+        if matches!(self.tool, Tool::BodyMirror(_)) {
+            self.double_click_mirror(c);
+            return true;
+        }
         // A circular or linear pattern not pulled yet (or waiting again, the first click having taken out its last
         // face): the second click takes the whole body in place of the faces, or lets go of a body that was picked.
         let let_go = match &self.tool {
@@ -753,13 +757,16 @@ impl Workspace {
         }
     }
 
-    /// Whether nothing is under `c`: no model, origin square, world axis, plane square or Subtract role badge.
+    /// Whether nothing is under `c`: no model, origin square, world axis, plane square, Subtract role badge, or badge or
+    /// copy of 3D Mirror.
     pub(super) fn empty_canvas_at(&self, c: Pos2) -> bool {
         self.pick_at(c).is_none()
             && self.tile_under(c).is_none()
             && self.world_axis_under(c).is_none()
             && self.mirror_tile_under(c).is_none()
             && self.subtract_badge_at(c).is_none()
+            && self.mirror_badge_at(c).is_none()
+            && !self.on_mirrored_copy(c)
     }
 
     /// The body whose Subtract role badge (at the middle of its box) is under `c`.
@@ -811,6 +818,15 @@ impl Workspace {
                 self.press_done();
                 return true;
             }
+        }
+        // A Mirror step's field: as its Done, which says what is missing.
+        if self.edits_mirror_step() {
+            self.press_done();
+            return true;
+        }
+        // Both halves picked but refused: the picks and the message stay.
+        if matches!(&self.tool, Tool::BodyMirror(t) if t.request().is_some()) {
+            return true;
         }
         if self.predicted || !self.tool.empty_click_cancels() {
             return false;
@@ -1056,7 +1072,16 @@ impl Workspace {
         self.preview = None;
     }
 
-    fn click_at(&mut self, c: Pos2, shift: bool) {
+    /// The region of the sketch whose profiles are picked (Profile ▸ Edit...) under this point.
+    pub(in crate::workspace) fn profile_region_at(&self, c: Pos2) -> Option<u32> {
+        let (_, sketch) = self.profile_edit?;
+        let (o, d) = self.camera.ray(self.local(c), self.size());
+        let sk = self.session.doc.sketch(sketch)?;
+        let local = sk.plane.to_local(sk.plane.intersect_ray(o, d)?);
+        sk.region_at(local).map(|r| r.index)
+    }
+
+    pub(super) fn click_at(&mut self, c: Pos2, shift: bool) {
         match self.edited_field() {
             Some(TurnField::Turned) => return self.edit_turned_at(c),
             Some(TurnField::Axis) => return self.edit_axis_at(c),
@@ -1135,19 +1160,9 @@ impl Workspace {
             return;
         }
         // A step's Profile ▸ Edit...: a click on one of its sketch's regions picks it or lets it go.
-        if let Some((_, sketch, _)) = self.profile_edit.clone() {
-            let (o, d) = self.camera.ray(self.local(c), self.size());
-            let hit = self.session.doc.sketch(sketch).and_then(|sk| {
-                let at = sk.plane.intersect_ray(o, d)?;
-                let local = sk.plane.to_local(at);
-                sk.region_at(local).map(|r| r.index)
-            });
-            if let (Some(r), Some((_, _, regions))) = (hit, self.profile_edit.as_mut()) {
-                if let Some(k) = regions.iter().position(|x| *x == r) {
-                    regions.remove(k);
-                } else {
-                    regions.push(r);
-                }
+        if self.profile_edit.is_some() {
+            if let Some(region) = self.profile_region_at(c) {
+                crate::workspace::step_card::toggle_profile(self, region);
             }
             return;
         }
@@ -1290,6 +1305,9 @@ impl Workspace {
         {
             self.start_offset_from_square(square);
             return;
+        }
+        if let Tool::BodyMirror(t) = &mut self.tool {
+            t.start_click();
         }
         if self.accept_on_empty_click(c) {
             return;
@@ -1833,25 +1851,7 @@ impl Workspace {
                 }
                 self.apply_split(t);
             }
-            // Mirroring across the plane picked first: clicks pick the bodies, Done makes it.
-            Tool::Mirror(mut t) if t.across.is_some() => {
-                let hit = self.pick_at(c).and_then(|(p, _)| p.body());
-                if let Some(body) = hit {
-                    match t.items.iter().position(|b| *b == body) {
-                        Some(k) => {
-                            t.items.remove(k);
-                        }
-                        None => t.items.push(body),
-                    }
-                    self.session.selection = t.items.iter().map(|&body| Pick::Body { body }).collect();
-                    self.preview = None;
-                }
-                let ready = hit.is_none() && t.across_request().is_some();
-                self.tool = Tool::Mirror(t);
-                if ready {
-                    self.commit_tool();
-                }
-            }
+            Tool::BodyMirror(_) => self.click_mirror(c),
             Tool::Mirror(t) => {
                 let normal_origin = if let Some(i) = self.mirror_tile_under(c) {
                     Some((AXES[i.min(2)], DVec3::ZERO))
@@ -2674,6 +2674,43 @@ mod world_axis_tests {
         ws.cursor = ws.to_screen(p);
         assert!(ws.cursor.is_some());
         ws.update_hover();
+    }
+
+    #[test]
+    fn hovering_while_editing_profiles_lights_no_body() {
+        let mut ws = ready(&[
+            ("sketch", json!({"plane": "xy"})),
+            ("rectangle", json!({"corner": [0, 0], "opposite": [10, 10]})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 1, "result": "new"})),
+        ]);
+        let step = ws.session.all_steps().len() - 1;
+        ws.open_history_step(step);
+        hover(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert!(ws.hover.is_some(), "the body, until its step's profiles are picked");
+        ws.profile_edit = Some((step, ws.session.doc.sketches[0].id));
+        hover(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert_eq!(ws.hover, None);
+        assert_eq!(ws.cursor.and_then(|c| ws.profile_region_at(c)), Some(0));
+    }
+
+    #[test]
+    fn a_click_in_the_view_adds_and_removes_a_profile() {
+        let mut ws = ready(&[
+            ("sketch", json!({"plane": "xy"})),
+            ("rectangle", json!({"corner": [0, 0], "opposite": [10, 10]})),
+            ("rectangle", json!({"corner": [20, 0], "opposite": [30, 10]})),
+            ("extrude", json!({"sketch": 1, "region": 0, "distance": 1, "result": "new"})),
+        ]);
+        let step = ws.session.all_steps().len() - 1;
+        let picked = |ws: &Workspace| crate::workspace::step_card::step_profiles(ws, step).unwrap().1;
+        ws.open_history_step(step);
+        ws.profile_edit = Some((step, ws.session.doc.sketches[0].id));
+        click(&mut ws, DVec3::new(25.0, 5.0, 0.0));
+        assert_eq!(picked(&ws), [0, 1]);
+        click(&mut ws, DVec3::new(25.0, 5.0, 0.0));
+        assert_eq!(picked(&ws), [0]);
+        click(&mut ws, DVec3::new(5.0, 5.0, 0.0));
+        assert!(picked(&ws).is_empty() && ws.session.all_steps()[step].error.is_some());
     }
 
     /// Revolve started on a rectangle in this plane.

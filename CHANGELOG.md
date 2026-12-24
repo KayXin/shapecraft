@@ -2,6 +2,48 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.31
+**Mirror faces, change an Extrude's profiles, and a better Visualization.**
+
+### New
+- **Mirror takes faces as well as bodies,** so a hole or a boss can be mirrored within its body. The result shows before
+  you apply it, each pick has a badge, and a card holds To Mirror, the plane and Keep Original. Open its step in History
+  to change any of them. Thanks [@jmtscaff](https://github.com/jmtscaff) (#218).
+- **Extrude steps: change the profiles.** Open the step to add or remove sketch profiles, or clear them all, from its
+  card or in the view. Thanks [@jmtscaff](https://github.com/jmtscaff) (#223).
+- **Sunlight** in an environment's settings lets the sun shine on the model itself, with highlights that are small and
+  bright on polished surfaces and wide on rough ones. Light Intensity now goes from 0.1 to 5. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#228).
+- **Metalness, and a picture's size on each axis.** Every plain or picture material has a Metalness slider, the default
+  one a Roughness slider too, and a picture can be stretched along X, Y and Z on its own. The settings
+  show with a face picked too, as a click in the view does. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#230).
+### Changed
+- **An open History step shows its tool's button,** with Cancel and Done beside it. The button hides and shows the card.
+  Thanks [@jmtscaff](https://github.com/jmtscaff) (#221).
+- **Drawing in an earlier sketch is quicker:** only the steps after it are worked out again. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#222).
+- **Field of View changes the perspective, not the size.** The camera moves in or out with it, so the model stays as big as
+  it was. Thanks [@jgjd691995](https://github.com/jgjd691995) (#229).
+### Fixed
+- **Light Temperature colors the light, not the picture.** The background, what a shiny surface mirrors and what glows by
+  itself keep their own colors. Thanks [@jgjd691995](https://github.com/jgjd691995) (#227).
+- **Floor shadows:** none when you look from below the floor, none from bodies under the XY plane (a table catches them
+  instead), and only the upper part of a body that goes through it casts one. Over a panorama, overlapping shadows no
+  longer add up. Thanks [@jgjd691995](https://github.com/jgjd691995) (#228).
+- **Materials made from a picture follow Roughness and Opacity.** They always looked matte, and the picture vanished as soon
+  as they were see-through. Thanks [@jgjd691995](https://github.com/jgjd691995) (#230).
+- **Depth of field no longer glows around things.** What's in focus keeps a clean edge and doesn't color what's behind it.
+  Thanks [@jgjd691995](https://github.com/jgjd691995) (#229).
+- **Isolate from the Items list keeps everything you picked,** a sketch and a body together too. A right-click used to
+  isolate only the row under the pointer. Thanks [@jgjd691995](https://github.com/jgjd691995) (#232).
+- **Move's center dot snaps to the center of a circle or an arc** when you drag it over a round edge or sketch curve. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#226).
+- **The iPad and iPhone file picker offers more files.** Files whose type another app calls 3D content or an archive, as a
+  3MF can be, were left out. Not yet tried on a real iPad. Thanks Damonte.
+- **Shell says so when it can't follow a body's curved faces,** as on a loft from a circle to a slot, instead of blaming
+  the thickness. Hollowing those bodies is still to come. Thanks [@Rafita3D](https://github.com/Rafita3D) (#220).
+
 ## 0.14.30
 **Sketches snap to the whole model, better pen and touch, and picking faces with a box.**
 

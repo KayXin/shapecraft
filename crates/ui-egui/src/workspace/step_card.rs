@@ -4,13 +4,15 @@
 //! opens by itself (Show on Tool Start / Show on History Edit); dragging its title moves it, and the spot is kept.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use shapecraft_doc::{Pick, format_length};
 use shapecraft_engine::history::{self, BREAKPOINT, FieldKind};
 
 use super::Workspace;
 use super::step_picks::{self, Slot};
-use super::tools::{DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, ThreadTool, Tool, TurnField};
+use super::tools::{
+    BodyMirrorTool, DRAFT_MAX, ExtrudeTool, FilletTool, LinearDir, MirrorField, MirrorPlane, Target, ThreadTool, Tool, TurnField,
+};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens, radius};
@@ -20,11 +22,13 @@ use shapecraft_engine::thread::Standard;
 #[derive(Default)]
 pub struct CardUi {
     popup: Option<&'static str>,
-    editing: Option<(&'static str, String, bool)>,
+    pub(super) editing: Option<(&'static str, String, bool)>,
     /// A number being scrubbed: its key, the value when the drag began, and how far it has gone (points).
     scrub: Option<(&'static str, f64, f32)>,
     /// The ⋯ menu is open.
     more: bool,
+    /// Where the menu of the ⋯ beside a profile row's Done is open.
+    clear_at: Option<egui::Pos2>,
     /// How far a long pop-up list (a thread's sizes) is scrolled, in rows.
     list_scroll: f32,
     /// How far the settings of a card taller than the window are scrolled, in points.
@@ -50,9 +54,59 @@ pub struct CardUi {
     /// A face or edge just clicked for that step goes into it at this time ([`super::Workspace::now`]), unless a second
     /// click takes the whole body first.
     pub(super) rotate_wait: Option<f64>,
+    /// The open step's card is put away by its tool's button on the toolbar, or by Show on History Edit being off. Set
+    /// anew for each step opened.
+    pub(super) hidden: bool,
+    /// The rollback made to edit a field of a Mirror step. Kept here, so it is taken back whatever becomes of the tool.
+    mirror_at: Option<step_picks::RolledBack>,
+    /// What a Mirror step's card goes on with once the History is rebuilt.
+    mirror_next: Option<MirrorNext>,
+}
+
+/// A field of a Mirror step to edit.
+#[derive(Clone)]
+struct MirrorOpen {
+    field: MirrorField,
+    /// The picks to put back in it; None: the step's own.
+    tool: Option<BodyMirrorTool>,
+    /// What to let go of right away: a pick, or the plane (None).
+    off: Option<Option<Pick>>,
+}
+
+/// What is left to do for a Mirror step once the History is rebuilt, which can go on in the background.
+enum MirrorNext {
+    /// Rolled back: the field opens.
+    Open(step_picks::RollingBack, MirrorOpen),
+    /// The rollback is being taken back, the field closed: canceled or failed, it opens again if its card is still open.
+    Restore(step_picks::RolledBack, Option<MirrorOpen>),
+    /// The rollback is taken back: these changes go into the step. Refused, `refused` opens; else `then` does.
+    Write { at: step_picks::RolledBack, changes: Map<String, Value>, refused: MirrorOpen, then: Option<MirrorField> },
+    /// The step was asked to change.
+    Written(MirrorWritten),
+}
+
+/// A change asked of a Mirror step.
+struct MirrorWritten {
+    step: usize,
+    changes: Map<String, Value>,
+    /// The session's revision before.
+    revision: u64,
+    /// The steps that failed before.
+    failing: Vec<bool>,
+    /// What opens when it's refused.
+    refused: Option<MirrorOpen>,
+    /// The field that opens when it isn't.
+    then: Option<MirrorField>,
 }
 
 impl CardUi {
+    /// Puts the open step's card away, or brings it back, with none of its menus open.
+    pub(in crate::workspace) fn toggle_hidden(&mut self) {
+        self.hidden = !self.hidden;
+        self.popup = None;
+        self.more = false;
+    }
+
     /// Opens a number of the card for typing, as a click on it does (the control channel's `ui.card_edit`); the
     /// field comes up focused and empty on the next frame. Only the card's own number keys are taken.
     pub(crate) fn edit(&mut self, key: &str) -> bool {
@@ -66,7 +120,7 @@ impl CardUi {
 /// Measured on s16-005 (full-size points).
 const CARD_W: f32 = 320.0;
 const ROW: f32 = 42.0;
-/// How many To Rotate chips sit side by side, and how far below one another their lines are.
+/// How many chips of a [`Row::Chips`] sit side by side, and how far below one another their lines are.
 const CHIPS_A_LINE: usize = 3;
 const CHIP_LINE: f32 = 20.0;
 /// A heading between two panels of settings.
@@ -179,9 +233,9 @@ fn feature_rows(kind: &str, counts: &[usize], get: &dyn Fn(&str) -> Option<Value
 /// A pick row with nothing in it says what to pick.
 /// The card of a running tool that shows a card instead of an options list (Union
 /// "To Unite" + Keep Originals; Subtract "Subtract From", "To Subtract", Keep Modified Bodies, Keep Subtracted Bodies;
-/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirror and Translate carry the switch their
-/// options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`], [`circular_rows`]),
-/// Rotate Around Axis too ([`rotate_rows`]). `None` for other tools.
+/// Intersect Body Set #1/#2 and Keep each; Move/Rotate Auto-Orientation). Mirroring curves and Translate carry the
+/// switch their options list had; Pattern - Linear and Pattern - Circular list every setting ([`linear_rows`],
+/// [`circular_rows`]), Rotate Around Axis and Mirror too ([`rotate_rows`], [`mirror_rows`]). `None` for other tools.
 fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
     Some(match &ws.tool {
         Tool::Boolean(t) => match t.op {
@@ -209,6 +263,7 @@ fn options_card(ws: &Workspace) -> Option<(&'static str, Vec<Row>)> {
         Tool::Mirror(t) if !t.split && ws.session.active_sketch.is_none() => {
             ("Mirror", vec![Row::Switch("Keep Originals", "option", t.keep)])
         }
+        Tool::BodyMirror(t) => ("Mirror", mirror_rows(t.selection(), t.plane_noun(), t.keep, "option")),
         Tool::Translate { copy, .. } => ("Translate", vec![Row::Switch("Copy", "option", *copy)]),
         Tool::Pattern(t) if !t.on_curves() => (
             "Pattern - Linear",
@@ -244,6 +299,15 @@ fn rotate_rows(picks: Vec<Pick>, axis: Option<&'static str>, angle: f64, expr: O
         Row::Picks("Axis", axis.unwrap_or("axis"), usize::from(axis.is_some())),
         Row::Number("Angle", "angle", FieldKind::Angle, angle, expr),
         Row::Switch("Copy", "copy", copy),
+    ]
+}
+
+/// The settings of Mirror: what is mirrored, what the plane is and Keep Original, whose switch has this key.
+fn mirror_rows(picks: Vec<Pick>, plane: Option<&'static str>, keep: bool, key: &'static str) -> Vec<Row> {
+    vec![
+        Row::Chips("To Mirror", step_picks::turned_order(picks)),
+        Row::Picks("Mirror Plane", plane.unwrap_or("plane"), usize::from(plane.is_some())),
+        Row::Switch("Keep Original", key, keep),
     ]
 }
 
@@ -343,7 +407,8 @@ fn nothing_picked(label: &str) -> &'static str {
         "Guides" => "Select edges or curves...",
         "Guide Curves" => "Select sketch edges...",
         "Path" => "Select edges or curves...",
-        "To Object" => "Select a face or a plane...",
+        "To Object" | "Mirror Plane" => "Select a face or a plane...",
+        "To Mirror" => "Select bodies or faces...",
         "Union With" | "Intersect With" | "Subtract From" => "Select bodies...",
         _ => "Select...",
     }
@@ -1056,8 +1121,8 @@ fn axis_noun_of(about: Option<&Value>) -> &'static str {
 
 /// A plain feature step: its number fields.
 fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
-    let all = ws.session.all_steps();
-    let step = all.get(i)?;
+    let doc = &ws.session.doc;
+    let step = doc.history.iter().chain(&doc.future).nth(i)?;
     if step.kind == "extrude" {
         let mut e = step_extrude(ws, i)?;
         // Its distance or draft handle held on the canvas: the card shows the pull, as the handle's label does.
@@ -1113,6 +1178,18 @@ fn step_rows(ws: &Workspace, i: usize) -> Option<(String, Vec<Row>, String)> {
     }
     if step.kind == "rotate" && step.entries.first().is_some_and(|e| history::by_axis_tool(&e.params)) {
         return Some((step.label.clone(), step_rotate_rows(ws, i, step)?, String::new()));
+    }
+    if step_picks::mirrors_bodies(step) {
+        let rows = match &ws.tool {
+            Tool::BodyMirror(t) if t.edit.is_some() => mirror_rows(t.selection(), t.plane_noun(), t.keep, "copy"),
+            _ => {
+                let e = step.entries.first()?;
+                let plane = MirrorPlane::of_params(&e.params).map(|p| p.noun());
+                let keep = e.params.get("copy").and_then(Value::as_bool).unwrap_or(true);
+                mirror_rows(step_picks::turned(&e.params, &e.selection), plane, keep, "copy")
+            }
+        };
+        return Some((step.label.clone(), rows, String::new()));
     }
     if matches!(step.kind.as_str(), "loft" | "sweep")
         || step.kind == "fill" && step.entries.first().is_some_and(|e| e.params.get("body").is_none())
@@ -1219,16 +1296,49 @@ fn show_value(kind: FieldKind, v: f64, units: shapecraft_doc::Units) -> String {
     }
 }
 
+/// The step open from History, with its tool on the canvas or only its card, when that card can show now.
+pub(in crate::workspace) fn carded_step(ws: &Workspace) -> Option<usize> {
+    let step = match ws.tool.opened_step() {
+        Some((i, _)) => Some(i),
+        None => ws.history.open.filter(|_| matches!(ws.tool, Tool::Idle) || ws.edits_mirror_step()),
+    };
+    step.filter(|&i| ws.show_history && ws.drawings.is_none() && !ws.visualizing && step_rows(ws, i).is_some())
+}
+
+/// Whether the open step's card is on screen.
+pub(in crate::workspace) fn step_card_shown(ws: &Workspace) -> bool {
+    !ws.card.hidden && carded_step(ws).is_some()
+}
+
+/// Applies the number still being typed in the open step's card, if it's a valid one. A click that closes the step or
+/// hides its card is handled before the card is drawn, so the field wouldn't get to do it.
+pub(in crate::workspace) fn settle_typed(ws: &mut Workspace) {
+    let Some((key, text, _)) = ws.card.editing.take() else { return };
+    let Some(step) = carded_step(ws) else { return };
+    let kind = step_rows(ws, step).and_then(|(_, rows, _)| {
+        rows.iter().find_map(|r| match r {
+            Row::Number(_, k, kind, ..) if *k == key => Some(*kind),
+            _ => None,
+        })
+    });
+    let value = kind.and_then(|kind| super::history::parse_value(kind, &text, ws.session.doc.units, &ws.session.doc.variables));
+    if let Some(value) = value {
+        apply(ws, Source::Step(step), key, value);
+    }
+}
+
 /// Draws the card when there's one to show, and applies what was changed.
 pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
-    // Picking a step's profile, edges, bodies or picks again from its card takes over from the step's canvas tool.
-    if ws.tool.opened_step().is_some()
-        && (ws.profile_edit.is_some() || ws.cut_edit.is_some() || ws.edge_edit.is_some() || ws.pick_edit.is_some())
-    {
+    // Picking a step's edges, bodies or picks again from its card takes over from the step's canvas tool.
+    if ws.tool.opened_step().is_some() && (ws.cut_edit.is_some() || ws.edge_edit.is_some() || ws.pick_edit.is_some()) {
         ws.tool = Tool::Idle;
     }
-    // Picking a profile ends with its card.
-    if ws.profile_edit.as_ref().is_some_and(|(s, ..)| Some(*s) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
+    // Picking a profile ends with its card, or when the step is gone (undone); the step's own handles stay up meanwhile.
+    if ws.profile_edit.is_some_and(|(s, sketch)| {
+        Some(s) != ws.history.open
+            || step_profiles(ws, s).is_none_or(|(now, _)| now != sketch)
+            || !(matches!(ws.tool, Tool::Idle) || ws.tool.opened_step().is_some_and(|(i, _)| i == s))
+    }) {
         ws.profile_edit = None;
     }
     if ws.cut_edit.as_ref().is_some_and(|(s, _)| Some(*s) != ws.history.open || !matches!(ws.tool, Tool::Idle)) {
@@ -1238,6 +1348,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         edge_end(ws, false);
     }
     step_picks::tend(ws);
+    mirror_tend(ws);
     step_tool(ws);
     sync_circular_step(ws);
     sync_linear_step(ws);
@@ -1251,7 +1362,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Show on Tool Start: a card tool that has just started opens its card once.
     // (A tool a pick started counts: the reference lights it as running, s29-010.)
     let tool_name = match &ws.tool {
-        t if t.opened_step().is_some() => None,
+        t if t.opened_step().is_some() || ws.edits_mirror_step() => None,
         Tool::Extrude(_) => Some("extrude"),
         Tool::Fillet(t) if !t.chamfer => Some("fillet"),
         Tool::Fillet(_) => Some("chamfer"),
@@ -1272,10 +1383,13 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         }
     }
     let source = match &ws.tool {
-        t if t.opened_step().is_some() => match t.opened_step() {
-            Some((i, _)) if ws.show_history && ws.settings.card_on_history_edit && step_rows(ws, i).is_some() => Source::Step(i),
-            _ => return,
-        },
+        // (A field of a Mirror step edited: the card is still the step's.)
+        t if t.opened_step().is_some() || matches!(t, Tool::Idle) || ws.edits_mirror_step() => {
+            match carded_step(ws).filter(|_| step_card_shown(ws)) {
+                Some(i) => Source::Step(i),
+                None => return,
+            }
+        }
         Tool::Extrude(t) if ws.options_menu.is_some() => Source::Tool(Box::new(t.clone())),
         Tool::Fillet(t) if ws.options_menu.is_some() => Source::Fillet(Box::new(t.clone())),
         Tool::Thread(t) if ws.options_menu.is_some() => Source::Thread(Box::new(t.clone())),
@@ -1286,12 +1400,6 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         Tool::Mirror(t) if ws.options_menu.is_some() && t.split => Source::Split { items: t.items.len(), with: t.with.len(), keep: t.keep },
         _ if ws.options_menu.is_some() && options_card(ws).is_some() => Source::Options,
         Tool::Primitive(t) if ws.options_menu.is_some() && t.at.is_some() => Source::Primitive(Box::new(t.clone())),
-        Tool::Idle if ws.show_history && ws.drawings.is_none() && !ws.visualizing && ws.settings.card_on_history_edit => {
-            match ws.history.open {
-                Some(i) if step_rows(ws, i).is_some() => Source::Step(i),
-                _ => return,
-            }
-        }
         _ => return,
     };
     let (title, rows, result_sub) = match &source {
@@ -1341,6 +1449,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     // Why nothing comes of the picks, in a red bar over the settings.
     let error: Option<String> = match &source {
         Source::Feature(_) => ws.preview.as_ref().and_then(|p| p.error.clone()),
+        // Mirror's waits, as its message does, for a second click that may take the whole body.
+        Source::Step(i) => step_error(ws, *i).or_else(|| ws.mirror_refusal().map(str::to_string)),
+        Source::Options => ws.mirror_refusal().map(str::to_string),
         _ => None,
     };
     let bar = if error.is_some() { 44.0 } else { 0.0 };
@@ -1387,6 +1498,20 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         Tool::RotateAxis(t) if matches!(source, Source::Options) => Some(t.picking_turned || t.about.is_some() || !t.has_picks()),
         _ => None,
     };
+    // The running Mirror: a × on a To Mirror chip (its pick) or on the Mirror Plane chip (None).
+    let mut mirror_off: Option<Option<Pick>> = None;
+    // Its row clicked.
+    let mut mirror_row: Option<MirrorField> = None;
+    // The row its clicks pick for (None: either).
+    let mirror_field = match &ws.tool {
+        Tool::BodyMirror(t) if matches!(source, Source::Options) => Some(t.field),
+        _ => None,
+    };
+    // The field of a Mirror step being edited.
+    let mirror_edited = match &ws.tool {
+        Tool::BodyMirror(t) if t.edit.is_some() => t.field,
+        _ => None,
+    };
     egui::Area::new(ui.scope_id().with("step-card")).fixed_pos(card.min).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(card.size(), Sense::click());
         let p = ui.painter().clone();
@@ -1415,10 +1540,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
             ws.card.more = !ws.card.more;
             ws.popup_opened_at = ws.now;
         }
-        p.circle_stroke(more, 6.0, Stroke::new(1.2, link_blue()));
-        for dx in [-2.6, 0.0, 2.6] {
-            p.circle_filled(more + vec2(dx, 0.0), 0.9, link_blue());
-        }
+        more_dots(&p, more);
         p.hline(rect.x_range(), rect.top() + 37.0, Stroke::new(1.0, theme::c(0x4d4a4a)));
         if let Some(why) = &error {
             let r = Rect::from_min_size(pos2(rect.left() + 5.0, rect.top() + 42.0), vec2(rect.width() - 10.0, 38.0));
@@ -1486,11 +1608,13 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         _ => None,
                     };
                     let axis_editing = *label == "Axis" && matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Axis));
-                    if axis_editing {
+                    let plane_editing = *label == "Mirror Plane" && mirror_edited == Some(MirrorField::Plane);
+                    if axis_editing || plane_editing {
                         beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
                     }
-                    let slot_editing =
-                        axis_editing || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
+                    let slot_editing = axis_editing
+                        || plane_editing
+                        || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
                     // Extrude's To Object and Start Plane: a chip clicked picks again, and a dot beats while picking.
                     let extrude_row = matches!(*label, "To Object" | "Start Plane");
                     let extrude_picking = extrude_row
@@ -1529,6 +1653,16 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), pos2(rx - 6.0, y + 48.0)) {
                             rotate_row = Some(false);
                         }
+                    } else if let Some(field) = mirror_field {
+                        let dot = pos2(rx - 6.0, y + 48.0);
+                        if field == Some(MirrorField::Items) {
+                            steady_dot(&p, dot);
+                        } else {
+                            beating_dot(ui, &p, dot);
+                        }
+                        if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), dot) {
+                            mirror_row = Some(MirrorField::Plane);
+                        }
                     } else if matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_)) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 6.5, Tokens::accent().gamma_multiply(0.3));
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
@@ -1540,8 +1674,9 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         p.circle_filled(pos2(rx - 6.0, y + 48.0), 2.8, Tokens::accent());
                         ui.ctx().request_repaint();
                     }
+                    let mut done_left = rx;
                     if editable {
-                        p.text(
+                        let text = p.text(
                             pos2(rx, y + 18.0),
                             Align2::RIGHT_CENTER,
                             tr(if editing {
@@ -1554,6 +1689,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             theme::body(12.5),
                             link_blue(),
                         );
+                        done_left = text.left();
                     }
                     if editable && ui.interact(link, ui.scope_id().with(("profile-edit", n)), Sense::click()).clicked() {
                         match (&source, *label) {
@@ -1578,15 +1714,41 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             _ => pick_hint = Some("Click edges in the view to add or remove them"),
                         }
                     }
+                    // An Extrude's or Revolve's profiles, picked in the view while its dot beats.
+                    let profile_row = slot.is_none() && matches!((&source, *label), (Source::Step(_), "Profile"));
+                    if profile_row && editing {
+                        beating_dot(ui, &p, pos2(rx - 6.0, y + 48.0));
+                        if let Source::Step(i) = &source
+                            && !takes_one_profile(ws, *i)
+                        {
+                            let at = pos2(done_left - 12.0, y + 18.0);
+                            more_dots(&p, at);
+                            let hit = Rect::from_center_size(at, vec2(18.0, 20.0));
+                            if ui.interact(hit, ui.scope_id().with("profile-more"), Sense::click()).clicked() {
+                                ws.card.clear_at = if ws.card.clear_at.is_some() { None } else { Some(at + vec2(-8.0, 10.0)) };
+                                ws.popup_opened_at = ws.now;
+                            }
+                        }
+                    }
                     let count = match (cut_step, editing) {
                         _ if slot_editing => ws.pick_edit.as_ref().map_or(*count, |e| e.count()),
                         _ if slot.is_some() => *count,
                         _ if edge_editing => ws.edge_edit.as_ref().map_or(*count, |e| e.edges.len()),
                         (Some(_), true) => ws.cut_edit.as_ref().map_or(*count, |(_, l)| l.len()),
                         (Some(i), false) => cut_list(ws, i).map_or(*count, |l| l.len()),
-                        (None, true) => ws.profile_edit.as_ref().map_or(*count, |(_, _, r)| r.len()),
-                        (None, false) => *count,
+                        (None, _) => *count,
                     };
+                    if count == 0 && profile_row {
+                        p.text(
+                            pos2(lx, y + 48.0),
+                            Align2::LEFT_CENTER,
+                            tr("Select sketch profiles..."),
+                            theme::body(11.5),
+                            Tokens::text_dim(),
+                        );
+                        y += h;
+                        continue;
+                    }
                     if count == 0 && (slot.is_some() || matches!(source, Source::Feature(_) | Source::Tool(_) | Source::Options)) {
                         p.text(pos2(lx, y + 48.0), Align2::LEFT_CENTER, tr(nothing_picked(label)), theme::body(11.5), Tokens::text_dim());
                         y += h;
@@ -1594,7 +1756,8 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     }
                     // One chip for each pick while a few fit, else one for all of them. A fillet's edges and an extrude's
                     // profiles too, each with its own × (as observed).
-                    let own = !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
+                    let own = profile_row
+                        || !editing && matches!((&source, *label), (Source::Step(_), "Edge" | "Profile") | (Source::Fillet(_), "Edge"));
                     // A circular pattern's bodies to work on, one chip each.
                     let targets =
                         !editing && cut_step.is_some_and(|i| ws.session.all_steps().get(i).is_some_and(|h| h.kind == "pattern_circular"));
@@ -1602,6 +1765,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                     let picking = slot_editing
                         || extrude_picking
                         || center_picking
+                        || profile_row && editing
                         || matches!(source, Source::Feature(_) | Source::Options | Source::Thread(_));
                     let row_of = rows.iter().take(n).filter(|r| matches!(r, Row::Picks(..))).count();
                     let mut cx = lx;
@@ -1643,9 +1807,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                                 (Some(i), _) => cut_clear = Some(i),
                                 (None, Some((i, slot))) => slot_drop = Some((i, slot, which)),
                                 _ if rotate_axis.is_some() => rotate_off = Some(None),
+                                _ if mirror_field.is_some() => mirror_off = Some(None),
                                 _ if matches!(source, Source::Feature(_) | Source::Options) => drop_pick = Some((row_of, which)),
                                 _ if matches!(source, Source::Tool(_)) && *label == "To Object" => tool_to = Some(false),
-                                _ if own && which != usize::MAX => own_drop = Some((*label, which)),
+                                _ if own && (which != usize::MAX || *label == "Profile") => own_drop = Some((*label, which)),
                                 _ => {}
                             }
                         }
@@ -1663,7 +1828,8 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                             .map(|s| (*i, *s)),
                         _ => None,
                     };
-                    let on_canvas = matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Turned));
+                    let on_canvas = matches!(&ws.tool, Tool::RotateAxis(t) if t.editing == Some(TurnField::Turned))
+                        || mirror_edited == Some(MirrorField::Items);
                     let editing = on_canvas || slot.is_some_and(|(i, s)| ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == s));
                     if slot.is_some() {
                         if on_canvas {
@@ -1682,13 +1848,17 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         }
                     } else {
                         let dot = pos2(rx - 6.0, y + 48.0);
-                        match rotate_turned {
+                        match rotate_turned.or(mirror_field.map(|f| f != Some(MirrorField::Plane))) {
                             Some(true) => beating_dot(ui, &p, dot),
                             Some(false) => steady_dot(&p, dot),
                             None => {}
                         }
                         if row_clicked(ui, n, Rect::from_min_max(pos2(lx, y), pos2(rx, y + 30.0)), dot) {
-                            rotate_row = Some(true);
+                            if mirror_field.is_some() {
+                                mirror_row = Some(MirrorField::Items);
+                            } else {
+                                rotate_row = Some(true);
+                            }
                         }
                     }
                     if chips.is_empty() {
@@ -1714,6 +1884,7 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
                         if ui.interact(off, ui.scope_id().with(("chips-clear", n, k)), Sense::click()).clicked() {
                             match slot {
                                 Some((i, s)) => turned_drop = Some((i, s, *pick)),
+                                None if mirror_field.is_some() => mirror_off = Some(Some(*pick)),
                                 None => rotate_off = Some(Some(*pick)),
                             }
                         }
@@ -1889,7 +2060,10 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         let (hit, rect) = super::popover::pull_down(ui, "step-card-more", at, 170.0, &rows);
         match hit {
             Some(0) => ws.settings.card_on_tool_start = !ws.settings.card_on_tool_start,
-            Some(_) => ws.settings.card_on_history_edit = !ws.settings.card_on_history_edit,
+            Some(_) => {
+                ws.settings.card_on_history_edit = !ws.settings.card_on_history_edit;
+                ws.card.hidden = !ws.settings.card_on_history_edit;
+            }
             None => {}
         }
         if hit.is_some()
@@ -1898,6 +2072,23 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
         {
             ws.card.more = false;
         }
+    }
+    // The ⋯ beside a profile row's Done, while the picking lasts.
+    if let Some((step, _)) = ws.profile_edit
+        && let Some(at) = ws.card.clear_at
+    {
+        let (hit, rect) = super::popover::pull_down(ui, "step-card-clear", at, 90.0, &[("Clear All", None, false)]);
+        if hit.is_some() {
+            drop_profile(ws, step, usize::MAX);
+        }
+        if hit.is_some()
+            || ws.now - ws.popup_opened_at > 0.15
+                && ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| !rect.contains(q)))
+        {
+            ws.card.clear_at = None;
+        }
+    } else {
+        ws.card.clear_at = None;
     }
     if let Some((key, at)) = open_popup {
         ws.card.popup = if ws.card.popup == Some(key) { None } else { Some(key) };
@@ -1969,12 +2160,18 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some((i, slot, k)) = slot_drop {
         if slot.label == "Axis" && rotate_open(ws, i) {
             rotate_step_axis_off(ws);
+        } else if mirror_step_at(ws, i) {
+            mirror_step_drop(ws, i, None);
         } else {
             step_picks::drop_one(ws, i, slot, k);
         }
     }
     if let Some((i, slot, pick)) = turned_drop {
-        rotate_step_drop(ws, i, slot, pick);
+        if mirror_step_at(ws, i) {
+            mirror_step_drop(ws, i, Some(pick));
+        } else {
+            rotate_step_drop(ws, i, slot, pick);
+        }
     }
     if let Some((label, k)) = own_drop {
         drop_own(ws, &source, label, k);
@@ -2052,12 +2249,20 @@ pub(super) fn show(ws: &mut Workspace, ui: &mut Ui) {
     if let Some(turned) = rotate_row {
         rotate_row_click(ws, turned);
     }
+    if let Some(pick) = mirror_off {
+        mirror_drop(ws, pick);
+    }
+    if let Some(field) = mirror_row {
+        mirror_row_click(ws, field);
+    }
     if center_click {
         toggle_center_picking(ws);
     }
     if let Some((i, slot)) = slot_click {
         if rotate_open(ws, i) {
             rotate_edit(ws, if slot.label == "Axis" { TurnField::Axis } else { TurnField::Turned });
+        } else if mirror_step_at(ws, i) {
+            mirror_edit(ws, i, if slot.label == "Mirror Plane" { MirrorField::Plane } else { MirrorField::Items });
         } else if ws.pick_edit.as_ref().is_some_and(|e| e.step == i && e.slot == slot) {
             step_picks::end(ws, true);
         } else if ws.pick_edit.is_none() {
@@ -2147,6 +2352,14 @@ fn beating_dot(ui: &Ui, p: &egui::Painter, at: egui::Pos2) {
     ui.ctx().request_repaint();
 }
 
+/// A ⋯ in its circle: it opens a menu.
+fn more_dots(p: &egui::Painter, at: egui::Pos2) {
+    p.circle_stroke(at, 6.0, Stroke::new(1.2, link_blue()));
+    for dx in [-2.6, 0.0, 2.6] {
+        p.circle_filled(at + vec2(dx, 0.0), 0.9, link_blue());
+    }
+}
+
 /// The dot of a pick row on a running card that clicks are not picking for.
 fn steady_dot(p: &egui::Painter, at: egui::Pos2) {
     p.circle_filled(at, 6.5, Tokens::accent().gamma_multiply(0.3));
@@ -2177,6 +2390,291 @@ fn rotate_drop(ws: &mut Workspace, pick: Option<Pick>) {
     ws.live_step = None;
     ws.predicted = false;
     ws.preview = None;
+}
+
+/// The × on a running Mirror card's chips lets go of that pick, or of the plane (`None`), as its badge does.
+fn mirror_drop(ws: &mut Workspace, pick: Option<Pick>) {
+    let Tool::BodyMirror(t) = &ws.tool else { return };
+    let mut t = t.clone();
+    t.let_go(pick);
+    ws.set_mirror(t);
+}
+
+/// A click on a running Mirror card's row has canvas clicks pick for that one only, or for either again when they
+/// already do.
+fn mirror_row_click(ws: &mut Workspace, field: MirrorField) {
+    if let Tool::BodyMirror(t) = &mut ws.tool {
+        t.field = (t.field != Some(field)).then_some(field);
+    }
+}
+
+/// Whether step `i` mirrors bodies and faces.
+pub(super) fn mirror_step_at(ws: &Workspace, i: usize) -> bool {
+    ws.session.all_steps().get(i).is_some_and(step_picks::mirrors_bodies)
+}
+
+/// Whether nothing may change the project now: the History is being rebuilt or a file imported.
+fn is_busy(ws: &Workspace) -> bool {
+    ws.working.is_some() || ws.importing.is_some()
+}
+
+/// Edit... on a field of an opened Mirror step: the model rolls back to before the step and clicks pick for that field.
+/// The other field being edited ends as its Done does first; on the one being edited, that is all.
+pub(super) fn mirror_edit(ws: &mut Workspace, step: usize, field: MirrorField) {
+    if let Tool::BodyMirror(t) = &ws.tool
+        && t.edit.is_some()
+    {
+        let then = (t.field != Some(field)).then_some(field);
+        mirror_done(ws, then);
+    } else {
+        mirror_open(ws, step, MirrorOpen { field, tool: None, off: None });
+    }
+}
+
+/// Ends the editing of a Mirror step's field, its card staying open: with `apply` the step takes what is picked (it goes
+/// on when that can't be mirrored), else it stays as it was.
+pub(super) fn mirror_edit_end(ws: &mut Workspace, apply: bool) {
+    if apply {
+        mirror_done(ws, None);
+    } else if !is_busy(ws) {
+        mirror_roll_forward(ws);
+    }
+}
+
+/// Every frame: goes on with what waited for the History, and takes the rollback back once the card is closed, another
+/// step's is opened or another tool is up.
+fn mirror_tend(ws: &mut Workspace) {
+    mirror_go_on(ws);
+    if is_busy(ws) || ws.card.mirror_at.is_none() {
+        return;
+    }
+    // An earlier sketch was opened: the rollback is taken back once it's left.
+    if ws.session.active_sketch.is_some() {
+        mirror_put_away(ws);
+        return;
+    }
+    if !mirror_is_open(ws) {
+        mirror_roll_forward(ws);
+    }
+}
+
+/// Whether a field is being edited as it should: its tool up, its step's card open, the model the one from before the
+/// step. Only then may a rollback stay.
+fn mirror_is_open(ws: &mut Workspace) -> bool {
+    mirror_follow(ws).is_some_and(|at| ws.history.open == Some(at.step)) && ws.edits_mirror_step()
+}
+
+/// The rollback for the field being edited, wherever its step is by now. None: the step is gone from there, or the
+/// breakpoint was moved.
+fn mirror_follow(ws: &mut Workspace) -> Option<step_picks::RolledBack> {
+    let mut at = ws.card.mirror_at.take()?;
+    let followed = at.follow(ws);
+    if followed == step_picks::Followed::Released {
+        // The breakpoint stays where it was put.
+        ws.history.open = None;
+        return None;
+    }
+    ws.card.mirror_at = Some(at.clone());
+    (followed == step_picks::Followed::Holds).then_some(at)
+}
+
+/// The tool goes; what it takes to open the field again as it is.
+fn mirror_put_away(ws: &mut Workspace) -> Option<MirrorOpen> {
+    let Tool::BodyMirror(t) = &ws.tool else { return None };
+    t.edit.as_ref()?;
+    let open = t.field.map(|field| MirrorOpen { field, tool: Some(t.clone()), off: None });
+    ws.tool = Tool::Idle;
+    ws.preview = None;
+    open
+}
+
+/// The model as it was before a field's editing. A breakpoint moved meanwhile stays where it was put.
+fn mirror_roll_forward(ws: &mut Workspace) {
+    let open = mirror_put_away(ws);
+    mirror_follow(ws);
+    let Some(at) = ws.card.mirror_at.take() else { return };
+    at.restore(ws);
+    // The picks going is no change of selection to undo.
+    ws.sel_seen = (ws.session.selection.clone(), ws.session.active_sketch, ws.session.revision);
+    if ws.working.is_some() || at.holds(ws) {
+        ws.card.mirror_next = Some(MirrorNext::Restore(at, open));
+    }
+}
+
+fn mirror_open(ws: &mut Workspace, step: usize, open: MirrorOpen) {
+    // What a rollback not taken back still waits for goes first ([`mirror_go_on`]): the steps aren't where they were.
+    if is_busy(ws) || ws.card.mirror_next.is_some() {
+        return;
+    }
+    if let Some(rolling) = step_picks::RollingBack::start(ws, step) {
+        ws.card.mirror_next = Some(MirrorNext::Open(rolling, open));
+        mirror_go_on(ws);
+    }
+}
+
+/// A field's Done, `then` editing the other one. What can't be mirrored stays in the field, and says why.
+fn mirror_done(ws: &mut Workspace, then: Option<MirrorField>) {
+    if is_busy(ws) {
+        return;
+    }
+    let Tool::BodyMirror(t) = &ws.tool else { return };
+    let (Some(was), Some(field)) = (&t.edit, t.field) else { return };
+    let Some((id, params)) = t.request() else {
+        say_once(ws, "Pick at least one".into());
+        return;
+    };
+    let (changes, tool) = (t.changes(was), t.clone());
+    if !changes.is_empty()
+        && let Err(e) = ws.session.preview(id, &params)
+    {
+        let why = e.to_string();
+        if let Tool::BodyMirror(t) = &mut ws.tool {
+            t.refused = Some(why.clone());
+        }
+        say_once(ws, why);
+        return;
+    }
+    let holds = mirror_follow(ws);
+    mirror_roll_forward(ws);
+    let Some(at) = holds else { return };
+    if changes.is_empty() {
+        if let Some(field) = then {
+            mirror_open(ws, at.orig, MirrorOpen { field, tool: None, off: None });
+        }
+        return;
+    }
+    ws.card.mirror_next = Some(MirrorNext::Write { at, changes, refused: MirrorOpen { field, tool: Some(tool), off: None }, then });
+    mirror_go_on(ws);
+}
+
+/// A message, in place of the same one still up.
+fn say_once(ws: &mut Workspace, text: String) {
+    ws.toasts.retain(|t| t.text != text);
+    ws.toast(text);
+}
+
+/// Goes on with a Mirror step's editing as far as the History is rebuilt.
+fn mirror_go_on(ws: &mut Workspace) {
+    while !is_busy(ws)
+        && let Some(next) = ws.card.mirror_next.take()
+    {
+        match next {
+            MirrorNext::Open(rolling, open) => {
+                if let Some(at) = rolling.landed(ws) {
+                    mirror_put(ws, at, open);
+                }
+            }
+            MirrorNext::Write { at, refused, .. } if at.holds(ws) => mirror_not_restored(ws, at, Some(refused)),
+            MirrorNext::Restore(at, open) if at.holds(ws) => mirror_not_restored(ws, at, open),
+            MirrorNext::Restore(..) => {}
+            MirrorNext::Write { at, changes, refused, then } => mirror_write(ws, at.orig, changes, Some(refused), then),
+            MirrorNext::Written(w) => mirror_written(ws, w),
+        }
+    }
+}
+
+/// Taking a rollback back was canceled or failed: the field opens again. Where it can't (its card closed, its step gone
+/// from there, another tool up) the breakpoint stays instead, for the user to move. Either way [`mirror_tend`] finds
+/// nothing to take back, so it isn't tried again by itself.
+fn mirror_not_restored(ws: &mut Workspace, at: step_picks::RolledBack, open: Option<MirrorOpen>) {
+    at.not_restored(ws);
+    if let Some(open) = open {
+        mirror_put(ws, at, open);
+        if mirror_is_open(ws) {
+            return;
+        }
+        if mirror_put_away(ws).is_some() {
+            ws.session.selection.clear();
+        }
+        ws.card.mirror_at = None;
+    }
+    if let Some(h) = ws.session.doc.future.iter().skip(1).find(|h| !h.quiet) {
+        let text = format!("The breakpoint was left before {}; drag it down to see the later steps", h.label);
+        say_once(ws, text);
+    }
+}
+
+/// Puts the tool up for a field of the step the model was rolled back for.
+fn mirror_put(ws: &mut Workspace, at: step_picks::RolledBack, open: MirrorOpen) {
+    let step = at.step;
+    ws.card.mirror_at = Some(at);
+    let all = ws.session.all_steps();
+    // Something else began while it rolled back: the next frame takes it back.
+    let Some(e) = all.get(step).and_then(|h| h.entries.first()).filter(|_| matches!(ws.tool, Tool::Idle)) else { return };
+    let mut t = open.tool.unwrap_or_else(|| BodyMirrorTool::from_step(&ws.session, &e.params, &e.selection));
+    if let Some(pick) = open.off {
+        t.let_go(pick);
+    }
+    t.field = Some(open.field);
+    t.revision = ws.session.content_revision;
+    ws.session.selection = t.selected();
+    ws.preview = None;
+    ws.predicted = false;
+    ws.options_menu = None;
+    ws.tool = Tool::BodyMirror(t);
+}
+
+/// Changes a Mirror step. A change it can't take, or a later step can't do with, leaves everything as it was and opens
+/// `refused`; else `then` opens.
+fn mirror_write(ws: &mut Workspace, step: usize, changes: Map<String, Value>, refused: Option<MirrorOpen>, then: Option<MirrorField>) {
+    if is_busy(ws) || ws.card.mirror_next.is_some() {
+        return;
+    }
+    let failing = ws.session.all_steps().iter().map(|h| h.error.is_some()).collect();
+    let revision = ws.session.revision;
+    let _ = ws.run("edit_step", json!({ "step": step, "params": changes }));
+    ws.card.mirror_next = Some(MirrorNext::Written(MirrorWritten { step, changes, revision, failing, refused, then }));
+    mirror_go_on(ws);
+}
+
+fn mirror_written(ws: &mut Workspace, w: MirrorWritten) {
+    let all = ws.session.all_steps();
+    let params = all.get(w.step).and_then(|h| h.entries.first()).map(|e| &e.params);
+    let is_in = |(k, v): (&String, &Value)| params.is_some_and(|p| p.get(k).unwrap_or(&Value::Null) == v);
+    let mut taken = ws.session.revision != w.revision || w.changes.iter().all(is_in);
+    // A later step that worked until now and doesn't with the change.
+    let broken = all.iter().zip(&w.failing).skip(w.step + 1).find(|(h, failed)| h.error.is_some() && !**failed);
+    if let Some((h, _)) = broken.filter(|_| taken) {
+        ws.session.take_back_last_step();
+        say_once(ws, format!("{} would fail: {}", h.label, h.error.as_deref().unwrap_or_default()));
+        taken = false;
+    }
+    let next = if taken { w.then.map(|field| MirrorOpen { field, tool: None, off: None }) } else { w.refused };
+    if let Some(open) = next {
+        mirror_open(ws, w.step, open);
+    }
+}
+
+/// The × on a chip of a Mirror step's card: the step goes on without that pick. The plane's (`None`), the last one's and
+/// one the step can't do without open the field with it gone.
+fn mirror_step_drop(ws: &mut Workspace, step: usize, pick: Option<Pick>) {
+    if ws.edits_mirror_step() {
+        mirror_drop(ws, pick);
+        return;
+    }
+    let field = if pick.is_some() { MirrorField::Items } else { MirrorField::Plane };
+    let open = MirrorOpen { field, tool: None, off: Some(pick) };
+    let all = ws.session.all_steps();
+    let Some(e) = all.get(step).and_then(|h| h.entries.first()) else { return };
+    let mut left = step_picks::turned(&e.params, &e.selection);
+    left.retain(|p| Some(*p) != pick);
+    if pick.is_none() || left.is_empty() {
+        mirror_open(ws, step, open);
+    } else {
+        mirror_write(ws, step, BodyMirrorTool::pick_params(&left), Some(open), None);
+    }
+}
+
+/// Keep Original on a Mirror step's card: at once, or with its Done while a field is edited.
+fn mirror_step_keep(ws: &mut Workspace, step: usize, keep: bool) {
+    if let Tool::BodyMirror(t) = &ws.tool
+        && t.edit.is_some()
+    {
+        let t = BodyMirrorTool { keep, ..t.clone() };
+        ws.set_mirror(t);
+    } else {
+        mirror_write(ws, step, Map::from_iter([("copy".into(), json!(keep))]), None, None);
+    }
 }
 
 /// Whether step `i` is a Rotate Around Axis one with its tool up on the canvas.
@@ -2269,6 +2767,13 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
     {
         step_picks::end(ws, false);
         apply(ws, Source::Step(orig), key, value);
+        return;
+    }
+    if let Source::Step(i) = source
+        && key == "copy"
+        && mirror_step_at(ws, i)
+    {
+        mirror_step_keep(ws, i, value.as_bool() == Some(true));
         return;
     }
     match source {
@@ -2763,8 +3268,13 @@ fn apply(ws: &mut Workspace, source: Source, key: &'static str, value: Value) {
 /// A failing step's "Fix…": a step built from sketch regions picks them again in the view (the ones still there
 /// stay picked; Done in its card applies), anything else says what to do.
 pub(super) fn fix(ws: &mut Workspace, step: usize) {
-    ws.history.open = Some(step);
-    ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    // Already open: Cancel still goes back to how it was when it opened.
+    if ws.history.open != Some(step) || ws.history.open_depth.is_none_or(|(s, _)| s != step) {
+        ws.history.open = Some(step);
+        ws.history.open_depth = Some((step, ws.session.undo_depth()));
+    }
+    ws.card.hidden = false;
+    ws.card.editing = None;
     ws.profile_edit = None;
     let all = ws.session.all_steps();
     let sketch = all.get(step).and_then(|h| h.entries.first()).and_then(|e| e.params.get("sketch")).and_then(Value::as_u64);
@@ -2976,13 +3486,21 @@ fn step_tool(ws: &mut Workspace) {
     {
         t.thickness = th;
     }
+    // An opened Extrude whose first profile is another one now, or that has none, is put up again from the step.
+    if ws.working.is_none()
+        && let Tool::Extrude(ExtrudeTool { step: Some((i, _)), target: Target::Region { region, .. }, .. }) = ws.tool
+        && (ws.session.all_steps().get(i).is_some_and(|h| h.error.is_some())
+            || step_profiles(ws, i).is_some_and(|(_, regions)| regions.first() != Some(&region)))
+    {
+        ws.tool = Tool::Idle;
+        ws.card.step_tool_for = None;
+    }
     let Some(i) = ws.history.open else {
         ws.card.step_tool_for = None;
         return;
     };
     let busy = !matches!(ws.tool, Tool::Idle)
         || ws.edge_edit.is_some()
-        || ws.profile_edit.is_some()
         || ws.cut_edit.is_some()
         || ws.pick_edit.is_some()
         || ws.drawings.is_some()
@@ -3595,43 +4113,91 @@ fn drop_own(ws: &mut Workspace, source: &Source, label: &str, k: usize) {
             edges.remove(k);
             let _ = ws.run("edit_step", json!({ "step": i, "params": { "body": body, "edges": edges } }));
         }
-        (Source::Step(i), "Profile") => {
-            let all = ws.session.all_steps();
-            let Some(e) = all.get(*i).and_then(|h| h.entries.first()) else { return };
-            let Some(sketch) = e.params.get("sketch").cloned() else { return };
-            let mut regions: Vec<Value> = match e.params.get("regions").and_then(Value::as_array) {
-                Some(l) => l.clone(),
-                None => e.params.get("region").cloned().into_iter().collect(),
-            };
-            if regions.len() < 2 || k >= regions.len() {
-                return;
-            }
-            regions.remove(k);
-            let _ = ws.run("edit_step", json!({ "step": i, "params": { "sketch": sketch, "region": regions[0], "regions": regions } }));
-        }
+        (Source::Step(i), "Profile") => drop_profile(ws, *i, k),
         _ => {}
     }
 }
 
-fn profile_edit(ws: &mut Workspace, step: usize) {
-    if let Some((s, sketch, regions)) = ws.profile_edit.take() {
-        if s == step && !regions.is_empty() {
-            let _ =
-                ws.run("edit_step", json!({ "step": step, "params": { "sketch": sketch.0, "region": regions[0], "regions": regions } }));
+/// The sketch a step's profile is in and the regions picked from it. None when the profile is a face.
+pub(super) fn step_profiles(ws: &Workspace, step: usize) -> Option<(shapecraft_doc::ItemId, Vec<u32>)> {
+    let all = ws.session.all_steps();
+    let params = &all.get(step)?.entries.first()?.params;
+    let sketch = params.get("sketch").and_then(Value::as_u64).map(shapecraft_doc::ItemId)?;
+    let region = |v: &Value| v.as_u64().and_then(|r| u32::try_from(r).ok());
+    let regions = match params.get("regions").and_then(Value::as_array) {
+        Some(list) => list.iter().filter_map(region).collect(),
+        None => vec![params.get("region").and_then(region).unwrap_or(0)],
+    };
+    Some((sketch, regions))
+}
+
+/// Why a step left without a profile makes nothing, for the red bar on its card.
+fn step_error(ws: &Workspace, step: usize) -> Option<String> {
+    let all = ws.session.all_steps();
+    let h = all.get(step)?;
+    h.error.clone().filter(|_| history::profile_count(h) == Some(0))
+}
+
+/// A Revolve goes about its axis with one profile; an Extrude takes any number.
+fn takes_one_profile(ws: &Workspace, step: usize) -> bool {
+    ws.session.all_steps().get(step).is_some_and(|h| h.kind == "revolve")
+}
+
+/// Rebuilds the step on these regions of its sketch. An Extrude left with none stays, marked as failing.
+pub(super) fn set_profiles(ws: &mut Workspace, step: usize, regions: &[u32]) {
+    let params = if takes_one_profile(ws, step) {
+        let Some(region) = regions.first() else { return };
+        json!({ "region": region, "regions": null })
+    } else {
+        json!({ "region": regions.first(), "regions": regions })
+    };
+    let _ = ws.run("edit_step", json!({ "step": step, "params": params }));
+    ws.preview = None;
+}
+
+/// A click on a region while a step's profiles are picked: it joins them or is let go of (a Revolve's takes the
+/// place of the one it had).
+pub(super) fn toggle_profile(ws: &mut Workspace, region: u32) {
+    let Some((step, _)) = ws.profile_edit else { return };
+    let Some((_, mut regions)) = step_profiles(ws, step) else { return };
+    if takes_one_profile(ws, step) {
+        regions = vec![region];
+    } else if let Some(k) = regions.iter().position(|r| *r == region) {
+        regions.remove(k);
+    } else {
+        regions.push(region);
+    }
+    set_profiles(ws, step, &regions);
+}
+
+/// The × on a profile's chip (`usize::MAX`: on the one chip for all of them). While they're picked it lets go of what
+/// it counts. Otherwise one of several goes, and the × on all there is starts the picking.
+fn drop_profile(ws: &mut Workspace, step: usize, which: usize) {
+    let editing = ws.profile_edit.is_some_and(|(s, _)| s == step);
+    let one = takes_one_profile(ws, step);
+    match step_profiles(ws, step) {
+        Some((_, mut regions)) if !one && (editing || (regions.len() > 1 && which != usize::MAX)) => {
+            if which == usize::MAX {
+                regions.clear();
+            } else if which < regions.len() {
+                regions.remove(which);
+            }
+            set_profiles(ws, step, &regions);
         }
+        _ if !editing => profile_edit(ws, step),
+        _ => {}
+    }
+}
+
+/// Profile ▸ Edit... and its Done: clicks in the view pick the step's profiles, each applied at once.
+fn profile_edit(ws: &mut Workspace, step: usize) {
+    if ws.profile_edit.take().is_some() {
         return;
     }
-    let all = ws.session.all_steps();
-    let Some(e) = all.get(step).and_then(|h| h.entries.first()) else { return };
-    let Some(sketch) = e.params.get("sketch").and_then(Value::as_u64).map(shapecraft_doc::ItemId) else {
-        ws.toast("This step's profile is a face: pick it again by extruding the face");
-        return;
-    };
-    let regions: Vec<u32> = match e.params.get("regions").and_then(Value::as_array) {
-        Some(list) => list.iter().filter_map(|v| v.as_u64().map(|r| r as u32)).collect(),
-        None => vec![e.params.get("region").and_then(Value::as_u64).unwrap_or(0) as u32],
-    };
-    ws.profile_edit = Some((step, sketch, regions));
+    match step_profiles(ws, step) {
+        Some((sketch, _)) => ws.profile_edit = Some((step, sketch)),
+        None => ws.toast("This step's profile is a face: pick it again by extruding the face"),
+    }
 }
 
 #[cfg(test)]
@@ -3640,6 +4206,250 @@ mod cut_tests {
     use super::*;
     use shapecraft_doc::ItemId;
     use std::sync::Arc;
+
+    /// A failed step's "Fix…" ends with Done in its card, so the card shows whatever Preferences say.
+    #[test]
+    fn fix_shows_the_card_whatever_preferences_say() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.settings.card_on_history_edit = false;
+        ws.open_history_step(step);
+        assert!(!step_card_shown(&ws));
+        fix(&mut ws, step);
+        assert!(ws.profile_edit.is_some() && step_card_shown(&ws));
+    }
+
+    #[test]
+    fn a_card_brought_back_has_no_menu_open() {
+        let (mut ws, step) = opened_with_draft(Arc::new(shapecraft_kernel_occt::OcctKernel::new()));
+        ws.open_history_step(step);
+        (ws.card.more, ws.card.popup) = (true, Some("result"));
+        ws.card.toggle_hidden();
+        assert!(!step_card_shown(&ws));
+        ws.card.toggle_hidden();
+        assert!(step_card_shown(&ws) && !ws.card.more && ws.card.popup.is_none());
+    }
+
+    /// Two 10 mm squares side by side in one sketch.
+    fn two_squares() -> (shapecraft_engine::Session, u64) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Profiles");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 10]})).unwrap();
+        s.execute("rectangle", &json!({"corner": [20, 0], "opposite": [30, 10]})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        (s, sketch)
+    }
+
+    /// The first of two squares pulled up, its Extrude step open from History with its handles up.
+    fn two_profiles() -> (Workspace, usize) {
+        let (mut s, sketch) = two_squares();
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": 10, "result": "new"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        assert!(has_handles(&ws, step));
+        (ws, step)
+    }
+
+    fn picked(ws: &Workspace, step: usize) -> Vec<u32> {
+        step_profiles(ws, step).unwrap().1
+    }
+
+    fn failed(ws: &Workspace, step: usize) -> bool {
+        ws.session.all_steps()[step].error.is_some()
+    }
+
+    fn has_handles(ws: &Workspace, step: usize) -> bool {
+        ws.tool.opened_step().is_some_and(|(i, _)| i == step)
+    }
+
+    #[test]
+    fn a_profiles_cross_while_editing_removes_it_at_once() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [1]);
+        drop_profile(&mut ws, step, 0);
+        assert!(picked(&ws, step).is_empty() && failed(&ws, step) && ws.session.doc.bodies.is_empty());
+        assert!(ws.profile_edit.is_some(), "still picking");
+        step_tool(&mut ws);
+        assert!(matches!(ws.tool, Tool::Idle), "no handles without a profile");
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        assert!(!failed(&ws, step) && has_handles(&ws, step));
+    }
+
+    #[test]
+    fn an_emptied_extrudes_card_says_why() {
+        let (mut ws, step) = two_profiles();
+        assert_eq!(step_error(&ws, step), None);
+        set_profiles(&mut ws, step, &[]);
+        assert!(step_error(&ws, step).unwrap().contains("Pick at least one sketch profile"));
+    }
+
+    #[test]
+    fn done_with_no_profile_keeps_the_step_empty() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        profile_edit(&mut ws, step);
+        assert!(ws.profile_edit.is_none());
+        assert!(picked(&ws, step).is_empty() && failed(&ws, step));
+    }
+
+    #[test]
+    fn the_only_profiles_cross_outside_edit_starts_editing() {
+        let (mut ws, step) = two_profiles();
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(ws.profile_edit.is_some());
+    }
+
+    #[test]
+    fn one_of_two_profiles_goes_by_its_cross_outside_edit() {
+        let (mut ws, step) = two_profiles();
+        set_profiles(&mut ws, step, &[0, 1]);
+        drop_profile(&mut ws, step, 0);
+        assert_eq!(picked(&ws, step), [1]);
+        assert!(ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn a_shared_pills_cross_clears_only_while_editing() {
+        let (mut ws, step) = two_profiles();
+        set_profiles(&mut ws, step, &[0, 1]);
+        drop_profile(&mut ws, step, usize::MAX);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        assert!(ws.profile_edit.is_some());
+        drop_profile(&mut ws, step, usize::MAX);
+        assert!(picked(&ws, step).is_empty());
+    }
+
+    #[test]
+    fn escape_with_no_profile_puts_the_step_back() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(!failed(&ws, step) && ws.history.open.is_none() && ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn escape_while_editing_cancels_the_step() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+        assert!(ws.history.open.is_none() && ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn undo_while_editing_brings_back_profile_and_handles() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        assert!(matches!(&ws.tool, Tool::Extrude(t) if matches!(t.target, Target::Region { region: 1, .. })), "{:?}", ws.tool);
+        ws.run("undo", json!({})).unwrap();
+        step_tool(&mut ws);
+        assert_eq!(picked(&ws, step), [0, 1]);
+        assert!(matches!(&ws.tool, Tool::Extrude(t) if matches!(t.target, Target::Region { region: 0, .. })), "{:?}", ws.tool);
+    }
+
+    /// One frame of the whole window, so what ends with a card has ended.
+    fn frame(ws: &mut Workspace) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = egui::Context::default().run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn return_while_editing_ends_the_picking_and_changes_nothing() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        step_tool(&mut ws);
+        let (depth, params) = (ws.session.undo_depth(), ws.session.all_steps()[step].entries[0].params.clone());
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.undo_depth(), depth, "no edit of its own");
+        assert_eq!(ws.session.all_steps()[step].entries[0].params, params);
+        assert!(ws.profile_edit.is_none(), "picking is done");
+        assert_eq!(ws.history.open, Some(step), "the card stays, as with the row's Done");
+    }
+
+    #[test]
+    fn return_while_editing_keeps_a_variable_distance() {
+        let (mut s, sketch) = two_squares();
+        s.execute("set_variable", &json!({"name": "h", "value": 10})).unwrap();
+        s.execute("extrude", &json!({"sketch": sketch, "region": 0, "distance": "h", "result": "new"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        step_tool(&mut ws);
+        profile_edit(&mut ws, step);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(ws.session.all_steps()[step].entries[0].params["distance"], json!("h"));
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn return_with_no_profile_left_ends_the_picking_without_search() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        ws.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ws.profile_edit.is_none() && ws.search.is_none());
+    }
+
+    #[test]
+    fn undoing_the_step_itself_ends_the_picking() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_some());
+        ws.run("undo", json!({})).unwrap();
+        assert!(ws.session.all_steps().get(step).is_none());
+        frame(&mut ws);
+        assert!(ws.profile_edit.is_none());
+    }
+
+    #[test]
+    fn escape_after_fix_on_the_open_step_puts_it_back() {
+        let (mut ws, step) = two_profiles();
+        profile_edit(&mut ws, step);
+        drop_profile(&mut ws, step, 0);
+        step_tool(&mut ws);
+        fix(&mut ws, step);
+        ws.escape();
+        assert_eq!(picked(&ws, step), [0]);
+    }
+
+    #[test]
+    fn a_revolve_steps_profile_is_replaced_not_removed() {
+        let (mut s, sketch) = two_squares();
+        s.execute("revolve", &json!({"sketch": sketch, "region": 0, "axis": "v"})).unwrap();
+        s.active_sketch = None;
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.open_history_step(step);
+        profile_edit(&mut ws, step);
+        toggle_profile(&mut ws, 1);
+        drop_profile(&mut ws, step, 0);
+        let p = ws.session.all_steps()[step].entries[0].params.clone();
+        assert!(p["region"] == json!(1) && p.get("regions").is_none(), "{p}");
+        assert!(!failed(&ws, step) && ws.profile_edit.is_some());
+    }
 
     /// #89: a fillet's Edge ▸ Edit... rolls the model back to before the fillet with its edge picked; another edge
     /// added and Done rebuild the fillet on both, as one step that a single undo takes back. Escape changes nothing.
@@ -5043,6 +5853,1427 @@ mod cut_tests {
         rotate_row_click(&mut ws, true);
         rotate_row_click(&mut ws, false);
         assert!(!rotating(&mut ws).picking_turned);
+    }
+
+    /// Two blocks 10 high on XY with Mirror started on the first one whole and two faces of the second; its card open.
+    fn mirror_scene() -> Workspace {
+        use shapecraft_doc::Pick;
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror card");
+        for x in [10.0, 30.0] {
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("rectangle", &json!({"corner": [x, 0.0], "opposite": [x + 10.0, 10.0]})).unwrap();
+            s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 10, "result": "new"})).unwrap();
+            s.active_sketch = None;
+        }
+        let (whole, body) = (s.doc.bodies[0].id, s.doc.bodies[1].id);
+        s.selection = vec![Pick::Body { body: whole }, Pick::Face { body, face: 0 }, Pick::Face { body, face: 1 }];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        ws.options_menu = Some(egui::pos2(0.0, 0.0));
+        ws
+    }
+
+    fn mirroring(ws: &mut Workspace) -> &mut BodyMirrorTool {
+        match &mut ws.tool {
+            Tool::BodyMirror(t) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn across(plane: MirrorPlane) -> Option<(MirrorPlane, glam::DVec3)> {
+        Some((plane, glam::DVec3::ZERO))
+    }
+
+    /// Mirror with only the first block picked, across YZ.
+    fn block_mirrored() -> Workspace {
+        let mut ws = mirror_scene();
+        let t = mirroring(&mut ws);
+        t.picks.truncate(1);
+        t.plane = across(MirrorPlane::World(0));
+        ws.session.selection.truncate(1);
+        ws
+    }
+
+    /// One frame, `after` seconds after the last, with these events; what it drew.
+    fn drawn(ctx: &egui::Context, ws: &mut Workspace, after: f64, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0)));
+        let input = egui::RawInput { screen_rect, time: Some(ws.now + after), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ws.ui(ui, None));
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    /// The texts in these shapes, each with its middle.
+    fn texts(shapes: &[egui::Shape]) -> Vec<(&str, egui::Pos2)> {
+        shapes
+            .iter()
+            .filter_map(|s| if let egui::Shape::Text(t) = s { Some((t.galley.text(), t.visual_bounding_rect().center())) } else { None })
+            .collect()
+    }
+
+    fn click_spot(ws: &mut Workspace, at: egui::Pos2) {
+        let ctx = egui::Context::default();
+        drawn(&ctx, ws, 0.0, vec![]);
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            drawn(&ctx, ws, 0.01, vec![event]);
+        }
+    }
+
+    /// Clicks the `nth` of these texts on screen.
+    fn click_text(ws: &mut Workspace, text: &str, nth: usize) {
+        let ctx = egui::Context::default();
+        drawn(&ctx, ws, 0.0, vec![]);
+        let shapes = drawn(&ctx, ws, 0.0, vec![]);
+        click_spot(ws, texts(&shapes).into_iter().filter(|(t, _)| *t == text).nth(nth).expect(text).1);
+    }
+
+    #[test]
+    fn the_mirror_card_lists_each_pick_the_plane_and_keep_original() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let (title, rows) = options_card(&ws).expect("a card");
+        assert_eq!((title, rows.len()), ("Mirror", 3));
+        let Row::Chips("To Mirror", picks) = &rows[0] else { panic!("not To Mirror") };
+        assert_eq!(picks.iter().map(step_picks::turned_kind).collect::<Vec<_>>(), [0, 0, 2], "two faces and a body");
+        assert!(matches!(rows[1], Row::Picks("Mirror Plane", "plane", 1)));
+        assert!(matches!(rows[2], Row::Switch("Keep Original", "option", true)));
+    }
+
+    #[test]
+    fn the_mirror_cards_plane_chip_says_what_was_picked() {
+        let mut ws = mirror_scene();
+        let id = ItemId(1);
+        let line = MirrorPlane::Line { sketch: id, entity: 0, origin: glam::DVec3::ZERO, normal: glam::DVec3::X };
+        let face = MirrorPlane::Face { body: id, face: 0 };
+        for (plane, noun) in [(MirrorPlane::World(2), "plane"), (MirrorPlane::Plane(id), "plane"), (face, "face"), (line, "line")] {
+            mirroring(&mut ws).plane = across(plane);
+            let (_, rows) = options_card(&ws).unwrap();
+            assert!(matches!(rows[1], Row::Picks("Mirror Plane", n, 1) if n == noun), "{plane:?}");
+        }
+    }
+
+    #[test]
+    fn the_mirror_card_opens_with_nothing_picked() {
+        let mut ws = mirror_scene();
+        ws.tool = Tool::Idle;
+        ws.session.selection.clear();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert!(has_options_card(&ws));
+        let ctx = egui::Context::default();
+        for card in [None, Some(egui::pos2(0.0, 0.0))] {
+            ws.options_menu = card;
+            drawn(&ctx, &mut ws, 0.0, vec![]);
+            assert_eq!(ws.seen_column.iter().filter(|l| *l == "Mirror").count(), 1, "its button, with the options icon");
+        }
+        let shapes = drawn(&ctx, &mut ws, 0.0, vec![]);
+        for hint in ["Select bodies or faces...", "Select a face or a plane..."] {
+            assert!(texts(&shapes).iter().any(|(t, _)| *t == hint), "{hint}");
+        }
+        assert_eq!(nothing_picked("To Mirror"), "Select bodies or faces...");
+        assert_eq!(nothing_picked("Mirror Plane"), "Select a face or a plane...");
+    }
+
+    #[test]
+    fn a_chip_closed_on_the_mirror_card_lets_go_of_that_pick() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let picks = mirroring(&mut ws).selection();
+        // The chips' order: the two faces, the body, then the plane.
+        click_text(&mut ws, "×", 1);
+        assert_eq!(mirroring(&mut ws).selection(), [picks[0], picks[1]]);
+        assert_eq!(ws.session.selection, [picks[0], picks[1]]);
+        assert!(mirroring(&mut ws).plane.is_some());
+        click_text(&mut ws, "×", 2);
+        assert!(mirroring(&mut ws).plane.is_none());
+        assert_eq!(mirroring(&mut ws).selection(), [picks[0], picks[1]]);
+    }
+
+    #[test]
+    fn a_row_of_the_mirror_card_chooses_what_clicks_pick() {
+        let mut ws = mirror_scene();
+        for (row, want) in [
+            ("To Mirror", Some(MirrorField::Items)),
+            ("To Mirror", None),
+            ("Mirror Plane", Some(MirrorField::Plane)),
+            ("To Mirror", Some(MirrorField::Items)),
+            ("Mirror Plane", Some(MirrorField::Plane)),
+            ("Mirror Plane", None),
+        ] {
+            click_text(&mut ws, row, 0);
+            assert_eq!(mirroring(&mut ws).field, want, "{row}");
+        }
+    }
+
+    /// The dot of the row that isn't chosen is steady; any other beats.
+    #[test]
+    fn the_mirror_cards_dots_beat_for_what_clicks_pick() {
+        let mut ws = mirror_scene();
+        let ctx = egui::Context::default();
+        drawn(&ctx, &mut ws, 1.0, vec![]);
+        for (field, steady) in
+            [(None, None), (Some(MirrorField::Items), Some("Mirror Plane")), (Some(MirrorField::Plane), Some("To Mirror"))]
+        {
+            mirroring(&mut ws).field = field;
+            let shapes = drawn(&ctx, &mut ws, 0.07, vec![]);
+            let still: Vec<f32> = shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Circle(c) = s { Some(c) } else { None })
+                .filter(|c| c.radius == 6.5)
+                .map(|c| c.center.y)
+                .collect();
+            let rows: Vec<f32> = steady.iter().map(|row| texts(&shapes).iter().find(|(t, _)| t == row).unwrap().1.y + 30.0).collect();
+            assert_eq!(still.len(), rows.len(), "{field:?}");
+            assert!(still.iter().zip(&rows).all(|(a, b)| (a - b).abs() < 3.0), "{field:?}: {still:?}, not {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_row_of_the_mirror_card_lasts_until_the_tool_ends() {
+        let mut ws = block_mirrored();
+        // The squares clear of the toolbar.
+        ws.camera.target = glam::DVec3::ZERO;
+        click_text(&mut ws, "Mirror Plane", 0);
+        for i in [1, 2] {
+            let square = ws.mirror_tile_spot(i).unwrap();
+            click_spot(&mut ws, square);
+            let t = mirroring(&mut ws);
+            assert_eq!((t.field, t.plane.map(|p| p.0)), (Some(MirrorField::Plane), Some(MirrorPlane::World(i))));
+        }
+        drawn(&egui::Context::default(), &mut ws, 0.1, vec![]);
+        ws.press_done();
+        assert!(matches!(ws.tool, Tool::Idle), "{:?}", ws.tool);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert_eq!(mirroring(&mut ws).field, None);
+    }
+
+    #[test]
+    fn keep_original_changes_the_preview() {
+        let mut ws = block_mirrored();
+        drawn(&egui::Context::default(), &mut ws, 0.0, vec![]);
+        let body = ws.session.doc.bodies[0].id;
+        let left = |d: &shapecraft_doc::Document| d.body(body).unwrap().mesh.positions.iter().all(|p| p[0] < -9.9);
+        assert_eq!(ws.shown_doc().bodies.len(), 3);
+        apply(&mut ws, Source::Options, "option", json!(false));
+        assert_eq!(mirroring(&mut ws).request().unwrap().1["copy"], json!(false));
+        let (_, rows) = options_card(&ws).unwrap();
+        assert!(matches!(rows[2], Row::Switch("Keep Original", "option", false)));
+        drawn(&egui::Context::default(), &mut ws, 0.0, vec![]);
+        assert!(left(&ws.shown_doc()), "it shows moved");
+        assert!(!left(&ws.session.doc));
+    }
+
+    #[test]
+    fn the_mirror_cards_red_bar_goes_with_the_refusal() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        let ctx = egui::Context::default();
+        let bar = |ws: &mut Workspace| {
+            for after in [0.0, 0.31] {
+                drawn(&ctx, ws, after, vec![]);
+            }
+            let shapes = drawn(&ctx, ws, 0.0, vec![]);
+            shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == theme::c(0x6b2c30)))
+        };
+        assert!(bar(&mut ws), "two walls on their own");
+        assert!(bar(&mut ws), "it stays");
+        for face in mirroring(&mut ws).selection().split_off(1) {
+            assert!(bar(&mut ws));
+            mirror_drop(&mut ws, Some(face));
+        }
+        assert!(!bar(&mut ws), "the block can be mirrored");
+        assert!(ws.has_live_preview());
+    }
+
+    /// The face of `body` that lies wholly between these x.
+    fn face_between(s: &shapecraft_engine::Session, body: ItemId, lo: f64, hi: f64) -> Vec<u32> {
+        let shape = &s.doc.body(body).unwrap().shape;
+        let inside = |f: &u32| {
+            let bb = s.kernel.bounds(&s.kernel.face(shape, *f).unwrap()).unwrap();
+            bb.min.x > lo && bb.max.x < hi
+        };
+        (0..s.kernel.face_count(shape).unwrap()).filter(inside).collect()
+    }
+
+    /// A plate over x -20 to 20 with this cut into it or joined onto it at x 12, and a block over x 40 to 50.
+    fn plate_and_block(feature: Value) -> (shapecraft_engine::Session, ItemId, ItemId, Vec<u32>) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror step");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 10, 0], "length": 40, "width": 20, "height": 10})).unwrap();
+        let plate = s.doc.bodies[0].id;
+        let mut feature = feature;
+        feature["from"] = json!([plate.0]);
+        s.execute("primitive", &feature).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [45, 10, 0], "length": 10, "width": 10, "height": 10, "result": "new"}))
+            .unwrap();
+        assert_eq!(s.doc.bodies.len(), 2);
+        let faces = face_between(&s, plate, 8.0, 16.0);
+        let block = s.doc.bodies.iter().find(|b| b.id != plate).unwrap().id;
+        s.selection.clear();
+        (s, plate, block, faces)
+    }
+
+    /// What `mirror` was asked last, as a step with its card open.
+    fn opened_mirror(mut s: shapecraft_engine::Session, params: Value) -> (Workspace, usize) {
+        s.execute("mirror", &params).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.camera.target = glam::DVec3::ZERO;
+        ws.open_history_step(step);
+        frames(&mut ws);
+        (ws, step)
+    }
+
+    fn hole() -> Value {
+        json!({"kind": "cylinder", "at": [12, 10, 0], "diameter": 6, "height": 10, "result": "subtract"})
+    }
+
+    /// The block and the plate's hole mirrored across YZ, the step's card open.
+    fn mirror_step(copy: bool) -> (Workspace, usize, Pick, Pick) {
+        let (s, plate, block, wall) = plate_and_block(hole());
+        assert_eq!(wall.len(), 1, "the hole's wall");
+        let params = json!({"items": [block.0], "faces": [{"body": plate.0, "faces": wall}], "plane": {"world": "yz"}, "copy": copy});
+        let (ws, step) = opened_mirror(s, params);
+        (ws, step, Pick::Body { body: block }, Pick::Face { body: plate, face: wall[0] })
+    }
+
+    /// The block mirrored across a plane given as a point and a normal.
+    fn old_mirror_step() -> (Workspace, usize) {
+        let (s, _, block, _) = plate_and_block(hole());
+        opened_mirror(s, json!({"items": [block.0], "origin": [5, 0, 0], "normal": [1, 0, 0]}))
+    }
+
+    fn frames(ws: &mut Workspace) {
+        let ctx = egui::Context::default();
+        for after in [0.0, 0.31, 0.0] {
+            drawn(&ctx, ws, after, vec![]);
+        }
+    }
+
+    /// Edit... or Done on To Mirror's row, or on Mirror Plane's.
+    fn click_row_link(ws: &mut Workspace, field: MirrorField) {
+        let ctx = egui::Context::default();
+        drawn(&ctx, ws, 0.0, vec![]);
+        let shapes = drawn(&ctx, ws, 0.0, vec![]);
+        let label = if field == MirrorField::Items { "To Mirror" } else { "Mirror Plane" };
+        let all = texts(&shapes);
+        let row = all.iter().find(|(t, _)| *t == label).expect(label).1;
+        let same_row = |at: &egui::Pos2| (at.y - row.y).abs() < 4.0 && at.x > row.x;
+        let link = all.iter().find(|(t, at)| ["Edit...", "Select...", "Done"].contains(t) && same_row(at)).expect("its link").1;
+        click_spot(ws, link);
+    }
+
+    /// Canvas with nothing on it in the scenes of [`plate_and_block`].
+    const EMPTY: egui::Pos2 = pos2(560.0, 160.0);
+
+    fn is_editing(ws: &Workspace) -> bool {
+        matches!(ws.tool, Tool::BodyMirror(_))
+    }
+
+    /// Everything an edit that changes nothing leaves as it was: the steps, the bodies, what Undo can take back, the
+    /// step whose card is open.
+    fn as_it_is(ws: &Workspace) -> (String, Vec<ItemId>, usize, Option<usize>) {
+        let steps: Vec<_> = ws.session.all_steps().into_iter().map(|h| (h.label, h.kind, h.error, h.entries)).collect();
+        (format!("{steps:?}"), ws.session.doc.bodies.iter().map(|b| b.id).collect(), ws.session.undo_depth(), ws.history.open)
+    }
+
+    #[test]
+    fn a_mirror_steps_card_has_the_running_cards_rows() {
+        let (ws, step, block, wall) = mirror_step(true);
+        let (title, rows, _) = step_rows(&ws, step).unwrap();
+        assert_eq!((title.as_str(), rows.len()), ("Mirror 01", 3));
+        assert!(matches!(&rows[0], Row::Chips("To Mirror", picks) if *picks == [wall, block]));
+        assert!(matches!(rows[1], Row::Picks("Mirror Plane", "plane", 1)));
+        assert!(matches!(rows[2], Row::Switch("Keep Original", "copy", true)));
+        assert!(matches!(ws.tool, Tool::Idle));
+    }
+
+    #[test]
+    fn an_opened_mirror_step_has_cancel_and_done() {
+        let (mut ws, step, block, _) = mirror_step(true);
+        assert_eq!(ws.seen_bottom, ["Cancel", "Done"]);
+        mirror_step_drop(&mut ws, step, Some(block));
+        click_text(&mut ws, "Done", 0);
+        assert_eq!(ws.history.open, None);
+        assert_eq!(step_params(&ws, step)["items"], json!([]), "Done keeps the changes");
+    }
+
+    #[test]
+    fn an_old_mirror_step_opens_and_stays_as_it_is() {
+        let (mut ws, step) = old_mirror_step();
+        let (_, rows, _) = step_rows(&ws, step).unwrap();
+        assert!(matches!(rows[1], Row::Picks("Mirror Plane", "plane", 1)));
+        let before = as_it_is(&ws);
+        for field in [MirrorField::Items, MirrorField::Plane] {
+            click_row_link(&mut ws, field);
+            assert!(is_editing(&ws), "{field:?}");
+            click_row_link(&mut ws, field);
+            assert!(matches!(ws.tool, Tool::Idle), "{field:?}");
+            assert_eq!(as_it_is(&ws), before, "{field:?}");
+        }
+    }
+
+    /// A step that mirrored what was selected, with nothing named in it.
+    #[test]
+    fn a_mirror_step_of_the_selection_opens_with_its_bodies() {
+        let (mut s, _, block, _) = plate_and_block(hole());
+        s.selection = vec![Pick::Body { body: block }];
+        let (mut ws, step) = opened_mirror(s, json!({"origin": [0, 0, 0], "normal": [1, 0, 0]}));
+        assert!(matches!(&step_rows(&ws, step).unwrap().1[0], Row::Chips("To Mirror", p) if *p == [Pick::Body { body: block }]));
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(mirroring(&mut ws).selection(), [Pick::Body { body: block }]);
+        let plate = ws.session.doc.bodies.iter().find(|b| b.id != block).unwrap().id;
+        ws.session.selection = vec![Pick::Body { body: plate }];
+        ws.mirror_selected_bodies();
+        click_row_link(&mut ws, MirrorField::Items);
+        let p = step_params(&ws, step);
+        assert_eq!((&p["items"], &p["origin"]), (&json!([block.0, plate.0]), &json!([0, 0, 0])));
+        assert_eq!(ws.session.doc.bodies.len(), 4);
+    }
+
+    #[test]
+    fn editing_to_mirror_rolls_the_model_back() {
+        let (mut ws, step, block, wall) = mirror_step(true);
+        let hovered = |ws: &mut Workspace| {
+            ws.history.hovered = ws.history.open.map(|i| (i, ws.now));
+            ws.shown_step()
+        };
+        assert_eq!(hovered(&mut ws), Some(step), "its look shows");
+        click_row_link(&mut ws, MirrorField::Items);
+        frames(&mut ws);
+        assert_eq!((ws.session.doc.bodies.len(), ws.shown_doc().bodies.len()), (2, 3));
+        assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Items));
+        let badges: Vec<_> = ws.mirror_badges().into_iter().map(|b| b.0).collect();
+        assert_eq!(badges, [Some(block), Some(wall)]);
+        assert_eq!(hovered(&mut ws), None, "nor from its row under the pointer");
+        assert!(ws.mirror_tile_spot(0).is_none(), "no squares");
+        assert_eq!(mirroring(&mut ws).plane.map(|p| p.0), Some(MirrorPlane::World(0)));
+    }
+
+    #[test]
+    fn editing_the_plane_shows_its_badge_and_the_squares() {
+        for copy in [true, false] {
+            let (mut ws, _, block, _) = mirror_step(copy);
+            click_row_link(&mut ws, MirrorField::Plane);
+            frames(&mut ws);
+            assert!(ws.has_live_preview());
+            assert_eq!(ws.mirror_badges().into_iter().map(|b| b.0).collect::<Vec<_>>(), [None]);
+            assert_eq!(ws.mirror_shows_picked(), Some(vec![]));
+            assert!(ws.session.selection.is_empty(), "nothing lit in Items");
+            assert!(ws.mirror_tile_spot(2).is_some());
+            let grey = shapecraft_render::SceneColors::default().body;
+            let ghosts: Vec<_> = ws.boolean_ghosts().into_iter().map(|g| g.1).collect();
+            assert_eq!(ghosts, if copy { vec![] } else { vec![grey] }, "what moves away is see-through grey");
+            // A body clicked in Items is no plane.
+            ws.session.selection = vec![block];
+            ws.mirror_selected_bodies();
+            assert!(ws.session.selection.is_empty());
+        }
+    }
+
+    /// Takes the block out of the field being edited.
+    fn without_the_block(ws: &mut Workspace, block: Pick) {
+        mirror_drop(ws, Some(block));
+        frames(ws);
+        assert!(is_editing(ws));
+    }
+
+    #[test]
+    fn the_fields_done_writes_the_step() {
+        let ways: [(&str, fn(&mut Workspace)); 4] = [
+            ("row", |ws| click_row_link(ws, MirrorField::Items)),
+            ("bottom", |ws| ws.press_done()),
+            ("Enter", |ws| ws.key(egui::Key::Enter, egui::Modifiers::NONE)),
+            ("empty click", |ws| click_spot(ws, EMPTY)),
+        ];
+        for (way, done) in ways {
+            let (mut ws, step, block, _) = mirror_step(true);
+            let (depth, was) = (ws.session.undo_depth(), step_params(&ws, step));
+            click_row_link(&mut ws, MirrorField::Items);
+            without_the_block(&mut ws, block);
+            done(&mut ws);
+            let now = step_params(&ws, step);
+            assert_eq!((&now["items"], &now["faces"]), (&json!([]), &was["faces"]), "{way}");
+            assert_eq!(ws.session.doc.bodies.len(), 2, "{way}: no copy of the block");
+            assert_eq!(ws.history.open, Some(step), "{way}");
+            assert!(matches!(ws.tool, Tool::Idle) && !ws.session.at_breakpoint(), "{way}");
+            assert_eq!(ws.session.undo_depth(), depth + 1, "{way}: one undo step");
+            frames(&mut ws);
+            assert_eq!((ws.history.open, ws.session.undo_depth()), (Some(step), depth + 1), "{way}");
+            ws.run("undo", json!({})).unwrap();
+            assert_eq!((step_params(&ws, step), ws.session.doc.bodies.len()), (was, 3), "{way}");
+        }
+    }
+
+    #[test]
+    fn a_project_saved_after_a_fields_done_reopens_the_same() {
+        let (mut ws, step, block, _) = mirror_step(true);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Items);
+        let path = std::env::temp_dir().join(format!("shapecraft-mirror-step-{}.shapecraft", std::process::id()));
+        let kernel = Arc::new(shapecraft_kernel_occt::OcctKernel::new());
+        shapecraft_doc::project::save(&ws.session.doc, kernel.as_ref(), &path).unwrap();
+        let doc = shapecraft_doc::project::load(kernel.as_ref(), &path);
+        std::fs::remove_dir_all(&path).unwrap();
+        let again = shapecraft_engine::Session::with_document(kernel, doc.unwrap(), None);
+        assert_eq!(again.all_steps()[step].entries[0].params, step_params(&ws, step));
+        assert_eq!((again.all_steps().len(), again.doc.bodies.len()), (ws.session.all_steps().len(), 2));
+        assert!(!again.at_breakpoint());
+    }
+
+    #[test]
+    fn escape_cancel_and_undo_end_the_field_and_keep_the_card() {
+        use crate::workspace::toolbar::{Action, UiAction};
+        let ways: [(&str, fn(&mut Workspace)); 4] = [
+            ("Escape", |ws| ws.key(egui::Key::Escape, egui::Modifiers::NONE)),
+            ("Cancel", |ws| ws.ui_action(UiAction::ToolCancel)),
+            ("undo", |ws| ws.act(Action::Command("undo"), "Undo")),
+            ("redo", |ws| ws.act(Action::Command("redo"), "Redo")),
+        ];
+        for (way, leave) in ways {
+            let (mut ws, _, block, _) = mirror_step(true);
+            let before = as_it_is(&ws);
+            click_row_link(&mut ws, MirrorField::Items);
+            without_the_block(&mut ws, block);
+            leave(&mut ws);
+            assert!(matches!(ws.tool, Tool::Idle), "{way}");
+            assert_eq!(as_it_is(&ws), before, "{way}");
+            frames(&mut ws);
+            assert_eq!(as_it_is(&ws), before, "{way}");
+        }
+    }
+
+    #[test]
+    fn cancel_takes_back_every_edit() {
+        let (mut ws, step, block, _) = mirror_step(true);
+        let before = as_it_is(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Items);
+        click_row_link(&mut ws, MirrorField::Items);
+        ws.session.selection = vec![block];
+        ws.mirror_selected_bodies();
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(step_params(&ws, step)["items"].as_array().unwrap().len(), 1);
+        apply(&mut ws, Source::Step(step), "copy", json!(false));
+        assert_eq!(step_params(&ws, step)["copy"], json!(false));
+        click_text(&mut ws, "Cancel", 0);
+        assert_eq!(ws.history.open, None);
+        ws.history.open = before.3;
+        assert_eq!(as_it_is(&ws), before);
+    }
+
+    #[test]
+    fn editing_one_field_ends_the_other_as_done() {
+        let (mut ws, step, block, _) = mirror_step(true);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Plane);
+        assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Plane));
+        assert_eq!(mirroring(&mut ws).picks.len(), 1);
+        ws.escape();
+        assert_eq!(step_params(&ws, step)["items"], json!([]));
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn a_sketch_line_picked_for_a_step_is_kept_as_its_plane() {
+        let (mut s, _, block, _) = plate_and_block(hole());
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("line", &json!({"a": [2, -30], "b": [2, 30]})).unwrap();
+        let sketch = s.active_sketch.unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+        let (mut ws, step) = opened_mirror(s, json!({"items": [block.0], "plane": {"world": "yz"}}));
+        click_row_link(&mut ws, MirrorField::Plane);
+        let mut t = mirroring(&mut ws).clone();
+        t.click(&ws.session, crate::workspace::tools::MirrorHit::Pick(Pick::SketchEntity { sketch, entity: 0 }), glam::DVec3::ZERO);
+        assert_eq!(t.plane_noun(), Some("line"));
+        ws.set_mirror(t);
+        click_row_link(&mut ws, MirrorField::Plane);
+        let p = step_params(&ws, step);
+        assert!(p.get("plane").is_none(), "{p}");
+        assert_eq!(p["origin"], json!([2.0, -30.0, 0.0]));
+        assert_eq!(p["normal"].as_array().unwrap()[0].as_f64().map(f64::abs), Some(1.0));
+        assert!(matches!(step_rows(&ws, step).unwrap().1[1], Row::Picks("Mirror Plane", "plane", 1)));
+    }
+
+    #[test]
+    fn a_new_plane_takes_the_place_of_a_bare_one() {
+        let (mut ws, step) = old_mirror_step();
+        click_row_link(&mut ws, MirrorField::Plane);
+        let square = ws.mirror_tile_spot(2).unwrap();
+        click_spot(&mut ws, square);
+        assert_eq!(mirroring(&mut ws).plane.map(|p| p.0), Some(MirrorPlane::World(2)));
+        click_row_link(&mut ws, MirrorField::Plane);
+        let p = step_params(&ws, step);
+        assert_eq!(p["plane"], json!({"world": "xy"}));
+        assert!(p.get("origin").is_none() && p.get("normal").is_none(), "{p}");
+    }
+
+    #[test]
+    fn picks_that_cannot_be_mirrored_stay_in_the_field() {
+        let ways: [fn(&mut Workspace); 3] =
+            [|ws| click_row_link(ws, MirrorField::Items), |ws| click_row_link(ws, MirrorField::Plane), |ws| ws.press_done()];
+        for done in ways {
+            let (mut ws, step, _, wall) = mirror_step(true);
+            let before = (step_params(&ws, step), ws.session.undo_depth());
+            click_row_link(&mut ws, MirrorField::Items);
+            let side =
+                Pick::Face { body: wall.body().unwrap(), face: u32::from(wall == Pick::Face { body: wall.body().unwrap(), face: 0 }) };
+            let mut t = mirroring(&mut ws).clone();
+            t.picks.push((side, glam::DVec3::ZERO));
+            let picks = t.selection();
+            ws.set_mirror(t);
+            frames(&mut ws);
+            ws.toasts.clear();
+            done(&mut ws);
+            frames(&mut ws);
+            assert_eq!(mirroring(&mut ws).selection(), picks);
+            assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Items));
+            assert!(ws.toasts.iter().any(|t| t.text.contains("on their own")), "it says why");
+            ws.escape();
+            assert_eq!((step_params(&ws, step), ws.session.undo_depth()), before);
+        }
+    }
+
+    #[test]
+    fn a_field_with_a_half_missing_stays_open() {
+        let ways: [fn(&mut Workspace); 3] =
+            [|ws| click_row_link(ws, MirrorField::Plane), |ws| ws.key(egui::Key::Enter, egui::Modifiers::NONE), |ws| click_spot(ws, EMPTY)];
+        for done in ways {
+            let (mut ws, _, _, _) = mirror_step(true);
+            let before = as_it_is(&ws);
+            click_row_link(&mut ws, MirrorField::Plane);
+            mirror_drop(&mut ws, None);
+            frames(&mut ws);
+            done(&mut ws);
+            assert!(is_editing(&ws) && mirroring(&mut ws).picks.len() == 2);
+            assert!(ws.toasts.iter().any(|t| t.text == "Pick at least one"));
+            ws.escape();
+            assert_eq!(as_it_is(&ws), before);
+        }
+    }
+
+    /// The step's own copy of the block has a rounded edge.
+    fn with_a_fillet_on_the_copy() -> (Workspace, usize, Pick) {
+        let (mut ws, step, block, wall) = mirror_step(true);
+        let known = [block.body(), wall.body()];
+        let copy = ws.session.doc.bodies.iter().find(|b| !known.contains(&Some(b.id))).unwrap().id;
+        ws.session.execute("fillet", &json!({"body": copy.0, "edges": [0], "radius": 1})).unwrap();
+        ws.session.selection.clear();
+        ws.open_history_step(step);
+        frames(&mut ws);
+        (ws, step, block)
+    }
+
+    #[test]
+    fn picks_a_later_step_refuses_stay_in_the_field() {
+        let (mut ws, step, block) = with_a_fillet_on_the_copy();
+        let before = as_it_is(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1, "the picks stay");
+        assert!(ws.session.at_breakpoint());
+        assert!(ws.toasts.iter().any(|t| t.text.contains("Fillet 01")), "it names the step");
+        ws.escape();
+        assert_eq!(as_it_is(&ws), before);
+        assert!(ws.session.all_steps()[step].error.is_none());
+    }
+
+    #[test]
+    fn a_chip_closed_on_a_mirror_step_applies_at_once() {
+        let (mut ws, step, _, wall) = mirror_step(true);
+        let depth = ws.session.undo_depth();
+        // The chips' order: the wall, then the block.
+        click_text(&mut ws, "×", 1);
+        assert!(!is_editing(&ws));
+        assert_eq!(step_params(&ws, step)["items"], json!([]));
+        assert!(matches!(&step_rows(&ws, step).unwrap().1[0], Row::Chips(_, p) if *p == [wall]));
+        assert_eq!((ws.session.doc.bodies.len(), ws.session.undo_depth()), (2, depth + 1));
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn a_chip_that_cannot_go_opens_the_field_without_it() {
+        let boss = json!({"kind": "box", "at": [12, 10, 10], "length": 4, "width": 4, "height": 4, "result": "union"});
+        let (s, plate, _, faces) = plate_and_block(boss);
+        assert_eq!(faces.len(), 5, "four walls and the top");
+        let (mut ws, step) = opened_mirror(s, json!({"faces": [{"body": plate.0, "faces": faces}], "plane": {"world": "yz"}}));
+        let before = as_it_is(&ws);
+        click_text(&mut ws, "×", 0);
+        let out = Pick::Face { body: plate, face: faces[0] };
+        let left = mirroring(&mut ws).selection();
+        assert!(left.len() == 4 && !left.contains(&out), "{left:?}");
+        assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Items));
+        ws.escape();
+        assert_eq!(as_it_is(&ws), before);
+        assert_eq!(ws.history.open, Some(step));
+    }
+
+    #[test]
+    fn the_last_chip_or_the_planes_starts_picking() {
+        let (mut ws, _) = old_mirror_step();
+        let before = as_it_is(&ws);
+        for (chip, field) in [(0, MirrorField::Items), (1, MirrorField::Plane)] {
+            click_text(&mut ws, "×", chip);
+            let t = mirroring(&mut ws);
+            assert_eq!((t.field, t.picks.len(), t.plane.is_some()), (Some(field), chip, chip == 0));
+            ws.escape();
+            assert_eq!(as_it_is(&ws), before);
+        }
+    }
+
+    #[test]
+    fn keep_original_on_a_step_applies_at_once() {
+        let (mut ws, step, _, _) = mirror_step(true);
+        apply(&mut ws, Source::Step(step), "copy", json!(false));
+        assert_eq!(step_params(&ws, step)["copy"], json!(false));
+        assert_eq!(ws.session.doc.bodies.len(), 2);
+        assert!(!is_editing(&ws));
+    }
+
+    /// While a field is edited, the switch and the other row's chips wait for its Done.
+    #[test]
+    fn the_whole_card_changes_what_is_edited() {
+        let (mut ws, step, block, _) = mirror_step(true);
+        let before = step_params(&ws, step);
+        click_row_link(&mut ws, MirrorField::Plane);
+        let open = ws.history.open.unwrap();
+        apply(&mut ws, Source::Step(open), "copy", json!(false));
+        click_text(&mut ws, "×", 1);
+        assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Plane));
+        assert!(!mirroring(&mut ws).keep && !mirroring(&mut ws).selection().contains(&block));
+        assert_eq!(step_params(&ws, open), before);
+        let depth = ws.session.undo_depth();
+        click_row_link(&mut ws, MirrorField::Plane);
+        let p = step_params(&ws, step);
+        assert_eq!((&p["copy"], &p["items"], &p["plane"]), (&json!(false), &json!([]), &before["plane"]));
+        assert_eq!(ws.session.undo_depth(), depth, "the rollback's place in the undo history is the edit's");
+    }
+
+    #[test]
+    fn closing_the_card_while_editing_restores_the_model() {
+        for other in [None, Some(0), Some(4)] {
+            let (mut ws, step, block) = with_a_fillet_on_the_copy();
+            // Something after it too, held back by a breakpoint that was there before.
+            ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+            ws.session.execute("set_breakpoint", &json!({"before": step + 2})).unwrap();
+            ws.open_history_step(step);
+            let before = as_it_is(&ws);
+            click_row_link(&mut ws, MirrorField::Items);
+            without_the_block(&mut ws, block);
+            // Rolled back, the breakpoint's row is before the step's.
+            let row = other.map(|i: usize| i + usize::from(i >= step));
+            match row {
+                Some(row) => ws.open_history_step(row),
+                None => ws.history.open = None,
+            }
+            frames(&mut ws);
+            assert!(!is_editing(&ws), "{other:?}");
+            let after = as_it_is(&ws);
+            assert_eq!((&after.0, &after.1, after.2), (&before.0, &before.1, before.2), "{other:?}");
+            assert_eq!(after.3, other);
+        }
+    }
+
+    /// A breakpoint there was already, anywhere, is where it was after an edit or an Escape.
+    #[test]
+    fn a_breakpoint_stays_where_it_was_through_an_edit() {
+        for before in 1..=4 {
+            let (mut ws, step, block, _) = mirror_step(true);
+            ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+            ws.session.execute("set_breakpoint", &json!({"before": before})).unwrap();
+            let row = step + usize::from(before <= step);
+            ws.open_history_step(row);
+            let was = as_it_is(&ws);
+            click_row_link(&mut ws, MirrorField::Items);
+            assert_eq!(ws.session.doc.bodies.len(), 2, "{before}: the model before the step");
+            without_the_block(&mut ws, block);
+            ws.escape();
+            assert_eq!(as_it_is(&ws), was, "{before}");
+            click_row_link(&mut ws, MirrorField::Items);
+            without_the_block(&mut ws, block);
+            click_row_link(&mut ws, MirrorField::Items);
+            assert_eq!(step_params(&ws, row)["items"], json!([]), "{before}");
+            assert_eq!((ws.session.undo_depth(), ws.history.open), (was.2 + 1, Some(row)), "{before}");
+            assert_eq!(ws.session.all_steps()[before].kind, "breakpoint", "{before}");
+        }
+    }
+
+    /// The mirror with a fillet on its copy and a box after it, To Mirror being edited, with the breakpoint the user had
+    /// `held` steps after the mirror (None: there was none). Also the steps' names from before.
+    fn edited_with_later_steps(held: Option<usize>) -> (Workspace, usize, Pick, Vec<String>) {
+        let (mut ws, step, block) = with_a_fillet_on_the_copy();
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        if let Some(held) = held {
+            ws.session.execute("set_breakpoint", &json!({"before": step + held})).unwrap();
+        }
+        ws.open_history_step(step + usize::from(held == Some(0)));
+        frames(&mut ws);
+        let before = names(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        frames(&mut ws);
+        assert!(is_editing(&ws));
+        (ws, step, block, before)
+    }
+
+    fn names(ws: &Workspace) -> Vec<String> {
+        ws.session.all_steps().into_iter().map(|h| h.label).collect()
+    }
+
+    fn place(ws: &Workspace, name: &str) -> usize {
+        names(ws).iter().position(|n| n == name).unwrap()
+    }
+
+    #[test]
+    fn deleting_the_step_whose_field_is_edited_leaves_no_breakpoint_of_its_own() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let mirror = place(&ws, "Mirror 01");
+            crate::workspace::history::delete_step(&mut ws, mirror);
+            frames(&mut ws);
+            let want: Vec<_> = before.into_iter().filter(|n| n != "Mirror 01").collect();
+            assert_eq!(names(&ws), want, "{held:?}");
+            assert!(matches!(ws.tool, Tool::Idle) && ws.history.open.is_none(), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_later_step_deleted_keeps_the_field_open() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            for gone in ["Fillet 01", "Box 03"] {
+                for apply in [false, true] {
+                    let (mut ws, _, block, before) = edited_with_later_steps(held);
+                    let was = step_params(&ws, place(&ws, "Mirror 01"));
+                    let later = place(&ws, gone);
+                    crate::workspace::history::delete_step(&mut ws, later);
+                    frames(&mut ws);
+                    assert!(is_editing(&ws), "{held:?} {gone}");
+                    if gone == "Fillet 01" {
+                        without_the_block(&mut ws, block);
+                    }
+                    mirror_edit_end(&mut ws, apply);
+                    frames(&mut ws);
+                    let mut want: Vec<_> = before.iter().filter(|n| *n != gone).cloned().collect();
+                    // With nothing left after it a breakpoint holds nothing back.
+                    if want.last().is_some_and(|n| n == "Breakpoint") {
+                        want.pop();
+                    }
+                    assert_eq!(names(&ws), want, "{held:?} {gone}");
+                    let step = place(&ws, "Mirror 01");
+                    assert_eq!(ws.history.open, Some(step), "{held:?} {gone}");
+                    let changed = apply && gone == "Fillet 01";
+                    assert_eq!(step_params(&ws, step) != was, changed, "{held:?} {gone} {apply}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_step_moved_above_the_edited_one_keeps_the_field_open() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let (from, to) = (place(&ws, "Box 03"), place(&ws, "Breakpoint"));
+            ws.run("move_step", json!({"step": from, "before": to})).unwrap();
+            frames(&mut ws);
+            assert!(is_editing(&ws), "{held:?}");
+            ws.escape();
+            frames(&mut ws);
+            let mut want: Vec<_> = before.into_iter().filter(|n| n != "Box 03").collect();
+            if want.last().is_some_and(|n| n == "Breakpoint") {
+                want.pop();
+            }
+            // With the breakpoint right before the mirror it goes in before both.
+            let at = want.iter().position(|n| *n == if held == Some(0) { "Breakpoint" } else { "Mirror 01" }).unwrap();
+            want.insert(at, "Box 03".into());
+            assert_eq!(names(&ws), want, "{held:?}");
+            assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_renamed_while_editing_keeps_the_field_open() {
+        for name in ["Mirror 01", "Fillet 01"] {
+            let (mut ws, _, _, before) = edited_with_later_steps(Some(2));
+            let at = place(&ws, name);
+            ws.run("rename_step", json!({"step": at, "name": "Other"})).unwrap();
+            frames(&mut ws);
+            assert!(is_editing(&ws), "{name}");
+            ws.escape();
+            let want: Vec<_> = before.iter().map(|n| if n == name { "Other".to_string() } else { n.clone() }).collect();
+            assert_eq!(names(&ws), want);
+        }
+    }
+
+    #[test]
+    fn a_breakpoint_the_user_moves_while_editing_stays_there() {
+        for held in [None, Some(0), Some(2)] {
+            let (mut ws, step, _, before) = edited_with_later_steps(held);
+            ws.run("set_breakpoint", json!({"before": step + 1})).unwrap();
+            frames(&mut ws);
+            assert!(!is_editing(&ws), "{held:?}");
+            let mut want: Vec<_> = before.iter().filter(|n| *n != "Breakpoint").cloned().collect();
+            want.insert(step + 1, "Breakpoint".into());
+            assert_eq!(names(&ws), want, "{held:?}");
+            // Or takes away.
+            let (mut ws, _, _, before) = edited_with_later_steps(held);
+            let at = place(&ws, "Breakpoint");
+            crate::workspace::history::delete_step(&mut ws, at);
+            frames(&mut ws);
+            assert!(!is_editing(&ws), "{held:?}");
+            assert_eq!(names(&ws), before.into_iter().filter(|n| n != "Breakpoint").collect::<Vec<_>>(), "{held:?}");
+        }
+    }
+
+    /// An earlier sketch opened from History while a field is edited: the model is whole again once the sketch is left.
+    #[test]
+    fn a_sketch_opened_while_editing_leaves_no_breakpoint() {
+        for last in [true, false] {
+            let (mut s, _, block, _) = plate_and_block(hole());
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            s.execute("line", &json!({"a": [2, -30], "b": [2, 30]})).unwrap();
+            s.execute("exit_sketching", &json!({})).unwrap();
+            if !last {
+                s.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+            }
+            let (mut ws, _) = opened_mirror(s, json!({"items": [block.0], "plane": {"world": "yz"}}));
+            let before = names(&ws);
+            click_row_link(&mut ws, MirrorField::Items);
+            let sketch = place(&ws, "Sketch 01");
+            ws.edit_sketch_step(sketch);
+            frames(&mut ws);
+            assert!(!is_editing(&ws) && ws.session.active_sketch.is_some(), "{last}");
+            ws.run("exit_sketching", json!({})).unwrap();
+            frames(&mut ws);
+            assert_eq!(names(&ws), before, "{last}");
+        }
+    }
+
+    /// A box made after everything and undone, so Redo brings it back; the step's card open.
+    fn with_redo(ws: &mut Workspace, step: usize) {
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5})).unwrap();
+        ws.session.execute("undo", &json!({})).unwrap();
+        ws.session.selection.clear();
+        ws.open_history_step(step);
+        frames(ws);
+        assert!(ws.session.can_redo());
+    }
+
+    #[test]
+    fn redo_is_still_there_after_an_edit_that_changes_nothing() {
+        let escape: fn(&mut Workspace, Pick) = |ws, block| {
+            click_row_link(ws, MirrorField::Items);
+            without_the_block(ws, block);
+            ws.escape();
+        };
+        let unchanged: fn(&mut Workspace, Pick) = |ws, _| {
+            click_row_link(ws, MirrorField::Items);
+            click_row_link(ws, MirrorField::Plane);
+            click_row_link(ws, MirrorField::Plane);
+        };
+        // The fillet can't do without the copy.
+        let refused: fn(&mut Workspace, Pick) = |ws, block| {
+            click_row_link(ws, MirrorField::Items);
+            without_the_block(ws, block);
+            click_row_link(ws, MirrorField::Items);
+            assert!(is_editing(ws));
+            ws.escape();
+        };
+        let refused_chip: fn(&mut Workspace, Pick) = |ws, _| {
+            click_text(ws, "×", 1);
+            assert!(is_editing(ws));
+            ws.escape();
+        };
+        for (way, leave) in [("Esc", escape), ("Done", unchanged), ("refused Done", refused), ("refused ×", refused_chip)] {
+            let (mut ws, step, block) = with_a_fillet_on_the_copy();
+            with_redo(&mut ws, step);
+            let before = as_it_is(&ws);
+            leave(&mut ws, block);
+            frames(&mut ws);
+            assert_eq!(as_it_is(&ws), before, "{way}");
+            assert!(ws.session.can_redo(), "{way}");
+            ws.run("redo", json!({})).unwrap();
+            assert_eq!(ws.session.doc.bodies.len(), before.1.len() + 1, "{way}: the box again");
+            assert!(!ws.session.can_redo(), "{way}");
+        }
+        // A change made ends it, as any does.
+        let (mut ws, step, block, _) = mirror_step(true);
+        with_redo(&mut ws, step);
+        click_row_link(&mut ws, MirrorField::Items);
+        without_the_block(&mut ws, block);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert!(!ws.session.can_redo());
+    }
+
+    /// A step that names a body the model no longer has: Escape leaves it, a Done takes the body out of it.
+    #[test]
+    fn a_done_takes_lost_picks_out_of_the_step() {
+        let (mut ws, step) = old_mirror_step();
+        let block = step_params(&ws, step)["items"][0].clone();
+        ws.session.doc.history[step].entries[0].params["items"] = json!([block, 999]);
+        let before = as_it_is(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1);
+        ws.escape();
+        assert_eq!(as_it_is(&ws), before);
+        click_row_link(&mut ws, MirrorField::Items);
+        click_row_link(&mut ws, MirrorField::Items);
+        let p = step_params(&ws, step);
+        assert_eq!((&p["items"], &p["origin"]), (&json!([block]), &json!([5, 0, 0])));
+    }
+
+    /// A plate with a tall post at one end: nothing of the body is at the middle of the top of its box.
+    #[test]
+    fn an_edited_steps_badges_are_on_the_body_and_the_wall() {
+        // Where the badge of To Mirror sits, for a step with what `picked` names.
+        let badge = |picked: fn(ItemId, Vec<u32>) -> Value| {
+            let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror badge");
+            s.execute("primitive", &json!({"kind": "box", "at": [30, 0, 0], "length": 60, "width": 20, "height": 5})).unwrap();
+            let body = s.doc.bodies[0].id;
+            for add in [
+                json!({"kind": "box", "at": [5, 0, 5], "length": 10, "width": 10, "height": 40, "result": "union", "from": [body.0]}),
+                json!({"kind": "cylinder", "at": [45, 0, 0], "diameter": 6, "height": 5, "result": "subtract", "from": [body.0]}),
+            ] {
+                s.execute("primitive", &add).unwrap();
+            }
+            let wall = face_between(&s, body, 41.0, 49.0);
+            assert_eq!((s.doc.bodies.len(), wall.len()), (1, 1));
+            let mut params = picked(body, wall);
+            (params["origin"], params["normal"]) = (json!([30, 0, 0]), json!([1, 0, 0]));
+            let (mut ws, _) = opened_mirror(s, params);
+            click_row_link(&mut ws, MirrorField::Items);
+            mirroring(&mut ws).picks[0].1
+        };
+
+        let at = badge(|body, _| json!({"items": [body.0]}));
+        let on_plate = (at.z - 5.0).abs() < 1e-3 && (0.0..=60.0).contains(&at.x) && at.y.abs() <= 10.0;
+        let on_post = (at.z - 45.0).abs() < 1e-3 && (0.0..=10.0).contains(&at.x) && at.y.abs() <= 5.0;
+        assert!(on_plate || on_post, "on a top of the body: {at}");
+
+        let at = badge(|body, wall| json!({"faces": [{"body": body.0, "faces": wall}]}));
+        let from_axis = glam::dvec2(at.x - 45.0, at.y).length();
+        assert!((from_axis - 3.0).abs() < 0.1 && (0.0..=5.0).contains(&at.z), "on the hole's wall: {at}");
+    }
+
+    /// A plate with holes A to D along y at x -30, each its own step after the plate's. C is the wide one.
+    fn four_holes() -> (shapecraft_engine::Session, ItemId) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Four holes");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 110, "width": 70, "height": 8})).unwrap();
+        for (y, d) in [(-24, 6), (-9, 7), (8, 12), (25, 6)] {
+            s.execute("primitive", &json!({"kind": "cylinder", "at": [-30, y, 0], "diameter": d, "height": 8, "result": "subtract"}))
+                .unwrap();
+        }
+        let plate = s.doc.bodies[0].id;
+        s.selection.clear();
+        (s, plate)
+    }
+
+    /// The round walls on one side of the plate of [`four_holes`], by where along y they are: number and place.
+    fn walls(s: &shapecraft_engine::Session, plate: ItemId, copies: bool) -> Vec<(u32, i64)> {
+        let shape = &s.doc.body(plate).unwrap().shape;
+        let (lo, hi) = if copies { (20.0, 40.0) } else { (-40.0, -20.0) };
+        let middle = |f: u32| {
+            let bb = s.kernel.bounds(&s.kernel.face(shape, f).unwrap()).unwrap();
+            (f, ((bb.min.y + bb.max.y) / 2.0).round() as i64)
+        };
+        let mut found: Vec<_> = face_between(s, plate, lo, hi).into_iter().map(middle).collect();
+        found.sort_by_key(|w| w.1);
+        found
+    }
+
+    fn wall_at(s: &shapecraft_engine::Session, plate: ItemId, y: i64) -> Pick {
+        Pick::Face { body: plate, face: walls(s, plate, false).iter().find(|w| w.1 == y).unwrap().0 }
+    }
+
+    fn click_wall(ws: &mut Workspace, pick: Pick) {
+        let mut t = mirroring(ws).clone();
+        t.click(&ws.session, crate::workspace::tools::MirrorHit::Pick(pick), glam::DVec3::ZERO);
+        ws.set_mirror(t);
+    }
+
+    /// Hole B mirrored, its To Mirror edited, and hole A suppressed meanwhile: the walls have other numbers then.
+    fn renumbered_while_edited() -> (Workspace, usize, ItemId) {
+        let (s, plate) = four_holes();
+        let Pick::Face { face, .. } = wall_at(&s, plate, -9) else { unreachable!() };
+        let (mut ws, step) = opened_mirror(s, json!({"faces": [{"body": plate.0, "faces": [face]}], "plane": {"world": "yz"}}));
+        click_row_link(&mut ws, MirrorField::Items);
+        ws.run("suppress_step", json!({"step": 1})).unwrap();
+        frames(&mut ws);
+        assert_ne!(wall_at(&ws.session, plate, -9), Pick::Face { body: plate, face }, "it has another number now");
+        (ws, step, plate)
+    }
+
+    #[test]
+    fn a_picked_face_stays_picked_when_an_earlier_step_changes() {
+        let (mut ws, step, plate) = renumbered_while_edited();
+        let b = wall_at(&ws.session, plate, -9);
+        assert_eq!((mirroring(&mut ws).selection(), &ws.session.selection), (vec![b], &vec![b]));
+        click_row_link(&mut ws, MirrorField::Items);
+        assert!(!is_editing(&ws));
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [-9]);
+        assert_eq!(ws.session.all_steps()[step].error, None);
+    }
+
+    #[test]
+    fn a_face_with_the_number_another_had_is_written() {
+        let (mut ws, _, plate) = renumbered_while_edited();
+        let (b, c) = (wall_at(&ws.session, plate, -9), wall_at(&ws.session, plate, 8));
+        click_wall(&mut ws, b);
+        click_wall(&mut ws, c);
+        assert_eq!(mirroring(&mut ws).selection(), [c]);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [8]);
+        // And it is that hole that is followed from then on.
+        ws.run("suppress_step", json!({"step": 1, "suppressed": false})).unwrap();
+        assert_eq!(walls(&ws.session, plate, true).iter().map(|w| w.1).collect::<Vec<_>>(), [8]);
+    }
+
+    #[test]
+    fn the_running_tool_keeps_its_faces_when_an_earlier_step_changes() {
+        let (mut s, plate) = four_holes();
+        s.selection = vec![wall_at(&s, plate, -9)];
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        let c = wall_at(&ws.session, plate, 8);
+        click_wall(&mut ws, c);
+        // A flat face as the plane has a number to follow too.
+        let side = |s: &shapecraft_engine::Session| {
+            let shape = &s.doc.body(plate).unwrap().shape;
+            let flat = |f: &u32| s.kernel.face_plane(shape, *f).ok().flatten().is_some_and(|p| p.normal.x > 0.9);
+            MirrorPlane::Face { body: plate, face: (0..s.kernel.face_count(shape).unwrap()).find(flat).unwrap() }
+        };
+        let mut t = mirroring(&mut ws).clone();
+        t.plane = Some((side(&ws.session), glam::DVec3::ZERO));
+        ws.set_mirror(t);
+        ws.session.execute("suppress_step", &json!({"step": 1})).unwrap();
+        frames(&mut ws);
+        let now = [wall_at(&ws.session, plate, -9), wall_at(&ws.session, plate, 8)];
+        let plane = side(&ws.session);
+        let t = mirroring(&mut ws);
+        assert_eq!((t.selection(), t.plane.map(|p| p.0)), (now.to_vec(), Some(plane)));
+    }
+
+    /// The step's card is the History sidebar's: the tool's button doesn't offer options of its own.
+    #[test]
+    fn the_button_has_no_options_while_a_step_is_edited() {
+        let (mut ws, _, _, _) = mirror_step(true);
+        click_row_link(&mut ws, MirrorField::Items);
+        assert_eq!((ws.running_tool().map(|d| d.label), ws.has_options()), (Some("Mirror"), false));
+        ws.escape();
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Mirror);
+        assert!(ws.has_options());
+    }
+
+    #[test]
+    fn another_tool_started_while_editing_finds_the_model_restored() {
+        let (mut ws, step, _, _) = mirror_step(true);
+        let before = as_it_is(&ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        ws.start_tool(crate::workspace::toolbar::ToolKind::Union);
+        assert_eq!(ws.session.doc.bodies.len(), 3);
+        frames(&mut ws);
+        // (The step closes as with its Done.)
+        let closed = (before.0.clone(), before.1.clone(), before.2, None);
+        assert_eq!(as_it_is(&ws), closed);
+        // A tool put up some other way too.
+        ws.tool = Tool::Idle;
+        ws.open_history_step(step);
+        frames(&mut ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        ws.tool = Tool::Project;
+        frames(&mut ws);
+        assert_eq!(as_it_is(&ws), before);
+    }
+
+    #[test]
+    fn backspace_deletes_nothing_while_a_steps_field_is_edited() {
+        let (mut ws, _, _, _) = mirror_step(true);
+        click_row_link(&mut ws, MirrorField::Items);
+        let before = as_it_is(&ws);
+        ws.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        assert!(is_editing(&ws));
+        assert_eq!(as_it_is(&ws), before);
+    }
+
+    /// A step made before the breakpoint meanwhile (an item deleted in Items) stays, and the edit still goes into its
+    /// own step.
+    #[test]
+    fn a_step_made_while_editing_keeps_the_edit_on_its_step() {
+        for apply in [true, false] {
+            let (mut ws, step, block) = with_a_fillet_on_the_copy();
+            let was = step_params(&ws, step);
+            click_row_link(&mut ws, MirrorField::Items);
+            ws.session
+                .execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 5, "width": 5, "height": 5, "result": "new"}))
+                .unwrap();
+            frames(&mut ws);
+            assert!(is_editing(&ws));
+            let new = ws.session.doc.bodies.last().unwrap().id;
+            ws.session.selection = vec![Pick::Body { body: new }];
+            ws.mirror_selected_bodies();
+            mirror_edit_end(&mut ws, apply);
+            assert!(!ws.session.at_breakpoint());
+            assert_eq!(ws.history.open, Some(step + 1));
+            assert_eq!(ws.session.all_steps()[step + 1].kind, "mirror");
+            let now = step_params(&ws, step + 1);
+            let Pick::Body { body } = block else { panic!() };
+            let want = if apply { json!([body.0, new.0]) } else { was["items"].clone() };
+            assert_eq!(now["items"], want, "{apply}");
+        }
+    }
+
+    /// The History rebuilt in the background: the field opens, ends and comes back refused all the same.
+    #[test]
+    fn a_slow_history_loses_no_mirror_edit() {
+        let settle = |ws: &mut Workspace| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                frames(ws);
+                if ws.working.is_none() && !ws.preview_pending() || std::time::Instant::now() > until {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(ws.working.is_none());
+        };
+        let (mut ws, step, block) = with_a_fillet_on_the_copy();
+        let before = as_it_is(&ws);
+        ws.heavy_wait = std::time::Duration::ZERO;
+        mirror_edit(&mut ws, step, MirrorField::Items);
+        settle(&mut ws);
+        assert_eq!(mirroring(&mut ws).picks.len(), 2);
+        mirror_drop(&mut ws, Some(block));
+        settle(&mut ws);
+        mirror_edit_end(&mut ws, true);
+        settle(&mut ws);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1, "the fillet can't do without the copy: back with the picks");
+        mirror_edit_end(&mut ws, false);
+        settle(&mut ws);
+        assert_eq!(as_it_is(&ws), before);
+        // The wall out instead works, and the other field opens after it.
+        mirror_edit(&mut ws, step, MirrorField::Items);
+        settle(&mut ws);
+        let wall = mirroring(&mut ws).selection()[1];
+        mirror_drop(&mut ws, Some(wall));
+        let open = ws.history.open.unwrap();
+        mirror_edit(&mut ws, open, MirrorField::Plane);
+        settle(&mut ws);
+        assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Plane));
+        mirror_edit_end(&mut ws, false);
+        settle(&mut ws);
+        assert_eq!(step_params(&ws, step)["faces"], json!([]));
+        assert_eq!((ws.session.undo_depth(), ws.history.open), (before.2 + 1, Some(step)));
+    }
+
+    /// [`edited_with_later_steps`] with the block out of the field and a box made meanwhile, so that leaving the field
+    /// rebuilds the History, which goes on in the background.
+    fn slow_to_leave() -> (Workspace, Vec<String>) {
+        let (mut ws, _, block, before) = edited_with_later_steps(None);
+        without_the_block(&mut ws, block);
+        ws.run("primitive", json!({"kind": "box", "at": [0, 90, 0], "length": 5, "width": 5, "height": 5, "result": "new"})).unwrap();
+        frames(&mut ws);
+        ws.toasts.clear();
+        ws.heavy_wait = std::time::Duration::ZERO;
+        (ws, before)
+    }
+
+    fn said(ws: &Workspace, part: &str) -> usize {
+        ws.toasts.iter().filter(|t| t.text.contains(part)).count()
+    }
+
+    #[test]
+    fn a_canceled_way_out_with_the_card_open_opens_the_field_again() {
+        let (mut ws, _) = slow_to_leave();
+        ws.escape();
+        assert!(ws.working.is_some());
+        ws.cancel_working();
+        frames(&mut ws);
+        assert_eq!(mirroring(&mut ws).picks.len(), 1, "the field again, as it was");
+        assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")));
+        assert_eq!(said(&ws, "was left before"), 0);
+        ws.escape();
+        finish_working(&mut ws);
+        assert!(!is_editing(&ws) && !ws.session.at_breakpoint());
+    }
+
+    /// With nothing to open again, one Cancel is the end of it: the breakpoint stays, which is said, and moves as any.
+    #[test]
+    fn a_canceled_way_out_without_the_field_leaves_the_breakpoint_and_says_so() {
+        let ways: [(&str, &str, fn(&mut Workspace)); 4] = [
+            ("card closed", "Mirror 01", |ws| ws.history.open = None),
+            ("step deleted", "Fillet 01", |ws| {
+                // The deletion itself is done at once.
+                ws.heavy_wait = crate::workspace::working::WAIT_INLINE;
+                let step = place(ws, "Mirror 01");
+                crate::workspace::history::delete_step(ws, step);
+                ws.heavy_wait = std::time::Duration::ZERO;
+            }),
+            ("other step", "Mirror 01", |ws| ws.open_history_step(0)),
+            ("other tool", "Mirror 01", |ws| ws.tool = Tool::Project),
+        ];
+        for (way, next, leave) in ways {
+            let (mut ws, before) = slow_to_leave();
+            let whole = if way == "step deleted" { before.len() } else { before.len() + 1 };
+            leave(&mut ws);
+            mirror_tend(&mut ws);
+            assert!(ws.working.is_some(), "{way}");
+            ws.cancel_working();
+            for _ in 0..3 {
+                frames(&mut ws);
+                assert!(ws.working.is_none(), "{way}: not started again");
+            }
+            let left = format!("The breakpoint was left before {next}; drag it down to see the later steps");
+            assert_eq!(
+                ws.toasts.iter().filter(|t| t.text == left).count(),
+                1,
+                "{way}: {:?}",
+                ws.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+            );
+            let open = match way {
+                "other step" => Some(0),
+                "other tool" => Some(place(&ws, "Mirror 01")),
+                _ => None,
+            };
+            assert_eq!(ws.history.open, open, "{way}");
+            assert_eq!(matches!(ws.tool, Tool::Project), way == "other tool", "{way}");
+            // Work goes on, and the breakpoint moved down gives everything.
+            ws.toasts.clear();
+            ws.run("set_breakpoint", json!({}));
+            finish_working(&mut ws);
+            assert!(!ws.session.at_breakpoint(), "{way}");
+            assert_eq!(names(&ws).len(), whole, "{way}");
+            assert_eq!(said(&ws, "was left before"), 0, "{way}");
+        }
+    }
+
+    /// A rebuild that fails by itself: its reason once, the breakpoint left once, and no second try.
+    #[test]
+    fn a_failed_way_out_is_not_tried_again() {
+        for wait in [std::time::Duration::ZERO, crate::workspace::working::WAIT_INLINE] {
+            for closed in [true, false] {
+                let (mut ws, _) = slow_to_leave();
+                ws.heavy_wait = wait;
+                // A step that can't be replayed.
+                ws.session.doc.future.last_mut().unwrap().entries.clear();
+                if closed {
+                    ws.history.open = None;
+                    mirror_tend(&mut ws);
+                } else {
+                    ws.escape();
+                }
+                finish_working(&mut ws);
+                assert_eq!(said(&ws, "older version"), 1, "{wait:?} {closed}");
+                ws.toasts.retain(|t| !t.text.contains("older version"));
+                for _ in 0..3 {
+                    frames(&mut ws);
+                    assert!(ws.working.is_none());
+                }
+                assert_eq!(said(&ws, "older version"), 0, "{wait:?} {closed}: no second try");
+                assert_eq!(said(&ws, "was left before Mirror 01"), usize::from(closed), "{wait:?} {closed}");
+                assert_eq!(is_editing(&ws), !closed, "{wait:?} {closed}");
+            }
+        }
+    }
+
+    /// The edited step moved away from the breakpoint, its card still open: its field can't open there again, so one
+    /// Cancel or failure ends it.
+    #[test]
+    fn a_way_out_for_a_step_moved_later_is_tried_once() {
+        for fails in [false, true] {
+            for wait in [std::time::Duration::ZERO, crate::workspace::working::WAIT_INLINE] {
+                if !fails && !wait.is_zero() {
+                    continue; // Nothing to cancel.
+                }
+                let (mut ws, _) = slow_to_leave();
+                let (from, end) = (place(&ws, "Mirror 01"), names(&ws).len());
+                ws.run("move_step", json!({"step": from, "before": end})).unwrap();
+                if fails {
+                    ws.session.doc.future.last_mut().unwrap().entries.clear();
+                }
+                ws.heavy_wait = wait;
+                mirror_tend(&mut ws);
+                if fails {
+                    finish_working(&mut ws);
+                    assert_eq!(said(&ws, "older version"), 1, "{wait:?}");
+                    ws.toasts.clear();
+                } else {
+                    ws.cancel_working();
+                }
+                for _ in 0..3 {
+                    frames(&mut ws);
+                    assert!(ws.working.is_none() && !is_editing(&ws), "{fails} {wait:?}");
+                }
+                assert_eq!(said(&ws, "older version"), 0, "{wait:?}: no second try");
+                assert_eq!(said(&ws, "was left before Fillet 01"), 1, "{fails} {wait:?}");
+                assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")), "{fails} {wait:?}");
+                assert!(ws.session.selection.is_empty(), "{fails} {wait:?}");
+            }
+        }
+    }
+
+    /// Edit... on the other field, nothing changed, when the History can't be rebuilt: the first field is open again, and
+    /// what is done there goes into the mirror or nowhere.
+    #[test]
+    fn a_failed_switch_of_fields_stays_on_the_step() {
+        let (mut ws, _, block, _) = edited_with_later_steps(None);
+        ws.run("primitive", json!({"kind": "box", "at": [0, 90, 0], "length": 5, "width": 5, "height": 5, "result": "new"})).unwrap();
+        ws.session.doc.future.last_mut().unwrap().entries.clear();
+        frames(&mut ws);
+        let entries = |ws: &Workspace| ws.session.all_steps().into_iter().map(|h| (h.label, h.entries)).collect::<Vec<_>>();
+        let before = entries(&ws);
+        for changed in [false, true] {
+            if changed {
+                without_the_block(&mut ws, block);
+            }
+            ws.toasts.clear();
+            click_row_link(&mut ws, MirrorField::Plane);
+            assert_eq!(said(&ws, "older version"), 1, "{changed}");
+            for _ in 0..3 {
+                frames(&mut ws);
+            }
+            assert_eq!(mirroring(&mut ws).field, Some(MirrorField::Items), "{changed}");
+            assert_eq!(ws.history.open, Some(place(&ws, "Mirror 01")), "{changed}");
+            assert_eq!(ws.card.mirror_at.as_ref().map(|at| at.step), Some(place(&ws, "Mirror 01")), "{changed}");
+            mirror_edit_end(&mut ws, true);
+            frames(&mut ws);
+            assert_eq!(entries(&ws), before, "{changed}: no step was edited");
+        }
+        // The step that can't be replayed gone, the change goes into the mirror and nothing else.
+        let last = names(&ws).len() - 1;
+        crate::workspace::history::delete_step(&mut ws, last);
+        frames(&mut ws);
+        click_row_link(&mut ws, MirrorField::Items);
+        let (now, mirror) = (entries(&ws), place(&ws, "Mirror 01"));
+        assert_eq!(step_params(&ws, mirror)["items"], json!([]));
+        // (The fillet's edges are found again on every rebuild, so their numbers may differ.)
+        let others = |list: Vec<(String, Vec<shapecraft_doc::LogEntry>)>| -> Vec<_> {
+            let list = list.into_iter().filter(|(n, _)| !["Mirror 01", "Breakpoint", "Fillet 01"].contains(&n.as_str()));
+            list.map(|(n, e)| (n, e.into_iter().map(|e| e.params).collect::<Vec<_>>())).collect()
+        };
+        assert_eq!(others(now), others(before[..before.len() - 1].to_vec()));
+    }
+
+    /// Another refusal takes the place of the one in the red bar at once; only the passing message waits.
+    #[test]
+    fn the_red_bar_always_says_the_current_reason() {
+        let mut ws = mirror_scene();
+        mirroring(&mut ws).plane = across(MirrorPlane::World(0));
+        frames(&mut ws);
+        let first = ws.mirror_refusal().map(str::to_string);
+        assert!(first.is_some());
+        ws.toasts.clear();
+        mirroring(&mut ws).keep = false;
+        let ctx = egui::Context::default();
+        drawn(&ctx, &mut ws, 0.0, vec![]);
+        let now = ws.preview.as_ref().and_then(|p| p.error.clone());
+        assert_ne!(now, first);
+        assert_eq!(ws.mirror_refusal(), now.as_deref());
+        assert!(ws.toasts.is_empty(), "not said yet");
+        drawn(&ctx, &mut ws, 0.31, vec![]);
+        assert_eq!(ws.toasts.iter().map(|t| Some(&t.text)).collect::<Vec<_>>(), [now.as_ref()]);
     }
 
     /// A box with the Pattern - Linear tool started on it, the body picked.
@@ -6672,6 +8903,40 @@ mod cut_tests {
         let mut ws = Workspace::new(s, crate::settings::Settings::default());
         let l = step_look_of(&mut ws, step, false);
         assert!(l.was.is_empty() && !l.made.is_empty(), "{} ghost, {} made", l.was.len(), l.made.len());
+    }
+
+    /// A 10 mm box at x 30..40 mirrored across x = 20, to x 0..10. Returns the workspace and the step.
+    fn mirrored_box(copy: bool) -> (Workspace, usize) {
+        let mut s = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Mirror");
+        s.execute("primitive", &json!({"kind": "box", "at": [35, 5, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        let body = s.doc.bodies[0].id;
+        s.execute("mirror", &json!({"items": [body.0], "origin": [20, 0, 0], "normal": [1, 0, 0], "copy": copy})).unwrap();
+        s.selection.clear();
+        let step = s.all_steps().len() - 1;
+        (Workspace::new(s, crate::settings::Settings::default()), step)
+    }
+
+    #[test]
+    fn a_mirror_step_shows_its_copy_hovered_or_open() {
+        let (mut ws, step) = mirrored_box(true);
+        let open = step_look_of(&mut ws, step, false);
+        let hovered = step_look_of(&mut ws, step, true);
+        assert_eq!(open.made, hovered.made);
+        for l in [open, hovered] {
+            let (lo, hi) = l.made.iter().flatten().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+            assert!(lo.abs() < 1e-3 && (hi - 10.0).abs() < 1e-3, "{lo}..{hi}");
+            assert!(!l.outline.is_empty() && l.was.is_empty() && l.gone.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_mirror_step_without_a_copy_shows_where_it_was() {
+        let (mut ws, step) = mirrored_box(false);
+        let l = step_look_of(&mut ws, step, false);
+        assert_block_where_it_was(&l);
+        assert!(!l.made.is_empty() && l.made.iter().flatten().all(|p| p.x < 10.001) && l.gone.is_empty());
+        let outlined = |x: f64| l.outline.iter().flatten().any(|p| (p.x - x).abs() < 1e-3);
+        assert!(outlined(0.0) && outlined(40.0), "both have their edges");
     }
 
     #[test]

@@ -372,7 +372,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         }
         // While a tool waits for picks in the view, the list goes dim except what it can still take: Mirror and
         // Split Body take more bodies (as observed, 324–334).
-        let takes = kind == ItemKind::Body && matches!(ws.tool, Tool::Mirror(_) | Tool::Boolean(_));
+        let takes = kind == ItemKind::Body && matches!(ws.tool, Tool::Mirror(_) | Tool::BodyMirror(_) | Tool::Boolean(_));
         // Measured (s22-002): names #DFDFDF, hidden ones #818181; icons a grey hairline, #9D9D9F or #5F5F5F hidden.
         let lit = shown && (!waiting || takes) && !dragging_this;
         // Hidden names stay dim when picked, as a half-strength white the blue leaves readable, and so does a row a
@@ -1394,6 +1394,29 @@ mod rename_tests {
             assert!(ws.renaming.is_some(), "row {i}: renaming started");
             type_name(&ctx, &mut ws, "Lid");
             assert!(names(&ws).iter().any(|n| n == "Lid"), "row {i}: renamed, names now {:?}", names(&ws));
+        }
+    }
+
+    /// #232: Isolate in a row's menu keeps every picked row, a sketch and a body here; from a row that isn't picked, only
+    /// that one.
+    #[test]
+    fn right_click_isolate_takes_the_picked_rows() {
+        let (ctx, mut ws, row) = setup();
+        let (body, sketch) = (ws.session.doc.bodies[0].id, ws.session.doc.sketches[0].id);
+        let shown = |ws: &Workspace| (ws.isolation_shows(body), ws.isolation_shows(sketch));
+        for i in 0..2 {
+            for picks in [vec![Pick::Body { body }, Pick::Sketch { sketch }], Vec::new()] {
+                let both = !picks.is_empty();
+                ws.isolated = None;
+                ws.session.selection = picks;
+                frame(&ctx, &mut ws, Vec::new());
+                let at = row(&ws, i);
+                click(&ctx, &mut ws, at, PointerButton::Secondary);
+                let (on, _) = ws.item_menu.unwrap();
+                click(&ctx, &mut ws, at + vec2(20.0, 24.0 * 2.0 + 12.0), PointerButton::Primary);
+                assert!(ws.isolated.is_some(), "Isolate is on");
+                assert_eq!(shown(&ws), (both || on == body, both || on == sketch), "row {i}");
+            }
         }
     }
 
