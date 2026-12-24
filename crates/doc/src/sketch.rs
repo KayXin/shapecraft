@@ -670,6 +670,12 @@ impl Sketch {
         &self.regions
     }
 
+    /// Face boundaries can subdivide a complete profile. Pick the smallest cell under the
+    /// pointer without changing the region numbers stored in feature history.
+    pub fn region_at(&self, local: DVec2) -> Option<&Region> {
+        self.regions().iter().filter(|r| r.contains(local)).min_by(|a, b| a.area.total_cmp(&b.area))
+    }
+
     /// Marks these regions used, and says whether the sketch is used up: every curve that bounds a region bounds a
     /// used one (a ring uses up the circle inside it, a letter its holes), or, with `every_region`,
     /// each single region has been used.

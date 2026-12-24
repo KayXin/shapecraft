@@ -340,7 +340,7 @@ fn pick_impl(ctx: &PickContext, cursor: DVec2, sketch_edges: bool) -> Option<(Pi
         if let Some(hit) = hit {
             let local = sketch.plane.to_local(hit);
             // Regions don't overlap (the kernel splits them), so at most one contains the point.
-            if let Some(r) = sketch.regions().iter().find(|r| r.contains(local)) {
+            if let Some(r) = sketch.region_at(local) {
                 return Some((Pick::Region { sketch: sketch.id, region: r.index }, hit));
             }
         }
@@ -377,7 +377,7 @@ fn pick_impl(ctx: &PickContext, cursor: DVec2, sketch_edges: bool) -> Option<(Pi
         let Some(hit) = sketch.plane.intersect_ray(o, d) else { continue };
         let dist = (hit - o).length();
         let local = sketch.plane.to_local(hit);
-        if let Some(r) = sketch.regions().iter().find(|r| r.contains(local))
+        if let Some(r) = sketch.region_at(local)
             && region_hit.as_ref().is_none_or(|(bd, ..)| dist < *bd)
         {
             region_hit = Some((dist, Pick::Region { sketch: sketch.id, region: r.index }, hit));
@@ -457,7 +457,7 @@ pub fn pick_through(ctx: &PickContext, cursor: DVec2) -> Vec<(Pick, f64)> {
     for sketch in ctx.doc.sketches.iter().filter(|s| Some(s.id) == ctx.active_sketch || ctx.doc.item_shown(s.id)) {
         let Some(hit) = sketch.plane.intersect_ray(o, d) else { continue };
         let local = sketch.plane.to_local(hit);
-        if let Some(r) = sketch.regions().iter().find(|r| r.contains(local)) {
+        if let Some(r) = sketch.region_at(local) {
             add(Pick::Region { sketch: sketch.id, region: r.index }, (hit - o).length(), &mut hits);
         }
     }

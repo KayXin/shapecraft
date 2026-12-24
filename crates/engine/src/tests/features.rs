@@ -129,6 +129,28 @@ fn a_sketch_on_a_hidden_body_extrudes_a_new_body() {
     assert!((volume(&mut s) - expected).abs() < 1e-3);
 }
 
+#[test]
+fn a_circle_crossing_two_face_edges_has_five_pickable_cells() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane":"xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner":[0,0],"opposite":[16,6]})).unwrap();
+    let base = s.active_sketch.unwrap().0;
+    let out = s.execute("extrude", &json!({"sketch":base,"region":0,"distance":10})).unwrap();
+    s.execute("sketch", &json!({"body":out.value["body"],"face":out.value["face"]})).unwrap();
+    s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    let sk = s.active_sketch().unwrap();
+    let (x, y) = if sk.plane.x.x.abs() > 0.9 { (glam::DVec2::X, glam::DVec2::Y) } else { (glam::DVec2::Y, glam::DVec2::X) };
+    let mut ids = [glam::DVec2::ZERO, x * 6.0, -x * 6.0, y * 4.0, -y * 4.0].map(|p| sk.region_at(p).unwrap().index);
+    let center = ids[0];
+    assert!(!ids.contains(&0), "region zero remains the full circle for history");
+    ids.sort_unstable();
+    assert!(ids.windows(2).all(|w| w[0] != w[1]));
+    let area = 24.0 + 50.0 * 0.6_f64.asin();
+    let sketch = sk.id.0;
+    s.execute("extrude", &json!({"sketch":sketch,"region":center,"distance":2})).unwrap();
+    assert!((volume(&mut s) - (960.0 + 2.0 * area)).abs() < 1e-3);
+}
+
 /// #107: on a face, curves closed by the face's edges make regions (after the sketch's own, so saved region numbers
 /// keep their meaning); the face on its own isn't one. A line from edge to edge splits the top, and one half pulls
 /// up into a step; a circle inside the face keeps region 0 and the ring around it comes after.

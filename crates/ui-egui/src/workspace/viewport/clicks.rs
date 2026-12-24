@@ -1140,7 +1140,7 @@ impl Workspace {
             let hit = self.session.doc.sketch(sketch).and_then(|sk| {
                 let at = sk.plane.intersect_ray(o, d)?;
                 let local = sk.plane.to_local(at);
-                sk.regions().iter().find(|r| r.contains(local)).map(|r| r.index)
+                sk.region_at(local).map(|r| r.index)
             });
             if let (Some(r), Some((_, _, regions))) = (hit, self.profile_edit.as_mut()) {
                 if let Some(k) = regions.iter().position(|x| *x == r) {
