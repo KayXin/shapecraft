@@ -2,19 +2,37 @@
 //! the camera (`workspace/camera.rs`), its buttons to the commands.
 
 use serde_json::{Value, json};
-use shapecraft_spacemouse::{Axes, Button, Motion, SpaceMouse, Status};
+use shapecraft_spacemouse::{AccessError, Axes, Button, Motion, SpaceMouse, Status};
 
 use crate::workspace::Workspace;
 use crate::workspace::toolbar::UiAction;
 
-/// Under "Can't be read" in Preferences.
-pub(crate) const NO_ACCESS: &str = if cfg!(target_os = "linux") {
-    "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix."
-} else if cfg!(target_os = "macos") {
-    "It's plugged in, but macOS didn't let ShapeCraft read it. Allow it in System Settings ▸ Privacy & Security ▸ Input Monitoring."
-} else {
-    "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again."
-};
+/// Status text and detail line in Preferences ▸ Input ▸ SpaceMouse when the device couldn't be opened.
+pub(crate) fn no_access_copy(why: AccessError) -> (&'static str, &'static str) {
+    match why {
+        AccessError::InUse if cfg!(target_os = "macos") => (
+            "In use by another app",
+            "3Dconnexion's driver or another app has exclusive hold of it. Quit 3DconnexionHelper (or stop 3DxWare), then try again.",
+        ),
+        AccessError::InUse => {
+            ("In use by another app", "Another app has exclusive hold of it. Close that app or 3Dconnexion's driver, then try again.")
+        }
+        AccessError::Permission if cfg!(target_os = "linux") => (
+            "Can't be read",
+            "It's plugged in, but this account may not read it. docs/3d-mouse.md on ShapeCraft's GitHub page has the one-time fix.",
+        ),
+        AccessError::Permission if cfg!(target_os = "macos") => (
+            "Can't be read",
+            "It's plugged in, but macOS didn't let ShapeCraft read it. In System Settings ▸ Privacy & Security ▸ Input Monitoring, remove ShapeCraft (−), add it back (+), and restart ShapeCraft.",
+        ),
+        AccessError::Permission => {
+            ("Can't be read", "It's plugged in, but Windows didn't let ShapeCraft read it. Unplug it and plug it in again.")
+        }
+        AccessError::Other => {
+            ("Can't be read", "It's plugged in, but the system wouldn't open it. Unplug it and plug it in again, or check shapecraft.log.")
+        }
+    }
+}
 
 /// How often a zoom in looks for what it's closing in on.
 const AIM_EVERY_S: f64 = 0.25;

@@ -38,6 +38,40 @@ impl Axes {
     }
 }
 
+/// Why a connected SpaceMouse couldn't be opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessError {
+    /// System privacy or device permission refused access (macOS Input Monitoring, Linux udev).
+    #[default]
+    Permission,
+    /// Another process (such as 3Dconnexion's driver) holds exclusive access to the device.
+    InUse,
+    /// Another OS error prevented opening the device.
+    Other,
+}
+
+/// Classifies an OS/HID open error message into an [`AccessError`].
+pub fn classify_error(msg: &str) -> AccessError {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("e00002c5")
+        || lower.contains("exclusive")
+        || lower.contains("sharing violation")
+        || lower.contains("in use")
+        || lower.contains("busy")
+    {
+        AccessError::InUse
+    } else if lower.contains("e00002e2")
+        || lower.contains("not permitted")
+        || lower.contains("permission")
+        || lower.contains("access is denied")
+        || lower.contains("denied")
+    {
+        AccessError::Permission
+    } else {
+        AccessError::Other
+    }
+}
+
 /// What Preferences says about the device.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
@@ -46,7 +80,7 @@ pub enum Status {
     /// Its name.
     Connected(String),
     /// It's there, but the system wouldn't let it be opened.
-    NoAccess(String),
+    NoAccess(String, AccessError),
 }
 
 /// The state as of a [`SpaceMouse::poll`].
@@ -74,7 +108,7 @@ struct State {
     input: Input,
     /// What's open, newest last.
     open: Vec<(Source, String)>,
-    refused: Option<String>,
+    refused: Option<(String, AccessError)>,
     /// The source the axes came from.
     from: Source,
     next: Source,
@@ -133,9 +167,15 @@ impl Feed {
         (self.0.wake)();
     }
 
-    pub(crate) fn refused(&self, name: &str) {
-        self.0.state().refused = Some(name.to_string());
+    pub(crate) fn refused(&self, name: &str, why: AccessError) {
+        self.0.state().refused = Some((name.to_string(), why));
         (self.0.wake)();
+    }
+
+    pub(crate) fn clear_refused(&self) {
+        if self.0.state().refused.take().is_some() {
+            (self.0.wake)();
+        }
     }
 
     pub(crate) fn axes(&self, id: Source, axes: Axes, hold: f64, daemon: bool) {
@@ -236,7 +276,7 @@ impl SpaceMouse {
         let s = self.shared.state();
         match (s.open.last(), &s.refused) {
             (Some((_, name)), _) => Status::Connected(name.clone()),
-            (None, Some(name)) => Status::NoAccess(name.clone()),
+            (None, Some((name, why))) => Status::NoAccess(name.clone(), *why),
             (None, None) => Status::NotFound,
         }
     }
@@ -351,8 +391,28 @@ mod tests {
         feed.closed(id, false);
         assert!(!m.poll().axes.moved());
         assert_eq!(m.status(), Status::NotFound);
-        feed.refused("SpaceMouse Compact");
-        assert_eq!(m.status(), Status::NoAccess("SpaceMouse Compact".into()));
+        feed.refused("SpaceMouse Compact", AccessError::Permission);
+        assert_eq!(m.status(), Status::NoAccess("SpaceMouse Compact".into(), AccessError::Permission));
+        feed.refused("SpaceMouse Compact", AccessError::InUse);
+        assert_eq!(m.status(), Status::NoAccess("SpaceMouse Compact".into(), AccessError::InUse));
+        feed.clear_refused();
+        assert_eq!(m.status(), Status::NotFound);
+    }
+
+    #[test]
+    fn os_errors_classify_exclusive_vs_permission() {
+        assert_eq!(
+            classify_error(
+                "hid_open_path: failed to open IOHIDDevice from mach entry: (0xE00002C5) (iokit/common) exclusive access and device already open"
+            ),
+            AccessError::InUse,
+        );
+        assert_eq!(
+            classify_error("hid_open_path: failed to open IOHIDDevice from mach entry: (0xE00002E2) (iokit/common) not permitted"),
+            AccessError::Permission,
+        );
+        assert_eq!(classify_error("Access is denied."), AccessError::Permission);
+        assert_eq!(classify_error("device mach entry not found"), AccessError::Other);
     }
 
     #[test]

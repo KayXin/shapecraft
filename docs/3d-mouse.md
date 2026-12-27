@@ -28,11 +28,16 @@ that goes the wrong way for you, and **Keep the horizon level**. Turn that off t
 
 ## macOS and Windows
 
-3Dconnexion's own software isn't needed. If it is installed, both can use the device at once; if the view then moves twice
-or scrolls oddly, turn off what it does for ShapeCraft in 3Dconnexion's settings.
+3Dconnexion's own software isn't needed. On Windows both can usually share the device; if the view moves twice or
+scrolls oddly, turn off what it does for ShapeCraft in 3Dconnexion's settings.
+
+On macOS, 3Dconnexion's driver (`3DxWare` / `3DconnexionHelper`) often opens the SpaceMouse exclusively, which prevents
+direct HID access even when Input Monitoring is allowed. If Preferences says **In use by another app**, quit
+`3DconnexionHelper` (or stop 3DxWare) and ShapeCraft will connect within a few seconds.
 
 If Preferences says **Can't be read** on a Mac, allow ShapeCraft in **System Settings ▸ Privacy & Security ▸ Input
-Monitoring** and start it again.
+Monitoring** and restart ShapeCraft. After updating ShapeCraft to a new version, remove the old entry with **−**, add
+ShapeCraft back with **+**, and restart it so macOS grants permission to the updated app.
 
 ## Linux
 
