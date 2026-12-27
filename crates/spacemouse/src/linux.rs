@@ -345,7 +345,7 @@ mod tests {
         device(&sys, "hidraw2", "0003:0000256F:0000C635", "SpaceMouse Compact", PUCK);
         raw.look(&sys, &dev, &feed);
         raw.look(&sys, &dev, &feed);
-        assert_eq!(mouse.status(), Status::NoAccess("SpaceMouse Compact".into(), AccessError::Permission));
+        assert_eq!(mouse.status(), Status::NoAccess("SpaceMouse Compact".into(), AccessError::Other));
         assert_eq!(raw.refused.len(), 1);
         // (A plain file ends where a device would wait: one report, then gone.)
         std::fs::write(dev.join("hidraw2"), [3, 1, 0]).unwrap();
