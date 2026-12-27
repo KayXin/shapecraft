@@ -443,6 +443,46 @@ fn drafted_extrude_tapers() {
     assert!(k().prism_draft(&sq, DVec3::new(1.0, 0.0, 1.0), 0.1).is_err(), "only straight out");
 }
 
+/// An open chain's copy goes to its left for a positive distance and to its right for a negative one, its curves in the
+/// chain's order.
+#[test]
+fn an_open_chain_offsets_to_either_side() {
+    let l = vec![
+        PlanarCurve::Line { a: DVec3::new(0.0, 10.0, 0.0), b: DVec3::ZERO },
+        PlanarCurve::Line { a: DVec3::ZERO, b: DVec3::new(10.0, 0.0, 0.0) },
+    ];
+    for d in [1.0, -1.0] {
+        let o = k().offset_curves(frame(), &l, d).unwrap();
+        let n = k().edge_count(&o).unwrap();
+        let ends: Vec<_> = (0..n)
+            .map(|i| match k().edge_curve(&o, i).unwrap() {
+                EdgeCurve::Line { a, b } => (a, b),
+                c => panic!("{c:?}"),
+            })
+            .collect();
+        let corner = DVec3::new(d, d, 0.0);
+        let want = [(DVec3::new(d, 10.0, 0.0), corner), (corner, DVec3::new(10.0, d, 0.0))];
+        assert_eq!(ends.len(), 2, "{d}: {ends:?}");
+        assert!(ends.iter().zip(want).all(|(e, w)| e.0.distance(w.0) < 1e-9 && e.1.distance(w.1) < 1e-9), "{d}: {ends:?}");
+    }
+}
+
+/// The same on a plane that is turned and away from the origin: the side is seen from the plane's own front.
+#[test]
+fn an_open_chain_offsets_to_either_side_of_a_turned_plane() {
+    let f = PlaneFrame { origin: DVec3::new(3.0, -4.0, 5.0), x: DVec3::Z, y: DVec3::new(0.6, 0.8, 0.0) };
+    let at = |u: f64, v: f64| f.origin + f.x * u + f.y * v;
+    let l = vec![PlanarCurve::Line { a: at(0.0, 10.0), b: at(0.0, 0.0) }, PlanarCurve::Line { a: at(0.0, 0.0), b: at(10.0, 0.0) }];
+    for d in [1.0, -1.0] {
+        let o = k().offset_curves(f, &l, d).unwrap();
+        let first = k().edge_curve(&o, 0).unwrap();
+        assert!(
+            matches!(first, EdgeCurve::Line { a, b } if a.distance(at(d, 10.0)) < 1e-9 && b.distance(at(d, d)) < 1e-9),
+            "{d}: {first:?}"
+        );
+    }
+}
+
 #[test]
 fn chain_and_outline_offsets() {
     // An L of two lines, offset 1 to the inside corner: still two lines, joined.

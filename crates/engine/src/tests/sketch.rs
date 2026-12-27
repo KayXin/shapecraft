@@ -1546,6 +1546,106 @@ fn a_closed_chain_offsets_inwards_when_negative() {
     }
 }
 
+/// An open chain (a side, a round corner and the next side) offsets to its left for a positive distance and to its right
+/// for a negative one, seen along its first curve, and its dimension holds on either side.
+#[test]
+fn an_open_chain_offsets_to_the_side_its_sign_says() {
+    use shapecraft_doc::SketchEntity;
+    use shapecraft_doc::constraints::Constraint;
+    for first_turned in [false, true] {
+        for d in [-1.6, 1.6] {
+            let mut s = session();
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            let (a, b) = if first_turned { ([0.0, 6.3], [0.0, 17.9]) } else { ([0.0, 17.9], [0.0, 6.3]) };
+            s.execute("line", &json!({"a": a, "b": b})).unwrap();
+            let mid = 6.3 - 6.3 * std::f64::consts::FRAC_1_SQRT_2;
+            s.execute("arc", &json!({"a": [0, 6.3], "mid": [mid, mid], "b": [6.3, 0]})).unwrap();
+            s.execute("line", &json!({"a": [6.3, 0], "b": [17.9, 0]})).unwrap();
+            s.execute("offset_edge", &json!({"entities": [0, 1, 2], "distance": d, "dimension": true})).unwrap();
+            let sk = s.active_sketch().unwrap();
+            // Towards the arc's center when positive, unless the first line runs the other way.
+            let at = if first_turned { -d } else { d };
+            let made = &sk.entities[3..];
+            let what = format!("first turned {first_turned}, {d}: {made:?}");
+            assert_eq!(made.len(), 3, "{what}");
+            for e in made {
+                match e {
+                    SketchEntity::Line { a, b } => {
+                        let on = |p: f64, q: f64| (p - at).abs() < 1e-6 && (q - at).abs() < 1e-6;
+                        assert!(on(a.x, b.x) || on(a.y, b.y), "{what}");
+                    }
+                    SketchEntity::Arc { a, mid, b } => {
+                        let (c, r) = shapecraft_doc::circle_through(*a, *mid, *b).unwrap();
+                        assert!(c.distance(glam::DVec2::splat(6.3)) < 1e-6 && (r - (6.3 - at)).abs() < 1e-6, "{what}");
+                    }
+                    _ => panic!("{what}"),
+                }
+            }
+            let held =
+                |c: &Constraint| matches!(c, Constraint::Offset { pairs, value, .. } if pairs.len() == 3 && (value - 1.6).abs() < 1e-9);
+            assert!(sk.constraints.iter().any(held), "{what}");
+            assert!(shapecraft_doc::constraints::error(&sk.entities, &sk.constraints) < 1e-6, "{what}");
+        }
+    }
+}
+
+/// Turning a chain's first curve and the distance's sign together gives the same copy, also when the distance is more than
+/// the arc's radius and its two sides meet in a corner.
+#[test]
+fn an_open_chain_turned_with_its_sign_offsets_the_same() {
+    for d in [1.6, 7.0] {
+        let copy = |turned: bool| {
+            let mut s = session();
+            s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+            let (a, b) = if turned { ([0.0, 6.3], [0.0, 17.9]) } else { ([0.0, 17.9], [0.0, 6.3]) };
+            s.execute("line", &json!({"a": a, "b": b})).unwrap();
+            let mid = 6.3 - 6.3 * std::f64::consts::FRAC_1_SQRT_2;
+            s.execute("arc", &json!({"a": [0, 6.3], "mid": [mid, mid], "b": [6.3, 0]})).unwrap();
+            s.execute("line", &json!({"a": [6.3, 0], "b": [17.9, 0]})).unwrap();
+            s.execute("offset_edge", &json!({"entities": [0, 1, 2], "distance": if turned { -d } else { d }})).unwrap();
+            let mut ends: Vec<_> = s.active_sketch().unwrap().entities[3..]
+                .iter()
+                .map(|e| {
+                    let o = e.outline();
+                    let (p, q) = (o[0], o[o.len() - 1]);
+                    if (p.x, p.y) < (q.x, q.y) { [p, q] } else { [q, p] }
+                })
+                .collect();
+            ends.sort_by(|p, q| (p[0].x + p[1].x).total_cmp(&(q[0].x + q[1].x)));
+            ends
+        };
+        let (one, other) = (copy(false), copy(true));
+        assert_eq!(one.len(), if d > 6.3 { 2 } else { 3 }, "{d}: {one:?}");
+        assert_eq!(one.len(), other.len(), "{d}: {one:?} {other:?}");
+        assert!(one.iter().zip(&other).all(|(p, q)| p[0].distance(q[0]) < 1e-6 && p[1].distance(q[1]) < 1e-6), "{d}: {one:?} {other:?}");
+    }
+}
+
+/// Two joined edges of a body on the sketch's plane offset to opposite sides for opposite distances.
+#[test]
+fn two_body_edges_offset_to_either_side() {
+    let mut s = session();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("rectangle", &json!({"corner": [0, 0], "opposite": [10, 20]})).unwrap();
+    s.execute("extrude", &json!({"sketch": 1, "region": 0, "distance": 5})).unwrap();
+    let body = s.doc.bodies[0].id;
+    let m = s.doc.bodies[0].mesh.clone();
+    let on = |axis: usize| (0..m.edges.len()).find(|&k| m.edges[k].iter().all(|p| p[2].abs() < 1e-4 && p[axis].abs() < 1e-4)).unwrap();
+    let edges: Vec<_> = [on(0), on(1)].iter().map(|&k| json!({"body": body.0, "edge": m.edge_ids[k]})).collect();
+    s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+    s.execute("offset_edge", &json!({"edges": edges, "distance": 1})).unwrap();
+    s.execute("offset_edge", &json!({"edges": edges, "distance": -1})).unwrap();
+    let ents = &s.active_sketch().unwrap().entities;
+    assert_eq!(ents.len(), 4, "{ents:?}");
+    // The corner of each copy: the end its two lines share.
+    let corner = |pair: &[shapecraft_doc::SketchEntity]| {
+        let (p, q) = (pair[0].outline(), pair[1].outline());
+        p.iter().copied().find(|a| q.iter().any(|b| a.distance(*b) < 1e-6)).unwrap()
+    };
+    let (one, other) = (corner(&ents[..2]), corner(&ents[2..]));
+    assert!((one + other).length() < 1e-6 && (one.x.abs() - 1.0).abs() < 1e-6 && (one.y - one.x).abs() < 1e-6, "{one} {other}");
+}
+
 /// #125: the four fillets of a rectangle take a new radius together, as observed: the sides stay straight on their
 /// lines and the outline keeps its size; the arcs stay tangent and equal.
 #[test]

@@ -6030,12 +6030,15 @@ int sk_offset_curves(const double* plane, const int* kinds, const double* data, 
         return offset_result(mk, distance, out);
       }
     }
+    // An open chain always goes to its left, whatever the distance's sign. Seen from behind the plane its right is its
+    // left, so a negative distance goes there.
+    if (distance < 0) pln = gp_Pln(gp_Ax3(pln.Location(), nd.Reversed(), xd));
     BRepBuilderAPI_MakeFace base(pln);
     if (!base.IsDone()) return fail("bad sketch plane");
     BRepOffsetAPI_MakeOffset mk;
     mk.Init(base.Face(), GeomAbs_Intersection, !BRep_Tool::IsClosed(w));
     mk.AddWire(w);
-    return offset_result(mk, distance, out);
+    return offset_result(mk, std::abs(distance), out);
   });
 }
 
