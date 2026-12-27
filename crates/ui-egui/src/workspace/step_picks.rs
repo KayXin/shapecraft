@@ -343,7 +343,7 @@ pub(super) fn pick_json(p: &Pick) -> Value {
         Pick::Sketch { sketch } | Pick::SketchPoint { sketch, .. } | Pick::SketchOrigin { sketch } | Pick::SketchCenter { sketch, .. } => {
             json!({ "sketch": sketch.0 })
         }
-        Pick::Image { .. } => Value::Null,
+        Pick::Image { .. } | Pick::Light { .. } => Value::Null,
     }
 }
 

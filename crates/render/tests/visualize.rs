@@ -370,3 +370,175 @@ fn blur_beside(r: &mut Renderer, side: f32) {
     assert!(soft > 5, "{soft} soft pixels");
     assert_eq!(wall.at(edge + 60, y), still.at(edge + 60, y), "the wall stays sharp away from it");
 }
+
+/// Placeable scene lights (Panel, Spotlight, Tubelight, Bulb) illuminate the model with their colour and beam shape.
+#[test]
+fn placed_lights_illuminate_and_color_the_model() {
+    let Some(mut r) = device() else { return };
+    let mut doc = doc_of(vec![(block([-40.0, -40.0, 0.0], [40.0, 40.0, 10.0]), look([0.7, 0.7, 0.7], 0.0, 0.2))]);
+    doc.visual.environment = 0;
+    doc.visual.light_intensity = 0.02;
+    doc.visual.sunlight = 0.0;
+    let cam = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 10.0), 160.0);
+    let dark = shoot(&mut r, &doc, cam, true);
+    let dark_mid = dark.of(DVec3::new(0.0, 0.0, 10.0));
+
+    // Warm Panel light directly above the centre.
+    let mut panel = shapecraft_doc::SceneLight::new(
+        ItemId(10),
+        "Key Panel".into(),
+        shapecraft_doc::LightKind::Panel,
+        DVec3::new(0.0, 0.0, 75.0),
+        DVec3::new(0.0, 0.0, 10.0),
+        80.0,
+    );
+    panel.intensity = 1400.0;
+    panel.kelvin = Some(2600.0);
+    panel.color = shapecraft_doc::kelvin_to_srgb(2600.0);
+    doc.lights = vec![panel];
+    let lit_panel = shoot(&mut r, &doc, cam, true);
+    let p_mid = lit_panel.of(DVec3::new(0.0, 0.0, 10.0));
+    assert!(p_mid[0] > dark_mid[0].saturating_add(35), "panel brightened: dark={dark_mid:?} lit={p_mid:?}");
+    assert!(warmth(p_mid) > 25, "warm kelvin tinted panel: {p_mid:?}");
+
+    // Tight cool Spotlight aimed at centre: centre is lit, outer corner stays dim.
+    let mut spot = shapecraft_doc::SceneLight::new(
+        ItemId(11),
+        "Tight Spot".into(),
+        shapecraft_doc::LightKind::Spot,
+        DVec3::new(0.0, 0.0, 70.0),
+        DVec3::new(0.0, 0.0, 10.0),
+        80.0,
+    );
+    spot.intensity = 2200.0;
+    spot.spread = 24.0;
+    spot.softness = 0.15;
+    spot.kelvin = Some(9000.0);
+    spot.color = shapecraft_doc::kelvin_to_srgb(9000.0);
+    doc.lights = vec![spot];
+    let lit_spot = shoot(&mut r, &doc, cam, true);
+    let s_mid = lit_spot.of(DVec3::new(0.0, 0.0, 10.0));
+    let s_corner = lit_spot.of(DVec3::new(35.0, 35.0, 10.0));
+    assert!(s_mid[2] > s_corner[2].saturating_add(30), "spot cone concentrated: mid={s_mid:?} corner={s_corner:?}");
+
+    // Tube and Bulb also illuminate visibly.
+    for kind in [shapecraft_doc::LightKind::Tube, shapecraft_doc::LightKind::Bulb] {
+        let mut l =
+            shapecraft_doc::SceneLight::new(ItemId(12), "Light".into(), kind, DVec3::new(0.0, 0.0, 65.0), DVec3::new(0.0, 0.0, 10.0), 80.0);
+        l.intensity = 1500.0;
+        doc.lights = vec![l];
+        let shot = shoot(&mut r, &doc, cam, true);
+        let c = shot.of(DVec3::new(0.0, 0.0, 10.0));
+        assert!(c[0] > dark_mid[0].saturating_add(25), "{kind:?} brightened: dark={dark_mid:?} lit={c:?}");
+    }
+}
+
+/// Real body-to-body soft shadow mapping works for both Sunlight and placed shadow-casting Spotlights.
+#[test]
+fn real_body_to_body_shadows_from_sun_and_spotlight() {
+    let Some(mut r) = device() else { return };
+    let mat = look([0.75, 0.75, 0.75], 0.0, 0.15);
+    let mut doc =
+        doc_of(vec![(block([-70.0, -50.0, 0.0], [70.0, 50.0, 5.0]), mat.clone()), (block([-12.0, -12.0, 5.0], [12.0, 12.0, 45.0]), mat)]);
+    doc.visual.environment = 0;
+    doc.visual.light_intensity = 0.06;
+    doc.visual.ground = Ground::Off;
+    let cam = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 5.0), 220.0);
+
+    // 1) Sun shadow onto receiver slab.
+    doc.visual.sunlight = 2.0;
+    doc.visual.sun_elevation = 45.0;
+    doc.visual.light_rotation = 0.0;
+    doc.visual.object_shadow = true;
+    let sun_shot = shoot(&mut r, &doc, cam, true);
+    // Sun comes from -X at 45° → pillar (height 40) casts shadow onto +X on slab top (z=5).
+    let in_sun_shadow = sun_shot.of(DVec3::new(26.0, 0.0, 5.0));
+    let lit_sun = sun_shot.of(DVec3::new(26.0, 36.0, 5.0));
+    assert!(lit_sun[0] > in_sun_shadow[0].saturating_add(25), "sun shadow cast onto slab: lit={lit_sun:?} shadow={in_sun_shadow:?}");
+
+    // 2) Shadow-casting Spotlight onto receiver slab (sunlight off).
+    doc.visual.sunlight = 0.0;
+    let mut spot = shapecraft_doc::SceneLight::new(
+        ItemId(20),
+        "Key Spot".into(),
+        shapecraft_doc::LightKind::Spot,
+        DVec3::new(-90.0, 0.0, 85.0),
+        DVec3::new(0.0, 0.0, 15.0),
+        120.0,
+    );
+    spot.intensity = 4000.0;
+    spot.spread = 80.0;
+    spot.softness = 0.2;
+    spot.cast_shadows = true;
+    doc.lights = vec![spot];
+    let spot_shot = shoot(&mut r, &doc, cam, true);
+    let in_spot_shadow = spot_shot.of(DVec3::new(28.0, 0.0, 5.0));
+    let lit_spot = spot_shot.of(DVec3::new(28.0, 32.0, 5.0));
+    assert!(lit_spot[0] > in_spot_shadow[0].saturating_add(20), "spot shadow cast onto slab: lit={lit_spot:?} shadow={in_spot_shadow:?}");
+}
+
+/// Volumetric Fog (Global & Zone) and Soft Bloom visibly affect rendered pixels cleanly.
+#[test]
+fn volumetric_fog_and_soft_bloom_affect_pixels_cleanly() {
+    let Some(mut r) = device() else { return };
+    let glow = Appearance { emission: 2.2, ..look([1.0, 0.95, 0.85], 0.0, 0.1) };
+    let mut doc = doc_of(vec![(block([-12.0, -12.0, 0.0], [12.0, 12.0, 24.0]), glow)]);
+    doc.visual.environment = 0;
+    doc.visual.ground = Ground::Off;
+    let cam = Camera::standard(StandardView::Front, DVec3::new(0.0, 0.0, 12.0), 160.0);
+
+    // Baseline (no bloom, no fog).
+    let base = shoot(&mut r, &doc, cam, true);
+    let edge_x = base.seen(DVec3::new(12.0, 0.0, 12.0)).0;
+    let mid_y = SIZE.1 / 2;
+
+    // Soft Bloom: creates a soft halo just outside the bright emissive block.
+    doc.visual.bloom = 0.9;
+    let bloomed = shoot(&mut r, &doc, cam, true);
+    let halo_base = base.at(edge_x + 6, mid_y);
+    let halo_bloom = bloomed.at(edge_x + 6, mid_y);
+    assert!(
+        halo_bloom[0] > halo_base[0].saturating_add(6),
+        "bloom adds soft halo outside bright body: base={halo_base:?} bloom={halo_bloom:?}"
+    );
+
+    // Volumetric Fog (Global & Zone): tints scene smoothly toward fog colour.
+    doc.visual.bloom = 0.0;
+    doc.visual.fog.enabled = true;
+    doc.visual.fog.mode = shapecraft_doc::FogMode::Global;
+    doc.visual.fog.density = 0.85;
+    doc.visual.fog.color = [0.4, 0.65, 1.0];
+    let fog_global = shoot(&mut r, &doc, cam, true);
+    assert!(changed(&base, &fog_global) > 1000, "global fog visibly transforms frame");
+
+    doc.visual.fog.mode = shapecraft_doc::FogMode::Zone;
+    doc.visual.fog.box_size = 2.5;
+    let fog_zone = shoot(&mut r, &doc, cam, true);
+    assert!(changed(&base, &fog_zone) > 100, "zone fog visibly affects model volume");
+}
+
+/// Non-destructive animated poses transform a body on the GPU without mutating the document's geometry.
+#[test]
+fn non_destructive_animated_poses_move_body_without_mutating_doc() {
+    let Some(mut r) = device() else { return };
+    let red = Appearance { emission: 1.0, ..look([0.95, 0.15, 0.15], 0.0, 0.0) };
+    let mut doc = doc_of(vec![(block([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]), red)]);
+    doc.visual.ground = Ground::Off;
+    let cam = Camera::standard(StandardView::Front, DVec3::new(0.0, 0.0, 10.0), 180.0);
+
+    let rest = shoot(&mut r, &doc, cam, true);
+    let origin_rest = rest.of(DVec3::new(0.0, 0.0, 10.0));
+    let shifted_rest = rest.of(DVec3::new(40.0, 0.0, 10.0));
+    assert!(origin_rest[0] > 180 && origin_rest[2] < 80, "at rest, block is at origin: {origin_rest:?}");
+    assert!(far_off(shifted_rest, [0xdc; 3]) < 15, "at rest, shifted spot is backdrop: {shifted_rest:?}");
+
+    r.poses = vec![(ItemId(1), glam::Mat4::from_translation(glam::Vec3::new(40.0, 0.0, 0.0)), 1.0, true)];
+    let moved = shoot(&mut r, &doc, cam, true);
+    r.poses.clear();
+    let origin_moved = moved.of(DVec3::new(0.0, 0.0, 10.0));
+    let shifted_moved = moved.of(DVec3::new(40.0, 0.0, 10.0));
+    assert!(far_off(origin_moved, [0xdc; 3]) < 15, "animated, origin is now backdrop: {origin_moved:?}");
+    assert!(shifted_moved[0] > 180 && shifted_moved[2] < 80, "animated, block is at +40 X: {shifted_moved:?}");
+    // Document geometry untouched.
+    assert_eq!(doc.bodies[0].mesh.positions[0], [-10.0, -10.0, 0.0]);
+}

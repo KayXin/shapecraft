@@ -638,10 +638,47 @@ fn export_3mf(s: &mut Session, p: &Params) -> Result<Value> {
 
 fn export_glb(s: &mut Session, p: &Params) -> Result<Value> {
     let path = path_param(p, "path")?;
+    let chosen = chosen_bodies(s, p)?;
+    let body_ids: Vec<ItemId> = chosen.iter().map(|b| b.id).collect();
     let bodies = export_bodies(s, p)?;
-    let bytes = formats::write_glb(&bodies).ok_or_else(|| EngineError::BadParams("the model is too large for a GLB file".into()))?;
+    let anims = sample_glb_animations(&s.doc, &body_ids);
+    let bytes = formats::write_glb_animated(&bodies, &anims)
+        .ok_or_else(|| EngineError::BadParams("the model is too large for a GLB file".into()))?;
     write_file(&path, &bytes)?;
-    Ok(json!({ "path": path, "bodies": bodies.len() }))
+    Ok(json!({ "path": path, "bodies": bodies.len(), "animated": anims.len() }))
+}
+
+/// Samples any active object/folder animation tracks for the exported bodies so game engines read the exact motion.
+fn sample_glb_animations(doc: &shapecraft_doc::Document, body_ids: &[ItemId]) -> Vec<formats::GlbAnimation> {
+    if !doc.animation.has_objects() {
+        return Vec::new();
+    }
+    let dur = doc.animation.duration.clamp(0.1, 300.0);
+    let fps = doc.animation.fps.clamp(12, 60) as f64;
+    let steps = ((dur * fps).round() as usize).clamp(2, 1800);
+    let mut out = Vec::new();
+    for (body_index, &id) in body_ids.iter().enumerate() {
+        if doc.animation.eval_body(doc, id, 0.0).is_none() {
+            continue;
+        }
+        let mut times = Vec::with_capacity(steps + 1);
+        let mut translations = Vec::with_capacity(steps + 1);
+        let mut rotations = Vec::with_capacity(steps + 1);
+        let mut scales = Vec::with_capacity(steps + 1);
+        for k in 0..=steps {
+            let t = dur * (k as f64 / steps as f64);
+            let pose = doc.animation.eval_body(doc, id, t).unwrap_or_default();
+            let (sc, rot, tr) = pose.matrix.to_scale_rotation_translation();
+            let q = rot.normalize();
+            times.push(t as f32);
+            translations.push([tr.x as f32, tr.y as f32, tr.z as f32]);
+            rotations.push([q.x as f32, q.y as f32, q.z as f32, q.w as f32]);
+            let s = if pose.visible { sc } else { glam::DVec3::splat(1e-4) };
+            scales.push([s.x as f32, s.y as f32, s.z as f32]);
+        }
+        out.push(formats::GlbAnimation { body_index, times, translations, rotations, scales });
+    }
+    out
 }
 
 /// Bodies as Parasolid parts (.x_b); several bodies go to one file each, named after the body.

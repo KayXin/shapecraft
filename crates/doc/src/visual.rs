@@ -204,6 +204,12 @@ pub struct VisualSettings {
     /// environment's or a backdrop's index still points at the same one after more built-ins are added.
     #[serde(default = "legacy_builtins")]
     pub builtins: usize,
+    /// Volumetric fog (Global or Zone) in Visualization.
+    #[serde(default, skip_serializing_if = "crate::FogSettings::is_default")]
+    pub fog: crate::FogSettings,
+    /// Soft glow on bright highlights and emissive surfaces (0..1).
+    #[serde(default, skip_serializing_if = "no_sun")]
+    pub bloom: f64,
 }
 
 fn no_sun(v: &f64) -> bool {
@@ -232,6 +238,8 @@ impl Default for VisualSettings {
             focus: None,
             panoramas: Vec::new(),
             builtins: BUILTIN_ENVIRONMENTS,
+            fog: crate::FogSettings::default(),
+            bloom: 0.0,
         }
     }
 }
@@ -246,6 +254,10 @@ pub const APERTURE: (f64, f64) = (1.4, 32.0);
 pub const BLUR: (f64, f64) = (0.5, 2.0);
 
 /// The colour a black body glows with (linear sRGB, unscaled): the CIE daylight-to-candle curve in the fit by Kim et al.
+pub(crate) fn blackbody_rgb(kelvin: f64) -> [f64; 3] {
+    blackbody(kelvin)
+}
+
 fn blackbody(kelvin: f64) -> [f64; 3] {
     let t = kelvin.clamp(1667.0, 25000.0);
     let (a, b, c) = (1e9 / t.powi(3), 1e6 / t.powi(2), 1e3 / t);
@@ -299,6 +311,8 @@ impl VisualSettings {
         self.light_softness = fix(self.light_softness, LIGHT_SOFTNESS, d.light_softness);
         self.aperture = fix(self.aperture, APERTURE, d.aperture);
         self.blur = fix(self.blur, BLUR, d.blur);
+        self.bloom = fix(self.bloom, crate::BLOOM, d.bloom);
+        self.fog = self.fog.sanitized();
         self.focus = self.focus.filter(|f| f.is_finite());
         self.backgrounds.retain(|(_, c)| c.iter().all(|v| v.is_finite()));
         self.backgrounds.truncate(64);
@@ -466,6 +480,36 @@ impl Panorama {
         let rgb = rgb.as_raw().as_chunks::<3>().0.iter().map(|c| c.map(|v| if hdr { clean(v) } else { lin(clean(v).min(1.0)) })).collect();
         Ok((ext.into(), HdrPixels { width, height, rgb, hdr }))
     }
+}
+
+/// Writes a linear RGBA32F buffer as an OpenEXR image file.
+pub fn write_exr_rgba32f(path: &std::path::Path, width: u32, height: u32, rgba: &[f32]) -> Result<(), String> {
+    let img = image::Rgba32FImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| "invalid EXR image dimensions".to_string())?;
+    img.save_with_format(path, image::ImageFormat::OpenExr).map_err(|e| format!("couldn't write EXR: {e}"))
+}
+
+/// Writes an animated GIF from RGBA8 frames (downscaled if over 640px wide to keep file size reasonable).
+pub fn write_animated_gif(path: &std::path::Path, width: u32, height: u32, fps: u32, frames: &[Vec<u8>]) -> Result<(), String> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+    if frames.is_empty() {
+        return Err("no frames to encode".into());
+    }
+    let file = std::fs::File::create(path).map_err(|e| format!("couldn't create GIF: {e}"))?;
+    let mut enc = GifEncoder::new_with_speed(file, 10);
+    enc.set_repeat(Repeat::Infinite).map_err(|e| format!("gif header: {e}"))?;
+    let delay_ms = (1000 / fps.clamp(1, 60)).max(16);
+    let scale = if width > 640 { 640.0 / f64::from(width) } else { 1.0 };
+    let tw = ((f64::from(width) * scale).round() as u32).max(16);
+    let th = ((f64::from(height) * scale).round() as u32).max(16);
+    for raw in frames {
+        let img = RgbaImage::from_raw(width, height, raw.clone()).ok_or_else(|| "invalid frame buffer".to_string())?;
+        let resized =
+            if (tw, th) != (width, height) { image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle) } else { img };
+        enc.encode_frame(Frame::from_parts(resized, 0, 0, Delay::from_numer_denom_ms(delay_ms, 1)))
+            .map_err(|e| format!("gif frame: {e}"))?;
+    }
+    Ok(())
 }
 
 fn limits_for_decode() -> image::Limits {

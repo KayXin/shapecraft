@@ -22,6 +22,10 @@ pub struct ViewportGpu {
     pub error: Option<String>,
     /// How much of the bodies the next frame draws.
     pub detail: shapecraft_render::Detail,
+    /// Per-body non-destructive animation poses `(body_id, model, opacity_mul, visible)`.
+    pub poses: Vec<(shapecraft_doc::ItemId, glam::Mat4, f32, bool)>,
+    /// Show 3D light helper gizmos in the interactive viewport (never in captures/videos).
+    pub show_lights: bool,
 }
 
 impl ViewportGpu {
@@ -47,6 +51,9 @@ impl ViewportGpu {
         }
         let renderer = self.renderer.as_mut()?;
         renderer.detail = self.detail;
+        renderer.poses = self.poses.clone();
+        renderer.show_lights = self.show_lights;
+        renderer.fast_preview = false;
         let frame = match renderer.render(scene, camera, px) {
             Ok(f) => f,
             Err(e) => {
@@ -125,8 +132,36 @@ impl ViewportGpu {
         };
         // A picture always has all of it.
         r.detail = shapecraft_render::Detail { within_px: None, ..r.detail };
+        r.poses.clear();
+        r.show_lights = false;
+        r.fast_preview = false;
         r.render(scene, camera, px).ok()?;
         r.read_pixels().ok()
+    }
+
+    /// Renders a clean offscreen video/sequence frame (with animated body poses, no gizmos, full detail).
+    pub fn render_offscreen(
+        &mut self,
+        scene: &SceneInput,
+        camera: &Camera,
+        px: (u32, u32),
+        poses: Vec<(shapecraft_doc::ItemId, glam::Mat4, f32, bool)>,
+        fast_preview: bool,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let mut own;
+        let r = match self.renderer.as_mut() {
+            Some(r) => r,
+            None => {
+                own = Renderer::headless().map_err(|e| e.to_string())?;
+                &mut own
+            }
+        };
+        r.detail = shapecraft_render::Detail { within_px: None, ..r.detail };
+        r.poses = poses;
+        r.show_lights = false;
+        r.fast_preview = fast_preview;
+        r.render(scene, camera, px).map_err(|e| e.to_string())?;
+        r.read_pixels().map_err(|e| e.to_string())
     }
 }
 

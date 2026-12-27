@@ -469,7 +469,18 @@ pub(crate) fn edges_of(scene: &SceneInput, body: &shapecraft_doc::Body, mesh: &M
     out.append(&mut lit);
 }
 
+#[cfg(test)]
 pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
+    build_with(scene, camera, size, &[], false)
+}
+
+pub(crate) fn build_with(
+    scene: &SceneInput,
+    camera: &Camera,
+    size: DVec2,
+    poses: &[(ItemId, glam::Mat4, f32, bool)],
+    show_lights: bool,
+) -> Built {
     let c = &scene.colors;
     let mut out = Built::default();
     let wpp = camera.world_per_pixel(size.y);
@@ -567,12 +578,16 @@ pub(crate) fn build(scene: &SceneInput, camera: &Camera, size: DVec2) -> Built {
         out.dot(ax.origin, color, 5.75);
     }
 
+    if show_lights && !scene.doc.lights.is_empty() {
+        light_gizmos(&mut out, scene, c);
+    }
+
     let v = &scene.doc.visual;
     if scene.presentation && scene.shadow > 0.0 && v.ground != shapecraft_doc::Ground::Off && v.object_shadow {
         // From below there's no floor to see them on.
-        if let Some(z) = floor(scene).filter(|z| above(camera, *z)) {
-            cast_shadow(&mut out, scene, z);
-            contact_shadow(&mut out, scene, z);
+        if let Some(z) = floor(scene, poses).filter(|z| above(camera, *z)) {
+            cast_shadow(&mut out, scene, z, poses);
+            contact_shadow(&mut out, scene, z, poses);
         }
     }
 
@@ -949,16 +964,140 @@ fn see_through(out: &mut Built, line: &Segment, color: Rgba, share: f32, through
     out.segments.push(Segment { color: alpha(over), overlay: true, ..*line });
 }
 
+/// Draws translucent/sketch-style 3D helper gizmos for placeable scene lights.
+/// Shown in Modeling mode, or in Visualization only when selected or hovered.
+fn light_gizmos(out: &mut Built, scene: &SceneInput, c: &SceneColors) {
+    use shapecraft_doc::LightKind;
+    for l in &scene.doc.lights {
+        if !l.valid() {
+            continue;
+        }
+        let pick = Pick::Light { light: l.id };
+        let selected = scene.selection.contains(&pick);
+        let hovered = scene.hover == Some(pick);
+        if scene.presentation && !selected && !hovered {
+            continue;
+        }
+        let active = scene.doc.item_shown(l.id);
+        let rgb = l.color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let tint = if !active {
+            Rgba(128, 128, 134, 150)
+        } else if selected {
+            c.selected
+        } else if hovered {
+            c.hover
+        } else {
+            Rgba(rgb[0].max(110), rgb[1].max(110), rgb[2].max(110), 210)
+        };
+        let fill_col = if active { Rgba(rgb[0], rgb[1], rgb[2], if selected { 55 } else { 32 }) } else { Rgba(120, 120, 126, 20) };
+        let width = if selected || hovered { 2.0 } else { 1.3 };
+        let (right, up, fwd) = l.frame();
+        let pos = l.position;
+        let overlay = selected || hovered;
+
+        let mut push_seg = |a: DVec3, b: DVec3, col: Rgba, w: f32, dash: Option<(Dash, f32, f32)>| {
+            out.segments.push(Segment { a, b, color: col, width: w, overlay, clip: false, dash, extent: 0.0 });
+        };
+
+        let segs = 28usize;
+        match l.kind {
+            LightKind::Panel => {
+                let (hw, hh) = (l.width * 0.5, l.height * 0.5);
+                let p0 = pos - right * hw - up * hh;
+                let p1 = pos + right * hw - up * hh;
+                let p2 = pos + right * hw + up * hh;
+                let p3 = pos - right * hw + up * hh;
+                out.fills.push(([p0, p1, p2], fill_col, overlay));
+                out.fills.push(([p0, p2, p3], fill_col, overlay));
+                for (a, b) in [(p0, p1), (p1, p2), (p2, p3), (p3, p0)] {
+                    push_seg(a, b, tint, width, None);
+                }
+                // Crosshair + short directional ticks on the glowing front side.
+                let tick = fwd * (hw.min(hh) * 0.45).max(6.0);
+                for corner in [p0, p1, p2, p3] {
+                    push_seg(corner, corner + tick, tint.with_alpha(150), 1.0, None);
+                }
+            }
+            LightKind::Spot => {
+                let r = (l.width * 0.5).max(3.0);
+                let ring = |center: DVec3, rad: f64, k: usize| {
+                    let a = std::f64::consts::TAU * k as f64 / segs as f64;
+                    center + (right * a.cos() + up * a.sin()) * rad
+                };
+                for k in 0..segs {
+                    let (a, b) = (ring(pos, r, k), ring(pos, r, k + 1));
+                    push_seg(a, b, tint, width, None);
+                    out.fills.push(([pos, a, b], fill_col, overlay));
+                }
+                // Cone wireframe flaring out along the spread angle.
+                let cone_len = (l.target_distance() * 0.45).clamp(15.0, l.target_distance());
+                let half_ang = (l.spread * 0.5).clamp(2.0, 82.0).to_radians();
+                let cone_r = r + cone_len * half_ang.tan();
+                let cone_c = pos + fwd * cone_len;
+                for k in 0..segs {
+                    push_seg(ring(cone_c, cone_r, k), ring(cone_c, cone_r, k + 1), tint.with_alpha(130), 1.0, None);
+                }
+                for k in [0, segs / 4, segs / 2, (3 * segs) / 4] {
+                    push_seg(ring(pos, r, k), ring(cone_c, cone_r, k), tint.with_alpha(150), 1.0, None);
+                }
+            }
+            LightKind::Tube => {
+                let (hl, r) = (l.width * 0.5, (l.height * 0.5).max(1.5));
+                let c0 = pos - right * hl;
+                let c1 = pos + right * hl;
+                let cap = |c: DVec3, k: usize| {
+                    let a = std::f64::consts::TAU * k as f64 / segs as f64;
+                    c + (up * a.cos() + fwd * a.sin()) * r
+                };
+                for k in 0..segs {
+                    push_seg(cap(c0, k), cap(c0, k + 1), tint, width, None);
+                    push_seg(cap(c1, k), cap(c1, k + 1), tint, width, None);
+                }
+                for k in [0, segs / 4, segs / 2, (3 * segs) / 4] {
+                    push_seg(cap(c0, k), cap(c1, k), tint, width, None);
+                }
+            }
+            LightKind::Bulb => {
+                let r = (l.width * 0.5).max(4.0);
+                let axes = [(DVec3::X, DVec3::Y), (DVec3::X, DVec3::Z), (DVec3::Y, DVec3::Z)];
+                for (u, v) in axes {
+                    for k in 0..segs {
+                        let a0 = std::f64::consts::TAU * k as f64 / segs as f64;
+                        let a1 = std::f64::consts::TAU * (k + 1) as f64 / segs as f64;
+                        push_seg(pos + (u * a0.cos() + v * a0.sin()) * r, pos + (u * a1.cos() + v * a1.sin()) * r, tint, width, None);
+                    }
+                }
+            }
+        }
+        // Center dot + directional aim line to target dot (for Panel, Spot, Tube).
+        if l.kind.directional() && (selected || hovered) {
+            push_seg(pos, l.target, tint.with_alpha(180), 1.2, Some((Dash::Dashes, 0.0, 1.0)));
+        }
+        out.dot(pos, tint, if selected { 8.0 } else { 6.0 });
+        if l.kind.directional() && (selected || hovered) {
+            out.dot(l.target, Rgba(255, 210, 90, 240), 7.5);
+        }
+    }
+}
+
+fn body_model_d(poses: &[(ItemId, glam::Mat4, f32, bool)], id: ItemId) -> Option<(glam::DMat4, bool)> {
+    poses.iter().find(|(b, ..)| *b == id).map(|(_, m, _, vis)| (m.as_dmat4(), *vis))
+}
+
 /// The floor the shadow falls on: under the lowest body, or the XY plane.
-fn floor(scene: &SceneInput) -> Option<f64> {
-    let low = scene
-        .doc
-        .bodies
-        .iter()
-        .filter(|b| scene.doc.item_shown(b.id))
-        .flat_map(|b| b.mesh.positions.iter())
-        .map(|p| p[2] as f64)
-        .fold(f64::INFINITY, f64::min);
+pub(crate) fn floor(scene: &SceneInput, poses: &[(ItemId, glam::Mat4, f32, bool)]) -> Option<f64> {
+    let mut low = f64::INFINITY;
+    for b in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
+        let (mat, vis) = body_model_d(poses, b.id).unwrap_or((glam::DMat4::IDENTITY, true));
+        if !vis {
+            continue;
+        }
+        let identity = mat == glam::DMat4::IDENTITY;
+        for p in &b.mesh.positions {
+            let z = if identity { f64::from(p[2]) } else { mat.transform_point3(DVec3::from(p.map(f64::from))).z };
+            low = low.min(z);
+        }
+    }
     if !low.is_finite() {
         return None;
     }
@@ -968,7 +1107,7 @@ fn floor(scene: &SceneInput) -> Option<f64> {
     }
 }
 
-fn above(camera: &Camera, z: f64) -> bool {
+pub(crate) fn above(camera: &Camera, z: f64) -> bool {
     if camera.is_ortho() { camera.back().z > 0.0 } else { camera.eye().z > z }
 }
 
@@ -1009,7 +1148,7 @@ pub(crate) fn sketch_look(scene: &SceneInput, camera: &Camera) -> ([f32; 4], [f3
 
 /// The bodies' shadow cast by the environment's light onto the floor (as observed it turns with Light Rotation and
 /// shortens as the sun climbs).
-fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64) {
+fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64, poses: &[(ItemId, glam::Mat4, f32, bool)]) {
     let l = scene.doc.visual.light_dir();
     if l.z < 1e-3 {
         return;
@@ -1029,8 +1168,13 @@ fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64) {
     };
     let drop = |p: DVec3| p - l * ((p.z - floor) / l.z);
     for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
+        let (mat, vis) = body_model_d(poses, body.id).unwrap_or((glam::DMat4::IDENTITY, true));
+        if !vis {
+            continue;
+        }
+        let identity = mat == glam::DMat4::IDENTITY;
         let m = &body.mesh;
-        let (over, under) = over_floor(m, floor);
+        let (over, under) = if identity { over_floor(m, floor) } else { (true, true) };
         if !over {
             continue;
         }
@@ -1041,7 +1185,10 @@ fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64) {
                 continue;
             };
             // Only the triangles that face the light: together they cover the shadow.
-            let tri = [*a, *b, *c].map(|p| DVec3::from(p.map(f64::from)));
+            let tri = [*a, *b, *c].map(|p| {
+                let v = DVec3::from(p.map(f64::from));
+                if identity { v } else { mat.transform_point3(v) }
+            });
             if (tri[1] - tri[0]).cross(tri[2] - tri[0]).dot(l) <= 0.0 {
                 continue;
             }
@@ -1068,16 +1215,22 @@ fn cast_shadow(out: &mut Built, scene: &SceneInput, floor: f64) {
 }
 
 /// A soft shadow on the floor under the visible bodies, rings fading out from the middle (Visualization).
-fn contact_shadow(out: &mut Built, scene: &SceneInput, z: f64) {
+fn contact_shadow(out: &mut Built, scene: &SceneInput, z: f64, poses: &[(ItemId, glam::Mat4, f32, bool)]) {
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
     for b in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
-        let (over, under) = over_floor(&b.mesh, z);
+        let (mat, vis) = body_model_d(poses, b.id).unwrap_or((glam::DMat4::IDENTITY, true));
+        if !vis {
+            continue;
+        }
+        let identity = mat == glam::DMat4::IDENTITY;
+        let (over, under) = if identity { over_floor(&b.mesh, z) } else { (true, true) };
         if !over {
             continue;
         }
         for p in &b.mesh.positions {
             let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+            let p = if identity { p } else { mat.transform_point3(p) };
             if !under || p.z >= z {
                 min = min.min(p);
                 max = max.max(p);

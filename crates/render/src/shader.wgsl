@@ -36,6 +36,8 @@ struct Body {
     sel: array<vec4<u32>, 4>,
     // z: how much light passes; w: how much it glows
     wash: vec4<f32>,
+    // Non-destructive animation model matrix (identity when resting)
+    model: mat4x4<f32>,
 };
 @group(1) @binding(0) var<uniform> b: Body;
 
@@ -59,15 +61,25 @@ struct MeshOut {
     @location(4) @interpolate(flat) paint: vec4<f32>,
 };
 
+// Cofactor matrix of upper 3x3 for exact normal transform under arbitrary rotation or non-uniform scale.
+fn normal_mat3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    return mat3x3<f32>(cross(c1, c2), cross(c2, c0), cross(c0, c1));
+}
+
 @vertex
 fn vs_mesh(v: MeshIn) -> MeshOut {
     var o: MeshOut;
+    let world = (b.model * vec4<f32>(v.pos, 1.0)).xyz;
+    let n_w = normal_mat3(b.model) * v.normal;
     // Selected faces win over faces lying on them (coplanar bodies), as observed; lines still win over both.
     let lift = select(0.0, 0.0005, b.flags.x != 0u || face_selected(v.face));
-    o.clip = g.view_proj * vec4<f32>(nudge(v.pos, lift), 1.0);
-    o.normal = v.normal;
+    o.clip = g.view_proj * vec4<f32>(nudge(world, lift), 1.0);
+    o.normal = normalize(n_w + vec3<f32>(1e-9, 0.0, 0.0));
     o.face = v.face;
-    o.world = v.pos;
+    o.world = world;
     o.curv = v.curv;
     o.paint = v.paint;
     return o;
@@ -232,7 +244,7 @@ fn fs_mesh(v: MeshOut) -> @location(0) vec4<f32> {
         base = base * 1.2;
     }
     let gloss = select(0.35, b.material.y, b.material.z > 0.5);
-    let lit = material_light(base, n, to_eye, b.material.x, gloss, b.material.z);
+    let lit = material_light(v.world, base, n, to_eye, b.material.x, gloss, b.material.z);
     return through_glass(mix(lit.color, base * 1.8, b.wash.w), lit.fresnel, b.wash.z);
 }
 
@@ -490,6 +502,36 @@ fn fs_fill(v: ColorOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_shaded(v: ColorOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+
+// ---- lit studio floor receiver (Visualization with placeable scene lights) ----
+
+@vertex
+fn vs_floor(v: FillIn) -> ColorOut {
+    var o: ColorOut;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    // color.xyz: center (x, y) and fade radius (z); color.w: floor base reflectance
+    o.color = v.color;
+    o.local = vec2<f32>(0.0);
+    o.world = vec4<f32>(v.pos, 0.0);
+    o.dash = vec3<f32>(0.0);
+    return o;
+}
+
+@fragment
+fn fs_floor(v: ColorOut) -> @location(0) vec4<f32> {
+    let to_eye = normalize(g.eye.xyz - v.world.xyz * g.eye.w);
+    if (to_eye.z <= 0.0) {
+        discard;
+    }
+    let n = vec3<f32>(0.0, 0.0, 1.0);
+    let base = vec3<f32>(v.color.w);
+    let f0 = vec3<f32>(0.04);
+    let lit = eval_scene_lights(v.world.xyz, base, n, to_eye, 0.0, 0.25, f0);
+    let dist = length(v.world.xy - v.color.xy);
+    let fade = 1.0 - smoothstep(v.color.z * 0.45, v.color.z, dist);
+    // Additive light pools on the studio floor, fading cleanly into the backdrop.
+    return vec4<f32>(lit * fade, fade);
 }
 
 // ---- depth of field: each body pixel's distance from the eye (an orthographic view measures along the view) ----

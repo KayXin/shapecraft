@@ -16,6 +16,7 @@ mod faces;
 mod features;
 mod files;
 mod history;
+mod lighting_anim;
 mod links;
 mod meshes;
 mod print;

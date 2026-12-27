@@ -246,6 +246,13 @@ pub enum Icon {
     Pencil,
     /// A red triangle with "!" (a failing step); drawn in its own colors.
     Warning,
+    /// Placeable scene light icon (Items list & Lights tab).
+    Light,
+    LightPanel,
+    LightSpot,
+    LightTube,
+    Walkthrough,
+    Film,
 }
 
 /// Drawing helper: coordinates are on a 24×24 grid mapped into `rect`.
@@ -2097,6 +2104,49 @@ fn paint_dark(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             blue.dot(9.0, 13.0, 1.5);
             blue.dot(15.0, 13.0, 1.5);
             pen.line(&[(9.5, 16.0), (14.5, 16.0)]);
+        }
+        Light => {
+            pen.circle(12.0, 10.0, 5.2);
+            pen.line(&[(9.5, 16.5), (14.5, 16.5)]);
+            pen.line(&[(10.2, 19.2), (13.8, 19.2)]);
+            pen.line(&[(12.0, 2.0), (12.0, 3.3)]);
+            pen.line(&[(4.2, 10.0), (5.5, 10.0)]);
+            pen.line(&[(18.5, 10.0), (19.8, 10.0)]);
+            pen.line(&[(6.4, 4.4), (7.5, 5.5)]);
+            pen.line(&[(17.6, 4.4), (16.5, 5.5)]);
+        }
+        LightPanel => {
+            pen.closed(&[(4.0, 6.0), (20.0, 6.0), (18.0, 14.5), (6.0, 14.5)]);
+            pen.line(&[(8.0, 16.5), (6.5, 20.5)]);
+            pen.line(&[(12.0, 16.5), (12.0, 21.0)]);
+            pen.line(&[(16.0, 16.5), (17.5, 20.5)]);
+        }
+        LightSpot => {
+            pen.closed(&[(9.0, 4.0), (15.0, 4.0), (16.5, 9.5), (7.5, 9.5)]);
+            pen.line(&[(8.0, 10.0), (4.5, 20.0)]);
+            pen.line(&[(12.0, 10.5), (12.0, 20.5)]);
+            pen.line(&[(16.0, 10.0), (19.5, 20.0)]);
+        }
+        LightTube => {
+            pen.closed(&[(4.5, 15.5), (15.5, 4.5), (19.5, 8.5), (8.5, 19.5)]);
+            pen.line(&[(6.5, 6.5), (8.5, 8.5)]);
+            pen.line(&[(15.5, 15.5), (17.5, 17.5)]);
+        }
+        Walkthrough => {
+            pen.circle(12.0, 6.5, 2.5);
+            pen.line(&[(12.0, 9.2), (11.5, 14.5)]);
+            pen.line(&[(8.0, 12.0), (11.8, 10.5), (15.8, 12.5)]);
+            pen.line(&[(11.5, 14.5), (8.5, 20.0)]);
+            pen.line(&[(11.5, 14.5), (15.0, 20.0)]);
+        }
+        Film => {
+            pen.rect(3.5, 5.5, 20.5, 18.5);
+            pen.line(&[(7.5, 5.5), (7.5, 18.5)]);
+            pen.line(&[(16.5, 5.5), (16.5, 18.5)]);
+            pen.line(&[(3.5, 10.0), (7.5, 10.0)]);
+            pen.line(&[(3.5, 14.0), (7.5, 14.0)]);
+            pen.line(&[(16.5, 10.0), (20.5, 10.0)]);
+            pen.line(&[(16.5, 14.0), (20.5, 14.0)]);
         }
     }
 }

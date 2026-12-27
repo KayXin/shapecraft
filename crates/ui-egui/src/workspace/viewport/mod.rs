@@ -269,9 +269,25 @@ impl Workspace {
         } else {
             self.track_hover(ui, &resp);
             self.align_hover = self.cursor.and_then(|c| self.align_face_under(c).or_else(|| self.center_face_under(c)));
-            self.handle_clicks(ui, &resp);
+            let walk_drag = self.step_walkthrough(ui, &resp);
+            let clicked_light = if !walk_drag
+                && resp.clicked()
+                && self.light_drag.is_none()
+                && matches!(self.tool, Tool::Idle)
+                && self.session.active_sketch.is_none()
+                && let Some(c) = resp.interact_pointer_pos()
+                && let Some(lid) = super::lights_ui::hit_light_at(self, c)
+            {
+                let _ = self.run("select", serde_json::json!({ "picks": [Pick::Light { light: lid }] }));
+                true
+            } else {
+                false
+            };
+            if !walk_drag && !clicked_light {
+                self.handle_clicks(ui, &resp);
+            }
             // A placed measure point picked up and moved takes the whole drag.
-            if !self.measure_point_drag(ui, &resp) {
+            if !walk_drag && !self.measure_point_drag(ui, &resp) {
                 self.handle_drags(ui, &resp);
                 self.area_drags(ui, &resp);
                 // After the handles: a drag that just grabbed one mustn't also turn the view on its first frame.
@@ -367,6 +383,8 @@ impl Workspace {
         let (detail, again) =
             self.moving.frame(&self.settings.coarse_moving, &self.camera, triangles, self.now, ui.input(|i| i.unstable_dt));
         self.gpu.detail = detail;
+        self.gpu.poses = self.current_anim_poses();
+        self.gpu.show_lights = !self.printing && !self.anim_playing;
         if again {
             ui.ctx().request_repaint();
         }
@@ -381,6 +399,10 @@ impl Workspace {
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(e), theme::body(13.0), Tokens::text_dim());
                 }
             }
+        }
+        if !self.printing && !self.anim_playing {
+            super::lights_ui::paint_and_drag_light_gizmo(self, ui);
+            self.paint_camera_waypoints(ui);
         }
         self.draw_annotations(ui);
         self.draw_thread_overlay(ui);

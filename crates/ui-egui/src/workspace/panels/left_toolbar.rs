@@ -128,7 +128,7 @@ pub(in crate::workspace) fn context_tools(ws: &Workspace) -> (Vec<ToolDef>, Opti
         },
         SelectionKind::SketchEntities => toolbar::SKETCHING,
         SelectionKind::Planes => toolbar::PLANE,
-        SelectionKind::Axes | SelectionKind::Images => &[],
+        SelectionKind::Axes | SelectionKind::Images | SelectionKind::Lights => &[],
     };
     v.push(toolbar::SELECTION_HEAD);
     // Thread is offered for a cylinder's wall or a hole only, not a cone, sphere or fillet.

@@ -13,7 +13,9 @@ mod envmap;
 mod gpu;
 mod lod;
 mod pick;
+mod post;
 mod scene;
+mod shadow;
 
 pub use camera::{Camera, StandardView};
 pub use colors::{Rgba, SceneColors};

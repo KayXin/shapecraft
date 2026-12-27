@@ -117,6 +117,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
         && doc.planes.is_empty()
         && doc.axes.is_empty()
         && doc.images.is_empty()
+        && doc.lights.is_empty()
         && doc.folders.is_empty()
     {
         let c = pos2(r.center().x, r.center().y - 10.0);
@@ -168,6 +169,9 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
     }
     for im in ws.session.doc.images.iter().rev() {
         rows.push((im.id, im.name.clone(), im.visible, ItemKind::Image));
+    }
+    for l in ws.session.doc.lights.iter().rev() {
+        rows.push((l.id, l.name.clone(), l.visible, ItemKind::Light));
     }
     rows.retain(|row| shown(row.3));
     // A search lists every matching item on its own, out of its folders.
@@ -268,6 +272,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             Pick::Body { body } => Some(*body),
             Pick::Sketch { sketch } => Some(*sketch),
             Pick::Face { body, .. } => Some(*body),
+            Pick::Light { light } => Some(*light),
             _ => None,
         })
         .collect();
@@ -334,6 +339,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
                 || *p == Pick::Plane { plane: id }
                 || *p == Pick::Axis { axis: id }
                 || *p == Pick::Image { image: id }
+                || *p == Pick::Light { light: id }
         });
         let part = !whole && selected;
         // Hovering a row lights its item up in the view.
@@ -344,6 +350,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
                 ItemKind::Plane => Some(Pick::Plane { plane: id }),
                 ItemKind::Axis => Some(Pick::Axis { axis: id }),
                 ItemKind::Image => Some(Pick::Image { image: id }),
+                ItemKind::Light => Some(Pick::Light { light: id }),
                 ItemKind::Folder => None,
             };
         }
@@ -398,6 +405,7 @@ pub(in crate::workspace) fn items_sidebar(ws: &mut Workspace, ui: &mut Ui, r: Re
             ItemKind::Plane => Icon::Plane,
             ItemKind::Axis => Icon::Axis,
             ItemKind::Image => Icon::Insert,
+            ItemKind::Light => Icon::Light,
             ItemKind::Folder => Icon::Folder,
         };
         if dragging_this {
@@ -903,6 +911,7 @@ enum ItemKind {
     Plane,
     Axis,
     Image,
+    Light,
     Folder,
 }
 
@@ -1045,8 +1054,10 @@ fn pick_row(ws: &mut Workspace, id: shapecraft_doc::ItemId) {
             Some(Pick::Plane { plane: item })
         } else if doc.axes.iter().any(|a| a.id == item) {
             Some(Pick::Axis { axis: item })
+        } else if doc.image(item).is_some() {
+            Some(Pick::Image { image: item })
         } else {
-            doc.image(item).map(|_| Pick::Image { image: item })
+            doc.light(item).map(|_| Pick::Light { light: item })
         }
     };
     let picks: Vec<Pick> = match doc.folder(id) {
@@ -1198,8 +1209,10 @@ fn row_picks(doc: &shapecraft_doc::Document, id: shapecraft_doc::ItemId) -> Vec<
             Some(Pick::Plane { plane: item })
         } else if doc.axes.iter().any(|a| a.id == item) {
             Some(Pick::Axis { axis: item })
+        } else if doc.image(item).is_some() {
+            Some(Pick::Image { image: item })
         } else {
-            doc.image(item).map(|_| Pick::Image { image: item })
+            doc.light(item).map(|_| Pick::Light { light: item })
         }
     };
     match doc.folder(id) {

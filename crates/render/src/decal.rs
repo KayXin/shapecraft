@@ -58,7 +58,7 @@ impl Decals {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -120,7 +120,16 @@ impl Decals {
 
     /// Makes textures for new pictures and writes every decal's frame. Returns (slot, body id) to draw: custom
     /// materials first (slot = body id | MATERIAL), then decals (slot = decal id) on top of them.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, doc: &Document) -> Vec<(u64, u64)> {
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        doc: &Document,
+        poses: &[(shapecraft_doc::ItemId, glam::Mat4, f32, bool)],
+    ) -> Vec<(u64, u64)> {
+        let model_of = |id: shapecraft_doc::ItemId| -> [[f32; 4]; 4] {
+            poses.iter().find(|(b, ..)| *b == id).map_or(glam::Mat4::IDENTITY, |(_, m, ..)| *m).to_cols_array_2d()
+        };
         for t in self.textures.values_mut() {
             t.used = false;
         }
@@ -138,7 +147,10 @@ impl Decals {
                 continue;
             }
             let Some(s) = self.slots.get(&slot) else { continue };
-            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&material_uniform(bounds, look, img.aspect())));
+            let mut data = [[0.0f32; 4]; 10];
+            data[..6].copy_from_slice(&material_uniform(bounds, look, img.aspect()));
+            data[6..10].copy_from_slice(&model_of(b.id));
+            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&data));
             draws.push((slot, b.id.0));
         }
         for d in &doc.decals {
@@ -147,7 +159,10 @@ impl Decals {
                 continue;
             }
             let Some(s) = self.slots.get(&d.id.0) else { continue };
-            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&uniform(d, img.aspect())));
+            let mut data = [[0.0f32; 4]; 10];
+            data[..6].copy_from_slice(&uniform(d, img.aspect()));
+            data[6..10].copy_from_slice(&model_of(d.body));
+            queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&data));
             draws.push((d.id.0, d.body.0));
         }
         self.textures.retain(|_, t| t.used);
@@ -189,7 +204,7 @@ impl Decals {
         if self.slots.get(&slot).is_none_or(|s| s.image != img.id.0) {
             let params = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("decal params"),
-                size: std::mem::size_of::<[[f32; 4]; 6]>() as u64,
+                size: std::mem::size_of::<[[f32; 4]; 10]>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });

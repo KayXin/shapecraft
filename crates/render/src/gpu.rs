@@ -9,7 +9,7 @@ use shapecraft_kernel::Mesh;
 use wgpu::util::DeviceExt;
 
 use crate::blur::Blur;
-use crate::scene::{Built, Chosen, Dash, Segment, build, edges_key, edges_of, edges_of_key};
+use crate::scene::{Built, Chosen, Dash, Segment, build_with, edges_key, edges_of, edges_of_key};
 use crate::{Camera, DisplayMode, SceneInput};
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -97,6 +97,8 @@ struct BodyUniform {
     sel: [u32; MAX_SELECTED_FACES],
     /// z: how much light passes; w: how much it glows.
     wash: [f32; 4],
+    /// Non-destructive animation model matrix (identity when resting).
+    model: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -177,6 +179,26 @@ pub fn closed_outward(mesh: &Mesh) -> bool {
         volume += p(a).dot(p(b).cross(p(c)));
     }
     !edges.is_empty() && edges.values().all(|&n| n == 0) && volume > 0.0
+}
+
+/// Axis-aligned bounding box of `(lo, hi)` transformed by an animated model matrix.
+fn transform_bounds(m: glam::Mat4, lo: [f32; 3], hi: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    if m == glam::Mat4::IDENTITY {
+        return (lo, hi);
+    }
+    let mut nlo = glam::Vec3::splat(f32::INFINITY);
+    let mut nhi = glam::Vec3::splat(f32::NEG_INFINITY);
+    for i in 0..8 {
+        let p = glam::Vec3::new(
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        );
+        let q = m.transform_point3(p);
+        nlo = nlo.min(q);
+        nhi = nhi.max(q);
+    }
+    (nlo.to_array(), nhi.to_array())
 }
 
 /// Whether the box (corners low, high) lies wholly outside the view: all eight corners beyond one side of the clip
@@ -382,6 +404,9 @@ pub struct Renderer {
     /// The floor's shadows: marked in the picture's alpha, then taken off the light once, however many lie there.
     shadow_pipelines: [wgpu::RenderPipeline; 2],
     shadows: Stream,
+    /// Lit studio floor receiver in Visualization when placeable scene lights are active.
+    floor_pipeline: wgpu::RenderPipeline,
+    floor_quad: Stream,
     cap_pipeline: wgpu::RenderPipeline,
     caps: Stream,
     image_pipeline: wgpu::RenderPipeline,
@@ -389,6 +414,9 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     images: HashMap<u64, ImageGpu>,
     globals: wgpu::Buffer,
+    lights_buf: wgpu::Buffer,
+    shadow_atlas: crate::shadow::ShadowAtlas,
+    post: crate::post::PostProcess,
     globals_bind: wgpu::BindGroup,
     globals_layout: wgpu::BindGroupLayout,
     /// Visualization's custom environment (see `envmap`), bound beside the globals.
@@ -426,6 +454,12 @@ pub struct Renderer {
     /// Coarser copies of heavy bodies, and what to do with them this frame.
     lods: crate::lod::Lods,
     pub detail: Detail,
+    /// Per-body non-destructive animation poses `(body_id, model_matrix, opacity_multiplier, visible)`.
+    pub poses: Vec<(shapecraft_doc::ItemId, glam::Mat4, f32, bool)>,
+    /// Whether to draw 3D helper gizmos for placeable lights (true in interactive view, false in captures/videos).
+    pub show_lights: bool,
+    /// Fast preview mode (skips shadow maps, fog, bloom and DoF for quick video timing previews).
+    pub fast_preview: bool,
     prepared: Detail,
     /// The copies' edges, each body's in its own stretch, made when the view moves.
     coarse_edges: Stream,
@@ -457,7 +491,7 @@ pub struct Drawn {
 /// Room for a body's full mesh and its copies among the uploaded ones.
 const KEYS: usize = 4;
 
-/// The globals uniform, and beside it the custom environment's radiance and irradiance maps and their sampler.
+/// The globals uniform, custom environment maps, scene lights uniform, and 2x2 shadow atlas.
 fn globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let tex = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -486,6 +520,28 @@ fn globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
         ],
     })
 }
@@ -496,6 +552,8 @@ fn globals_bind(
     globals: &wgpu::Buffer,
     env: &crate::envmap::EnvGpu,
     sampler: &wgpu::Sampler,
+    lights_buf: &wgpu::Buffer,
+    shadow_atlas: &crate::shadow::ShadowAtlas,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("globals"),
@@ -505,6 +563,9 @@ fn globals_bind(
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&env.radiance) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&env.irradiance) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 4, resource: lights_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&shadow_atlas.view) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&shadow_atlas.sampler) },
         ],
     })
 }
@@ -549,6 +610,19 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lights"),
+            size: std::mem::size_of::<crate::shadow::LightsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mesh_layout_v = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MeshVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &MESH_ATTRS,
+        };
+        let shadow_atlas = crate::shadow::ShadowAtlas::new(&device, &body_layout, mesh_layout_v);
+        let post = crate::post::PostProcess::new(&device, &globals_layout);
         let env = crate::envmap::EnvGpu::empty(&device, &queue);
         let env_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("environment"),
@@ -559,7 +633,7 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let globals_bind = globals_bind(&device, &globals_layout, &globals, &env, &env_sampler);
+        let globals_bind = globals_bind(&device, &globals_layout, &globals, &env, &env_sampler, &lights_buf, &shadow_atlas);
         let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh"),
             bind_group_layouts: &[Some(&globals_layout), Some(&body_layout)],
@@ -795,6 +869,19 @@ impl Renderer {
                 },
             )
         });
+        let floor_pipeline = make(
+            &flat_layout,
+            PipelineSpec {
+                label: "lit studio floor",
+                vs: "vs_floor",
+                fs: "fs_floor",
+                buffers: &fill_buf,
+                topology: tri,
+                depth_write: false,
+                depth_compare: LessEqual,
+                blend: blend([One, One], [Zero, One]),
+            },
+        );
         // The panorama behind everything (Visualization with a custom environment): one triangle over the view.
         let backdrop_pipeline = make(
             &flat_layout,
@@ -937,6 +1024,8 @@ impl Renderer {
             fill_overlay_pipeline,
             shadow_pipelines,
             shadows: Stream::new("floor shadows"),
+            floor_pipeline,
+            floor_quad: Stream::new("lit studio floor"),
             cap_pipeline,
             caps: Stream::new("section caps"),
             image_pipeline,
@@ -944,6 +1033,9 @@ impl Renderer {
             sampler,
             images: HashMap::new(),
             globals,
+            lights_buf,
+            shadow_atlas,
+            post,
             globals_bind,
             globals_layout,
             env,
@@ -971,6 +1063,9 @@ impl Renderer {
             display_copy,
             lods: Default::default(),
             detail: Detail::default(),
+            poses: Vec::new(),
+            show_lights: false,
+            fast_preview: false,
             prepared: Detail::default(),
             coarse_edges: Stream::new("coarse edges"),
             coarse_edge_overlays: Stream::new("coarse edges on top"),
@@ -1156,7 +1251,15 @@ impl Renderer {
             && self.env.key != Some((p.id.0, Arc::as_ptr(&p.pixels) as usize))
         {
             self.env = crate::envmap::EnvGpu::new(&self.device, &self.queue, p.id.0, &p.pixels);
-            self.globals_bind = globals_bind(&self.device, &self.globals_layout, &self.globals, &self.env, &self.env_sampler);
+            self.globals_bind = globals_bind(
+                &self.device,
+                &self.globals_layout,
+                &self.globals,
+                &self.env,
+                &self.env_sampler,
+                &self.lights_buf,
+                &self.shadow_atlas,
+            );
         }
         let (cam_r, cam_u) = camera.basis();
         let tan_y = (camera.fov_y.clamp(0.05, 3.0) / 2.0).tan() as f32;
@@ -1225,7 +1328,19 @@ impl Renderer {
         let eye = camera.eye();
         let chosen = crate::scene::Chosen::of(scene.selection);
         let curved = matches!(scene.display, crate::scene::DisplayMode::Curvature { .. }) && !scene.presentation;
+        let mut scene_lo = glam::DVec3::splat(f64::INFINITY);
+        let mut scene_hi = glam::DVec3::splat(f64::NEG_INFINITY);
+        let mut any_bounds = false;
+        let poses_snapshot = self.poses.clone();
         for body in scene.doc.bodies.iter().filter(|b| scene.doc.item_shown(b.id)) {
+            let pose = poses_snapshot.iter().find(|(id, ..)| *id == body.id).copied();
+            let (model, opacity_mul, anim_vis) = match pose {
+                Some((_, m, op, vis)) => (m, op, vis),
+                None => (glam::Mat4::IDENTITY, 1.0, true),
+            };
+            if !anim_vis || opacity_mul <= 0.005 {
+                continue;
+            }
             let mut key = body.id.0 as usize * KEYS;
             // A body with no triangles (an import can arrive with one) has nothing to draw, and slicing its empty
             // vertex and index buffers panics: skip it before anything is uploaded or queued (#39).
@@ -1239,7 +1354,7 @@ impl Renderer {
             let mut wash = [0.0; 4];
             if let Some(a) = &body.appearance {
                 let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-                color = [lin(a.color[0]), lin(a.color[1]), lin(a.color[2]), a.opacity.clamp(0.02, 1.0)];
+                color = [lin(a.color[0]), lin(a.color[1]), lin(a.color[2]), (a.opacity * opacity_mul).clamp(0.02, 1.0)];
                 material = [a.metal, a.gloss, a.ior.max(1.0), material[3]];
                 wash[3] = a.emission;
                 // Glass lets the view through only in the Visualize look.
@@ -1247,6 +1362,8 @@ impl Renderer {
                     wash[2] = a.transmission;
                     color[3] *= 1.0 - 0.92 * a.transmission;
                 }
+            } else if opacity_mul < 0.999 {
+                color[3] = opacity_mul.clamp(0.02, 1.0);
             }
             let ghost = scene.ghosts.iter().find(|(id, _)| *id == body.id).map(|(_, g)| g.linear());
             if let Some((_, t)) = scene.tints.iter().find(|(id, _)| *id == body.id) {
@@ -1276,6 +1393,7 @@ impl Renderer {
                 flags: [0; 4],
                 sel: [0; MAX_SELECTED_FACES],
                 wash,
+                model: model.to_cols_array_2d(),
             };
             let mut n = 0usize;
             for p in scene.selection {
@@ -1311,7 +1429,12 @@ impl Renderer {
                     b.used = true;
                 }
             }
-            let bounds = body.mesh.bounds();
+            let bounds = body.mesh.bounds().map(|(lo, hi)| transform_bounds(model, lo, hi));
+            if let Some((lo, hi)) = bounds {
+                scene_lo = scene_lo.min(glam::DVec3::from(lo.map(f64::from)));
+                scene_hi = scene_hi.max(glam::DVec3::from(hi.map(f64::from)));
+                any_bounds = true;
+            }
             if bounds.is_some_and(|b| off_screen(&view_proj, b)) {
                 continue;
             }
@@ -1345,7 +1468,8 @@ impl Renderer {
             // Its own opacity (not a pick or a tool's tint): layered, farthest body first.
             let own_opacity = !tinted_pick
                 && scene.tints.iter().all(|(id, _)| *id != body.id)
-                && body.appearance.as_ref().is_some_and(|a| a.opacity < 0.999 || scene.presentation && a.transmission > 0.0);
+                && (opacity_mul < 0.999
+                    || body.appearance.as_ref().is_some_and(|a| a.opacity < 0.999 || scene.presentation && a.transmission > 0.0));
             if ghost.is_none() && see_through && own_opacity {
                 let far = bounds.map_or(0.0, |(lo, hi)| {
                     let mid = glam::DVec3::new(f64::from(lo[0] + hi[0]), f64::from(lo[1] + hi[1]), f64::from(lo[2] + hi[2])) / 2.0;
@@ -1365,7 +1489,7 @@ impl Renderer {
         // Decals show on shaded bodies (View ▸ Show Decals), not while sketching.
         let decal_draws: Vec<(u64, usize)> = if scene.display.solid() && !sketching && scene.show_decals {
             self.decals
-                .prepare(&self.device, &self.queue, scene.doc)
+                .prepare(&self.device, &self.queue, scene.doc, &poses_snapshot)
                 .into_iter()
                 .map(|(d, b)| (d, b as usize * KEYS + level_of.get(&shapecraft_doc::ItemId(b)).copied().unwrap_or(0)))
                 .filter(|(d, b)| {
@@ -1439,18 +1563,90 @@ impl Renderer {
             Some(p) => p.iter().flatten().flatten().map(std::iter::ExactSizeIterator::len).sum(),
             None => (self.edges.len + self.edge_overlays.len) as usize,
         };
-        let built = build(scene, camera, px);
+        let built = build_with(scene, camera, px, &poses_snapshot, self.show_lights);
         self.upload(&built);
 
-        // Depth of field once a focus point is set (Visualization ▸ Camera, s13-025): the view is drawn aside first.
-        let focus = scene.doc.visual.focus.filter(|_| scene.presentation && scene.display.solid() && self.dof.is_some());
-        if focus.is_some()
-            && let Some(dof) = &mut self.dof
+        let scene_bounds = any_bounds.then_some((scene_lo, scene_hi));
+        let (lights_u, shadow_tiles) = crate::shadow::pack_lights(scene.presentation && !self.fast_preview, scene.doc, scene_bounds);
+        self.queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&lights_u));
+        let shadow_passes = self.shadow_atlas.write_passes(&self.queue, &shadow_tiles, section, on);
+
+        // Upload the lit studio floor receiver quad when placeable scene lights & ground plane are active.
+        let mut has_lit_floor = false;
+        if scene.presentation
+            && !self.fast_preview
+            && lights_u.meta[0] > 0.5
+            && scene.doc.visual.ground != shapecraft_doc::Ground::Off
+            && let Some(fz) = crate::scene::floor(scene, &poses_snapshot).filter(|z| crate::scene::above(camera, *z))
         {
+            let (cx, cy, rad) = match scene_bounds {
+                Some((lo, hi)) => {
+                    (((lo.x + hi.x) * 0.5) as f32, ((lo.y + hi.y) * 0.5) as f32, ((hi - lo).length() * 3.5).max(160.0) as f32)
+                }
+                None => (0.0, 0.0, 200.0),
+            };
+            let z = fz as f32 - rad * 1e-4;
+            let refl = 0.28f32;
+            let col = [cx, cy, rad, refl];
+            let q = [
+                FillVertex { pos: [cx - rad, cy - rad, z], color: col },
+                FillVertex { pos: [cx + rad, cy - rad, z], color: col },
+                FillVertex { pos: [cx + rad, cy + rad, z], color: col },
+                FillVertex { pos: [cx - rad, cy - rad, z], color: col },
+                FillVertex { pos: [cx + rad, cy + rad, z], color: col },
+                FillVertex { pos: [cx - rad, cy + rad, z], color: col },
+            ];
+            self.floor_quad.upload(&self.device, &self.queue, &q);
+            has_lit_floor = true;
+        }
+
+        // Depth of field and/or Volumetric Fog + Bloom: draw sharp color + world distances first.
+        let v = &scene.doc.visual;
+        let need_post = !self.fast_preview
+            && scene.presentation
+            && scene.display.solid()
+            && self.dof.is_some()
+            && ((v.fog.enabled && v.fog.density > 1e-4) || v.bloom > 1e-4);
+        let focus = v.focus.filter(|_| !self.fast_preview && scene.presentation && scene.display.solid() && self.dof.is_some());
+        let offscreen = focus.is_some() || need_post;
+        if offscreen && let Some(dof) = &mut self.dof {
             dof.ensure(&self.device, size);
         }
-        let sharp = focus.and_then(|_| self.dof.as_ref()?.current());
+        if need_post {
+            self.post.ensure(&self.device, size);
+        }
+        let sharp = offscreen.then(|| self.dof.as_ref().and_then(crate::dof::Dof::current)).flatten();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("viewport") });
+
+        // Render active tiles of the 2x2 shadow atlas (Sun + up to 3 Spot/Panel lights).
+        if !shadow_passes.is_empty() && !draws.is_empty() {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow atlas"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_atlas.view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            spass.set_pipeline(&self.shadow_atlas.pipeline);
+            for (tile, tx, ty) in &shadow_passes {
+                spass.set_viewport(*tx as f32, *ty as f32, crate::shadow::TILE_SIZE as f32, crate::shadow::TILE_SIZE as f32, 0.0, 1.0);
+                spass.set_scissor_rect(*tx, *ty, crate::shadow::TILE_SIZE, crate::shadow::TILE_SIZE);
+                spass.set_bind_group(0, self.shadow_atlas.bind(*tile), &[]);
+                for key in &draws {
+                    if let Some(b) = self.bodies.get(key) {
+                        spass.set_bind_group(1, &b.bind, &[]);
+                        spass.set_vertex_buffer(0, b.vertices.slice(..));
+                        spass.set_index_buffer(b.indices.slice(..), b.format);
+                        spass.draw_indexed(0..b.count, 0, 0..1);
+                    }
+                }
+            }
+        }
         if let Some(t) = &self.target {
             let bg = if scene.presentation { scene.backdrop.linear() } else { c.background.linear() };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1477,6 +1673,11 @@ impl Renderer {
             if panorama.is_some() {
                 pass.set_pipeline(&self.backdrop_pipeline);
                 pass.draw(0..3, 0..1);
+            }
+            if has_lit_floor && let Some(slice) = self.floor_quad.slice() {
+                pass.set_pipeline(&self.floor_pipeline);
+                pass.set_vertex_buffer(0, slice);
+                pass.draw(0..self.floor_quad.len, 0..1);
             }
             let mesh_pipeline = match scene.display {
                 DisplayMode::Shaded
@@ -1697,13 +1898,26 @@ impl Renderer {
                 }
             }
         }
-        if let Some(t) = self.target.as_ref()
-            && self.blur.run(&self.device, &mut encoder, self.display_copy.is_some(), sharp.map_or(&t.resolve_view, |d| &d.sharp), t.size)
-        {
-            self.glass_generation += 1;
-        }
+        // Post-process (Volumetric Fog + Bloom) and/or Depth of Field compositing into `t.resolve_view`.
+        let post_out = if need_post && let (Some(d), Some(t)) = (sharp, self.target.as_ref()) {
+            let direct_dest = if focus.is_none() { Some(&t.resolve_view) } else { None };
+            self.post.run(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &self.globals_bind,
+                &d.sharp,
+                &d.distance,
+                direct_dest,
+                camera,
+                v,
+                scene_bounds,
+            );
+            if focus.is_some() { self.post.out_view() } else { None }
+        } else {
+            None
+        };
         if let (Some(f), Some(t), Some(dof)) = (focus, self.target.as_ref(), self.dof.as_ref()) {
-            let v = &scene.doc.visual;
             // Distances as fs_depth measures them; differences count against the focus distance (the camera's in an
             // orthographic view). A wider aperture (smaller ƒ) and more Blur Intensity blur more.
             let (fd, against) = if camera.is_ortho() {
@@ -1719,9 +1933,15 @@ impl Renderer {
                 &self.device,
                 &self.queue,
                 &mut encoder,
+                post_out,
                 &t.resolve_view,
                 [fd as f32, against as f32, strength as f32, widest as f32],
             );
+        }
+        if let Some(t) = self.target.as_ref()
+            && self.blur.run(&self.device, &mut encoder, self.display_copy.is_some(), &t.resolve_view, t.size)
+        {
+            self.glass_generation += 1;
         }
         if let Some(copy) = &self.display_copy {
             if let Some(t) = &self.target {

@@ -672,6 +672,7 @@ impl Session {
             Pick::Plane { plane } => doc.plane(plane).is_some(),
             Pick::Axis { axis } => doc.axis(axis).is_some(),
             Pick::Image { image } => doc.image(image).is_some(),
+            Pick::Light { light } => doc.light(light).is_some(),
             Pick::SketchOrigin { sketch } => doc.sketch(sketch).is_some(),
             pk @ Pick::SketchCenter { sketch, .. } => doc.sketch(sketch).is_some_and(|s| pk.point_element(s).is_some()),
         });
@@ -708,6 +709,8 @@ impl Session {
             SelectionKind::Axes
         } else if all(|p| matches!(p, Pick::Image { .. })) {
             SelectionKind::Images
+        } else if all(|p| matches!(p, Pick::Light { .. })) {
+            SelectionKind::Lights
         } else {
             SelectionKind::Mixed
         }
@@ -841,7 +844,8 @@ impl Session {
             | Pick::Sketch { sketch: id }
             | Pick::Plane { plane: id }
             | Pick::Axis { axis: id }
-            | Pick::Image { image: id },
+            | Pick::Image { image: id }
+            | Pick::Light { light: id },
         ] = self.selection[..]
             && let Some(name) = self.doc.item_name(id)
         {
@@ -857,6 +861,7 @@ impl Session {
             SelectionKind::Planes => "plane",
             SelectionKind::Axes => "axis",
             SelectionKind::Images => "image",
+            SelectionKind::Lights => "light",
             // A sketch's curves and body edges picked together are all edges.
             SelectionKind::Mixed if self.selection.iter().all(|p| matches!(p, Pick::Edge { .. } | Pick::SketchEntity { .. })) => "edge",
             SelectionKind::Mixed => "item",
@@ -961,6 +966,7 @@ pub enum SelectionKind {
     Planes,
     Axes,
     Images,
+    Lights,
 }
 
 #[cfg(test)]
