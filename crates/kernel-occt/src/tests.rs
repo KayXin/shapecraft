@@ -2107,6 +2107,22 @@ fn faces_of_a_turned_body_offset_both_ways() {
     }
 }
 
+/// Offset Face on a mirrored body: every face moves, out and in, as it does on the body it was mirrored from.
+#[test]
+fn faces_of_a_mirrored_body_offset_both_ways() {
+    let kernel = k();
+    let v = DVec3::new;
+    let body = kernel.make_box(v(5.0, 0.0, 0.0), v(40.0, 30.0, 20.0)).unwrap();
+    let mirrored = kernel.mirror(&body, DVec3::ZERO, DVec3::X).unwrap();
+    for face in 0..kernel.face_count(&body).unwrap() {
+        for d in [3.0, -1.0] {
+            let volume = |s: &Shape| kernel.mass_props(&kernel.offset_faces(s, &[face], d).unwrap()).unwrap().volume;
+            let (a, b) = (volume(&body), volume(&mirrored));
+            assert!((a - b).abs() < 1e-6 * a, "face {face} by {d}: {a} {b}");
+        }
+    }
+}
+
 #[test]
 fn a_wedge_run_into_a_notched_block_leaves_no_loose_edge() {
     // 100×60×20 block with a 20×20 notch through its height at x 40..60 on the front.

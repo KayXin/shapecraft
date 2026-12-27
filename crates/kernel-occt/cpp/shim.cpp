@@ -4098,6 +4098,8 @@ bool face_level(const TopoDS_Face& f, gp_Dir& n, double& h) {
   if (sf.GetType() != GeomAbs_Plane) return false;
   gp_Pln pl = sf.Plane();
   n = pl.Axis().Direction();
+  // A mirrored body's planes are left-handed: their axis points against the surface's normal.
+  if (!pl.Direct()) n.Reverse();
   if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
   h = gp_Vec(pl.Location().XYZ()).Dot(gp_Vec(n));
   return true;
