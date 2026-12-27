@@ -562,29 +562,10 @@ impl Workspace {
                 }
             }
             if let Some((_, p, i)) = on {
-                // On a line, level with or plumb under a key point: where the guide crosses it, so a line ended on
-                // an axis comes out level. ponytail: lines only; arcs and circles keep the plain nearest point.
-                let mut guide: Option<(f64, DVec2, DVec2)> = None;
-                if self.snap_opts.guide_lines
-                    && let Some(&SketchEntity::Line { a, b }) = entities.get(i as usize)
-                {
-                    for k in &keys {
-                        for axis in 0..2 {
-                            let (da, db) = (a[axis] - k[axis], b[axis] - k[axis]);
-                            if da * db > 0.0 || (da - db).abs() < 1e-12 {
-                                continue;
-                            }
-                            let q = a + (b - a) * (da / (da - db));
-                            if let Some(dpx) = screen_dist(q)
-                                && dpx < align_px
-                                && guide.is_none_or(|(g, ..)| dpx < g)
-                            {
-                                guide = Some((dpx, q, *k));
-                            }
-                        }
-                    }
-                }
-                let (p, guides) = guide.map_or((p, Vec::new()), |(_, q, k)| (q, vec![(k, q)]));
+                let (p, guides) = match entities.get(i as usize) {
+                    Some(curve) => self.guide_on_curve(&plane, curve, local, p, &keys, &screen_dist, align_px),
+                    None => (p, Vec::new()),
+                };
                 let i = orig.get(i as usize).map_or(i, |&k| k as u32);
                 return Some(Snap { p, point: true, guides, name: Some("Edge"), curve: Some(i), body_edge: None, from: None });
             }
@@ -600,15 +581,8 @@ impl Workspace {
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, p, edge)) = on {
-                return Some(Snap {
-                    p,
-                    point: true,
-                    guides: Vec::new(),
-                    name: None,
-                    curve: None,
-                    body_edge: Some(edge.curve.clone()),
-                    from: None,
-                });
+                let (p, guides) = self.guide_on_curve(&plane, &edge.curve, local, p, &keys, &screen_dist, align_px);
+                return Some(Snap { p, point: true, guides, name: None, curve: None, body_edge: Some(edge.curve.clone()), from: None });
             }
         }
         // Along another sketch's curve: one on this plane, or in a view straight at it one off it.
@@ -625,7 +599,8 @@ impl Workspace {
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, p, e)) = on {
-                return Some(Snap { p, point: true, guides: Vec::new(), name: None, curve: None, body_edge: Some(e.clone()), from: None });
+                let (p, guides) = self.guide_on_curve(&plane, e, local, p, &keys, &screen_dist, align_px);
+                return Some(Snap { p, point: true, guides, name: None, curve: None, body_edge: Some(e.clone()), from: None });
             }
         }
         if drawing
@@ -633,7 +608,14 @@ impl Workspace {
             && self.snap_opts.distant_edges
             && let Some((edge, p, at)) = self.far_edge_snap(&plane, cursor)
         {
-            return Some(Snap { p, point: true, guides: Vec::new(), name: None, curve: None, body_edge: Some(edge), from: Some(at) });
+            let (p, guides) = self.guide_on_curve(&plane, &edge, local, p, &keys, &screen_dist, align_px);
+            let at = if guides.is_empty() {
+                at
+            } else {
+                let n = plane.normal();
+                plane.to_world(p) + n * (at - plane.origin).dot(n)
+            };
+            return Some(Snap { p, point: true, guides, name: None, curve: None, body_edge: Some(edge), from: Some(at) });
         }
         if !self.snap_opts.guide_lines {
             return Some(Snap {
@@ -672,6 +654,69 @@ impl Workspace {
         }
         let guides = vertical.into_iter().chain(horizontal).map(|(_, k)| (k, p)).collect();
         Some(Snap { p, point: false, guides, name: None, curve: None, body_edge: None, from: None })
+    }
+
+    /// Where a horizontal or vertical guide line from a key point crosses `curve` near the pointer: keeps the guide
+    /// line visible when hovering onto a curve and snaps onto the crossing.
+    #[allow(clippy::too_many_arguments)]
+    fn guide_on_curve(
+        &self,
+        plane: &SketchPlane,
+        curve: &SketchEntity,
+        local: DVec2,
+        fallback: DVec2,
+        keys: &[DVec2],
+        screen_dist: &impl Fn(DVec2) -> Option<f64>,
+        align_px: f64,
+    ) -> (DVec2, Vec<(DVec2, DVec2)>) {
+        if !self.snap_opts.guide_lines {
+            return (fallback, Vec::new());
+        }
+        let Some(fallback_screen) = self.to_screen(plane.to_world(fallback)) else {
+            return (fallback, Vec::new());
+        };
+        let mut best: [Option<(f64, DVec2, DVec2)>; 2] = [None, None];
+        let mut hits = Vec::new();
+        for k in keys {
+            for (axis, slot) in best.iter_mut().enumerate() {
+                let mut proj = local;
+                proj[axis] = k[axis];
+                if !screen_dist(proj).is_some_and(|d| d < align_px) {
+                    continue;
+                }
+                hits.clear();
+                curve_axis_crossings(curve, axis, k[axis], &mut hits);
+                for &q in &hits {
+                    if q.distance(*k) < 1e-6 {
+                        continue;
+                    }
+                    let Some(qs) = self.to_screen(plane.to_world(q)) else { continue };
+                    if to_d(fallback_screen).distance(to_d(qs)) >= align_px {
+                        continue;
+                    }
+                    if let Some(dpx) = screen_dist(q)
+                        && slot.is_none_or(|(g, ..)| dpx < g)
+                    {
+                        *slot = Some((dpx, q, *k));
+                    }
+                }
+            }
+        }
+        match best {
+            [Some((dv, qv, kv)), Some((dh, qh, kh))] if qv.distance(qh) < 1e-4 => {
+                let q = if dv <= dh { qv } else { qh };
+                (q, vec![(kv, q), (kh, q)])
+            }
+            [Some((dv, qv, kv)), Some((dh, qh, kh))] => {
+                if dv <= dh {
+                    (qv, vec![(kv, qv)])
+                } else {
+                    (qh, vec![(kh, qh)])
+                }
+            }
+            [Some((_, q, k)), None] | [None, Some((_, q, k))] => (q, vec![(k, q)]),
+            [None, None] => (fallback, Vec::new()),
+        }
     }
 
     /// The arc being drawn as (start, a point on it, end). With only the start placed, it runs to the pointer with
@@ -1143,6 +1188,94 @@ fn key_points(e: &SketchEntity) -> Vec<DVec2> {
         SketchEntity::Spline { ref points } => points.clone(),
         SketchEntity::ControlSpline { ref poles } => poles.first().into_iter().chain(poles.last()).copied().collect(),
         SketchEntity::Text { origin, .. } => vec![origin],
+    }
+}
+
+/// Whether angle `ang` lies within the arc starting at `t0` with signed `sweep`.
+fn angle_on_arc(t0: f64, sweep: f64, ang: f64) -> bool {
+    let eps = 1e-6;
+    let tau = std::f64::consts::TAU;
+    let d = if sweep >= 0.0 { (ang - t0).rem_euclid(tau) } else { (t0 - ang).rem_euclid(tau) };
+    d <= sweep.abs() + eps || tau - d <= eps
+}
+
+/// Exact points where the axis-aligned guide line (`p[axis] == v`) crosses `e`.
+fn curve_axis_crossings(e: &SketchEntity, axis: usize, v: f64, out: &mut Vec<DVec2>) {
+    let seg = |a: DVec2, b: DVec2, out: &mut Vec<DVec2>| {
+        let (da, db) = (a[axis] - v, b[axis] - v);
+        if da * db <= 0.0 && (da - db).abs() >= 1e-12 {
+            out.push(a + (b - a) * (da / (da - db)));
+        }
+    };
+    let circle = |center: DVec2, radius: f64, out: &mut Vec<DVec2>| {
+        if radius <= 0.0 {
+            return;
+        }
+        let d = v - center[axis];
+        if d.abs() > radius + 1e-9 {
+            return;
+        }
+        let clamped = d.clamp(-radius, radius);
+        let rem = (radius * radius - clamped * clamped).max(0.0).sqrt();
+        let make = |s: f64| {
+            let mut q = center;
+            q[axis] = center[axis] + clamped;
+            q[1 - axis] = center[1 - axis] + s;
+            q
+        };
+        if rem <= 1e-9 {
+            out.push(make(0.0));
+        } else {
+            out.push(make(rem));
+            out.push(make(-rem));
+        }
+    };
+    match *e {
+        SketchEntity::Line { a, b } => seg(a, b, out),
+        SketchEntity::Circle { center, radius } => circle(center, radius, out),
+        SketchEntity::Arc { a, mid, b } => match shapecraft_doc::sketch_ops::arc_frame(a, mid, b) {
+            Some((center, radius, t0, sweep)) => {
+                let start = out.len();
+                circle(center, radius, out);
+                let mut i = start;
+                while i < out.len() {
+                    if angle_on_arc(t0, sweep, (out[i] - center).to_angle()) {
+                        i += 1;
+                    } else {
+                        out.swap_remove(i);
+                    }
+                }
+            }
+            None => seg(a, b, out),
+        },
+        SketchEntity::Ellipse { center, rx, ry, angle } => {
+            let (sa, ca) = angle.sin_cos();
+            let (u, w) = (DVec2::new(ca, sa), DVec2::new(-sa, ca));
+            let (a, b, c) = (rx * u[axis], ry * w[axis], v - center[axis]);
+            let r = a.hypot(b);
+            if r > 1e-12 && c.abs() <= r + 1e-9 {
+                let phi = b.atan2(a);
+                let delta = (c / r).clamp(-1.0, 1.0).acos();
+                let eval = |th: f64| {
+                    let (st, ct) = th.sin_cos();
+                    center + u * (rx * ct) + w * (ry * st)
+                };
+                if delta <= 1e-9 || (std::f64::consts::PI - delta).abs() <= 1e-9 {
+                    out.push(eval(phi + delta));
+                } else {
+                    out.push(eval(phi + delta));
+                    out.push(eval(phi - delta));
+                }
+            }
+        }
+        SketchEntity::Text { .. } => {}
+        _ => {
+            for o in e.outlines() {
+                for w in o.windows(2) {
+                    seg(w[0], w[1], out);
+                }
+            }
+        }
     }
 }
 
@@ -1771,5 +1904,139 @@ mod by_spot_tests {
         assert!(found.windows(2).all(|w| w[0].0 <= w[1].0 + 0.5));
         let first = found.iter().filter(|f| f.0 <= 0.5).count();
         assert!(found[..first].windows(2).all(|w| w[0].1 <= w[1].1));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod curve_guide_tests {
+    use super::super::in_app::frame;
+    use super::*;
+    use serde_json::json;
+    use shapecraft_engine::Session;
+    use shapecraft_render::{Camera, StandardView};
+
+    fn top_sketch(commands: &[(&str, serde_json::Value)]) -> (Workspace, egui::Context) {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Curve guides");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        for (cmd, params) in commands {
+            s.execute(cmd, params).unwrap();
+        }
+        let mut ws = Workspace::new(s, crate::settings::Settings { animate_camera: false, ..Default::default() });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.snap_opts.grid = false;
+        ws.camera = Camera::standard(StandardView::Top, DVec3::ZERO, 120.0);
+        ws.start_tool(crate::workspace::ToolKind::Line);
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    fn aim_xy(ctx: &egui::Context, ws: &mut Workspace, xy: DVec2) -> Snap {
+        let pl = ws.sketch_plane().unwrap();
+        let to = ws.to_screen(pl.to_world(xy)).unwrap();
+        for p in [to + vec2(30.0, 30.0), to] {
+            frame(ctx, ws, vec![egui::Event::PointerMoved(p)]);
+        }
+        ws.sketch_snap().unwrap()
+    }
+
+    /// #239: moving along a horizontal or vertical guide line onto a circle keeps the guide line and snaps to the
+    /// exact crossing (both from the circle's own center and from another key point).
+    #[test]
+    fn guide_lines_stay_on_a_circle_rim() {
+        let (mut ws, ctx) =
+            top_sketch(&[("circle", json!({"center": [5, 3], "radius": 20})), ("line", json!({"a": [-30, 13], "b": [-30, -5]}))]);
+        // Horizontal from the circle's own center onto the right rim (slightly off y).
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(25.0, 3.2));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(25.0, 3.0)) < 1e-6, "right rim: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "horizontal guide from center stays visible");
+        assert!(snap.guides[0].0.distance(DVec2::new(5.0, 3.0)) < 1e-6);
+
+        // Just approaching the rim along the exact horizontal guide (within curve-snap reach, 7-8 px band).
+        let wpp = ws.camera.world_per_pixel(ws.size().y);
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(25.0 - 7.4 * wpp, 3.0));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(25.0, 3.0)) < 1e-6, "approach: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "no flicker approaching rim along guide");
+
+        // Vertical from the circle's own center onto the top rim.
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(5.2, 23.0));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(5.0, 23.0)) < 1e-6, "top rim: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "vertical guide from center stays visible");
+
+        // Horizontal from an off-center line endpoint (-30, 13) crossing the circle at y = 13 (dy = 10, dx = sqrt(300)).
+        let expected_x = 5.0 + (300.0_f64).sqrt();
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(expected_x, 13.2));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(expected_x, 13.0)) < 1e-6, "off-center: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "off-center horizontal guide stays visible");
+        assert!(snap.guides[0].0.distance(DVec2::new(-30.0, 13.0)) < 1e-6);
+
+        // With Sketch Guide Lines off, the circle snaps to the nearest point without guides.
+        ws.snap_opts.guide_lines = false;
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(25.0, 3.2));
+        assert!(snap.curve.is_some() && snap.guides.is_empty());
+        assert!((snap.p.y - 3.0).abs() > 0.05, "plain nearest point: {:?}", snap.p);
+    }
+
+    /// Guide lines snap to crossings on arcs (only on the arc span) and ellipses.
+    #[test]
+    fn guide_lines_stay_on_arcs_and_ellipses() {
+        let (mut ws, ctx) = top_sketch(&[
+            ("arc", json!({"a": [20, 0], "mid": [0, 20], "b": [-20, 0]})),
+            ("line", json!({"a": [-30, 10], "b": [-30, -10]})),
+        ]);
+        let expected_x = (300.0_f64).sqrt();
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(expected_x, 10.2));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(expected_x, 10.0)) < 1e-6, "arc: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1);
+
+        let (mut ws, ctx) = top_sketch(&[
+            ("ellipse", json!({"center": [0, 0], "rx": 24, "ry": 12, "angle": 0})),
+            ("line", json!({"a": [-35, 6], "b": [-35, 0]})),
+        ]);
+        // Horizontal from center to major-axis tip (24, 0).
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(24.0, 0.2));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(24.0, 0.0)) < 1e-6, "ellipse tip: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1);
+        // Horizontal at y = 6: x = 24 * sqrt(1 - (6/12)^2) = 12 * sqrt(3).
+        let ex = 12.0 * (3.0_f64).sqrt();
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(ex, 6.2));
+        assert!(snap.curve.is_some() && snap.p.distance(DVec2::new(ex, 6.0)) < 1e-6, "ellipse y=6: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1);
+    }
+
+    /// Guide lines also stay visible on a body's round rim on the sketch plane and on another sketch's circle.
+    #[test]
+    fn guide_lines_stay_on_body_and_other_sketch_circles() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Body rim guide");
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [0, 0, 0], "diameter": 40, "height": 10})).unwrap();
+        s.execute("sketch", &json!({"origin": [0, 0, 10], "normal": [0, 0, 1]})).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings { animate_camera: false, ..Default::default() });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.snap_opts.grid = false;
+        ws.camera = Camera::standard(StandardView::Top, DVec3::new(0.0, 0.0, 10.0), 120.0);
+        ws.start_tool(crate::workspace::ToolKind::Line);
+        frame(&ctx, &mut ws, Vec::new());
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(20.0, 0.2));
+        assert!(snap.body_edge.is_some() && snap.p.distance(DVec2::new(20.0, 0.0)) < 1e-4, "body rim: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "guide stays on cylinder rim");
+
+        // Another sketch's circle on the same plane.
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Other sketch guide");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("circle", &json!({"center": [0, 0], "radius": 20})).unwrap();
+        s.execute("exit_sketching", &json!({})).unwrap();
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings { animate_camera: false, ..Default::default() });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        ws.snap_opts.grid = false;
+        ws.camera = Camera::standard(StandardView::Top, DVec3::ZERO, 120.0);
+        ws.start_tool(crate::workspace::ToolKind::Line);
+        frame(&ctx, &mut ws, Vec::new());
+        let snap = aim_xy(&ctx, &mut ws, DVec2::new(20.0, 0.2));
+        assert!(snap.body_edge.is_some() && snap.p.distance(DVec2::new(20.0, 0.0)) < 1e-6, "other sketch: {:?}", snap.p);
+        assert_eq!(snap.guides.len(), 1, "guide stays on other sketch circle");
     }
 }
