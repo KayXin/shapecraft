@@ -2,6 +2,31 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.33
+**Plane-crossing and arc-center sketch snaps, cleaner sketch history, mirrored-body fixes, and Chinese fonts on iOS.**
+
+### New
+- **Sketch points at plane-edge crossings and arc centers:** while sketching on or through a body, purple snap points
+  now show where the sketch plane cuts a body's edges (including ellipses and splines) and at the center of an arc on
+  the plane, controlled by Snap to 3D Guide Points. Edge lookups now walk each body once, making dense models much
+  faster. Thanks [@jmtscaff](https://github.com/jmtscaff) (#237).
+
+### Fixed
+- **Simplified Chinese text on iOS and iPadOS:** added the iOS PingFang and STHeiti system font paths and picked the
+  Simplified Chinese face inside `.ttc` font collections, so Chinese labels no longer show missing-character boxes on
+  iPad and iPhone. Thanks [@liuce2997](https://github.com/liuce2997) (#100).
+- **Cancelling an empty sketch leaves no History step:** backing out of a new sketch before drawing its first curve now
+  drops the blank creation step from History and reuses the sketch name. Thanks
+  [@KayXin](https://github.com/KayXin) (#241).
+- **Offset Edge on an open chain follows the pull direction:** pulling an open chain to the negative side now places
+  the offset on that side instead of always offsetting to the positive side. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#250).
+- **Offset Face on a mirrored body pulls outwards:** faces on mirrored bodies can now be offset outwards as well as
+  inwards. Thanks [@jmtscaff](https://github.com/jmtscaff) (#243).
+- **Rotate, Revolve and Circular Pattern about a mirrored body's flat face:** turning about a mirrored body's flat face
+  now goes in the face's outward-normal direction instead of backwards. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#245).
+
 ## 0.14.32
 **Guide lines stay visible when you snap onto circles, arcs and other curves.**
 
