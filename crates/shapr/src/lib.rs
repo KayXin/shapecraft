@@ -1506,7 +1506,7 @@ pub fn nurbs_at(degree: usize, poles: &[[f64; 2]], weights: &[f64], knots: &[f64
         }
     }
     let [x, y, w] = d[degree];
-    (w.abs() > 1e-300).then(|| [x / w, y / w])
+    if w.abs() > 1e-300 { Some([x / w, y / w]) } else { None }
 }
 
 /// Whether a table has a column: the schema grew column by column.
@@ -3137,7 +3137,7 @@ fn name_by_topology(
         };
         let body: Vec<std::collections::BTreeSet<i64>> = match ty {
             5 => vec![ids(&target["originals"])],
-            8 => target["weakName"].as_i64().and_then(&json).map(|(_, w)| ids(&w["originals"])).into_iter().collect(),
+            8 => target["weakName"].as_i64().and_then(json).map(|(_, w)| ids(&w["originals"])).into_iter().collect(),
             _ => prefixed.iter().map(|n| [*n].into()).collect(),
         };
         let mut whole: Vec<i64> = body.iter().filter_map(|set| exactly.get(set)).flatten().copied().collect();
@@ -3234,7 +3234,7 @@ fn name_by_topology(
     if !unlisted.is_empty() {
         for name_id in listed.iter().filter(|(_, in_folder)| **in_folder).map(|(n, _)| *n) {
             let Some((ty, target)) = target_of(name_id) else { continue };
-            let weak = if ty == 8 { target["weakName"].as_i64().and_then(&json).map(|(_, w)| w) } else { Some(target) };
+            let weak = if ty == 8 { target["weakName"].as_i64().and_then(json).map(|(_, w)| w) } else { Some(target) };
             let parts: Vec<i64> = (weak.as_ref().and_then(|w| w["originals"].as_array()).into_iter().flatten())
                 .filter_map(serde_json::Value::as_i64)
                 .map(|n| same.of(n))

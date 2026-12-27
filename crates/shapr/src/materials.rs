@@ -65,7 +65,7 @@ fn described(attributes: &[u8]) -> Option<u32> {
 }
 
 fn shown(rgb: u32) -> Option<[f32; 3]> {
-    (rgb != DEFAULT_GREY).then(|| [(rgb >> 16) as f32 / 255.0, ((rgb >> 8) & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0])
+    (rgb != DEFAULT_GREY).then_some([(rgb >> 16) as f32 / 255.0, ((rgb >> 8) & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0])
 }
 
 /// Material number → its colour in a shaded view, by number. Measured from rendered blocks, a unit or two off at most.
