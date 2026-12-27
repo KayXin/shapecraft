@@ -2,6 +2,15 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.32
+**Guide lines stay visible when you snap onto circles, arcs and other curves.**
+
+### Fixed
+- **Sketch guide lines on circles and curves:** moving along a horizontal or vertical guide line onto a circle, arc,
+  ellipse, polygon, spline, body edge or another sketch's curve now keeps the guide line drawn and snaps right to the
+  crossing, instead of dropping the guide line on contact. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#239).
+
 ## 0.14.31
 **Mirror faces, change an Extrude's profiles, and a better Visualization.**
 
