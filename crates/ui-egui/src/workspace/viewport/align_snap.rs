@@ -36,10 +36,12 @@ struct Rule {
     target: [DVec3; 2],
 }
 
-/// What can line up while a handle of Align's gizmo is dragged, and what does now (world lines; a point is a line
-/// with equal ends).
+/// What can line up while a handle of Align's or Move/Rotate's gizmo is dragged, and what does now (world lines; a
+/// point is a line with equal ends).
 pub(in crate::workspace) struct AlignSnaps {
     rules: Vec<Rule>,
+    /// Foreign body and sketch key points that Move/Rotate's gizmo center quick-snaps onto (#225).
+    points: Vec<DVec3>,
     met: Vec<[DVec3; 2]>,
 }
 
@@ -145,22 +147,103 @@ impl AlignSnaps {
     }
 }
 
+/// Foreign body and sketch key points for Move/Rotate quick-snap, capped to stay fast on large assemblies.
+const FOREIGN_POINT_CAP: usize = 1024;
+const FOREIGN_EDGE_CAP: usize = 512;
+
+fn push_unique(out: &mut Vec<DVec3>, p: DVec3) {
+    if out.len() < FOREIGN_POINT_CAP && p.is_finite() && !out.iter().any(|q| q.distance_squared(p) < 1e-8) {
+        out.push(p);
+    }
+}
+
+fn foreign_snap_points(doc: &Document, moved: &[ItemId]) -> Vec<DVec3> {
+    let mut out = Vec::new();
+    for body in doc.bodies.iter().filter(|b| doc.item_shown(b.id) && !moved.contains(&b.id)) {
+        if out.len() >= FOREIGN_POINT_CAP {
+            break;
+        }
+        let b = &body.mesh;
+        if let (Some(lo), Some(hi)) = (
+            b.positions.iter().copied().reduce(|a, c| [a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2])]),
+            b.positions.iter().copied().reduce(|a, c| [a[0].max(c[0]), a[1].max(c[1]), a[2].max(c[2])]),
+        ) {
+            push_unique(&mut out, (DVec3::from(lo.map(f64::from)) + DVec3::from(hi.map(f64::from))) * 0.5);
+        }
+        if b.edges.len() > FOREIGN_EDGE_CAP {
+            continue;
+        }
+        // Per-face centroids for simple bodies so dragging onto a foreign face center snaps directly.
+        if b.triangle_faces.len() <= 2048 {
+            let mut faces: std::collections::BTreeMap<u32, (f64, DVec3)> = std::collections::BTreeMap::new();
+            for (t, tri) in b.indices.as_chunks::<3>().0.iter().enumerate() {
+                let v = |i: u32| b.positions.get(i as usize).map(|p| DVec3::from(p.map(f64::from)));
+                let (Some(p0), Some(p1), Some(p2)) = (v(tri[0]), v(tri[1]), v(tri[2])) else { continue };
+                let area = (p1 - p0).cross(p2 - p0).length() * 0.5;
+                if area <= 1e-12 {
+                    continue;
+                }
+                let fid = b.triangle_faces.get(t).copied().unwrap_or(u32::MAX);
+                let e = faces.entry(fid).or_insert((0.0, DVec3::ZERO));
+                e.0 += area;
+                e.1 += (p0 + p1 + p2) * (area / 3.0);
+            }
+            if faces.len() <= 64 {
+                for (area, sum) in faces.into_values() {
+                    if area > 1e-12 {
+                        push_unique(&mut out, sum / area);
+                    }
+                }
+            }
+        }
+        for line in &b.edges {
+            if out.len() >= FOREIGN_POINT_CAP {
+                break;
+            }
+            let (Some(a), Some(c)) = (line.first(), line.last()) else { continue };
+            let (a, c) = (DVec3::from(a.map(f64::from)), DVec3::from(c.map(f64::from)));
+            let mid = line.get(line.len() / 2).map(|m| DVec3::from(m.map(f64::from)));
+            let center = (line.len() > 3 && a.distance(c) < 1e-6).then(|| {
+                let pts = &line[..line.len() - 1];
+                pts.iter().map(|p| DVec3::from(p.map(f64::from))).sum::<DVec3>() / pts.len() as f64
+            });
+            for p in [Some(a), Some(c), mid.filter(|_| line.len() > 2).or(Some((a + c) * 0.5)), center].into_iter().flatten() {
+                push_unique(&mut out, p);
+            }
+        }
+    }
+    for sk in doc.sketches.iter().filter(|s| doc.item_shown(s.id) && !moved.contains(&s.id)) {
+        if out.len() >= FOREIGN_POINT_CAP {
+            break;
+        }
+        for e in &sk.entities {
+            for q in shapecraft_doc::constraints::points(e) {
+                push_unique(&mut out, sk.plane.to_world(q));
+            }
+        }
+    }
+    out
+}
+
 impl Workspace {
-    /// What the piece on Align's gizmo can line up with, as a handle is grabbed. The bodies stand where the live step
-    /// left them, so what the handle already added is taken off.
+    /// What the piece on Align's or Move/Rotate's gizmo can line up with, as a handle is grabbed. The bodies stand
+    /// where the live step left them, so what the handle already added is taken off.
     pub(super) fn align_snaps_now(&self) -> Option<AlignSnaps> {
         let Tool::Move(t) = &self.tool else { return None };
-        let al = t.align.as_deref()?;
         if !self.snap_opts.points_3d || matches!(t.handle, Handle::Ring(_)) {
             return None;
         }
+        let Some(al) = t.align.as_deref() else {
+            let points = foreign_snap_points(&self.session.doc, &t.items);
+            return (!points.is_empty()).then_some(AlignSnaps { rules: Vec::new(), points, met: Vec::new() });
+        };
         let (added, _) = t.align_extra();
         let (mut moved, target) = self.align_marks(al)?;
         for p in moved.sides.iter_mut().flatten().chain(&mut moved.centers).chain(&mut moved.ends) {
             *p -= added;
         }
         let axes = if al.edge { &t.frame.axes[..1] } else { &t.frame.axes[..2] };
-        Some(AlignSnaps { rules: rules(&moved, &target, axes), met: Vec::new() })
+        Some(AlignSnaps { rules: rules(&moved, &target, axes), points: Vec::new(), met: Vec::new() })
     }
 
     /// The marks of what is aligned and of its target; a plane or an axis has only its middle.
@@ -181,36 +264,116 @@ impl Workspace {
         self.handle_frame(at, dir).map_or(flat, |(.., px)| (SNAP_PX / px.max(1e-9)).min(flat * 3.0))
     }
 
-    /// Where an arrow of Align's gizmo pulled to `raw` mm snaps to.
+    /// Where an arrow of Align's or Move/Rotate's gizmo pulled to `raw` mm snaps to.
     pub(super) fn align_snap_arrow(&mut self, pivot: DVec3, dir: DVec3, raw: f64) -> Option<f64> {
         let reach = self.snap_reach(pivot, dir);
-        let snaps = self.align_snaps.as_mut()?;
-        let at = along(&snaps.rules, dir, raw, reach);
-        match at {
-            Some(v) => snaps.meet(dir * v, Some(dir)),
-            None => snaps.met.clear(),
+        let has_rules = self.align_snaps.as_ref().is_some_and(|s| !s.rules.is_empty());
+        if has_rules {
+            let snaps = self.align_snaps.as_mut()?;
+            let at = along(&snaps.rules, dir, raw, reach);
+            match at {
+                Some(v) => snaps.meet(dir * v, Some(dir)),
+                None => snaps.met.clear(),
+            }
+            // (Adding 0 turns a -0 into 0.)
+            return at.map(|v| v + 0.0);
         }
-        // (Adding 0 turns a -0 into 0.)
-        at.map(|v| v + 0.0)
+        let mut best: Option<(f64, f64, DVec3, DVec3)> = None;
+        if let Some(snaps) = &self.align_snaps {
+            for &q in &snaps.points {
+                let d = (q - pivot).dot(dir);
+                let off = (d - raw).abs();
+                if off > reach {
+                    continue;
+                }
+                let on_line = pivot + dir * d;
+                let perp = q.distance(on_line);
+                // Only snap when the gizmo center actually reaches the foreign point (on the line, or within SNAP_PX on screen).
+                let near_line = perp <= 1e-3
+                    || match (self.to_screen(on_line), self.to_screen(q)) {
+                        (Some(a), Some(b)) => a.distance(b) as f64 <= SNAP_PX,
+                        _ => false,
+                    };
+                if !near_line {
+                    continue;
+                }
+                let score = off + perp * 0.25;
+                if best.is_none_or(|(bs, ..)| score < bs) {
+                    best = Some((score, d, on_line, q));
+                }
+            }
+        }
+        let snaps = self.align_snaps.as_mut()?;
+        match best {
+            Some((_, d, on_line, q)) => {
+                snaps.met.clear();
+                snaps.met.push([on_line, q]);
+                Some(d + 0.0)
+            }
+            None => {
+                snaps.met.clear();
+                None
+            }
+        }
     }
 
-    /// Where the tab of Align's gizmo dragged by `raw` goes: in the target's plane, to a tenth, each direction
-    /// snapped on its own.
+    /// Where the tab of Align's or Move/Rotate's gizmo dragged by `raw` goes: in the plane, to a tenth, or snapped.
     pub(super) fn align_snap_plane(&mut self, pivot: DVec3, axes: [DVec3; 2], raw: DVec3) -> DVec3 {
         let tenth = |v: f64| (v * 10.0).round() / 10.0;
         let free = |d: DVec3| axes.iter().map(|a| *a * tenth(d.dot(*a))).sum::<DVec3>();
         let raw = axes.iter().map(|a| *a * raw.dot(*a)).sum::<DVec3>();
         let Some(snaps) = &self.align_snaps else { return free(raw) };
-        let Some(at) = in_plane(&snaps.rules, raw, |n| self.snap_reach(pivot, n)) else {
+        if !snaps.rules.is_empty() {
+            let Some(at) = in_plane(&snaps.rules, raw, |n| self.snap_reach(pivot, n)) else {
+                if let Some(s) = &mut self.align_snaps {
+                    s.met.clear();
+                }
+                return free(raw);
+            };
             if let Some(s) = &mut self.align_snaps {
-                s.met.clear();
+                s.meet(at, None);
             }
-            return free(raw);
-        };
-        if let Some(s) = &mut self.align_snaps {
-            s.meet(at, None);
+            return at;
         }
-        at
+        let at_world = pivot + raw;
+        let at_screen = self.to_screen(at_world);
+        let reach_w = SNAP_PX * self.world_per_pixel_at(at_world);
+        let mut best: Option<(f64, DVec3, DVec3, DVec3)> = None;
+        for &q in &snaps.points {
+            let rel = q - pivot;
+            let in_p = axes[0] * rel.dot(axes[0]) + axes[1] * rel.dot(axes[1]);
+            let on_plane = pivot + in_p;
+            let off_plane = q.distance(on_plane);
+            let near_plane = off_plane <= 1e-3
+                || match (self.to_screen(on_plane), self.to_screen(q)) {
+                    (Some(a), Some(b)) => a.distance(b) as f64 <= SNAP_PX,
+                    _ => false,
+                };
+            if !near_plane {
+                continue;
+            }
+            let dist_w = in_p.distance(raw);
+            let within = dist_w <= reach_w
+                || match (at_screen, self.to_screen(on_plane)) {
+                    (Some(a), Some(b)) => a.distance(b) as f64 <= SNAP_PX,
+                    _ => false,
+                };
+            if !within {
+                continue;
+            }
+            let score = dist_w + off_plane * 0.25;
+            if best.is_none_or(|(bs, ..)| score < bs) {
+                best = Some((score, in_p, on_plane, q));
+            }
+        }
+        if let Some(s) = &mut self.align_snaps {
+            s.met.clear();
+            if let Some((_, in_p, on_plane, q)) = best {
+                s.met.push([on_plane, q]);
+                return in_p;
+            }
+        }
+        free(raw)
     }
 
     /// The lines where the dragged piece has snapped, and a dot where two points meet.
@@ -552,5 +715,52 @@ mod tests {
         assert!((along(&rules, DVec3::X, 2.8, 0.5).unwrap() - 3.0).abs() < 1e-9);
         assert_eq!(along(&rules, DVec3::X, 2.0, 0.5), None);
         assert_eq!(along(&rules, slant, 0.0, 100.0), None, "along itself it never does");
+    }
+
+    /// Move/Rotate's arrow and plane tab quick-snap the gizmo center onto foreign bodies and visible sketches,
+    /// while respecting the 3D snap toggle.
+    #[test]
+    fn move_gizmo_quick_snaps_to_foreign_body_and_sketch() {
+        let session = shapecraft_engine::Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "move-snap");
+        let mut ws = Workspace::new(session, crate::settings::Settings::default());
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [0, 60, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        ws.session.execute("primitive", &json!({"kind": "box", "at": [30, 60, 0], "length": 10, "width": 10, "height": 10})).unwrap();
+        ws.session.execute("sketch", &json!({"origin": [0, 60, 5], "normal": [0, 0, 1], "x_dir": [1, 0, 0]})).unwrap();
+        ws.session.execute("circle", &json!({"center": [-20, 0], "radius": 4})).unwrap();
+        ws.session.active_sketch = None;
+        let a = ws.session.doc.bodies[0].id;
+        ws.session.selection = vec![Pick::Body { body: a }];
+        ws.start_tool(ToolKind::Move);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, vec![]);
+        ws.anim = None;
+        (ws.camera.target, ws.camera.distance) = (AT + DVec3::new(10.0, 0.0, 5.0), 170.0);
+        frame(&ctx, &mut ws, vec![]);
+        // Gizmo center starts at (0, 60, 5); foreign box B sits centered at (30, 60, 5) with left face center
+        // at (25, 60, 5) (+25 along X). Pull near +25 along X: snaps cleanly to +25.0.
+        let by = pull(&ws, 0, 25.0 - mm(&ws, 0, 4.0));
+        let end = hold(&ctx, &mut ws, Handle::Arrow(0), by);
+        assert_eq!(ws.align_met(), 1, "snapped to foreign box left face center");
+        assert!((value(&ws) - 25.0).abs() < 1e-6, "expected 25.0, got {}", value(&ws));
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+        let b = bounds(&ws, a);
+        assert!(((b.min.x + b.max.x) * 0.5 - 25.0).abs() < 1e-6, "box center moved to x=25: {b:?}");
+
+        // Sketch circle center sits at (-20, 60, 5); gizmo pivot is now at (25, 60, 5).
+        // Dragging the XY plane tab close to (-20, 60, 5) (delta (-45, 0)) snaps cleanly onto the sketch center.
+        let by = pull(&ws, 0, -45.0 + mm(&ws, 0, 3.0)) + pull(&ws, 1, mm(&ws, 1, 2.0));
+        let end = hold(&ctx, &mut ws, Handle::Plane(2), by);
+        assert_eq!(ws.align_met(), 1, "snapped to foreign sketch circle center");
+        frame(&ctx, &mut ws, vec![button(end, false)]);
+        let b = bounds(&ws, a);
+        let mid = (b.min + b.max) * 0.5;
+        assert!((mid.x - (-20.0)).abs() < 1e-4 && (mid.y - 0.0).abs() < 1e-4, "centered on sketch circle: {b:?}");
+
+        // Turning 3D snap off disables Move quick-snap.
+        ws.snap_opts.points_3d = false;
+        let raw = 25.0 - mm(&ws, 0, 4.0);
+        let by = pull(&ws, 0, raw);
+        hold(&ctx, &mut ws, Handle::Arrow(0), by);
+        assert_eq!(ws.align_met(), 0);
     }
 }
