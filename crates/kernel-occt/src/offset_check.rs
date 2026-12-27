@@ -43,8 +43,10 @@ pub(crate) fn plausible(
             .fold(f64::INFINITY, f64::min)
     };
     levels.iter().flatten().all(|&(n, h)| {
-        // Nothing behind the body, and nothing past the face's new place unless the body already reached further.
-        let within = |a: (f64, f64), b: (f64, f64)| b.0 >= a.0 - tol && b.1 <= a.1.max(h + distance) + tol;
+        // Nothing behind the body unless another moved face pushes that way, and nothing past the face's new place
+        // unless the body already reached further.
+        let opposed = levels.iter().flatten().any(|&(m, _)| m.dot(n) < -1e-6);
+        let within = |a: (f64, f64), b: (f64, f64)| (opposed || b.0 >= a.0 - tol) && b.1 <= a.1.max(h + distance) + tol;
         let along = |bb: &Aabb| (lowest(bb, n), -lowest(bb, -n));
         within(along(&a), along(&b)) || reach(n).is_some_and(|[a, b]| within(a, b))
     })
@@ -77,5 +79,9 @@ mod tests {
         // Pulled in: less material, inside the old box.
         assert!(plausible(before, &top, -2.0, (800.0, bx([0.0; 3], [10.0, 10.0, 8.0]))));
         assert!(!plausible(before, &top, -2.0, (800.0, bx([0.0; 3], [10.0, 10.0, 11.0]))));
+        // Opposite faces pushed out together may grow in both directions.
+        let both_z = [Some((DVec3::Z, 10.0)), Some((-DVec3::Z, 0.0))];
+        assert!(plausible(before, &both_z, 1.0, (1200.0, bx([0.0, 0.0, -1.0], [10.0, 10.0, 11.0]))));
+        assert!(!plausible(before, &both_z, 1.0, (1300.0, bx([0.0, 0.0, -1.0], [10.0, 10.0, 13.0]))));
     }
 }

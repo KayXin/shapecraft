@@ -112,7 +112,7 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str, language: &str) {
             "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
             "/system/fonts/NotoSansCJK-Regular.ttc",
         ],
-        &["C:\\Windows\\Fonts\\msyh.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"],
+        CHINESE_FONTS,
         &[
             "C:\\Windows\\Fonts\\malgun.ttf",
             "/System/Library/Fonts/AppleSDGothicNeo.ttc",
@@ -133,7 +133,9 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str, language: &str) {
     for (i, paths) in cjk.iter().enumerate() {
         let Some((path, bytes)) = paths.iter().find_map(|p| std::fs::read(p).ok().map(|b| (*p, b))) else { continue };
         let name = format!("cjk{i}");
+        let index = if i == 1 { ttc_face_index(&bytes, CHINESE_FACES).unwrap_or(0) } else { 0 };
         let mut data = FontData::from_owned(bytes);
+        data.index = index;
         // Yu Gothic sits high beside Segoe UI (measured: 0.2 em).
         data.tweak.y_offset_factor = if path.ends_with("YuGothR.ttc") { 0.2 } else { 0.0 };
         fonts.font_data.insert(name.clone(), data.into());
@@ -160,4 +162,183 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str, language: &str) {
     ctx.set_fonts(fonts);
     // A missing glyph (a shortcut symbol on a system without it) must never take the app down.
     ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+}
+
+/// System Chinese font paths across Windows, macOS, and iOS/iPadOS (15 through current).
+const CHINESE_FONTS: &[&str] = &[
+    "C:\\Windows\\Fonts\\msyh.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    // iOS / iPadOS 11-17: PingFang collection (Simplified Chinese is not face 0; picked by name table).
+    "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+    // iOS / iPadOS 18+ and macOS 15+: PingFang moved into FontServices.
+    "/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc",
+    "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+    "/System/Library/Fonts/CorePrivate/PingFangUI.ttc",
+    "/System/Library/Fonts/CoreAddition/PingFang.ttc",
+    "/System/Library/Fonts/Core/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Core/STHeiti Light.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Core/STHeiti Medium.ttc",
+];
+
+/// Preferred PostScript face names inside a Chinese `.ttc` collection, in priority order.
+const CHINESE_FACES: &[&str] =
+    &["PingFangSC-Regular", ".PingFangUITextSC-Default", "PingFangSC-Medium", "HiraginoSansGB-W3", "STHeitiSC-Light", "STHeitiSC-Medium"];
+
+/// Finds the face index of the highest-priority PostScript name in a TrueType Collection (`.ttc`).
+fn ttc_face_index(bytes: &[u8], preferred: &[&str]) -> Option<u32> {
+    if bytes.get(..4) != Some(b"ttcf") {
+        return None;
+    }
+    let u16_at = |at: usize| bytes.get(at..at + 2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes);
+    let u32_at = |at: usize| bytes.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
+    let num_fonts = u32_at(8)?.min(128);
+    let mut best: Option<(usize, u32)> = None;
+    for face in 0..num_fonts {
+        let Some(off) = u32_at(12 + (face as usize) * 4).map(|n| n as usize) else { continue };
+        let Some(num_tables) = u16_at(off + 4).map(|n| (n as usize).min(128)) else { continue };
+        let mut name_off = None;
+        for t in 0..num_tables {
+            let rec = off + 12 + t * 16;
+            if bytes.get(rec..rec + 4) == Some(b"name") {
+                name_off = u32_at(rec + 8).map(|n| n as usize);
+                break;
+            }
+        }
+        let Some(name_off) = name_off else { continue };
+        let Some(count) = u16_at(name_off + 2).map(|n| (n as usize).min(512)) else { continue };
+        let Some(str_off) = u16_at(name_off + 4).map(|n| name_off + n as usize) else { continue };
+        for r in 0..count {
+            let rec = name_off + 6 + r * 12;
+            let (Some(pid), Some(eid), Some(nid), Some(len), Some(off_in)) =
+                (u16_at(rec), u16_at(rec + 2), u16_at(rec + 6), u16_at(rec + 8), u16_at(rec + 10))
+            else {
+                break;
+            };
+            if nid != 6 {
+                continue;
+            }
+            let start = str_off + off_in as usize;
+            let Some(raw) = bytes.get(start..start + len as usize) else { continue };
+            let ps = if pid == 3 && eid == 1 {
+                let units: Vec<u16> = raw.as_chunks::<2>().0.iter().copied().map(u16::from_be_bytes).collect();
+                String::from_utf16_lossy(&units)
+            } else if pid == 1 && eid == 0 {
+                String::from_utf8_lossy(raw).into_owned()
+            } else {
+                continue;
+            };
+            if let Some(rank) = preferred.iter().position(|&want| want == ps)
+                && best.is_none_or(|(b, _)| rank < b)
+            {
+                best = Some((rank, face));
+            }
+        }
+    }
+    best.map(|(_, face)| face)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Builds a minimal valid TTC whose faces carry only PostScript `name` records.
+    fn fake_ttc(postscript_names: &[(&str, bool)]) -> Vec<u8> {
+        let n = postscript_names.len();
+        let header_len = 12 + 4 * n;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+        let offsets_pos = out.len();
+        out.resize(header_len, 0);
+        for (i, (ps, utf16)) in postscript_names.iter().enumerate() {
+            let face_off = out.len() as u32;
+            out[offsets_pos + i * 4..offsets_pos + (i + 1) * 4].copy_from_slice(&face_off.to_be_bytes());
+            // SFNT header (12 bytes) + 1 table record (16 bytes) = 28 bytes before the name table.
+            let name_off = face_off + 28;
+            out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            out.extend_from_slice(&1u16.to_be_bytes());
+            out.extend_from_slice(&[0; 6]);
+            out.extend_from_slice(b"name");
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&name_off.to_be_bytes());
+            let raw: Vec<u8> = if *utf16 { ps.encode_utf16().flat_map(u16::to_be_bytes).collect() } else { ps.as_bytes().to_vec() };
+            let name_len = (6 + 12 + raw.len()) as u32;
+            out.extend_from_slice(&name_len.to_be_bytes());
+            // Name table: format 0, 1 record, string storage at offset 18.
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&1u16.to_be_bytes());
+            out.extend_from_slice(&18u16.to_be_bytes());
+            let (pid, eid, lid): (u16, u16, u16) = if *utf16 { (3, 1, 0x0409) } else { (1, 0, 0) };
+            out.extend_from_slice(&pid.to_be_bytes());
+            out.extend_from_slice(&eid.to_be_bytes());
+            out.extend_from_slice(&lid.to_be_bytes());
+            out.extend_from_slice(&6u16.to_be_bytes());
+            out.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&raw);
+        }
+        out
+    }
+
+    #[test]
+    fn ttc_picker_selects_simplified_chinese_face_over_index_zero() {
+        let pingfang = fake_ttc(&[("PingFangHK-Regular", true), ("PingFangTC-Regular", true), ("PingFangSC-Regular", true)]);
+        assert_eq!(ttc_face_index(&pingfang, CHINESE_FACES), Some(2));
+        let mac_roman = fake_ttc(&[("STHeitiTC-Light", false), ("STHeitiSC-Light", false)]);
+        assert_eq!(ttc_face_index(&mac_roman, CHINESE_FACES), Some(1));
+        assert_eq!(ttc_face_index(b"not a ttc", CHINESE_FACES), None);
+    }
+
+    #[test]
+    fn chinese_fallback_includes_ios_pingfang_and_selects_sc_faces() {
+        assert!(CHINESE_FONTS.contains(&"/System/Library/Fonts/LanguageSupport/PingFang.ttc"));
+        assert!(CHINESE_FONTS.contains(&"/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc"));
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/STHeiti Light.ttc") {
+            assert_eq!(ttc_face_index(&bytes, CHINESE_FACES), Some(1));
+        }
+        if let Ok(bytes) = std::fs::read("/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc") {
+            assert_eq!(ttc_face_index(&bytes, CHINESE_FACES), Some(0));
+        }
+    }
+
+    #[test]
+    fn installed_fonts_cover_chinese_translations() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // Only run the glyph check on hosts that actually have a Chinese system font installed.
+        let has_zh = CHINESE_FONTS.iter().any(|p| std::path::Path::new(p).exists())
+            || [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            ]
+            .iter()
+            .any(|p| std::path::Path::new(p).exists());
+        if !has_zh {
+            return;
+        }
+        let mut missing = Vec::new();
+        ctx.begin_pass(egui::RawInput::default());
+        for po in [include_str!("../../lang/zh_Hans.po"), include_str!("../../lang/zh_Hant.po")] {
+            ctx.fonts_mut(|fonts| {
+                let mut seen = std::collections::HashSet::new();
+                for ch in po.chars().filter(|c| *c as u32 > 0x2E00) {
+                    if !seen.insert(ch) {
+                        continue;
+                    }
+                    let job = egui::text::LayoutJob::simple(ch.to_string(), body(14.0), egui::Color32::WHITE, f32::INFINITY);
+                    let galley = fonts.layout_job(job);
+                    if galley.rows.iter().flat_map(|r| r.glyphs.iter()).any(|g| g.chr == '\u{25A1}' || g.uv_rect.size.x == 0.0) {
+                        missing.push(ch);
+                    }
+                }
+            });
+        }
+        ctx.end_pass().textures_delta.clear();
+        assert!(missing.is_empty(), "missing {} Chinese glyphs: {:?}", missing.len(), &missing[..missing.len().min(20)]);
+    }
 }

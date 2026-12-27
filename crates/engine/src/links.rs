@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use shapecraft_doc::constraints::{error, holds_at, placed, points, residuals, solve, with_point};
 use shapecraft_doc::sketch_ops::lies_on;
 use shapecraft_doc::{Body, Constraint, Document, EdgeShape, Element, ItemId, Sketch, SketchEntity, SketchPlane, circle_through};
+use shapecraft_kernel::EdgeCurve;
 
 use crate::cmd::{body_edge_entities, edge_entity, keep_sizes};
 use crate::keep::follow;
@@ -53,16 +54,121 @@ fn edges_of(s: &Session, b: &Body, plane: &SketchPlane, near: Option<(DVec3, f64
         let grow = (hi - lo).length() + reach;
         p.cmpge(lo - grow).all() && p.cmple(hi + grow).all()
     };
-    b.mesh
+    let edges: Vec<u32> = b
+        .mesh
         .edges
         .iter()
         .zip(&b.mesh.edge_ids)
         .filter(|(line, _)| !line.is_empty() && plane.contains_mesh_edge(line) != far && near.is_none_or(|n| close(line, n)))
-        .filter_map(|(_, &edge)| {
-            let curve = edge_entity(plane, s.kernel.edge_curve(&b.shape, edge).ok()?).filter(|e| !far || sound(e))?;
+        .map(|(_, e)| *e)
+        .collect();
+    edges
+        .iter()
+        .zip(s.kernel.edge_curves(&b.shape, &edges, None))
+        .filter_map(|(&edge, curve)| {
+            let curve = edge_entity(plane, curve.ok()?).filter(|e| !far || sound(e))?;
             Some(BodyEdgeOn { body: b.id, edge, curve })
         })
         .collect()
+}
+
+/// A point where a sketch's plane cuts through a body's edge, in the plane's coordinates.
+pub struct CrossingOn {
+    pub body: ItemId,
+    pub edge: u32,
+    pub at: DVec2,
+}
+
+/// Where `plane` cuts through the edges of the shown `bodies`. A body or an edge whose mesh points all lie on one side
+/// of the plane (or on it) is passed over before the kernel is asked for its curve.
+pub fn crossings_on(s: &Session, bodies: &[Body], plane: &SketchPlane) -> Vec<CrossingOn> {
+    let n = plane.normal();
+    // -1, 0 or 1: below the plane, on it within what single-precision mesh points carry, or above it.
+    let side = |p: &[f32; 3]| {
+        let q = DVec3::from(p.map(f64::from));
+        let d = (q - plane.origin).dot(n);
+        if d.abs() < 1e-3 + 1e-6 * q.length() { 0 } else { d.signum() as i32 }
+    };
+    let cut = |points: &[[f32; 3]]| points.iter().any(|p| side(p) < 0) && points.iter().any(|p| side(p) > 0);
+    let mut out = Vec::new();
+    for b in bodies.iter().filter(|b| !b.is_mesh() && s.doc.item_shown(b.id)) {
+        if !cut(&b.mesh.positions) {
+            continue;
+        }
+        let edges: Vec<u32> = b.mesh.edges.iter().zip(&b.mesh.edge_ids).filter(|(line, _)| cut(line)).map(|(_, e)| *e).collect();
+        for (&edge, curve) in edges.iter().zip(s.kernel.edge_curves(&b.shape, &edges, Some((plane.origin, n)))) {
+            let Ok(curve) = curve else { continue };
+            out.extend(crossings_of(&curve, plane).into_iter().map(|at| CrossingOn { body: b.id, edge, at }));
+        }
+    }
+    out
+}
+
+/// Where `plane` cuts through an edge, in its coordinates. A line or a circle exactly; an arc where its circle does, on
+/// the arc; any other curve between neighboring samples on either side, so exactly where a sample lies on the plane
+/// ([`crossings_on`] asks the kernel for those). An end within [`reach`] of the plane is a corner, not a crossing.
+pub(crate) fn crossings_of(curve: &EdgeCurve, plane: &SketchPlane) -> Vec<DVec2> {
+    let n = plane.normal();
+    let off = |p: DVec3| (p - plane.origin).dot(n);
+    let on = |p: DVec3| off(p).abs() < reach(p);
+    let between = |a: DVec3, b: DVec3| {
+        let (da, db) = (off(a), off(b));
+        // (A point on the plane counts as above it, so a sample right on it starts one crossing, not none.)
+        ((da < 0.0) != (db < 0.0)).then(|| a.lerp(b, da / (da - db)))
+    };
+    let (found, ends): (Vec<DVec3>, Vec<DVec3>) = match curve {
+        EdgeCurve::Line { a, b } => (between(*a, *b).into_iter().collect(), vec![*a, *b]),
+        EdgeCurve::Other { points } => {
+            let (first, last) = (points.first().copied(), points.last().copied());
+            // A closed curve has no ends, as a circle: its seam can be a crossing, also between its last sample and
+            // its first when they lie a hair apart on either side.
+            let closed = first.zip(last).filter(|(a, b)| a.distance(*b) < 1e-6);
+            let mut found: Vec<DVec3> =
+                points.windows(2).filter_map(|w| between(w[0], w[1])).chain(closed.and_then(|(a, b)| between(b, a))).collect();
+            // A sample on the plane between two on one side is found from both windows: once.
+            found.dedup_by(|p, q| p.distance(*q) < 1e-9);
+            if found.len() > 1 && found.first().zip(found.last()).is_some_and(|(p, q)| p.distance(*q) < 1e-9) {
+                found.pop();
+            }
+            let ends = if closed.is_some() { Vec::new() } else { first.into_iter().chain(last).collect() };
+            (found, ends)
+        }
+        EdgeCurve::Circle { .. } | EdgeCurve::Arc { .. } => {
+            let Some((center, normal, radius)) = round(curve) else { return Vec::new() };
+            // The line where the circle's plane meets this one: `toward` runs square to it in the circle's plane.
+            let toward = n - normal * n.dot(normal);
+            let (Some(along), Some(unit)) = (normal.cross(n).try_normalize(), toward.try_normalize()) else { return Vec::new() };
+            let foot = center - unit * (off(center) / toward.length());
+            let half = radius * radius - foot.distance_squared(center);
+            if half.is_nan() || half <= 0.0 {
+                return Vec::new();
+            }
+            let both = [foot - along * half.sqrt(), foot + along * half.sqrt()];
+            match *curve {
+                // On the arc when on the side of the chord that the arc is on.
+                EdgeCurve::Arc { a, mid, b } => {
+                    let chord = |q: DVec3| (b - a).cross(q - a).dot(normal);
+                    (both.into_iter().filter(|q| chord(*q) * chord(mid) >= 0.0).collect(), vec![a, b])
+                }
+                _ => (both.to_vec(), Vec::new()),
+            }
+        }
+    };
+    let corners: Vec<DVec3> = ends.into_iter().filter(|e| on(*e)).collect();
+    found.into_iter().filter(|p| corners.iter().all(|c| c.distance(*p) >= reach(*c))).map(|p| plane.to_local(p)).collect()
+}
+
+/// A circle's or an arc's center, unit normal and radius.
+fn round(curve: &EdgeCurve) -> Option<(DVec3, DVec3, f64)> {
+    match *curve {
+        EdgeCurve::Circle { center, normal, radius } => Some((center, normal.try_normalize()?, radius)),
+        EdgeCurve::Arc { a, mid, b } => {
+            let on = SketchPlane::from_normal(a, (mid - a).cross(b - a))?;
+            let (center, radius) = circle_through(on.to_local(a), on.to_local(mid), on.to_local(b))?;
+            Some((on.to_world(center), on.normal(), radius))
+        }
+        EdgeCurve::Line { .. } | EdgeCurve::Other { .. } => None,
+    }
 }
 
 /// How far from a body's edge a point of the sketch still counts as on it: snapped points come from single-precision

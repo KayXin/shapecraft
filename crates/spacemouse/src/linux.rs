@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::{Axes, Button, Decoder, Feed, is_ours};
+use crate::{AccessError, Axes, Button, Decoder, Feed, is_ours};
 
 const LOOK: Duration = Duration::from_secs(3);
 /// spacenavd may say nothing while the puck is held perfectly still, but sends zeros when it's let go.
@@ -79,6 +79,9 @@ impl Raw {
     fn look(&mut self, sys: &Path, dev: &Path, feed: &Feed) {
         let found = pucks(sys);
         self.refused.retain(|p| found.iter().any(|f| dev.join(&f.node) == *p));
+        if self.refused.is_empty() {
+            feed.clear_refused();
+        }
         for f in found {
             let path = dev.join(&f.node);
             if !self.open.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone()) {
@@ -97,8 +100,13 @@ impl Raw {
                         } else {
                             ""
                         };
+                        let why = match e.kind() {
+                            ErrorKind::PermissionDenied => AccessError::Permission,
+                            ErrorKind::ResourceBusy => AccessError::InUse,
+                            _ => AccessError::Other,
+                        };
                         log::warn!("SpaceMouse: {} at {} couldn't be opened: {e}{hint}", f.name, path.display());
-                        feed.refused(&f.name);
+                        feed.refused(&f.name, why);
                     }
                     continue;
                 }
@@ -337,7 +345,7 @@ mod tests {
         device(&sys, "hidraw2", "0003:0000256F:0000C635", "SpaceMouse Compact", PUCK);
         raw.look(&sys, &dev, &feed);
         raw.look(&sys, &dev, &feed);
-        assert_eq!(mouse.status(), Status::NoAccess("SpaceMouse Compact".into()));
+        assert_eq!(mouse.status(), Status::NoAccess("SpaceMouse Compact".into(), AccessError::Other));
         assert_eq!(raw.refused.len(), 1);
         // (A plain file ends where a device would wait: one report, then gone.)
         std::fs::write(dev.join("hidraw2"), [3, 1, 0]).unwrap();

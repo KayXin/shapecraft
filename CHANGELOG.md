@@ -2,6 +2,62 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.34
+**Shell hollows circle-to-slot lofts, Offset Face pushes chamfered and angled faces inwards, Move/Rotate quick-snaps to other bodies and sketches, and SpaceMouse tells apart driver locks from macOS permissions.**
+
+### New
+- **Move/Rotate quick-snap to foreign bodies and sketches:** dragging a Move/Rotate arrow or plane tab now snaps the
+  gizmo center onto corners, edge midpoints, face centers, round centers and sketch points on other visible bodies and
+  sketches (controlled by Snap to 3D Guide Points). Thanks [@jgjd691995](https://github.com/jgjd691995) (#225).
+
+### Fixed
+- **Shell on circle-to-slot lofts and lofted ducts:** hollowing a circle-to-slot loft (or a cylinder + loft + slot
+  union) now succeeds cleanly both with open ends and as a closed hollow, while walls too thick for the part are still
+  refused cleanly. Thanks [@Rafita3D](https://github.com/Rafita3D) (#220) and [@Kennybo](https://github.com/Kennybo)
+  (#190).
+- **Offset Face inwards on chamfered and angled bodies:** pulling faces inwards on chamfered or beveled bodies (even
+  across multi-face chamfer corners, past a chamfer, or on stepped parts) now trims cleanly instead of failing, and
+  offsetting all faces of a chamfered body outwards works too. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) and [@TMAXELEC](https://github.com/TMAXELEC) (#195).
+- **SpaceMouse access diagnostics and unplug cleanup:** Preferences ▸ Input ▸ SpaceMouse now distinguishes an
+  exclusive driver lock (`3DconnexionHelper` / `3DxWare`) from missing OS Input Monitoring permissions, updates
+  `docs/3d-mouse.md` with macOS troubleshooting steps, and clears the refused state when the device is unplugged.
+  Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#191).
+
+## 0.14.33
+**Plane-crossing and arc-center sketch snaps, cleaner sketch history, mirrored-body fixes, and Chinese fonts on iOS.**
+
+### New
+- **Sketch points at plane-edge crossings and arc centers:** while sketching on or through a body, purple snap points
+  now show where the sketch plane cuts a body's edges (including ellipses and splines) and at the center of an arc on
+  the plane, controlled by Snap to 3D Guide Points. Edge lookups now walk each body once, making dense models much
+  faster. Thanks [@jmtscaff](https://github.com/jmtscaff) (#237).
+
+### Fixed
+- **Simplified Chinese text on iOS and iPadOS:** added the iOS PingFang and STHeiti system font paths and picked the
+  Simplified Chinese face inside `.ttc` font collections, so Chinese labels no longer show missing-character boxes on
+  iPad and iPhone. Thanks [@liuce2997](https://github.com/liuce2997) (#100).
+- **Cancelling an empty sketch leaves no History step:** backing out of a new sketch before drawing its first curve now
+  drops the blank creation step from History and reuses the sketch name. Thanks
+  [@KayXin](https://github.com/KayXin) (#241).
+- **Offset Edge on an open chain follows the pull direction:** pulling an open chain to the negative side now places
+  the offset on that side instead of always offsetting to the positive side. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#250).
+- **Offset Face on a mirrored body pulls outwards:** faces on mirrored bodies can now be offset outwards as well as
+  inwards. Thanks [@jmtscaff](https://github.com/jmtscaff) (#243).
+- **Rotate, Revolve and Circular Pattern about a mirrored body's flat face:** turning about a mirrored body's flat face
+  now goes in the face's outward-normal direction instead of backwards. Thanks
+  [@jmtscaff](https://github.com/jmtscaff) (#245).
+
+## 0.14.32
+**Guide lines stay visible when you snap onto circles, arcs and other curves.**
+
+### Fixed
+- **Sketch guide lines on circles and curves:** moving along a horizontal or vertical guide line onto a circle, arc,
+  ellipse, polygon, spline, body edge or another sketch's curve now keeps the guide line drawn and snaps right to the
+  crossing, instead of dropping the guide line on contact. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#239).
+
 ## 0.14.31
 **Mirror faces, change an Extrude's profiles, and a better Visualization.**
 

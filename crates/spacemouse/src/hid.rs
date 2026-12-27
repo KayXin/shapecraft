@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hidapi::{HidApi, HidDevice};
 
-use crate::{Decoder, Feed, LOGITECH, VENDOR, is_puck};
+use crate::{AccessError, Decoder, Feed, LOGITECH, VENDOR, classify_error, is_puck};
 
 /// How often to look for a device: while there is none, and for another once there is one.
 const LOOK: Duration = Duration::from_secs(3);
@@ -28,6 +28,8 @@ pub(crate) fn run(feed: &Feed) {
             return;
         }
     };
+    #[cfg(target_os = "macos")]
+    api.set_open_exclusive(false);
     let open = Paths::default();
     let mut refused = HashSet::new();
     loop {
@@ -42,18 +44,28 @@ fn look(api: &mut HidApi, feed: &Feed, open: &Paths, refused: &mut HashSet<CStri
         // (None there is an error to HIDAPI.)
         let _ = api.add_devices(vendor, 0);
     }
-    for d in api.device_list().filter(|d| is_puck(d.vendor_id(), d.product_id(), d.usage_page(), d.usage())) {
-        let path = d.path().to_owned();
+    let found: Vec<_> = api
+        .device_list()
+        .filter(|d| is_puck(d.vendor_id(), d.product_id(), d.usage_page(), d.usage()))
+        .map(|d| {
+            let name = d.product_string().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("SpaceMouse").to_string();
+            (d.path().to_owned(), name, d.vendor_id(), d.product_id())
+        })
+        .collect();
+    refused.retain(|p| found.iter().any(|(path, ..)| path == p));
+    if refused.is_empty() {
+        feed.clear_refused();
+    }
+    for (path, name, vendor_id, product_id) in found {
         if with(open, |o| o.contains(&path)) {
             continue;
         }
-        let name = d.product_string().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("SpaceMouse").to_string();
         match api.open_path(&path) {
             Ok(device) => {
                 refused.remove(&path);
                 with(open, |o| o.insert(path.clone()));
-                log::info!("SpaceMouse: {name} ({:04x}:{:04x})", d.vendor_id(), d.product_id());
-                let (feed, paths, decoder) = (feed.clone(), open.clone(), Decoder::new(d.product_id()));
+                log::info!("SpaceMouse: {name} ({vendor_id:04x}:{product_id:04x})");
+                let (feed, paths, decoder) = (feed.clone(), open.clone(), Decoder::new(product_id));
                 let at = path.clone();
                 let started = std::thread::Builder::new()
                     .name("spacemouse-read".into())
@@ -64,8 +76,15 @@ fn look(api: &mut HidApi, feed: &Feed, open: &Paths, refused: &mut HashSet<CStri
             }
             Err(e) => {
                 if refused.insert(path) {
-                    log::warn!("SpaceMouse: {name} couldn't be opened: {e}");
-                    feed.refused(&name);
+                    let msg = e.to_string();
+                    let why = classify_error(&msg);
+                    let hint = match why {
+                        AccessError::InUse => " (held exclusively by another app or 3Dconnexion's driver)",
+                        AccessError::Permission => " (blocked by OS input permission)",
+                        AccessError::Other => "",
+                    };
+                    log::warn!("SpaceMouse: {name} ({vendor_id:04x}:{product_id:04x}) couldn't be opened{hint}: {msg}");
+                    feed.refused(&name, why);
                 }
             }
         }

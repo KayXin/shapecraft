@@ -373,7 +373,7 @@ impl Workspace {
             self.numeric = None;
         }
         let Tool::Move(t) = &self.tool else { return };
-        let (pivot, planar_start, aligned) = (t.pivot, t.planar_start, t.align.is_some());
+        let (pivot, planar_start) = (t.pivot, t.planar_start);
         let (Some((h, p0, v0)), Some(p)) = (t.dragging, pointer) else { return };
         let value = match h {
             Handle::Arrow(a) => {
@@ -385,11 +385,7 @@ impl Workspace {
             Handle::Plane(a) => {
                 let n = frame.axes[a];
                 let (Some(h0), Some(h1)) = (self.on_plane(p0, pivot, n), self.on_plane(p, pivot, n)) else { return };
-                let d = if aligned {
-                    self.align_snap_plane(pivot, [frame.axes[(a + 1) % 3], frame.axes[(a + 2) % 3]], planar_start + (h1 - h0))
-                } else {
-                    planar_start + ((h1 - h0) * 10.0).round() / 10.0
-                };
+                let d = self.align_snap_plane(pivot, [frame.axes[(a + 1) % 3], frame.axes[(a + 2) % 3]], planar_start + (h1 - h0));
                 if let Tool::Move(t) = &mut self.tool {
                     t.planar = d;
                 }

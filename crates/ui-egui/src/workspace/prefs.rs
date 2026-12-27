@@ -1910,7 +1910,10 @@ fn card_pages(ui: &mut Ui, body: Rect, s: &mut Settings, shortcuts: bool, sectio
                 let (text, detail) = match &status {
                     Status::Connected(name) => (crate::i18n::tr_s(format!("Connected: {name}")), None),
                     Status::NotFound => (crate::i18n::tr_s("No SpaceMouse found"), None),
-                    Status::NoAccess(_) => (crate::i18n::tr_s("Can't be read"), Some(crate::spacemouse::NO_ACCESS)),
+                    Status::NoAccess(_, why) => {
+                        let (label, detail) = crate::spacemouse::no_access_copy(*why);
+                        (crate::i18n::tr_s(label), Some(detail))
+                    }
                 };
                 let room = 250.0;
                 let y = c.row(&p, "Device", detail, if detail.is_some() { 110.0 } else { room });
