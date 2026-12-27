@@ -25,6 +25,8 @@ impl Workspace {
             || self.help_open
             || self.badge_menu.is_some()
             || self.print.menu.is_some()
+            || self.video_dialog.is_some()
+            || self.video_job.is_some()
     }
 
     pub(super) fn keyboard(&mut self, ui: &mut egui::Ui) {
@@ -240,6 +242,28 @@ impl Workspace {
             self.stop_tour();
             return;
         }
+        // Walkthrough mode claims WASD/Q/E/Arrows and Escape.
+        if self.walkthrough.active && !cmd {
+            if key == Key::Escape {
+                self.exit_walkthrough(false);
+            }
+            return;
+        }
+        // Space toggles animation playback when the Timeline dock is open and idle.
+        if self.timeline_open
+            && !cmd
+            && !typing
+            && key == Key::Space
+            && self.session.active_sketch.is_none()
+            && matches!(self.tool, Tool::Idle)
+        {
+            self.anim_playing = !self.anim_playing;
+            if self.anim_playing {
+                self.anim_preview = true;
+                self.anim_last_tick = self.now;
+            }
+            return;
+        }
         // Print: no tools here. Escape stops laying a body on a face, else lets go of the selection.
         if self.printing && !cmd {
             if key == Key::Escape {
@@ -266,6 +290,15 @@ impl Workspace {
                     if let Some(d) = self.decal_sel.take() {
                         let _ = self.run("delete_decal", json!({ "decal": d.0 }));
                     }
+                    return;
+                }
+                Key::Delete | Key::Backspace
+                    if let Some(lid) = self.session.selection.iter().find_map(|p| match *p {
+                        Pick::Light { light } => Some(light),
+                        _ => None,
+                    }) =>
+                {
+                    let _ = self.run("delete_light", json!({ "light": lid.0 }));
                     return;
                 }
                 _ => {}

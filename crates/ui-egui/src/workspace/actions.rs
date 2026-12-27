@@ -111,6 +111,9 @@ impl Workspace {
             UiAction::ActualSize => self.actual_size(),
             UiAction::CalibrateActualSize => self.calibrate_actual_size(false),
             UiAction::Tour(kind) => self.toggle_tour(kind),
+            UiAction::Walkthrough => self.toggle_walkthrough(),
+            UiAction::Timeline => self.toggle_timeline(),
+            UiAction::ExportVideo => self.open_video_dialog(),
             UiAction::RotateView(i) => self.rotate_view(i % 4, i >= 4),
             UiAction::GridPosition(i) => {
                 self.grid_plane = (i as usize).min(2);

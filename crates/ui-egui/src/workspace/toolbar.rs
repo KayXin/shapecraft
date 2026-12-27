@@ -96,6 +96,12 @@ pub enum UiAction {
     CalibrateActualSize,
     /// View ▸ Turntable and Play Saved Views (ours, #212).
     Tour(super::TourKind),
+    /// View ▸ Walkthrough Mode (first-person WASD camera).
+    Walkthrough,
+    /// View ▸ Animation Timeline (collapsible bottom keyframe dock).
+    Timeline,
+    /// File / View ▸ Export Video / Frames…
+    ExportVideo,
     /// Rotate View: 0–3 left/right/up/down by 15°, 4–7 the same by 45°.
     RotateView(u8),
     /// Grid Position: 0 XY, 1 YZ, 2 ZX.

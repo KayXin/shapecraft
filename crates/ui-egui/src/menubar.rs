@@ -488,6 +488,7 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 item("Material Properties", None, Ui(UiAction::VisTab(0)), Visualizing),
                 item("Environment Properties", None, Ui(UiAction::VisTab(1)), Visualizing),
                 item("Camera Properties", None, Ui(UiAction::VisTab(2)), Visualizing),
+                item("Lights", None, Ui(UiAction::VisTab(3)), Visualizing),
                 item("Drawing Properties", None, Ui(UiAction::ShowDrawingProps), Drawing),
                 sep(),
                 item("Collapse All", Some("Alt+L"), Ui(UiAction::CollapseAll), InProject),
@@ -504,6 +505,9 @@ pub fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 item("Calibrate Actual Size…", None, Ui(UiAction::CalibrateActualSize), InProject),
                 item("Turntable", None, Ui(UiAction::Tour(TourKind::Turntable)), InProject),
                 item("Play Saved Views", None, Ui(UiAction::Tour(TourKind::SavedViews)), InProject),
+                item("Walkthrough Mode", None, Ui(UiAction::Walkthrough), InProject),
+                item("Animation Timeline", None, Ui(UiAction::Timeline), InProject),
+                item("Export Video / Frames…", None, Ui(UiAction::ExportVideo), InProject),
                 Entry::Sub {
                     label: "Rotate View",
                     items: vec![

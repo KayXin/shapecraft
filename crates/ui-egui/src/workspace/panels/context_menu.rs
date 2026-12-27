@@ -27,6 +27,7 @@ fn pick_label(ws: &Workspace, p: Pick) -> String {
         Pick::Plane { plane } => name(plane),
         Pick::Axis { axis } => name(axis),
         Pick::Image { image } => name(image),
+        Pick::Light { light } => name(light),
     }
 }
 
@@ -54,6 +55,7 @@ pub(super) fn select_through(ws: &mut Workspace, ui: &mut Ui) {
                 Pick::Axis { .. } => Icon::Axis,
                 Pick::Body { .. } => Icon::Body,
                 Pick::Image { .. } => Icon::Insert,
+                Pick::Light { .. } => Icon::Light,
             };
             (l.as_str(), Some(icon), ws.session.selection.contains(p))
         })

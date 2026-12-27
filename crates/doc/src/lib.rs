@@ -22,7 +22,17 @@ pub use sketch::{
     rectangle_centers, rectangle_frame, rectangle_loop, region_nesting, spline_points,
 };
 
+mod animation;
+pub use animation::{
+    ANIM_DURATION, AnimatedPose, Animation, CameraKey, CameraPose, Easing, LookAt, MAX_CAMERA_KEYS, MAX_KEYS_PER_TRACK, MAX_OBJECT_TRACKS,
+    ObjectKey, ObjectTrack,
+};
 mod facets;
+mod lights;
+pub use lights::{
+    BLOOM, FOG_ANISOTROPY, FOG_BOX_SIZE, FOG_DENSITY, FogMode, FogSettings, LIGHT_KELVIN, LIGHT_LUMENS, LIGHT_SIZE_MM, LIGHT_SPREAD,
+    LightKind, MAX_GPU_LIGHTS, MAX_LIGHTS, SceneLight, kelvin_to_srgb,
+};
 pub mod part_cache;
 pub mod print;
 pub use print::PrintSettings;
@@ -32,7 +42,7 @@ mod visual;
 pub use visual::{
     APERTURE, BLUR, BUILTIN_ENVIRONMENTS, DECAL_SCALE, Decal, DecalImage, Ground, HdrPixels, LIGHT_INTENSITY, LIGHT_ROTATION,
     LIGHT_SOFTNESS, LIGHT_TEMPERATURE, MAX_PANORAMAS, PANORAMA_MAX, PANORAMA_WORK, Panorama, Projection, SUN_ELEVATION, SUNLIGHT,
-    VisualSettings,
+    VisualSettings, write_animated_gif, write_exr_rgba32f,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -882,6 +892,9 @@ pub enum Pick {
     Image {
         image: ItemId,
     },
+    Light {
+        light: ItemId,
+    },
 }
 
 impl Pick {
@@ -892,12 +905,13 @@ impl Pick {
         }
     }
 
-    /// The Items-sidebar item this pick belongs to (body, sketch or plane).
+    /// The Items-sidebar item this pick belongs to (body, sketch, plane, axis, image or light).
     pub fn item(&self) -> Option<ItemId> {
         match *self {
             Pick::Plane { plane } => Some(plane),
             Pick::Axis { axis } => Some(axis),
             Pick::Image { image } => Some(image),
+            Pick::Light { light } => Some(light),
             _ => self.body().or(self.sketch()),
         }
     }
@@ -1053,10 +1067,13 @@ pub struct Document {
     /// Named values that typed fields and history steps can use.
     pub variables: Vec<Variable>,
     pub images: Vec<RefImage>,
-    /// Visualization: the decal library, the decals on bodies, and the environment and camera settings.
+    /// Visualization: the decal library, the decals on bodies, placeable scene lights, and the environment and camera settings.
     pub decal_images: Vec<DecalImage>,
     pub decals: Vec<Decal>,
+    pub lights: Vec<SceneLight>,
     pub visual: VisualSettings,
+    /// Non-destructive camera path and body/folder animation (kept separate from CAD History).
+    pub animation: Animation,
     /// The Print workspace: each body's print orientation.
     pub print: PrintSettings,
     /// Items sidebar folders; a folder's items can be folders too.
@@ -1077,6 +1094,7 @@ pub struct Document {
     sketch_counter: u32,
     plane_counter: u32,
     axis_counter: u32,
+    light_counter: u32,
 }
 
 impl Document {
@@ -1127,6 +1145,24 @@ impl Document {
     pub fn next_axis_name(&mut self) -> String {
         self.axis_counter += 1;
         format!("Axis {:02}", self.axis_counter)
+    }
+
+    pub fn next_light_name(&mut self, kind: LightKind) -> String {
+        loop {
+            self.light_counter += 1;
+            let name = format!("{} {:02}", kind.label(), self.light_counter);
+            if !self.lights.iter().any(|l| l.name == name) || self.light_counter > 100_000 {
+                return name;
+            }
+        }
+    }
+
+    pub fn light(&self, id: ItemId) -> Option<&SceneLight> {
+        self.lights.iter().find(|l| l.id == id)
+    }
+
+    pub fn light_mut(&mut self, id: ItemId) -> Option<&mut SceneLight> {
+        self.lights.iter_mut().find(|l| l.id == id)
     }
 
     pub fn drawing(&self, id: ItemId) -> Option<&DrawingSheet> {
@@ -1184,7 +1220,8 @@ impl Document {
             .or_else(|| self.sketch(id).map(|s| s.visible))
             .or_else(|| self.plane(id).map(|p| p.visible))
             .or_else(|| self.axes.iter().find(|a| a.id == id).map(|a| a.visible))
-            .or_else(|| self.image(id).map(|i| i.visible));
+            .or_else(|| self.image(id).map(|i| i.visible))
+            .or_else(|| self.light(id).map(|l| l.visible));
         if !own.unwrap_or(false) {
             return false;
         }
@@ -1245,13 +1282,14 @@ impl Document {
         (1..).map(|n| format!("Folder {n:02}")).find(|n| !self.folders.iter().any(|f| f.name == *n)).unwrap_or_else(|| "Folder".into())
     }
 
-    /// Whether an item (body, sketch, plane, axis or picture) exists.
+    /// Whether an item (body, sketch, plane, axis, picture or light) exists.
     pub fn has_item(&self, id: ItemId) -> bool {
         self.body(id).is_some()
             || self.sketch(id).is_some()
             || self.plane(id).is_some()
             || self.axes.iter().any(|a| a.id == id)
             || self.image(id).is_some()
+            || self.light(id).is_some()
     }
 
     /// Whether no item (folders included) has an id in `from..to`: a moved step's own ids are still free.
@@ -1262,6 +1300,7 @@ impl Document {
             || self.planes.iter().any(|p| taken(p.id))
             || self.axes.iter().any(|a| taken(a.id))
             || self.images.iter().any(|i| taken(i.id))
+            || self.lights.iter().any(|l| taken(l.id))
             || self.folders.iter().any(|f| taken(f.id)))
     }
 
@@ -1304,17 +1343,19 @@ impl Document {
             .or_else(|| self.plane(id).map(|p| p.name.as_str()))
             .or_else(|| self.axis(id).map(|a| a.name.as_str()))
             .or_else(|| self.image(id).map(|i| i.name.as_str()))
+            .or_else(|| self.light(id).map(|l| l.name.as_str()))
     }
 
-    /// Every named item's name (bodies, sketches, planes, axes, images, folders).
+    /// Every named item's name (bodies, sketches, planes, axes, images, lights, folders).
     pub fn item_names(&self) -> Vec<(ItemId, String)> {
         let bodies = self.bodies.iter().map(|b| (b.id, b.name.clone()));
         let sketches = self.sketches.iter().map(|s| (s.id, s.name.clone()));
         let planes = self.planes.iter().map(|p| (p.id, p.name.clone()));
         let axes = self.axes.iter().map(|a| (a.id, a.name.clone()));
         let images = self.images.iter().map(|i| (i.id, i.name.clone()));
+        let lights = self.lights.iter().map(|l| (l.id, l.name.clone()));
         let folders = self.folders.iter().map(|f| (f.id, f.name.clone()));
-        bodies.chain(sketches).chain(planes).chain(axes).chain(images).chain(folders).collect()
+        bodies.chain(sketches).chain(planes).chain(axes).chain(images).chain(lights).chain(folders).collect()
     }
 
     /// Names the item `id`; false when there's no such item.
@@ -1329,6 +1370,8 @@ impl Document {
             &mut ax.name
         } else if let Some(im) = self.image_mut(id) {
             &mut im.name
+        } else if let Some(l) = self.light_mut(id) {
+            &mut l.name
         } else if let Some(f) = self.folder_mut(id) {
             &mut f.name
         } else {
@@ -1339,7 +1382,12 @@ impl Document {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty() && self.sketches.is_empty() && self.planes.is_empty() && self.axes.is_empty() && self.images.is_empty()
+        self.bodies.is_empty()
+            && self.sketches.is_empty()
+            && self.planes.is_empty()
+            && self.axes.is_empty()
+            && self.images.is_empty()
+            && self.lights.is_empty()
     }
 
     pub fn remove_item(&mut self, id: ItemId) -> bool {
@@ -1355,13 +1403,15 @@ impl Document {
             f.items.retain(|i| *i != id);
         }
         self.item_ranks.retain(|r| r.0 != id);
-        let count = |d: &Self| d.bodies.len() + d.sketches.len() + d.planes.len() + d.axes.len() + d.images.len();
+        let count = |d: &Self| d.bodies.len() + d.sketches.len() + d.planes.len() + d.axes.len() + d.images.len() + d.lights.len();
         let before = count(self);
         self.bodies.retain(|b| b.id != id);
         self.sketches.retain(|s| s.id != id);
         self.planes.retain(|p| p.id != id);
         self.axes.retain(|a| a.id != id);
         self.images.retain(|i| i.id != id);
+        self.lights.retain(|l| l.id != id);
+        self.animation.tracks.retain(|t| t.item != id);
         // Decals go with their body.
         let bodies = &self.bodies;
         self.decals.retain(|d| bodies.iter().any(|b| b.id == d.body));
@@ -1369,12 +1419,13 @@ impl Document {
     }
 
     /// Restores the id and name counters after loading.
-    pub(crate) fn set_counters(&mut self, next_id: u64, bodies: u32, sketches: u32, planes: u32, axes: u32) {
+    pub(crate) fn set_counters(&mut self, next_id: u64, bodies: u32, sketches: u32, planes: u32, axes: u32, lights: u32) {
         self.next_id = next_id.max(1);
         self.body_counter = bodies;
         self.sketch_counter = sketches;
         self.plane_counter = planes;
         self.axis_counter = axes;
+        self.light_counter = lights;
     }
 
     /// The id the next new item gets.
@@ -1402,8 +1453,8 @@ impl Document {
         self.next_id = self.next_id.max(next);
     }
 
-    pub(crate) fn counters(&self) -> (u64, u32, u32, u32, u32) {
-        (self.next_id, self.body_counter, self.sketch_counter, self.plane_counter, self.axis_counter)
+    pub(crate) fn counters(&self) -> (u64, u32, u32, u32, u32, u32) {
+        (self.next_id, self.body_counter, self.sketch_counter, self.plane_counter, self.axis_counter, self.light_counter)
     }
 
     pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
@@ -1438,6 +1489,9 @@ impl Document {
             i.corners().to_vec()
         } else if let Some(p) = self.plane(id) {
             p.corners().to_vec()
+        } else if let Some(l) = self.light(id) {
+            let r = l.width.max(l.height).max(10.0) * 0.5;
+            vec![l.position - DVec3::splat(r), l.position + DVec3::splat(r)]
         } else if self.folder(id).is_some() {
             self.folder_items_deep(id).into_iter().filter_map(|i| self.item_bounds(i)).flat_map(|(a, b)| [a, b]).collect()
         } else {

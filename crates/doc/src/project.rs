@@ -135,13 +135,27 @@ struct ProjectFile {
     decal_images: Vec<crate::DecalImage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decals: Vec<crate::Decal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lights: Vec<crate::SceneLight>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    light_counter: u32,
     #[serde(default)]
     visual: crate::VisualSettings,
+    #[serde(default, skip_serializing_if = "no_anim")]
+    animation: crate::Animation,
     #[serde(default, skip_serializing_if = "no_poses")]
     print: crate::PrintSettings,
     /// The Shapr3D project this one came from; its file is saved beside it as source.shapr.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shapr: Option<crate::ShaprLink>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn no_anim(a: &crate::Animation) -> bool {
+    *a == crate::Animation::default()
 }
 
 fn no_poses(p: &crate::PrintSettings) -> bool {
@@ -267,7 +281,7 @@ fn version_of(doc: &Document) -> u32 {
 
 /// The document as `project.json` holds it (the bodies' shapes go to STEP separately).
 fn file_of(doc: &Document) -> ProjectFile {
-    let (next_id, body_counter, sketch_counter, plane_counter, axis_counter) = doc.counters();
+    let (next_id, body_counter, sketch_counter, plane_counter, axis_counter, light_counter) = doc.counters();
     ProjectFile {
         version: version_of(doc),
         legacy_face_axes: doc.face_axes == crate::FaceAxes::First,
@@ -324,7 +338,10 @@ fn file_of(doc: &Document) -> ProjectFile {
         item_ranks: doc.item_ranks.clone(),
         decal_images: doc.decal_images.clone(),
         decals: doc.decals.clone(),
+        lights: doc.lights.clone(),
+        light_counter,
         visual: doc.visual.clone(),
+        animation: doc.animation.clone(),
         print: doc.print.clone(),
         shapr: doc.shapr.clone(),
     }
@@ -830,7 +847,7 @@ fn build(
         Some(axes) => axes,
         None => crate::FaceAxes::Right,
     };
-    doc.set_counters(file.next_id, file.body_counter, file.sketch_counter, file.plane_counter, file.axis_counter);
+    doc.set_counters(file.next_id, file.body_counter, file.sketch_counter, file.plane_counter, file.axis_counter, file.light_counter);
     // Pictures whose files are missing or unreadable are left out rather than failing the whole project.
     doc.images = file
         .images
@@ -943,6 +960,9 @@ fn build(
     }
     let alive: std::collections::HashSet<ItemId> = doc.bodies.iter().map(|b| b.id).collect();
     doc.print = print.sanitized(|id| alive.contains(&id));
+    doc.lights = file.lights.into_iter().filter_map(crate::SceneLight::sanitized).take(crate::MAX_LIGHTS).collect();
+    let alive_items: std::collections::HashSet<ItemId> = doc.bodies.iter().map(|b| b.id).chain(file.folders.iter().map(|f| f.id)).collect();
+    doc.animation = file.animation.sanitized(|id| alive_items.contains(&id));
     let (bodies, pictures) = (&doc.bodies, &doc.decal_images);
     doc.decals = file
         .decals

@@ -732,6 +732,7 @@ fn targets(s: &Session, p: &Params) -> Result<Vec<shapecraft_doc::ItemId>> {
             Pick::Plane { plane } => Some(plane),
             Pick::Axis { axis } => Some(axis),
             Pick::Image { image } => Some(image),
+            Pick::Light { light } => Some(light),
             _ => None,
         } && !ids.contains(&id)
         {
@@ -835,6 +836,8 @@ fn show_hide(s: &mut Session, p: &Params) -> Result<Value> {
             ax.visible = hide;
         } else if let Some(im) = s.doc.image_mut(id) {
             im.visible = hide;
+        } else if let Some(l) = s.doc.light_mut(id) {
+            l.visible = hide;
         }
     }
     s.selection.retain(|pick| pick.body().is_none_or(|b| s.doc.item_shown(b)));
@@ -848,6 +851,7 @@ fn item_visible(doc: &shapecraft_doc::Document, id: shapecraft_doc::ItemId) -> b
         .or_else(|| doc.plane(id).map(|p| p.visible))
         .or_else(|| doc.axes.iter().find(|a| a.id == id).map(|a| a.visible))
         .or_else(|| doc.image(id).map(|i| i.visible))
+        .or_else(|| doc.light(id).map(|l| l.visible))
         .unwrap_or(false)
 }
 

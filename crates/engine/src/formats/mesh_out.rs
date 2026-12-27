@@ -651,15 +651,35 @@ fn filament_slots(
     out
 }
 
+/// One body's sampled glTF animation channel (times in seconds, plus per-sample translation/rotation/scale
+/// in ShapeCraft's Z-up millimetre space, directly under the glTF root node).
+#[derive(Clone, Debug)]
+pub struct GlbAnimation {
+    /// Index into the exported `bodies` slice.
+    pub body_index: usize,
+    pub times: Vec<f32>,
+    pub translations: Vec<[f32; 3]>,
+    /// Unit quaternions `[x, y, z, w]`.
+    pub rotations: Vec<[f32; 4]>,
+    pub scales: Vec<[f32; 3]>,
+}
+
 /// Binary glTF 2.0: one node per body under a root that turns Z-up millimetres into Y-up metres, with a PBR
 /// material from the body's appearance.
 pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
+    write_glb_animated(bodies, &[])
+}
+
+/// Binary glTF 2.0 with optional keyframed/sampled TRS animations for game engines and DCC tools.
+pub fn write_glb_animated(bodies: &[ExportBody], anims: &[GlbAnimation]) -> Option<Vec<u8>> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut meshes, mut materials, mut nodes) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut body_to_node: Vec<Option<usize>> = Vec::with_capacity(bodies.len());
     let mut glass = false;
     for b in bodies {
         let m = &b.mesh;
         if m.positions.is_empty() || m.indices.is_empty() {
+            body_to_node.push(None);
             continue;
         }
         let normals_ok = m.normals.len() == m.positions.len();
@@ -671,22 +691,26 @@ pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        let mut push_view = |bytes: Vec<u8>, target: u32| -> usize {
+        let mut push_view = |bytes: Vec<u8>, target: Option<u32>| -> usize {
             while !bin.len().is_multiple_of(4) {
                 bin.push(0);
             }
-            views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len(), "target": target }));
+            let mut v = json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len() });
+            if let Some(t) = target {
+                v["target"] = json!(t);
+            }
+            views.push(v);
             bin.extend(bytes);
             views.len() - 1
         };
-        let pos_view = push_view(m.positions.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect(), 34962);
+        let pos_view = push_view(m.positions.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect(), Some(34962));
         accessors.push(
             json!({ "bufferView": pos_view, "componentType": 5126, "count": m.positions.len(), "type": "VEC3", "min": lo, "max": hi }),
         );
         let pos_acc = accessors.len() - 1;
         let mut attributes = json!({ "POSITION": pos_acc });
         if normals_ok {
-            let nview = push_view(m.normals.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect(), 34962);
+            let nview = push_view(m.normals.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect(), Some(34962));
             accessors.push(json!({ "bufferView": nview, "componentType": 5126, "count": m.normals.len(), "type": "VEC3" }));
             attributes["NORMAL"] = json!(accessors.len() - 1);
         }
@@ -694,12 +718,12 @@ pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
         if painted {
             let cview = push_view(
                 b.paint.iter().flat_map(|c| c.map(to_linear).into_iter().flat_map(f32::to_le_bytes).collect::<Vec<u8>>()).collect(),
-                34962,
+                Some(34962),
             );
             accessors.push(json!({ "bufferView": cview, "componentType": 5126, "count": m.positions.len(), "type": "VEC3" }));
             attributes["COLOR_0"] = json!(accessors.len() - 1);
         }
-        let iview = push_view(m.indices.iter().flat_map(|i| i.to_le_bytes()).collect(), 34963);
+        let iview = push_view(m.indices.iter().flat_map(|i| i.to_le_bytes()).collect(), Some(34963));
         accessors.push(json!({ "bufferView": iview, "componentType": 5125, "count": m.indices.len(), "type": "SCALAR" }));
         let idx_acc = accessors.len() - 1;
         // A painted body's vertices carry every color, its own included.
@@ -726,6 +750,47 @@ pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
             json!({ "name": b.name, "primitives": [{ "attributes": attributes, "indices": idx_acc, "material": materials.len() - 1 }] }),
         );
         nodes.push(json!({ "name": b.name, "mesh": meshes.len() - 1 }));
+        body_to_node.push(Some(nodes.len()));
+    }
+    let mut anim_channels = Vec::new();
+    let mut anim_samplers = Vec::new();
+    for a in anims {
+        let Some(Some(node_idx)) = body_to_node.get(a.body_index).copied() else { continue };
+        let n = a.times.len();
+        if n < 2 || a.translations.len() != n || a.rotations.len() != n || a.scales.len() != n {
+            continue;
+        }
+        let mut push_raw = |bytes: Vec<u8>| -> usize {
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len() }));
+            bin.extend(bytes);
+            views.len() - 1
+        };
+        let t_min = a.times.iter().copied().fold(f32::INFINITY, f32::min);
+        let t_max = a.times.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let tv = push_raw(a.times.iter().flat_map(|f| f.to_le_bytes()).collect());
+        accessors.push(json!({ "bufferView": tv, "componentType": 5126, "count": n, "type": "SCALAR", "min": [t_min], "max": [t_max] }));
+        let time_acc = accessors.len() - 1;
+
+        let tr_v = push_raw(a.translations.iter().flat_map(|v| v.iter().flat_map(|f| f.to_le_bytes())).collect());
+        accessors.push(json!({ "bufferView": tr_v, "componentType": 5126, "count": n, "type": "VEC3" }));
+        let tr_acc = accessors.len() - 1;
+        anim_samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": tr_acc }));
+        anim_channels.push(json!({ "sampler": anim_samplers.len() - 1, "target": { "node": node_idx, "path": "translation" } }));
+
+        let rot_v = push_raw(a.rotations.iter().flat_map(|q| q.iter().flat_map(|f| f.to_le_bytes())).collect());
+        accessors.push(json!({ "bufferView": rot_v, "componentType": 5126, "count": n, "type": "VEC4" }));
+        let rot_acc = accessors.len() - 1;
+        anim_samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": rot_acc }));
+        anim_channels.push(json!({ "sampler": anim_samplers.len() - 1, "target": { "node": node_idx, "path": "rotation" } }));
+
+        let sc_v = push_raw(a.scales.iter().flat_map(|v| v.iter().flat_map(|f| f.to_le_bytes())).collect());
+        accessors.push(json!({ "bufferView": sc_v, "componentType": 5126, "count": n, "type": "VEC3" }));
+        let sc_acc = accessors.len() - 1;
+        anim_samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": sc_acc }));
+        anim_channels.push(json!({ "sampler": anim_samplers.len() - 1, "target": { "node": node_idx, "path": "scale" } }));
     }
     let children: Vec<usize> = (1..=nodes.len()).collect();
     let mut all_nodes = vec![
@@ -735,7 +800,7 @@ pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
-    let doc = json!({
+    let mut doc = json!({
         "asset": { "version": "2.0", "generator": "ShapeCraft" },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
@@ -746,7 +811,13 @@ pub fn write_glb(bodies: &[ExportBody]) -> Option<Vec<u8>> {
         "bufferViews": views,
         "buffers": [{ "byteLength": bin.len() }],
     });
-    let mut doc = doc;
+    if !anim_channels.is_empty() {
+        doc["animations"] = json!([{
+            "name": "ShapeCraft",
+            "channels": anim_channels,
+            "samplers": anim_samplers,
+        }]);
+    }
     if glass {
         doc["extensionsUsed"] = json!(["KHR_materials_transmission", "KHR_materials_ior"]);
     }

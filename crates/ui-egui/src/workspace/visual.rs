@@ -297,20 +297,25 @@ pub fn ball(painter: &egui::Painter, center: Pos2, r: f32, look: Option<&Appeara
 
 fn tabs(ui: &mut Ui, r: Rect, labels: &[&str], sel: usize) -> Option<usize> {
     let p = ui.painter();
-    // Measured: a #333233 bar with a hairline edge, the picked segment #666566.
     p.rect_filled(r, radius(7), theme::c(0x333233));
     p.rect_stroke(r, radius(7), Stroke::new(1.0, theme::c(0x444344)), egui::StrokeKind::Inside);
-    let w = r.width() / labels.len() as f32;
+    let font_size = if labels.len() > 3 { 11.5 } else { 12.5 };
+    let weights: Vec<f32> =
+        labels.iter().map(|l| p.layout_no_wrap(crate::i18n::tr_s(*l), theme::body(font_size), Tokens::text()).size().x + 12.0).collect();
+    let total: f32 = weights.iter().sum::<f32>().max(1.0);
+    let mut x = r.left();
     let mut out = None;
-    for (k, l) in labels.iter().enumerate() {
-        let seg = Rect::from_min_size(pos2(r.left() + w * k as f32, r.top()), vec2(w, r.height())).shrink(1.0);
+    for (k, (l, wt)) in labels.iter().zip(&weights).enumerate() {
+        let w = r.width() * (*wt / total);
+        let seg = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height())).shrink(1.0);
         if k == sel {
             ui.painter().rect_filled(seg, radius(6), theme::c(0x666566));
         }
-        ui.painter().text(seg.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(*l), theme::body(12.5), Tokens::text());
+        ui.painter().text(seg.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(*l), theme::body(font_size), Tokens::text());
         if ui.interact(seg, ui.scope_id().with(("vis-tab", k)), Sense::click()).clicked() {
             out = Some(k);
         }
+        x += w;
     }
     out
 }
@@ -368,6 +373,12 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         env_properties(ws, ui, r);
         return;
     }
+    if let Some(light_id) = super::lights_ui::selected_light(ws)
+        && !ws.vis_changing
+    {
+        super::lights_ui::properties(ws, ui, r, light_id);
+        return;
+    }
     let selected = !ws.session.selection.is_empty();
     if selected && !ws.vis_changing {
         properties(ws, ui, r);
@@ -375,7 +386,7 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
     }
     // Measured: content 9 pt in from the panel's edge on either side, the tabs 22 pt tall.
     let tab_rect = Rect::from_min_size(r.min + vec2(11.0, 8.0), vec2(r.width() - 22.0, 22.0));
-    if let Some(k) = tabs(ui, tab_rect, &["Material", "Environment", "Camera"], ws.vis_tab) {
+    if let Some(k) = tabs(ui, tab_rect, &["Material", "Environment", "Camera", "Lights"], ws.vis_tab) {
         ws.vis_tab = k;
     }
     if ws.vis_tab == 2 {
@@ -390,7 +401,8 @@ pub(super) fn sidebar(ws: &mut Workspace, ui: &mut Ui, r: Rect) {
         match ws.vis_tab {
             0 => materials(ws, ui),
             1 => environments(ws, ui),
-            _ => camera(ws, ui),
+            2 => camera(ws, ui),
+            _ => super::lights_ui::lights_tab(ws, ui),
         }
     });
 }
@@ -874,7 +886,112 @@ fn env_rows(ws: &mut Workspace, ui: &mut Ui, r: Rect) -> f32 {
     if checkbox(ui, pos2(left, y), "Object Shadow", v.object_shadow, "env-shadow") {
         let _ = ws.run("visual_settings", json!({ "object_shadow": !v.object_shadow }));
     }
-    y += 16.0;
+    y += 22.0;
+    p.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(1.0, theme::c(0x3e3d3e)));
+    y += 18.0;
+    visual_slider(
+        ws,
+        ui,
+        Slider {
+            left,
+            top: y,
+            width: w,
+            label: "Bloom",
+            value: v.bloom,
+            range: shapecraft_doc::BLOOM,
+            log: false,
+            text: &format!("{:.0}%", v.bloom * 100.0),
+            id: "env-bloom",
+        },
+        "bloom",
+    );
+    y += 50.0;
+    p.line_segment([pos2(left, y - 10.0), pos2(left + w, y - 10.0)], Stroke::new(1.0, theme::c(0x3e3d3e)));
+    if checkbox(ui, pos2(left, y + 4.0), "Volumetric Fog", v.fog.enabled, "env-fog") {
+        let _ = ws.run("visual_settings", json!({ "fog": { "enabled": !v.fog.enabled } }));
+    }
+    let fog_mode_label = if v.fog.mode == shapecraft_doc::FogMode::Zone { "Zone Box" } else { "Global" };
+    let fog_pill = Rect::from_min_size(pos2(left + w - 92.0, y - 5.0), vec2(92.0, 18.0));
+    if let Some(m) = pill_menu(ui, fog_pill, fog_mode_label, &["Global", "Zone Box"], "env-fog-mode") {
+        let _ = ws.run("visual_settings", json!({ "fog": { "mode": if m == "Zone Box" { "zone" } else { "global" } } }));
+    }
+    y += 24.0;
+    if v.fog.enabled {
+        let out_d = slider(
+            ui,
+            Slider {
+                left,
+                top: y,
+                width: w,
+                label: "Fog Density",
+                value: v.fog.density,
+                range: shapecraft_doc::FOG_DENSITY,
+                log: false,
+                text: &format!("{:.0}%", v.fog.density * 100.0),
+                id: "fog-density",
+            },
+        );
+        if out_d.started {
+            ws.live_step = None;
+        }
+        if let Some(val) = out_d.value {
+            ws.live_run("visual_settings", json!({ "fog": { "density": val } }));
+        }
+        if out_d.stopped {
+            ws.live_step = None;
+        }
+        y += 48.0;
+        if v.fog.mode == shapecraft_doc::FogMode::Zone {
+            let out_b = slider(
+                ui,
+                Slider {
+                    left,
+                    top: y,
+                    width: w,
+                    label: "Zone Box Size",
+                    value: v.fog.box_size,
+                    range: shapecraft_doc::FOG_BOX_SIZE,
+                    log: false,
+                    text: &format!("{:.1}×", v.fog.box_size),
+                    id: "fog-box",
+                },
+            );
+            if out_b.started {
+                ws.live_step = None;
+            }
+            if let Some(val) = out_b.value {
+                ws.live_run("visual_settings", json!({ "fog": { "box_size": val } }));
+            }
+            if out_b.stopped {
+                ws.live_step = None;
+            }
+            y += 48.0;
+        }
+        let out_a = slider(
+            ui,
+            Slider {
+                left,
+                top: y,
+                width: w,
+                label: "Light Shafts Glow",
+                value: v.fog.anisotropy,
+                range: shapecraft_doc::FOG_ANISOTROPY,
+                log: false,
+                text: &format!("{:.0}%", v.fog.anisotropy * 100.0),
+                id: "fog-aniso",
+            },
+        );
+        if out_a.started {
+            ws.live_step = None;
+        }
+        if let Some(val) = out_a.value {
+            ws.live_run("visual_settings", json!({ "fog": { "anisotropy": val } }));
+        }
+        if out_a.stopped {
+            ws.live_step = None;
+        }
+        y += 58.0;
+    }
     if COLORED.contains(&env) {
         p.line_segment([pos2(left, y), pos2(left + w, y)], Stroke::new(1.0, theme::c(0x3e3d3e)));
         y += 16.0;
@@ -989,6 +1106,135 @@ fn camera(ws: &mut Workspace, ui: &mut Ui) {
         w,
     );
     ui.painter().galley(pos2(left, y), hint, Tokens::text_dim());
+
+    // ---- Walkthrough Mode, Camera Presets, Timeline & Video Export ----
+    ui.add_space(22.0);
+    section_line(ui, w + 8.0);
+    ui.label(egui::RichText::new(crate::i18n::tr("Walkthrough")).font(theme::strong(13.0)).color(Tokens::text_strong()));
+    ui.add_space(4.0);
+    let walk_on = ws.walkthrough.active;
+    let (wr, wresp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    ui.painter().rect_filled(
+        wr,
+        radius(6),
+        if walk_on {
+            Tokens::accent()
+        } else if wresp.hovered() {
+            Tokens::button_hover()
+        } else {
+            Tokens::button()
+        },
+    );
+    ui.painter().text(
+        wr.center(),
+        Align2::CENTER_CENTER,
+        crate::i18n::tr(if walk_on { "Exit Walkthrough" } else { "Enter Walkthrough (WASD)" }),
+        theme::strong(11.5),
+        if walk_on { Color32::WHITE } else { Tokens::text_strong() },
+    );
+    if wresp.clicked() {
+        ws.toggle_walkthrough();
+    }
+    ui.add_space(6.0);
+    let (cr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    if checkbox(ui, pos2(cr.left(), cr.center().y), "Stop at Walls & Floors", ws.walkthrough.collide, "walk-collide") {
+        ws.walkthrough.collide = !ws.walkthrough.collide;
+    }
+    let (sr, _) = ui.allocate_exact_size(vec2(w, 46.0), Sense::hover());
+    let sp_out = slider(
+        ui,
+        Slider {
+            left: sr.left(),
+            top: sr.top() + 8.0,
+            width: w,
+            label: "Walk Speed",
+            value: ws.walkthrough.speed.clamp(10.0, 2000.0),
+            range: (10.0, 2000.0),
+            log: true,
+            text: &format!("{:.0}", ws.walkthrough.speed),
+            id: "walk-speed",
+        },
+    );
+    if let Some(v) = sp_out.value {
+        ws.walkthrough.speed = v;
+    }
+
+    ui.add_space(8.0);
+    section_line(ui, w + 8.0);
+    ui.label(egui::RichText::new(crate::i18n::tr("Animation & Video")).font(theme::strong(13.0)).color(Tokens::text_strong()));
+    ui.add_space(4.0);
+    let (tr, tresp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    ui.painter().rect_filled(
+        tr,
+        radius(6),
+        if ws.timeline_open {
+            Tokens::accent()
+        } else if tresp.hovered() {
+            Tokens::button_hover()
+        } else {
+            Tokens::button()
+        },
+    );
+    ui.painter().text(
+        tr.center(),
+        Align2::CENTER_CENTER,
+        crate::i18n::tr(if ws.timeline_open { "Hide Timeline" } else { "Open Animation Timeline" }),
+        theme::strong(11.5),
+        if ws.timeline_open { Color32::WHITE } else { Tokens::text_strong() },
+    );
+    if tresp.clicked() {
+        ws.toggle_timeline();
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(crate::i18n::tr("Quick Camera Path Presets")).font(theme::body(11.0)).color(Tokens::text_dim()));
+    ui.add_space(4.0);
+    let presets = [
+        ("Turntable Spin", "turntable"),
+        ("Hero Push-In", "push_in"),
+        ("Orbit & Reveal", "orbit_reveal"),
+        ("From Saved Views", "from_saved_views"),
+    ];
+    let cw = (w - 6.0) / 2.0;
+    for pair in presets.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (lbl, id) in pair {
+                let (pr, presp) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::click());
+                ui.painter().rect_filled(pr, radius(6), if presp.hovered() { Tokens::button_hover() } else { Tokens::button() });
+                ui.painter().rect_stroke(pr, radius(6), Stroke::new(1.0, Tokens::panel_border()), StrokeKind::Inside);
+                ui.painter().text(pr.center(), Align2::CENTER_CENTER, crate::i18n::tr_s(*lbl), theme::body(11.0), Tokens::text_strong());
+                if presp.clicked() && ws.run("apply_camera_preset", json!({ "preset": id })).is_some() {
+                    ws.timeline_open = true;
+                    ws.anim_preview = true;
+                    ws.anim_time = 0.0;
+                    ws.apply_timeline_camera();
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    ui.add_space(4.0);
+    let (vr, vresp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    ui.painter().rect_filled(vr, radius(6), if vresp.hovered() { theme::c(0x3a64ec) } else { Tokens::accent() });
+    ui.painter().text(vr.center(), Align2::CENTER_CENTER, crate::i18n::tr("Export Video / Frames…"), theme::strong(12.0), Color32::WHITE);
+    if vresp.clicked() {
+        ws.open_video_dialog();
+    }
+    ui.add_space(4.0);
+    let (rr, rresp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    ui.painter().rect_filled(rr, radius(6), if rresp.hovered() { Tokens::button_hover() } else { Tokens::button() });
+    ui.painter().text(
+        rr.center(),
+        Align2::CENTER_CENTER,
+        crate::i18n::tr("Reset Parts & Camera"),
+        theme::body(11.0),
+        Tokens::text_strong(),
+    );
+    if rresp.clicked() {
+        ws.reset_animation_preview();
+        ws.exit_walkthrough(true);
+    }
+    ui.add_space(8.0);
 }
 
 /// The focus point's marker while the Camera tab shows: yellow corner brackets (s13-025).
@@ -1828,7 +2074,58 @@ mod tests {
         (w.ws.vis_tab, w.ws.env_settings) = (1, true);
         w.slide("Sunlight", 90.0);
         assert!(w.ws.session.doc.visual.sunlight > 0.5, "{}", w.ws.session.doc.visual.sunlight);
+        assert!(w.find("Bloom").is_some(), "Bloom slider in Environment settings");
+        assert!(w.find("Volumetric Fog").is_some(), "Volumetric Fog toggle in Environment settings");
         w.find("Done").map(|at| w.click(at)).unwrap();
         assert!(!w.ws.env_settings);
+    }
+
+    #[test]
+    fn lights_tab_presets_and_properties() {
+        let mut w = Window::new(10.0, false);
+        w.ws.vis_tab = 3;
+        w.frame(Vec::new());
+        assert!(w.find("3-Point Studio").is_some());
+        let preset = w.find("3-Point Studio").unwrap();
+        w.click(preset);
+        assert_eq!(w.ws.session.doc.lights.len(), 3, "3-point studio preset adds 3 lights");
+
+        // Selecting a light switches sidebar to Light Properties.
+        let id = w.ws.session.doc.lights[0].id;
+        w.ws.session.selection = vec![Pick::Light { light: id }];
+        w.frame(Vec::new());
+        assert!(w.find("Intensity").is_some());
+        assert!(w.find("Cast Shadows").is_some());
+        let done = w.find("Done").unwrap();
+        w.click(done);
+        assert!(w.ws.session.selection.is_empty());
+    }
+
+    #[test]
+    fn camera_tab_timeline_walkthrough_and_video_dialog() {
+        let mut w = Window::new(10.0, false);
+        w.ws.vis_tab = 2;
+        w.frame(Vec::new());
+        assert!(w.find("Enter Walkthrough (WASD)").is_some());
+        assert!(w.find("Open Animation Timeline").is_some());
+        assert!(w.find("Export Video / Frames…").is_some());
+
+        // Toggle Timeline, add a shot, and reset cleanly.
+        w.ws.toggle_timeline();
+        assert!(w.ws.timeline_open && w.ws.anim_preview);
+        w.ws.run("add_camera_key", json!({"time": 0.0, "target": [0, 0, 0], "yaw": 0.6, "pitch": 0.4, "distance": 120.0})).unwrap();
+        assert_eq!(w.ws.session.doc.animation.camera.len(), 1);
+        w.ws.reset_animation_preview();
+        assert!(!w.ws.anim_playing && !w.ws.anim_preview);
+
+        // Toggle Walkthrough Mode on and off cleanly.
+        w.ws.toggle_walkthrough();
+        assert!(w.ws.walkthrough.active);
+        w.ws.exit_walkthrough(true);
+        assert!(!w.ws.walkthrough.active);
+
+        // Open Export Video dialog cleanly.
+        w.ws.open_video_dialog();
+        assert!(w.ws.video_dialog.is_some());
     }
 }

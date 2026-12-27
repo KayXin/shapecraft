@@ -184,27 +184,30 @@ impl Dof {
         self.target.as_ref()
     }
 
-    /// Blurs the sharp view into `out`. `params`: focus distance, the distance differences are measured against, strength,
-    /// the widest blur's radius in pixels.
+    /// Blurs `src` (defaults to `t.sharp` when `None`) into `out`. `params`: focus distance, the distance differences
+    /// are measured against, strength, the widest blur's radius in pixels.
+    #[allow(clippy::too_many_arguments)]
     pub fn composite(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        src_override: Option<&wgpu::TextureView>,
         out: &wgpu::TextureView,
         params: [f32; 4],
     ) {
         let Some(t) = &self.target else { return };
+        let src = src_override.unwrap_or(&t.sharp);
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let [gathered, even] = &t.blurred;
         // The first pass has nothing blurred to read yet and is given the sharp view in its place.
-        let passes = [(&self.gather, &t.sharp, gathered), (&self.settle, gathered, even), (&self.pipeline, even, out)];
+        let passes = [(&self.gather, src, gathered), (&self.settle, gathered, even), (&self.pipeline, even, out)];
         for (pipeline, blurred, view) in passes {
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("dof"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.sharp) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(blurred) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&t.distance) },

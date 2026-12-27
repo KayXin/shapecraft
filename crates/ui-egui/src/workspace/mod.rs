@@ -22,6 +22,7 @@ pub mod import_prefs;
 pub mod import_project;
 mod importing;
 mod keys;
+mod lights_ui;
 mod measure;
 mod numpad;
 mod panels;
@@ -37,12 +38,15 @@ pub mod slicers;
 mod start_tool;
 pub(crate) mod step_card;
 mod step_picks;
+mod timeline;
 pub mod toolbar;
 mod tools;
 mod tour;
 pub mod tutorial;
+pub(crate) mod video_dialog;
 mod viewport;
 mod visual;
+mod walkthrough;
 mod working;
 
 use std::sync::Arc;
@@ -274,6 +278,22 @@ pub struct Workspace {
     pub picture_rename: Option<(ItemId, String)>,
     /// The selected environment's settings (its card's gear) show in the sidebar.
     pub env_settings: bool,
+    /// Direct manipulation drag on a selected scene light in the viewport.
+    pub(crate) light_drag: Option<lights_ui::LightDrag>,
+    /// First-person architectural Walkthrough Mode.
+    pub(crate) walkthrough: walkthrough::Walkthrough,
+    /// Collapsible Animation Timeline dock state.
+    pub timeline_open: bool,
+    pub anim_time: f64,
+    pub anim_playing: bool,
+    pub(crate) anim_last_tick: f64,
+    pub anim_preview: bool,
+    pub(crate) anim_sel_shot: Option<ItemId>,
+    pub(crate) anim_key_editor: Option<ItemId>,
+    /// Video & Frame Sequence Export dialog + active incremental render job.
+    pub video_dialog: Option<video_dialog::VideoDialog>,
+    pub wants_video_export: Option<video_dialog::VideoDialog>,
+    pub(crate) video_job: Option<video_dialog::VideoRenderJob>,
     /// View options from the right-click menu (and Display Modes).
     pub view_opts: ViewOptions,
     pub snap_opts: SnapOptions,
@@ -1015,6 +1035,18 @@ impl Workspace {
             vis_collapsed: Default::default(),
             picture_rename: None,
             env_settings: false,
+            light_drag: None,
+            walkthrough: walkthrough::Walkthrough::default(),
+            timeline_open: false,
+            anim_time: 0.0,
+            anim_playing: false,
+            anim_last_tick: 0.0,
+            anim_preview: false,
+            anim_sel_shot: None,
+            anim_key_editor: None,
+            video_dialog: None,
+            wants_video_export: None,
+            video_job: None,
             items_hover: None,
             xray_opacity: 0.28,
             profile_edit: None,
@@ -1487,6 +1519,8 @@ impl Workspace {
         if self.step_animation() {
             ui.ctx().request_repaint();
         }
+        self.step_timeline(ui.ctx());
+        self.step_video_export(ui.ctx());
         self.toasts.retain(|t| t.until > self.now);
         if self.notice.as_ref().is_some_and(|(_, until)| *until <= self.now) {
             self.notice = None;
@@ -1623,6 +1657,8 @@ impl Workspace {
         } else {
             self.floating_controls(ui);
         }
+        self.walkthrough_banner(ui);
+        self.timeline_dock(ui);
         self.step_switcher(ui.ctx());
         if touch {
             panels::touch_title(self, ui, title);
@@ -1709,6 +1745,8 @@ impl Workspace {
             || self.prefs_open
             || self.nav_presets.is_some()
             || self.variables_dialog.is_some()
+            || self.video_dialog.is_some()
+            || self.video_job.is_some()
             || self.screenshotting && !self.visualizing && self.drawings.is_none()
         {
             // Modals sit above everything, the 3D view included, and take every click.
@@ -1726,6 +1764,8 @@ impl Workspace {
                 nested(ui, "working", self.working.is_some(), |ui| working::card(self, ui, full));
                 let shot = self.screenshotting && !self.visualizing && self.drawings.is_none();
                 nested(ui, "screenshot", shot, |ui| shot_dialog::dialog(self, ui, full));
+                let vid = self.video_dialog.is_some() || self.video_job.is_some();
+                nested(ui, "video-export", vid, |ui| self.video_export_modal(ui, full));
                 prefs::modals(self, ui, full);
             });
         }

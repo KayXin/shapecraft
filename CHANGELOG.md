@@ -2,6 +2,34 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.15.0
+**Film and architecture studio lighting with real shadows, volumetric fog and soft bloom, plus first-person Walkthrough Mode, a non-destructive Animation Timeline, animated glTF 2.0 export, and direct MP4/WebM/PNG/EXR/GIF video export.**
+
+### New
+- **Film and architecture scene lighting (Visualization ▸ Lights):** place Panel, Spotlight, Tubelight, and Bulb lights
+  directly in the 3D scene with luminous intensity (lumens), Kelvin color temperature and RGB color picker, softness,
+  beam spread, dimensions, roll, max distance, and shadow casting. Includes six one-click studio presets (3-Point
+  Studio, Dramatic Rim, Arch Daylight, Product Softbox, Warm Interior, Clear), Items list integration (eye toggles on
+  and off), and a direct 3D viewport gizmo with X/Y/Z move arrows and a surface-snapping aim target diamond. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#211).
+- **Real body-to-body soft shadows, Volumetric Fog, and Soft Bloom:** real-time shadow mapping casts soft shadows
+  between bodies from Sunlight and up to three shadow-casting Spotlights or Panel lights, paired with GPU Volumetric
+  Fog (Global or Zone bounding box with shadow-mapped light shafts, works in both perspective and orthographic views)
+  and Soft Bloom in Visualization ▸ Environment settings. Thanks [@jgjd691995](https://github.com/jgjd691995) (#211).
+- **First-person architectural Walkthrough Mode:** walk smoothly through models and interiors from Visualization ▸
+  Camera with WASD/Arrow movement, Q/E vertical lift, Shift sprint, mouse-drag look-around, adjustable speed, optional
+  wall and floor collision, and one-click Reset/Done. Thanks [@jgjd691995](https://github.com/jgjd691995) (#212).
+- **Non-destructive Animation Timeline and 3D Camera Path:** open the collapsible bottom Timeline dock to record smooth
+  Catmull-Rom camera paths (with Look-At Free/Point/Body, per-shot easing, clickable 3D viewport waypoints, and quick
+  presets for Turntable Spin, Hero Push-In, Orbit & Reveal, and From Saved Views) and animate body or folder
+  Move/Spin/Scale/Opacity without touching CAD History, with one-click Reset back to the resting CAD pose. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#212).
+- **Video, Frame Sequence, and animated glTF 2.0 export:** export Timeline animations, 360° Turntables, or Saved Views
+  Tours to MP4 (H.264) and WebM (VP9) via `ffmpeg`, or natively on every platform to PNG Frame Sequence, 32-bit HDR
+  OpenEXR Sequence, and Animated GIF at 720p, 1080p, 4K, or Viewport resolution with Fast Preview and responsive Cancel.
+  Exporting to Binary glTF (`.glb`) now embeds valid glTF 2.0 node animations for game engines and web viewers. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) (#212).
+
 ## 0.14.34
 **Shell hollows circle-to-slot lofts, Offset Face pushes chamfered and angled faces inwards, Move/Rotate quick-snaps to other bodies and sketches, and SpaceMouse tells apart driver locks from macOS permissions.**
 

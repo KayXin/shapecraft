@@ -149,6 +149,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn dragging_handle(&self) -> bool {
         self.side_drag.is_some()
+            || self.light_drag.is_some()
             || self.print.drag.is_some()
             || self.curve_drag.is_some()
             || self.refused_drag

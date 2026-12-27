@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::{Params, Result, Session};
 
+mod animate;
 mod construct;
 mod edit;
 pub(crate) mod file;
@@ -56,6 +57,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(construct::commands());
         v.extend(file::commands());
         v.extend(visual::commands());
+        v.extend(animate::commands());
         v.extend(print::commands());
         v
     })

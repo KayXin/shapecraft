@@ -5,7 +5,8 @@ use std::sync::Arc;
 use glam::DVec3;
 use serde_json::{Value, json};
 use shapecraft_doc::{
-    BUILTIN_ENVIRONMENTS, Decal, DecalImage, Document, Ground, ItemId, MAX_PANORAMAS, Panorama, Projection, VisualSettings,
+    BUILTIN_ENVIRONMENTS, Decal, DecalImage, Document, FogMode, Ground, ItemId, LightKind, MAX_LIGHTS, MAX_PANORAMAS, Panorama, Projection,
+    SceneLight, VisualSettings, kelvin_to_srgb,
 };
 use shapecraft_kernel::SubShape;
 
@@ -405,7 +406,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             menu: "",
             shortcut: None,
             help: "Pick the Visualization environment and set its light, ground, shadow, backdrop and depth of field",
-            params: r#"{"environment": n? (0–8 built in, 9… imported panoramas), "light_rotation": -180–180?, "sun_elevation": 5–90?, "light_intensity": 0.1–5?, "sunlight": 0–3? (the sun on the bodies, not only their shadow), "light_temperature": 2000–12000? (kelvin, 6500 is white), "light_softness": 0–1?, "ground": "model"|"xy"|"off"?, "object_shadow": bool?, "background": [r,g,b] (0–1, the environment's own)?, "aperture": 1.4–32?, "blur": 0.5–2?, "focus": [x,y,z]|null?}"#,
+            params: r#"{"environment": n? (0–8 built in, 9… imported panoramas), "light_rotation": -180–180?, "sun_elevation": 5–90?, "light_intensity": 0.1–5?, "sunlight": 0–3? (the sun on the bodies, not only their shadow), "light_temperature": 2000–12000? (kelvin, 6500 is white), "light_softness": 0–1?, "ground": "model"|"xy"|"off"?, "object_shadow": bool?, "background": [r,g,b] (0–1, the environment's own)?, "aperture": 1.4–32?, "blur": 0.5–2?, "bloom": 0–1?, "fog": {"enabled": bool?, "mode": "global"|"zone"?, "density": 0–1?, "box_size": 0.5–5?, "color": [r,g,b]?, "anisotropy": 0–0.9?}?, "focus": [x,y,z]|null?}"#,
             modifies: true,
             enabled: always,
             run: |s, p| {
@@ -426,6 +427,7 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     ("light_softness", &mut v.light_softness),
                     ("aperture", &mut v.aperture),
                     ("blur", &mut v.blur),
+                    ("bloom", &mut v.bloom),
                 ] {
                     if p.has(key) {
                         *slot = p.f64(key)?;
@@ -444,6 +446,28 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                     v.backgrounds.retain(|(e, _)| *e != env);
                     v.backgrounds.push((env, c));
                 }
+                if let Some(fog_val) = p.raw("fog") {
+                    let fp = Params::new(fog_val);
+                    if fp.has("enabled") {
+                        v.fog.enabled = fp.bool_or("enabled", v.fog.enabled);
+                    }
+                    if fp.has("mode") {
+                        v.fog.mode = fp.parse::<FogMode>("mode")?;
+                    }
+                    if fp.has("density") {
+                        v.fog.density = fp.f64("density")?;
+                    }
+                    if fp.has("box_size") {
+                        v.fog.box_size = fp.f64("box_size")?;
+                    }
+                    if fp.has("anisotropy") {
+                        v.fog.anisotropy = fp.f64("anisotropy")?;
+                    }
+                    if fp.has("color") {
+                        let c = fp.vec3("color")?;
+                        v.fog.color = [c.x as f32, c.y as f32, c.z as f32];
+                    }
+                }
                 if let Some(f) = p.raw("focus") {
                     v.focus = if f.is_null() { None } else { Some(p.vec3("focus")?) };
                 }
@@ -453,7 +477,358 @@ pub(super) fn commands() -> Vec<CommandSpec> {
                 Ok(json!({ "note": "environments show in Visualize (ui.toggle {panel: \"visualization\"})" }))
             },
         },
+        CommandSpec {
+            id: "add_light",
+            label: "Add Light",
+            menu: "",
+            shortcut: None,
+            help: "Place a Panel Light, Spotlight, Tubelight or Bulb in the scene for Visualization",
+            params: r#"{"kind": "panel"|"spot"|"tube"|"bulb"?, "name": str?, "position": [x,y,z]?, "target": [x,y,z]?, "roll": deg?, "width": mm?, "height": mm?, "intensity": lumens?, "color": [r,g,b]?, "kelvin": 1800–15000?, "softness": 0–1?, "spread": 2–180?, "max_distance": mm?, "cast_shadows": bool?}"#,
+            modifies: true,
+            enabled: always,
+            run: |s, p| {
+                if s.doc.lights.len() >= MAX_LIGHTS {
+                    return Err(bad(format!("a project holds {MAX_LIGHTS} lights at most")));
+                }
+                let kind = if p.has("kind") { p.parse::<LightKind>("kind")? } else { LightKind::Panel };
+                let (center, extent) = light_scene_frame(s);
+                let target = if p.has("target") { p.vec3("target")? } else { center };
+                let position = if p.has("position") {
+                    p.vec3("position")?
+                } else {
+                    // Fan new lights around the model so successive additions don't stack on top of one another.
+                    let idx = s.doc.lights.len() as f64;
+                    let az = (35.0 + idx * 115.0).to_radians();
+                    let dist = extent * 1.45;
+                    target + DVec3::new(dist * az.cos(), -dist * az.sin(), dist * 0.95)
+                };
+                let id = s.doc.alloc_id();
+                let name =
+                    p.opt_str("name").filter(|n| !n.trim().is_empty()).map_or_else(|| s.doc.next_light_name(kind), ToString::to_string);
+                let mut light = SceneLight::new(id, name, kind, position, target, extent);
+                apply_light_params(&mut light, p)?;
+                let light = light.sanitized().ok_or_else(|| bad("light values must be finite"))?;
+                s.doc.lights.push(light);
+                Ok(json!({ "light": id.0 }))
+            },
+        },
+        CommandSpec {
+            id: "update_light",
+            label: "Update Light",
+            menu: "",
+            shortcut: None,
+            help: "Edit a scene light's shape, position, aim target, brightness, color, temperature, spread or shadows",
+            params: r#"{"light": id, "kind"?, "name"?, "visible"?, "position"?, "target"?, "roll"?, "width"?, "height"?, "intensity"?, "color"?, "kelvin": num|null?, "softness"?, "spread"?, "max_distance"?, "cast_shadows"?}"#,
+            modifies: true,
+            enabled: |s| !s.doc.lights.is_empty(),
+            run: |s, p| {
+                let id = p.id("light")?;
+                let i = s.doc.lights.iter().position(|l| l.id == id).ok_or_else(|| bad(format!("no light {}", id.0)))?;
+                let mut light = s.doc.lights[i].clone();
+                if p.has("kind") {
+                    light.kind = p.parse::<LightKind>("kind")?;
+                }
+                if let Some(n) = p.opt_str("name")
+                    && !n.trim().is_empty()
+                {
+                    light.name = n.to_string();
+                }
+                if p.has("visible") {
+                    light.visible = p.bool_or("visible", light.visible);
+                }
+                if p.has("position") {
+                    light.position = p.vec3("position")?;
+                }
+                if p.has("target") {
+                    light.target = p.vec3("target")?;
+                }
+                apply_light_params(&mut light, p)?;
+                let light = light.sanitized().ok_or_else(|| bad("light values must be finite"))?;
+                s.doc.lights[i] = light;
+                Ok(json!({ "light": id.0 }))
+            },
+        },
+        CommandSpec {
+            id: "delete_light",
+            label: "Delete Light",
+            menu: "",
+            shortcut: None,
+            help: "Remove a scene light",
+            params: r#"{"light": id}"#,
+            modifies: true,
+            enabled: |s| !s.doc.lights.is_empty(),
+            run: |s, p| {
+                let id = p.id("light")?;
+                if !s.doc.remove_item(id) {
+                    return Err(bad(format!("no light {}", id.0)));
+                }
+                Ok(Value::Null)
+            },
+        },
+        CommandSpec {
+            id: "duplicate_light",
+            label: "Duplicate Light",
+            menu: "",
+            shortcut: None,
+            help: "Make a copy of a scene light",
+            params: r#"{"light": id, "offset": [x,y,z]?}"#,
+            modifies: true,
+            enabled: |s| !s.doc.lights.is_empty(),
+            run: |s, p| {
+                if s.doc.lights.len() >= MAX_LIGHTS {
+                    return Err(bad(format!("a project holds {MAX_LIGHTS} lights at most")));
+                }
+                let id = p.id("light")?;
+                let orig = s.doc.light(id).cloned().ok_or_else(|| bad(format!("no light {}", id.0)))?;
+                let offset = if p.has("offset") {
+                    p.vec3("offset")?
+                } else {
+                    let (r, _, _) = orig.frame();
+                    r * orig.width.max(20.0) * 0.6
+                };
+                let new_id = s.doc.alloc_id();
+                let mut copy = orig;
+                copy.id = new_id;
+                copy.name = format!("{} (copy)", copy.name);
+                copy.position += offset;
+                let copy = copy.sanitized().ok_or_else(|| bad("light values must be finite"))?;
+                s.doc.lights.push(copy);
+                Ok(json!({ "light": new_id.0 }))
+            },
+        },
+        CommandSpec {
+            id: "apply_lighting_preset",
+            label: "Lighting Preset",
+            menu: "",
+            shortcut: None,
+            help: "Replace scene lights with a one-click film or architectural setup framed to the current model",
+            params: r#"{"preset": "three_point"|"dramatic"|"architectural"|"softbox"|"warm_interior"|"clear"}"#,
+            modifies: true,
+            enabled: always,
+            run: |s, p| {
+                let preset = p.str("preset")?;
+                let (center, extent) = light_scene_frame(s);
+                let d = extent * 1.5;
+                s.doc.lights.clear();
+                let mut add = |name: &str, kind: LightKind, pos: DVec3, kelvin: f64, lumens: f64, spread: f64, soft: f64, shadows: bool| {
+                    let id = s.doc.alloc_id();
+                    let mut l = SceneLight::new(id, name.into(), kind, pos, center, extent);
+                    l.kelvin = Some(kelvin);
+                    l.color = kelvin_to_srgb(kelvin);
+                    l.intensity = lumens;
+                    l.spread = spread;
+                    l.softness = soft;
+                    l.cast_shadows = shadows;
+                    if let Some(clean) = l.sanitized() {
+                        s.doc.lights.push(clean);
+                    }
+                };
+                match preset {
+                    "three_point" => {
+                        add(
+                            "Key Panel",
+                            LightKind::Panel,
+                            center + DVec3::new(d * 0.9, -d * 0.8, d * 0.95),
+                            5400.0,
+                            2600.0,
+                            105.0,
+                            0.55,
+                            true,
+                        );
+                        add(
+                            "Fill Panel",
+                            LightKind::Panel,
+                            center + DVec3::new(-d * 1.05, -d * 0.6, d * 0.45),
+                            6800.0,
+                            1100.0,
+                            130.0,
+                            0.85,
+                            false,
+                        );
+                        add(
+                            "Rim Spot",
+                            LightKind::Spot,
+                            center + DVec3::new(-d * 0.4, d * 1.15, d * 0.85),
+                            7600.0,
+                            2200.0,
+                            52.0,
+                            0.35,
+                            false,
+                        );
+                        s.doc.visual.light_intensity = 0.65;
+                    }
+                    "dramatic" => {
+                        add(
+                            "Hero Spot",
+                            LightKind::Spot,
+                            center + DVec3::new(d * 0.75, -d * 0.65, d * 1.15),
+                            4800.0,
+                            4200.0,
+                            36.0,
+                            0.22,
+                            true,
+                        );
+                        add(
+                            "Cool Rim",
+                            LightKind::Tube,
+                            center + DVec3::new(-d * 0.9, d * 0.85, d * 0.4),
+                            9200.0,
+                            1600.0,
+                            150.0,
+                            0.5,
+                            false,
+                        );
+                        s.doc.visual.light_intensity = 0.35;
+                        s.doc.visual.bloom = 0.28;
+                        s.doc.visual.fog.enabled = true;
+                        s.doc.visual.fog.density = 0.26;
+                        s.doc.visual.fog.anisotropy = 0.65;
+                    }
+                    "architectural" => {
+                        add(
+                            "Window Panel",
+                            LightKind::Panel,
+                            center + DVec3::new(d * 1.2, -d * 0.5, d * 0.75),
+                            5800.0,
+                            3200.0,
+                            95.0,
+                            0.6,
+                            true,
+                        );
+                        add("Ceiling Tube", LightKind::Tube, center + DVec3::new(0.0, 0.0, d * 1.1), 4200.0, 1800.0, 165.0, 0.75, false);
+                        s.doc.visual.sunlight = 1.35;
+                        s.doc.visual.sun_elevation = 38.0;
+                        s.doc.visual.light_temperature = 5400.0;
+                        s.doc.visual.light_intensity = 0.85;
+                    }
+                    "softbox" => {
+                        add(
+                            "Overhead Softbox",
+                            LightKind::Panel,
+                            center + DVec3::new(0.0, -d * 0.18, d * 1.2),
+                            6000.0,
+                            3000.0,
+                            120.0,
+                            0.8,
+                            true,
+                        );
+                        add(
+                            "Side Strip L",
+                            LightKind::Tube,
+                            center + DVec3::new(-d * 1.0, -d * 0.3, d * 0.35),
+                            6500.0,
+                            1500.0,
+                            140.0,
+                            0.7,
+                            false,
+                        );
+                        add(
+                            "Side Strip R",
+                            LightKind::Tube,
+                            center + DVec3::new(d * 1.0, -d * 0.3, d * 0.35),
+                            5600.0,
+                            1500.0,
+                            140.0,
+                            0.7,
+                            false,
+                        );
+                        s.doc.visual.light_intensity = 0.6;
+                    }
+                    "warm_interior" => {
+                        add(
+                            "Warm Lamp",
+                            LightKind::Bulb,
+                            center + DVec3::new(d * 0.6, -d * 0.5, d * 0.55),
+                            2700.0,
+                            2200.0,
+                            180.0,
+                            0.65,
+                            false,
+                        );
+                        add(
+                            "Accent Spot",
+                            LightKind::Spot,
+                            center + DVec3::new(-d * 0.75, -d * 0.75, d * 1.0),
+                            3400.0,
+                            2600.0,
+                            48.0,
+                            0.35,
+                            true,
+                        );
+                        s.doc.visual.light_intensity = 0.45;
+                        s.doc.visual.bloom = 0.22;
+                    }
+                    "clear" => {
+                        s.doc.visual.light_intensity = 1.0;
+                        s.doc.visual.bloom = 0.0;
+                        s.doc.visual.fog.enabled = false;
+                    }
+                    _ => return Err(bad("unknown preset (three_point, dramatic, architectural, softbox, warm_interior, clear)")),
+                }
+                s.doc.visual = s.doc.visual.clone().sanitized();
+                Ok(json!({ "lights": s.doc.lights.len() }))
+            },
+        },
     ]
+}
+
+fn light_scene_frame(s: &Session) -> (DVec3, f64) {
+    // Prefer selected body bounds if any, else visible document bounds.
+    let sel_box = s
+        .selection
+        .iter()
+        .filter_map(shapecraft_doc::Pick::body)
+        .filter_map(|id| s.doc.item_bounds(id))
+        .fold(None, |acc: Option<(DVec3, DVec3)>, (lo, hi)| Some(acc.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi)))));
+    match sel_box.or_else(|| s.doc.bounds()) {
+        Some((lo, hi)) => ((lo + hi) * 0.5, (hi - lo).length().max(20.0)),
+        None => (DVec3::ZERO, 60.0),
+    }
+}
+
+fn apply_light_params(light: &mut SceneLight, p: &Params) -> Result<()> {
+    if p.has("roll") {
+        light.roll = p.f64("roll")?;
+    }
+    if p.has("width") {
+        light.width = p.f64("width")?;
+    }
+    if p.has("height") {
+        light.height = p.f64("height")?;
+    }
+    if p.has("intensity") {
+        light.intensity = p.f64("intensity")?;
+    }
+    if p.has("softness") {
+        light.softness = p.f64("softness")?;
+    }
+    if p.has("spread") {
+        light.spread = p.f64("spread")?;
+    }
+    if p.has("max_distance") {
+        light.max_distance = p.f64("max_distance")?;
+    }
+    if p.has("cast_shadows") {
+        light.cast_shadows = p.bool_or("cast_shadows", light.cast_shadows);
+    }
+    if let Some(k) = p.raw("kelvin") {
+        if k.is_null() {
+            light.kelvin = None;
+        } else {
+            let kv = p.f64("kelvin")?.clamp(shapecraft_doc::LIGHT_KELVIN.0, shapecraft_doc::LIGHT_KELVIN.1);
+            light.kelvin = Some(kv);
+            light.color = kelvin_to_srgb(kv);
+        }
+    }
+    if p.has("color") {
+        let c = p.vec3("color")?;
+        light.color = [c.x as f32, c.y as f32, c.z as f32];
+        // Explicit RGB overrides Kelvin unless Kelvin was also supplied in the same call.
+        if !p.has("kelvin") {
+            light.kelvin = None;
+        }
+    }
+    Ok(())
 }
 
 /// Where a decal goes: the body, the face, the point, the outward normal there, and (on a round face) the axis

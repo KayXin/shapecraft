@@ -88,6 +88,7 @@ fn mirrored_tint(t: &crate::workspace::tools::BodyMirrorTool) -> Rgba {
 impl Workspace {
     pub(super) fn overlays(&self) -> Vec<Overlay> {
         let mut out = Vec::new();
+        self.camera_path_overlays(&mut out);
         if self.view_opts.combs {
             self.curvature_combs(&mut out);
         }

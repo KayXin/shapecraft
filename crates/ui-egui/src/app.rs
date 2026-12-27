@@ -1308,6 +1308,22 @@ impl ShapeCraftApp {
         });
     }
 
+    fn video_export_dialog(&mut self) {
+        let Some(ws) = self.ws.as_deref_mut() else { return };
+        let Some(dlg) = ws.wants_video_export.take() else { return };
+        let ext = dlg.format.extension();
+        let name =
+            if dlg.format.is_sequence() { format!("{} Frames", ws.session.doc.name) } else { format!("{}.{ext}", ws.session.doc.name) };
+        let filter_name = dlg.format.label();
+        self.save_path(&name, (filter_name, &[ext]), move |app, path| {
+            let Some(path) = path else { return };
+            let Some(ws) = app.ws.as_deref_mut() else { return };
+            if let Err(e) = ws.start_video_export(path, &dlg) {
+                ws.toast(e);
+            }
+        });
+    }
+
     fn export_drawing_dialog(&mut self) {
         let Some(ws) = self.ws.as_deref_mut() else { return };
         let Some(formats) = ws.wants_drawing_export.take() else { return };
@@ -1553,6 +1569,9 @@ impl ShapeCraftApp {
         if self.ws.as_ref().is_some_and(|w| w.wants_capture) {
             self.capture_dialog();
         }
+        if self.ws.as_ref().is_some_and(|w| w.wants_video_export.is_some()) {
+            self.video_export_dialog();
+        }
         if self.ws.as_ref().is_some_and(|w| w.wants_image) {
             self.image_dialog();
         }
@@ -1791,6 +1810,65 @@ impl ShapeCraftApp {
                     _ => return Err("'play' is turntable, views or stop".into()),
                 }
                 Ok(json!({ "playing": ws.touring().is_some() }))
+            }
+            "ui.timeline" => {
+                let ws = self.ws.as_deref_mut().ok_or("no project open")?;
+                if let Some(open) = params.get("open").and_then(Value::as_bool) {
+                    ws.timeline_open = open;
+                    ws.anim_preview = open;
+                }
+                if let Some(t) = params.get("time").and_then(Value::as_f64)
+                    && t.is_finite()
+                {
+                    ws.anim_time = t.clamp(0.0, ws.session.doc.animation.duration);
+                    ws.anim_preview = true;
+                    ws.apply_timeline_camera();
+                }
+                if let Some(play) = params.get("playing").and_then(Value::as_bool) {
+                    ws.anim_playing = play;
+                    ws.anim_preview = ws.anim_preview || play;
+                }
+                if params.get("reset").and_then(Value::as_bool) == Some(true) {
+                    ws.reset_animation_preview();
+                }
+                Ok(json!({ "open": ws.timeline_open, "time": ws.anim_time, "playing": ws.anim_playing }))
+            }
+            "ui.walkthrough" => {
+                let ws = self.ws.as_deref_mut().ok_or("no project open")?;
+                let on = params.get("active").and_then(Value::as_bool).unwrap_or(!ws.walkthrough.active);
+                if on != ws.walkthrough.active {
+                    ws.toggle_walkthrough();
+                }
+                Ok(json!({ "active": ws.walkthrough.active }))
+            }
+            "ui.export_video" => {
+                use crate::workspace::video_dialog::{VideoDialog, VideoFormat, VideoResolution, VideoSource, find_ffmpeg};
+                let ws = self.ws.as_deref_mut().ok_or("no project open")?;
+                let path = params.get("path").and_then(Value::as_str).ok_or("missing 'path'")?;
+                let source = match params.get("source").and_then(Value::as_str).unwrap_or("timeline") {
+                    "turntable" => VideoSource::Turntable,
+                    "views" | "saved_views" => VideoSource::SavedViews,
+                    _ => VideoSource::Timeline,
+                };
+                let format = match params.get("format").and_then(Value::as_str).unwrap_or("png") {
+                    "mp4" => VideoFormat::Mp4,
+                    "webm" => VideoFormat::Webm,
+                    "exr" => VideoFormat::ExrSequence,
+                    "gif" => VideoFormat::Gif,
+                    _ => VideoFormat::PngSequence,
+                };
+                let resolution = match params.get("resolution").and_then(Value::as_str).unwrap_or("720p") {
+                    "1080p" => VideoResolution::FullHd1080,
+                    "4k" => VideoResolution::Uhd4k,
+                    "viewport" => VideoResolution::Viewport,
+                    _ => VideoResolution::Hd720,
+                };
+                let fps = params.get("fps").and_then(Value::as_u64).unwrap_or(24) as u32;
+                let duration = params.get("duration").and_then(Value::as_f64).unwrap_or(ws.session.doc.animation.duration);
+                let fast_preview = params.get("fast_preview").and_then(Value::as_bool).unwrap_or(false);
+                let dlg = VideoDialog { source, format, resolution, fps, duration, fast_preview, ffmpeg_path: find_ffmpeg() };
+                ws.start_video_export(std::path::PathBuf::from(path), &dlg)?;
+                Ok(json!({ "started": true, "path": path }))
             }
             "ui.camera" => {
                 // Puts the camera somewhere at once: {"target": [x,y,z]?, "yaw": rad?, "pitch": rad?, "distance": d?,
@@ -2034,10 +2112,17 @@ impl ShapeCraftApp {
                     ws.decal_sel = d.as_u64().map(shapecraft_doc::ItemId);
                 }
                 if let Some(t) = params.get("tab").and_then(Value::as_u64) {
-                    ws.vis_tab = (t as usize).min(2);
+                    ws.vis_tab = (t as usize).min(3);
                 }
                 if let Some(e) = params.get("env_settings").and_then(Value::as_bool) {
                     ws.env_settings = e;
+                }
+                if let Some(v) = params.get("video_dialog").and_then(Value::as_bool) {
+                    if v {
+                        ws.open_video_dialog();
+                    } else {
+                        ws.video_dialog = None;
+                    }
                 }
                 Ok(Value::Null)
             }
