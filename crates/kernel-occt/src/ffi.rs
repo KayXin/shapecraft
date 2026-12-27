@@ -197,6 +197,7 @@ unsafe extern "C" {
         round: i32,
         out: *mut *mut SkShape,
     ) -> i32;
+    pub fn sk_edges(s: *const SkShape, ids: *const u32, n: usize, out: *mut *mut *mut SkShape, count: *mut usize) -> i32;
     pub fn sk_solids(s: *const SkShape, out: *mut *mut *mut SkShape, count: *mut usize) -> i32;
     pub fn sk_face_shape(s: *const SkShape, face: u32, out: *mut *mut SkShape) -> i32;
     pub fn sk_imprint(
@@ -251,7 +252,15 @@ unsafe extern "C" {
     pub fn sk_blend_of(s: *const SkShape, face: u32, radius: *mut f64, convex: *mut i32, found: *mut i32) -> i32;
     pub fn sk_face_edges(s: *const SkShape, face: u32, out: *mut *mut u32, n: *mut usize) -> i32;
     pub fn sk_u32_array_free(arr: *mut u32);
-    pub fn sk_edge_curve(s: *const SkShape, edge: u32, kind: *mut i32, fixed: *mut f64, pts: *mut *mut f64, npts: *mut usize) -> i32;
+    pub fn sk_edge_curve(
+        s: *const SkShape,
+        edge: u32,
+        plane: *const f64,
+        kind: *mut i32,
+        fixed: *mut f64,
+        pts: *mut *mut f64,
+        npts: *mut usize,
+    ) -> i32;
     pub fn sk_f64_array_free(arr: *mut f64);
     pub fn sk_prism_draft(face: *const SkShape, dx: f64, dy: f64, dz: f64, angle: f64, out: *mut *mut SkShape) -> i32;
     pub fn sk_edge_count(s: *const SkShape, n: *mut u32) -> i32;

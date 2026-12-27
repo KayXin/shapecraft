@@ -769,6 +769,12 @@ pub trait Kernel: Send + Sync {
     /// An edge's exact curve (straight, round) or sample points along it.
     fn edge_curve(&self, shape: &Shape, edge: u32) -> Result<EdgeCurve>;
 
+    /// [`Kernel::edge_curve`] of many edges of one shape, in the order given. With `plane` (a point and a normal), a
+    /// kernel that can also puts the points where a sampled curve meets that plane among its samples.
+    fn edge_curves(&self, shape: &Shape, edges: &[u32], _plane: Option<(DVec3, DVec3)>) -> Vec<Result<EdgeCurve>> {
+        edges.iter().map(|e| self.edge_curve(shape, *e)).collect()
+    }
+
     /// The edges around a face (indices as in [`Mesh::edge_ids`]).
     fn face_edges(&self, shape: &Shape, face: u32) -> Result<Vec<u32>>;
 

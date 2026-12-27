@@ -76,8 +76,9 @@ impl Workspace {
         self.sketch_snap().map(|s| s.p)
     }
 
-    /// Corners, edge middles and face centers of the bodies that lie on a sketch plane (they snap and show purple
-    /// while sketching, as observed), in the plane's coordinates; `true` marks corners.
+    /// Corners, edge middles, hole and arc centers and face centers of the bodies that lie on a sketch plane, and the
+    /// points where the plane cuts through their edges (they snap and show purple while sketching), in the plane's
+    /// coordinates; `true` marks corners.
     ///
     /// Asked every frame while sketching, so the answer is kept for as long as the plane and the visible bodies'
     /// meshes stay the same: on a board with hundreds of parts sitting on it, working it out takes far longer than a
@@ -356,8 +357,7 @@ impl Workspace {
         let mut out: Vec<PlanePoint> = Vec::new();
         // Points closer than 1e-6 are one: found through a grid of that size (the cell and its neighbours).
         let mut seen: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
-        let mut push = |p: DVec3, name: &'static str, corner: bool| {
-            let q = plane.to_local(p);
+        let mut push = |q: DVec2, name: &'static str, corner: bool| {
             let cell = ((q.x * 1e6).floor() as i64, (q.y * 1e6).floor() as i64);
             let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cell.0 + dx, cell.1 + dy)));
             let taken = near.into_iter().any(|c| seen.get(&c).is_some_and(|ix| ix.iter().any(|&i| out[i].0.distance(q) < 1e-6)));
@@ -366,48 +366,67 @@ impl Workspace {
                 out.push((q, name, corner));
             }
         };
-        for body in self.session.doc.bodies.iter().filter(|b| self.session.doc.item_shown(b.id)) {
-            let m = &body.mesh;
-            // Most bodies have nothing on the plane: a look at their vertices settles it before their edges and
-            // triangles are walked.
-            if !m.positions.iter().any(|p| on(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64))) {
+        // Most bodies have nothing on the plane: a look at their vertices settles it before their edges and triangles
+        // are walked. Where the plane cuts through their edges is found apart from that.
+        let touching: Vec<&shapecraft_doc::Body> = self
+            .session
+            .doc
+            .bodies
+            .iter()
+            .filter(|b| self.session.doc.item_shown(b.id))
+            .filter(|b| b.mesh.positions.iter().any(|p| on(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64))))
+            .collect();
+        // In passes over all the bodies, so that where two points meet the earlier pass wins: the edges' corners,
+        // middles and rim centers (edge by edge), then arcs' centers, then crossings, then faces' centers.
+        for line in touching.iter().flat_map(|b| &b.mesh.edges) {
+            // Each coordinate as the decimal its single-precision value stands for (10.3, not 10.3000004): a profile
+            // snapped to a body's edge then lies exactly on the body's face, so a Union leaves no seam.
+            let pts: Vec<DVec3> = line.iter().map(|p| DVec3::new(exact(p[0]), exact(p[1]), exact(p[2]))).collect();
+            let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { continue };
+            // A closed edge (a hole's or a disc's rim) is no corner: its center is the point to aim at (#157), or
+            // where the plane cuts through it.
+            let closed = a.distance(b) < 1e-6;
+            if !pts.iter().all(|p| on(*p)) {
+                // An edge that only touches the plane still has its end there.
+                for p in [a, b] {
+                    if on(p) && !closed {
+                        push(plane.to_local(p), "Endpoint", true);
+                    }
+                }
                 continue;
             }
-            for line in &m.edges {
-                // Each coordinate as the decimal its single-precision value stands for (10.3, not 10.3000004): a
-                // profile snapped to a body's edge then lies exactly on the body's face, so a Union leaves no seam.
-                let pts: Vec<DVec3> = line.iter().map(|p| DVec3::new(exact(p[0]), exact(p[1]), exact(p[2]))).collect();
-                let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { continue };
-                if !pts.iter().all(|p| on(*p)) {
-                    // An edge that only touches the plane still has its end there.
-                    for p in [a, b] {
-                        if on(p) {
-                            push(p, "Endpoint", true);
-                        }
-                    }
-                    continue;
+            if closed {
+                if pts.len() > 3 {
+                    let ring = &pts[..pts.len() - 1];
+                    push(plane.to_local(ring.iter().sum::<DVec3>() / ring.len() as f64), "Center", false);
                 }
-                // A closed edge (a hole's or a disc's rim) is no corner: its center is the point to aim at (#157).
-                if a.distance(b) < 1e-6 {
-                    if pts.len() > 3 {
-                        let ring = &pts[..pts.len() - 1];
-                        push(ring.iter().sum::<DVec3>() / ring.len() as f64, "Center", false);
-                    }
-                    continue;
-                }
-                push(a, "Endpoint", true);
-                push(b, "Endpoint", true);
-                let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-                let mut left = total / 2.0;
-                for w in pts.windows(2) {
-                    let l = w[0].distance(w[1]);
-                    if l >= left && l > 0.0 {
-                        push(w[0].lerp(w[1], left / l), "Midpoint", false);
-                        break;
-                    }
-                    left -= l;
-                }
+                continue;
             }
+            push(plane.to_local(a), "Endpoint", true);
+            push(plane.to_local(b), "Endpoint", true);
+            let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+            let mut left = total / 2.0;
+            for w in pts.windows(2) {
+                let l = w[0].distance(w[1]);
+                if l >= left && l > 0.0 {
+                    push(plane.to_local(w[0].lerp(w[1], left / l)), "Midpoint", false);
+                    break;
+                }
+                left -= l;
+            }
+        }
+        // An arc on the plane (a slot's end): its center.
+        for e in self.body_edges_on(plane).iter() {
+            if let SketchEntity::Arc { a, mid, b } = e.curve
+                && let Some((center, _)) = shapecraft_doc::circle_through(a, mid, b)
+            {
+                push(center, "Center", false);
+            }
+        }
+        for c in shapecraft_engine::links::crossings_on(&self.session, &self.session.doc.bodies, plane) {
+            push(c.at, "Plane Intersection", false);
+        }
+        for m in touching.iter().map(|b| &b.mesh) {
             // Faces flat on the plane: their area-weighted middle.
             let mut faces: std::collections::BTreeMap<u32, (f64, DVec3, bool)> = std::collections::BTreeMap::new();
             for (t, tri) in m.indices.as_chunks::<3>().0.iter().enumerate() {
@@ -422,7 +441,7 @@ impl Workspace {
             }
             for (area, sum, flat) in faces.into_values() {
                 if flat && area > 1e-12 {
-                    push(sum / area, "Center", false);
+                    push(plane.to_local(sum / area), "Center", false);
                 }
             }
         }
@@ -1365,6 +1384,8 @@ mod plane_point_tests {
     use shapecraft_engine::Session;
     use std::sync::Arc;
 
+    use super::super::in_app::{frame, screen};
+
     /// A block's top face lies on a sketch plane at its height: its four corners, four edge middles and middle are
     /// found once, kept while nothing changes, and found again when a body moves.
     #[test]
@@ -1507,6 +1528,125 @@ mod plane_point_tests {
         let tops: Vec<f64> = ws.body_points_on(&side).iter().filter(|p| p.2).map(|p| p.0.y).filter(|y| *y > 1.0).collect();
         assert_eq!(tops.len(), 2, "{tops:?}");
         assert!(tops.iter().all(|y| *y == 20.6), "{tops:?}");
+    }
+
+    /// A 400 x 200 x 20 board with an empty sketch across its middle (the plane y = 0), seen from the front.
+    fn across_board() -> (Workspace, egui::Context) {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Crossings");
+        s.execute("primitive", &json!({"kind": "box", "at": [0, 0, 0], "length": 400, "width": 200, "height": 20})).unwrap();
+        s.execute("sketch", &json!({"origin": [0, 0, 0], "normal": [0, -1, 0]})).unwrap();
+        let mut ws = Workspace::new(s, crate::settings::Settings::default());
+        ws.camera = shapecraft_render::Camera::standard(shapecraft_render::StandardView::Front, DVec3::new(0.0, 0.0, 10.0), 850.0);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut ws, Vec::new());
+        (ws, ctx)
+    }
+
+    #[test]
+    fn crossing_points_show_and_snap() {
+        let (mut ws, ctx) = across_board();
+        ws.session.execute("line", &json!({"a": [-100, 5], "b": [-50, 5]})).unwrap();
+        let plane = ws.sketch_plane().unwrap();
+        let points = ws.body_points_on(&plane);
+        let crossings: Vec<DVec2> = points.iter().filter(|p| p.1 == "Plane Intersection").map(|p| p.0).collect();
+        assert_eq!(crossings.len(), 4, "{points:?}");
+        let corner = plane.to_local(DVec3::new(-200.0, 0.0, 20.0));
+        let at = *crossings.iter().find(|p| p.distance(corner) < 1e-6).unwrap();
+        let near = screen(&ws, at) + egui::vec2(3.0, 0.0);
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(near)]);
+        let snap = ws.sketch_snap().unwrap();
+        assert_eq!((snap.p, snap.point, snap.name), (at, true, Some("Plane Intersection")));
+    }
+
+    #[test]
+    fn an_empty_sketch_shows_and_snaps_to_crossings() {
+        let (mut ws, ctx) = across_board();
+        let shown: Vec<DVec3> = ws
+            .overlays()
+            .iter()
+            .filter_map(|o| match *o {
+                shapecraft_render::Overlay::Point { p, color, .. } if color == shapecraft_render::Rgba::hex(0xb266ff) => Some(p),
+                _ => None,
+            })
+            .collect();
+        for (x, z) in [(-200.0, 0.0), (200.0, 0.0), (-200.0, 20.0), (200.0, 20.0)] {
+            assert!(shown.iter().any(|p| p.distance(DVec3::new(x, 0.0, z)) < 1e-6), "({x}, {z}) in {shown:?}");
+        }
+        let at = ws.sketch_plane().unwrap().to_local(DVec3::new(200.0, 0.0, 0.0));
+        let near = screen(&ws, at) + egui::vec2(0.0, 3.0);
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(near)]);
+        let snap = ws.sketch_snap().unwrap();
+        assert!(snap.point && snap.p.distance(at) < 1e-9 && snap.name == Some("Plane Intersection"), "{:?} {:?}", snap.p, snap.name);
+    }
+
+    /// The points, crossings among them, are worked out once: a second frame takes them as they were.
+    #[test]
+    fn crossings_are_kept_from_frame_to_frame() {
+        let (mut ws, ctx) = across_board();
+        let plane = ws.sketch_plane().unwrap();
+        let first = ws.body_points_on(&plane);
+        assert!(first.iter().any(|p| p.1 == "Plane Intersection"), "{first:?}");
+        frame(&ctx, &mut ws, Vec::new());
+        assert!(Arc::ptr_eq(&first, &ws.body_points_on(&plane)));
+    }
+
+    /// A post standing through a plate's corner: there the plate's corner wins over where the plane cuts the post's
+    /// edge, whichever body comes first.
+    #[test]
+    fn a_corner_wins_over_a_crossing_of_another_body() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Corner and crossing");
+        s.execute("primitive", &json!({"kind": "box", "at": [45, 45, -5], "length": 10, "width": 10, "height": 20})).unwrap();
+        s.execute("primitive", &json!({"kind": "box", "at": [20, 20, 0], "length": 40, "width": 40, "height": 5})).unwrap();
+        assert_eq!(s.doc.bodies.len(), 2);
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        let top = SketchPlane { origin: DVec3::new(0.0, 0.0, 5.0), x: DVec3::X, y: DVec3::Y };
+        let points = ws.body_points_on(&top);
+        let there: Vec<_> = points.iter().filter(|p| p.0.distance(DVec2::new(40.0, 40.0)) < 1e-3).collect();
+        assert_eq!(there.len(), 1, "{points:?}");
+        assert_eq!((there[0].1, there[0].2), ("Endpoint", true), "{points:?}");
+    }
+
+    /// A cylinder cut through its axis, where its rims' seam lies on the plane: one point there, not two a hair apart.
+    #[test]
+    fn a_rims_seam_on_the_plane_shows_one_point() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Seam");
+        s.execute("primitive", &json!({"kind": "cylinder", "at": [33.3333333, 0, 0], "diameter": 20, "height": 20})).unwrap();
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        let across = SketchPlane { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z };
+        let points = ws.body_points_on(&across);
+        for at in [DVec2::new(43.3333333, 0.0), DVec2::new(43.3333333, 20.0), DVec2::new(23.3333333, 0.0)] {
+            assert_eq!(points.iter().filter(|p| p.0.distance(at) < 1e-3).count(), 1, "{at} in {points:?}");
+        }
+    }
+
+    /// A slot-shaped plate with a round hole, sketched on its top: a center at each end of the slot and one at the hole.
+    #[test]
+    fn a_slots_end_centers_show() {
+        let mut s = Session::new(Arc::new(shapecraft_kernel_occt::OcctKernel::new()), "Slot centers");
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("slot", &json!({"a": [0, 0], "b": [30, 0], "radius": 10})).unwrap();
+        s.execute("circle", &json!({"center": [8, 0], "radius": 4})).unwrap();
+        let sketch = s.active_sketch.unwrap().0;
+        let regions = s.execute("inspect", &json!({})).unwrap().value;
+        let outer = regions["sketches"][0]["regions"].as_array().unwrap().iter().position(|r| r["holes"].as_u64() == Some(1)).unwrap();
+        s.execute("extrude", &json!({"sketch": sketch, "region": outer, "distance": 5})).unwrap();
+        let ws = Workspace::new(s, crate::settings::Settings::default());
+        let top = SketchPlane { origin: DVec3::new(0.0, 0.0, 5.0), x: DVec3::X, y: DVec3::Y };
+        let points = ws.body_points_on(&top);
+        for at in [DVec2::new(0.0, 0.0), DVec2::new(30.0, 0.0), DVec2::new(8.0, 0.0)] {
+            let centers = points.iter().filter(|p| p.1 == "Center" && p.0.distance(at) < 1e-3).count();
+            assert_eq!(centers, 1, "{at} in {points:?}");
+        }
+    }
+
+    #[test]
+    fn crossings_do_not_snap_with_3d_points_off() {
+        let (mut ws, ctx) = across_board();
+        ws.snap_opts.points_3d = false;
+        let at = ws.sketch_plane().unwrap().to_local(DVec3::new(200.0, 0.0, 20.0));
+        let near = screen(&ws, at) + egui::vec2(3.0, 0.0);
+        frame(&ctx, &mut ws, vec![egui::Event::PointerMoved(near)]);
+        assert_ne!(ws.sketch_snap().unwrap().name, Some("Plane Intersection"));
     }
 }
 

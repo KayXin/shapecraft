@@ -502,6 +502,24 @@ fn chain_and_outline_offsets() {
     assert!((lens - 48.0).abs() < 1e-6, "{lens}");
 }
 
+/// Many edges asked for at once: each one's curve as when asked for alone, in the order asked, and an error only for
+/// an edge that isn't there.
+#[test]
+fn edge_curves_match_each_edge_alone() {
+    let post = k().extrude_circle(DVec3::ZERO, 5.0, DVec3::Z * 20.0).unwrap();
+    let slanted = k().split_by_plane(&post, DVec3::new(0.0, 0.0, 10.0), DVec3::new(1.0, 0.0, 2.0)).unwrap().remove(0);
+    for shape in [k().make_box(DVec3::ZERO, DVec3::splat(10.0)).unwrap(), slanted] {
+        let n = k().edge_count(&shape).unwrap();
+        let ids: Vec<u32> = (0..n).rev().chain([n, 0]).collect();
+        let together = k().edge_curves(&shape, &ids, None);
+        assert_eq!(together.len(), ids.len());
+        for (id, curve) in ids.iter().zip(together) {
+            assert_eq!(curve.ok(), k().edge_curve(&shape, *id).ok(), "edge {id} of {n}");
+        }
+        assert!(k().edge_curves(&shape, &[], None).is_empty());
+    }
+}
+
 #[test]
 fn non_uniform_scale_remeshes() {
     let b = k().make_box(DVec3::ZERO, DVec3::splat(10.0)).unwrap();

@@ -990,29 +990,23 @@ impl Kernel for OcctKernel {
     }
 
     fn edge_curve(&self, shape: &Shape, edge: u32) -> Result<EdgeCurve> {
-        let s = raw(shape)?;
-        let (mut kind, mut fixed, mut pts, mut n) = (0i32, [0.0f64; 12], ptr::null_mut(), 0usize);
-        // SAFETY: `fixed` has 12 slots (the shim writes at most 9); out-pointers valid for the call.
-        check("edge", unsafe { ffi::sk_edge_curve(s, edge, &mut kind, fixed.as_mut_ptr(), &mut pts, &mut n) })?;
-        let v = |i: usize| DVec3::new(fixed[i], fixed[i + 1], fixed[i + 2]);
-        Ok(match kind {
-            0 => EdgeCurve::Line { a: v(0), b: v(3) },
-            1 => EdgeCurve::Circle { center: v(0), normal: v(3), radius: fixed[6] },
-            2 => EdgeCurve::Arc { a: v(0), mid: v(3), b: v(6) },
-            _ => {
-                if pts.is_null() {
-                    return Ok(EdgeCurve::Other { points: Vec::new() });
-                }
-                // SAFETY: the shim returned `n` xyz triples in `pts`, copied once and freed.
-                let points = unsafe {
-                    let raw = std::slice::from_raw_parts(pts, n * 3);
-                    let v = raw.as_chunks::<3>().0.iter().map(|c| DVec3::from_array(*c)).collect();
-                    ffi::sk_f64_array_free(pts);
-                    v
-                };
-                EdgeCurve::Other { points }
-            }
-        })
+        edge_curve(shape, edge, None)
+    }
+
+    fn edge_curves(&self, shape: &Shape, edges: &[u32], plane: Option<(DVec3, DVec3)>) -> Vec<Result<EdgeCurve>> {
+        // Finding an edge by its index walks the whole shape, so they are all taken out in one walk.
+        let alone = || {
+            let s = raw(shape)?;
+            let (mut arr, mut n) = (ptr::null_mut(), 0usize);
+            // SAFETY: shape alive, `edges` outlives the call, out-pointers valid for the call.
+            check("edges", unsafe { ffi::sk_edges(s, edges.as_ptr(), edges.len(), &mut arr, &mut n) })?;
+            take_shapes(arr, n)
+        };
+        match alone() {
+            Ok(alone) => alone.iter().map(|e| edge_curve(e, 0, plane)).collect(),
+            // One of them isn't there: asked for one by one, only that one is an error.
+            Err(_) => edges.iter().map(|e| edge_curve(shape, *e, plane)).collect(),
+        }
     }
 
     fn face_edges(&self, shape: &Shape, face: u32) -> Result<Vec<u32>> {
@@ -1508,6 +1502,37 @@ impl Kernel for OcctKernel {
         }
         Ok(out)
     }
+}
+
+/// An edge's exact curve or samples along it; with `plane` (a point and a normal), a sampled curve's own points on that
+/// plane stand among its samples.
+fn edge_curve(shape: &Shape, edge: u32, plane: Option<(DVec3, DVec3)>) -> Result<EdgeCurve> {
+    let s = raw(shape)?;
+    let plane = plane.map(|(o, n)| [o.x, o.y, o.z, n.x, n.y, n.z]);
+    let at = plane.as_ref().map_or(ptr::null(), |p| p.as_ptr());
+    let (mut kind, mut fixed, mut pts, mut n) = (0i32, [0.0f64; 12], ptr::null_mut(), 0usize);
+    // SAFETY: `at` is null or `plane`'s 6 numbers, alive for the call; `fixed` has 12 slots (the shim writes at most 9);
+    // out-pointers valid for the call.
+    check("edge", unsafe { ffi::sk_edge_curve(s, edge, at, &mut kind, fixed.as_mut_ptr(), &mut pts, &mut n) })?;
+    let v = |i: usize| DVec3::new(fixed[i], fixed[i + 1], fixed[i + 2]);
+    Ok(match kind {
+        0 => EdgeCurve::Line { a: v(0), b: v(3) },
+        1 => EdgeCurve::Circle { center: v(0), normal: v(3), radius: fixed[6] },
+        2 => EdgeCurve::Arc { a: v(0), mid: v(3), b: v(6) },
+        _ => {
+            if pts.is_null() {
+                return Ok(EdgeCurve::Other { points: Vec::new() });
+            }
+            // SAFETY: the shim returned `n` xyz triples in `pts`, copied once and freed.
+            let points = unsafe {
+                let raw = std::slice::from_raw_parts(pts, n * 3);
+                let v = raw.as_chunks::<3>().0.iter().map(|c| DVec3::from_array(*c)).collect();
+                ffi::sk_f64_array_free(pts);
+                v
+            };
+            EdgeCurve::Other { points }
+        }
+    })
 }
 
 /// Takes ownership of an array of `n` shapes the shim returned and frees the array.
