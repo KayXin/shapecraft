@@ -2357,3 +2357,115 @@ fn a_line_from_the_outside_to_a_hole_leaves_no_wall_in_the_extrude() {
     counts.sort();
     assert_eq!(counts, [6, 10], "the hole's block, and the ring with four walls in and four out");
 }
+
+#[test]
+fn offset_inward_on_chamfered_and_angled_bodies() {
+    let kk = k();
+    let bx = kk.make_box(DVec3::ZERO, DVec3::splat(20.0)).unwrap();
+    // 1. Box with all 4 top edges chamfered by 3 mm: every face moves both inward and past the chamfer.
+    let top_edges: Vec<u32> = (0..kk.edge_count(&bx).unwrap())
+        .filter(
+            |&e| matches!(kk.edge_curve(&bx, e), Ok(EdgeCurve::Line { a, b }) if (a.z - 20.0).abs() < 1e-6 && (b.z - 20.0).abs() < 1e-6),
+        )
+        .collect();
+    let ch4 = kk.chamfer_edges(&bx, &top_edges, 3.0).unwrap();
+    let v0 = kk.mass_props(&ch4).unwrap().volume;
+    for f in 0..kk.face_count(&ch4).unwrap() {
+        for d in [-1.0, -3.0, -5.0, 1.0] {
+            let r = kk.offset_faces(&ch4, &[f], d).unwrap();
+            let vr = kk.mass_props(&r).unwrap().volume;
+            if d < 0.0 {
+                assert!(vr < v0, "ch4 face {f} d={d}: {vr} >= {v0}");
+            } else {
+                assert!(vr > v0, "ch4 face {f} d={d}: {vr} <= {v0}");
+            }
+        }
+    }
+    // 2. Box with all 12 edges chamfered by 2 mm: side, top, edge chamfer, and corner triangle all pull inward.
+    let all_edges: Vec<u32> = (0..kk.edge_count(&bx).unwrap()).collect();
+    let ch12 = kk.chamfer_edges(&bx, &all_edges, 2.0).unwrap();
+    for f in 0..kk.face_count(&ch12).unwrap() {
+        let n = kk.face_plane(&ch12, f).unwrap().unwrap().normal;
+        if n.x > 0.99 || n.z > 0.99 || (n.x > 0.5 && n.z > 0.5) {
+            kk.offset_faces(&ch12, &[f], -1.0).unwrap();
+            kk.offset_faces(&ch12, &[f], -3.0).unwrap();
+        }
+    }
+    // 3. All faces of a chamfered box offset outward together.
+    let e_tr = (0..kk.edge_count(&bx).unwrap())
+        .find(|&e| matches!(kk.edge_curve(&bx, e), Ok(EdgeCurve::Line { a, b }) if (a.x - 20.0).abs() < 1e-6 && (b.x - 20.0).abs() < 1e-6 && (a.z - 20.0).abs() < 1e-6 && (b.z - 20.0).abs() < 1e-6))
+        .unwrap();
+    let ch1 = kk.chamfer_edges(&bx, &[e_tr], 3.0).unwrap();
+    let all_ch1: Vec<u32> = (0..kk.face_count(&ch1).unwrap()).collect();
+    let grown = kk.offset_faces(&ch1, &all_ch1, 1.0).unwrap();
+    assert!(kk.mass_props(&grown).unwrap().volume > kk.mass_props(&ch1).unwrap().volume);
+
+    // 4. Stepped chamfered box (upper chamfered block on a wider base plate): pulling an upper side face inward
+    // trims the upper block and its chamfers without slicing into the base plate below it.
+    let base = kk.make_box(DVec3::new(-5.0, -5.0, -10.0), DVec3::new(30.0, 30.0, 10.0)).unwrap();
+    let stepped = kk.boolean(BoolOp::Union, &base, &ch4).unwrap();
+    let right = (0..kk.face_count(&stepped).unwrap())
+        .find(|&f| kk.face_plane(&stepped, f).unwrap().is_some_and(|p| p.normal.x > 0.99 && (p.origin.x - 20.0).abs() < 1e-4))
+        .unwrap();
+    let trimmed = kk.offset_faces(&stepped, &[right], -5.0).unwrap();
+    let b = kk.bounds(&trimmed).unwrap();
+    assert!((b.max.x - 25.0).abs() < 1e-4, "base plate stays at x=25: {:?}", b);
+    assert!(kk.mass_props(&trimmed).unwrap().volume < kk.mass_props(&stepped).unwrap().volume);
+
+    // 5. U-shape guard: pulling one prong inward leaves the second prong untouched.
+    let u_base = kk.make_box(DVec3::ZERO, DVec3::new(10.0, 20.0, 10.0)).unwrap();
+    let p1 = kk.make_box(DVec3::new(10.0, 0.0, 0.0), DVec3::new(10.0, 5.0, 10.0)).unwrap();
+    let p2 = kk.make_box(DVec3::new(10.0, 15.0, 0.0), DVec3::new(10.0, 5.0, 10.0)).unwrap();
+    let u_shape = kk.boolean(BoolOp::Union, &kk.boolean(BoolOp::Union, &u_base, &p1).unwrap(), &p2).unwrap();
+    let p1_tip = (0..kk.face_count(&u_shape).unwrap())
+        .find(|&f| {
+            kk.face_plane(&u_shape, f).unwrap().is_some_and(|p| p.normal.x > 0.99 && (p.origin.x - 20.0).abs() < 1e-4 && p.origin.y < 10.0)
+        })
+        .unwrap();
+    let u_pulled = kk.offset_faces(&u_shape, &[p1_tip], -3.0).unwrap();
+    // Only prong 1 lost 3 * 5 * 10 = 150 mm^3; prong 2 still reaches x=20.
+    let expected_vol = kk.mass_props(&u_shape).unwrap().volume - 150.0;
+    assert!((kk.mass_props(&u_pulled).unwrap().volume - expected_vol).abs() < 1e-3);
+    assert!((kk.bounds(&u_pulled).unwrap().max.x - 20.0).abs() < 1e-4);
+}
+
+#[test]
+fn shell_circle_to_slot_loft_and_duct() {
+    let kk = k();
+    let f_bot = PlaneFrame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+    let circle_reg = kk.planar_regions(f_bot, &[PlanarCurve::Circle { center: DVec3::ZERO, radius: 15.0 }]).unwrap().remove(0);
+    let f_top = PlaneFrame { origin: DVec3::new(0.0, 0.0, 30.0), x: DVec3::X, y: DVec3::Y };
+    let z = 30.0;
+    let slot_curves = vec![
+        PlanarCurve::Line { a: DVec3::new(-20.0, -8.0, z), b: DVec3::new(20.0, -8.0, z) },
+        PlanarCurve::Arc { a: DVec3::new(20.0, -8.0, z), mid: DVec3::new(28.0, 0.0, z), b: DVec3::new(20.0, 8.0, z) },
+        PlanarCurve::Line { a: DVec3::new(20.0, 8.0, z), b: DVec3::new(-20.0, 8.0, z) },
+        PlanarCurve::Arc { a: DVec3::new(-20.0, 8.0, z), mid: DVec3::new(-28.0, 0.0, z), b: DVec3::new(-20.0, -8.0, z) },
+    ];
+    let slot_reg = kk.planar_regions(f_top, &slot_curves).unwrap().remove(0);
+    let loft = kk.loft(&[circle_reg.clone(), slot_reg.clone()]).unwrap();
+    let open_loft: Vec<u32> =
+        (0..kk.face_count(&loft).unwrap()).filter(|&f| kk.face_plane(&loft, f).unwrap().is_some_and(|p| p.normal.z.abs() > 0.99)).collect();
+    let loft_vol = kk.mass_props(&loft).unwrap().volume;
+    let loft_shelled = kk.shell_corners(&loft, &open_loft, 2.0, false).unwrap();
+    let loft_after = kk.mass_props(&loft_shelled).unwrap().volume;
+    assert!(loft_after > 4000.0 && loft_after < loft_vol * 0.4, "loft shell vol {loft_after} / {loft_vol}");
+    // Oversized wall thickness (exceeding the slot's 8 mm half-width) must be refused.
+    assert!(kk.shell_corners(&loft, &open_loft, 10.0, false).is_err());
+
+    // Cylinder + circle-to-slot loft + extruded slot unioned into one duct, shelled open at both ends and at one end.
+    let bot_cyl = kk.prism(&circle_reg, DVec3::new(0.0, 0.0, -10.0)).unwrap();
+    let top_slot = kk.prism(&slot_reg, DVec3::new(0.0, 0.0, 5.0)).unwrap();
+    let duct = kk.boolean(BoolOp::Union, &kk.boolean(BoolOp::Union, &loft, &bot_cyl).unwrap(), &top_slot).unwrap();
+    let top_face =
+        (0..kk.face_count(&duct).unwrap()).find(|&f| kk.face_plane(&duct, f).unwrap().is_some_and(|p| p.normal.z > 0.99)).unwrap();
+    let bot_face =
+        (0..kk.face_count(&duct).unwrap()).find(|&f| kk.face_plane(&duct, f).unwrap().is_some_and(|p| p.normal.z < -0.99)).unwrap();
+    let both = kk.shell_corners(&duct, &[top_face, bot_face], 2.0, false).unwrap();
+    let top_only = kk.shell_corners(&duct, &[top_face], 2.0, false).unwrap();
+    let v_both = kk.mass_props(&both).unwrap().volume;
+    let v_top = kk.mass_props(&top_only).unwrap().volume;
+    // Closing the bottom disc adds a 2 mm thick disc of inner radius 13 mm: pi * 13^2 * 2 ≈ 1061.85 mm^3.
+    let disc = std::f64::consts::PI * 13.0 * 13.0 * 2.0;
+    assert!(((v_top - v_both) - disc).abs() < 20.0, "bottom disc diff={} expected={disc}", v_top - v_both);
+}

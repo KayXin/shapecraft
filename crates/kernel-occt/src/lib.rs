@@ -642,7 +642,10 @@ impl Kernel for OcctKernel {
         let result =
             blend_out("shell", |out| unsafe { ffi::sk_shell(s, open_faces.as_ptr(), open_faces.len(), thickness, i32::from(round), out) })?;
         let after = self.bounds(&result)?;
-        let tol = size.max_element() * 1e-6 + 1e-6;
+        let mut loose = 0.0;
+        // SAFETY: `result` outlives the call; `loose` is a valid place to write.
+        let _ = unsafe { ffi::sk_max_tolerance(raw(&result)?, &mut loose) };
+        let tol = size.max_element() * 1e-6 + 1e-6 + (2.0 * loose).clamp(0.0, 1e-2 * size.max_element()).min(thickness * 0.25);
         if (after.min - before.min).abs().max_element() > tol || (after.max - before.max).abs().max_element() > tol {
             return Err(KernelError::Operation { op: "shell", message: "shell failed for this wall thickness".into() });
         }
@@ -826,7 +829,7 @@ impl Kernel for OcctKernel {
             Err(e) if e.to_string().contains("time limit") || e.to_string().contains("canceled") => return Err(e),
             _ => {}
         }
-        for way in 0..3 {
+        for way in 0..4 {
             // SAFETY: `faces` outlives the call.
             let r = match blend_out("offset", |out| unsafe { ffi::sk_offset_faces_way(s, faces.as_ptr(), faces.len(), distance, way, out) })
             {
