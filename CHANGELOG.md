@@ -2,6 +2,28 @@
 
 How versions are numbered: [`docs/versioning.md`](docs/versioning.md). Newest first.
 
+## 0.14.34
+**Shell hollows circle-to-slot lofts, Offset Face pushes chamfered and angled faces inwards, Move/Rotate quick-snaps to other bodies and sketches, and SpaceMouse tells apart driver locks from macOS permissions.**
+
+### New
+- **Move/Rotate quick-snap to foreign bodies and sketches:** dragging a Move/Rotate arrow or plane tab now snaps the
+  gizmo center onto corners, edge midpoints, face centers, round centers and sketch points on other visible bodies and
+  sketches (controlled by Snap to 3D Guide Points). Thanks [@jgjd691995](https://github.com/jgjd691995) (#225).
+
+### Fixed
+- **Shell on circle-to-slot lofts and lofted ducts:** hollowing a circle-to-slot loft (or a cylinder + loft + slot
+  union) now succeeds cleanly both with open ends and as a closed hollow, while walls too thick for the part are still
+  refused cleanly. Thanks [@Rafita3D](https://github.com/Rafita3D) (#220) and [@Kennybo](https://github.com/Kennybo)
+  (#190).
+- **Offset Face inwards on chamfered and angled bodies:** pulling faces inwards on chamfered or beveled bodies (even
+  across multi-face chamfer corners, past a chamfer, or on stepped parts) now trims cleanly instead of failing, and
+  offsetting all faces of a chamfered body outwards works too. Thanks
+  [@jgjd691995](https://github.com/jgjd691995) and [@TMAXELEC](https://github.com/TMAXELEC) (#195).
+- **SpaceMouse access diagnostics and unplug cleanup:** Preferences ▸ Input ▸ SpaceMouse now distinguishes an
+  exclusive driver lock (`3DconnexionHelper` / `3DxWare`) from missing OS Input Monitoring permissions, updates
+  `docs/3d-mouse.md` with macOS troubleshooting steps, and clears the refused state when the device is unplugged.
+  Thanks [@CptFunkloch](https://github.com/CptFunkloch) (#191).
+
 ## 0.14.33
 **Plane-crossing and arc-center sketch snaps, cleaner sketch history, mirrored-body fixes, and Chinese fonts on iOS.**
 
