@@ -5576,6 +5576,8 @@ int sk_axis_of(const SkShape* s, int kind, uint32_t index, double* out, int* fou
         GProp_GProps props;
         BRepGProp::SurfaceProperties(sub, props);
         gp_Dir n = f.Plane().Axis().Direction();
+        // A mirrored body's planes are left-handed: their axis points against the surface's normal.
+        if (!f.Plane().Direct()) n.Reverse();
         if (TopoDS::Face(sub).Orientation() == TopAbs_REVERSED) n.Reverse();
         ax = gp_Ax1(props.CentreOfMass(), n);
         ok = true;

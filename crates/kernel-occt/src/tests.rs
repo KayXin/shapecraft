@@ -377,6 +377,28 @@ fn axes_of_edges_and_faces() {
     assert!(k().axis_of(&b, SubShape::Edge(9999)).is_err());
 }
 
+/// A flat face's axis is its outward normal, on a mirrored body too.
+#[test]
+fn a_flat_faces_axis_is_its_normal_on_a_mirrored_body() {
+    let kernel = k();
+    let v = DVec3::new;
+    let block = kernel.make_box(v(5.0, 0.0, 0.0), v(40.0, 30.0, 20.0)).unwrap();
+    let pocket = kernel.make_box(v(15.0, 10.0, 10.0), v(10.0, 10.0, 20.0)).unwrap();
+    let body = kernel.boolean(BoolOp::Subtract, &block, &pocket).unwrap();
+    let mirrored = kernel.mirror(&body, DVec3::ZERO, DVec3::X).unwrap();
+    let twice = kernel.mirror(&mirrored, DVec3::ZERO, DVec3::Y).unwrap();
+    let turned = kernel.rotate(&mirrored, Axis::new(v(3.0, 5.0, 7.0), v(1.0, 2.0, 3.0).normalize()), 0.7).unwrap();
+    let corner = kernel.make_box(v(-50.0, -5.0, -5.0), v(15.0, 15.0, 15.0)).unwrap();
+    let cut = kernel.boolean(BoolOp::Subtract, &mirrored, &corner).unwrap();
+    for (name, shape) in [("body", body), ("mirrored", mirrored), ("twice", twice), ("turned", turned), ("cut", cut)] {
+        for face in 0..kernel.face_count(&shape).unwrap() {
+            let normal = kernel.face_plane(&shape, face).unwrap().unwrap().normal;
+            let axis = kernel.axis_of(&shape, SubShape::Face(face)).unwrap().unwrap();
+            assert!((axis.dir - normal).length() < 1e-9, "{name}, face {face}: {:?} vs {normal:?}", axis.dir);
+        }
+    }
+}
+
 #[test]
 fn a_box_face_has_four_edges() {
     let b = k().make_box(DVec3::ZERO, DVec3::splat(2.0)).unwrap();

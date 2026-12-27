@@ -2412,3 +2412,32 @@ fn turned_faces_are_their_own_step_while_a_closed_sketchs_curve_is_picked() {
         |body, wall| json!({"faces": [{"body": body, "faces": [wall]}], "origin": [20, 20, 0], "axis": Z_AXIS, "angle": 180, "copy": true});
     assert_faces_make_their_own_step(false, "rotate", params, "Rotate 01");
 }
+
+/// Turning about a mirrored body's flat face goes the same way as turning about that face's normal.
+#[test]
+fn rotate_about_a_mirrored_bodys_flat_face_follows_its_normal() {
+    let mut s = session();
+    let mut block = |x: f64, w: f64| {
+        s.execute("sketch", &json!({"plane": "xy"})).unwrap();
+        s.execute("rectangle", &json!({"corner": [x, 0], "opposite": [x + w, 30]})).unwrap();
+        s.execute("extrude", &json!({"sketch": s.active_sketch.unwrap().0, "region": 0, "distance": 20})).unwrap();
+        s.doc.bodies.last().unwrap().id.0
+    };
+    let (mirrored, other) = (block(5.0, 40.0), block(60.0, 10.0));
+    // Now x -45..-5, y 0..30: its top face's middle is (-25, 15, 20).
+    s.execute("mirror", &across_x(0.0, json!({"items": [mirrored], "copy": false}))).unwrap();
+    assert_eq!(s.doc.bodies[0].id.0, mirrored);
+    let top = super::face_facing(&s, glam::DVec3::Z);
+    let mut turned = |mut params: serde_json::Value| {
+        params["items"] = json!([other]);
+        params["angle"] = json!(30);
+        s.execute("rotate", &params).unwrap();
+        let shape = &s.doc.body(shapecraft_doc::ItemId(other)).unwrap().shape;
+        let center = s.kernel.mass_props(shape).unwrap().centroid;
+        s.execute("undo", &json!({})).unwrap();
+        center
+    };
+    let by_face = turned(json!({"about": {"body": mirrored, "face": top}}));
+    let by_normal = turned(json!({"origin": [-25, 15, 20], "axis": [0, 0, 1]}));
+    assert!((by_face - by_normal).length() < 1e-6, "{by_face:?} vs {by_normal:?}");
+}
